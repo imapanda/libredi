@@ -1,6 +1,7 @@
 #!/bin/sh
-# Says when the storage of Libredi fills up: the volume of the database, the folder of the archive
-# and the folder the backups are written to. Space and files are both measured (inodes: the
+# Says when the storage of Libredi fills up: the volume of the database, the folder of the archive,
+# the folder the backups are written to, and the disk of the system when it is another one (a full one
+# stops Docker, cron and the logs). Space and files are both measured (inodes: the
 # archive is one file per object). Quiet while all is well, so that it runs from cron, which mails
 # what it prints (docs/backup.md#alerts):
 #
@@ -45,7 +46,7 @@ while [ $# -gt 0 ]; do
     --critical) [ $# -ge 2 ] || usage; percent "$1" "$2"; critical=$2; shift 2 ;;
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     --verbose) verbose=1; shift ;;
-    -h | --help) usage ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-storage: unknown argument $1" >&2; usage ;;
   esac
 done
@@ -57,6 +58,7 @@ fi
 status=0
 unmeasured=""
 samples=""
+disks=""
 # Records the df lines (space, then files) of a volume, and says what is wrong with it. df -P gives
 # the size, used and available in KiB, or in files with -i; "full" is used / (used + available), as
 # df counts it: the blocks reserved for root are not for the services.
@@ -64,6 +66,8 @@ measure() {
   volume=$1
   space=$2
   files=$3
+  # The file system, which two volumes can share.
+  disks="$disks ${space%% *} "
   # shellcheck disable=SC2086 # the fields of the df line
   set -- $space
   used_kib=$3
@@ -133,6 +137,13 @@ for pair in "archive:$archive" "backups:$backups"; do
     unmeasured "$volume" "$folder is not a folder, or df cannot read it"
   fi
 done
+
+# The system, unless it is measured already under another name: one full disk is said once.
+if space=$(df_line df -P -k /) && files=$(df_line df -P -i /); then
+  case "$disks" in *" ${space%% *} "*) ;; *) measure system "$space" "$files" ;; esac
+else
+  unmeasured system "df cannot read /"
+fi
 
 if [ -n "$metrics" ]; then
   temporary=$(mktemp "$metrics/.libredi_storage.prom.XXXXXX")

@@ -621,6 +621,18 @@ groups:
           summary: "No backup has been restored and checked for more than a week"
           description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."
 
+      # The check of every week takes the newest backup it finds. When the copies stop arriving where it
+      # runs, it checks the same one for ever, and LibrediBackupNotVerified stays silent.
+      - alert: LibrediVerifiedBackupOld
+        expr: time() - max(libredi_backup_last_verified_created_timestamp_seconds) > 9 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediverifiedbackupold"
+          summary: "The last backup that was checked was made {{ $value | humanizeDuration }} ago"
+          description: "The newer ones are not checked, or no longer arrive where scripts/verify-backup.sh runs. See docs/backup.md#verify."
+
       - alert: LibrediHostMetricsDown
         expr: up{job="libredi-host"} == 0
         for: 5m
@@ -697,8 +709,8 @@ groups:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresnotchecked"
-          summary: "scripts/check-postgres.sh has not run for more than 5 minutes"
-          description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: PostgreSQL and the queues are not watched."
+          summary: "scripts/check-postgres.sh has not read all its figures for more than 5 minutes"
+          description: "One of its queries fails or takes too long, its cron job stopped, or it cannot write in the folder of the textfile collector: a part of PostgreSQL or of the queues is not watched. Run it by hand: it says which."
 
       - alert: LibrediPostgresConnectionsHigh
         expr: max(libredi_postgres_connections_used / libredi_postgres_connections_max) > 0.8
@@ -791,3 +803,28 @@ groups:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredihostdiskfilling"
           summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
           description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
+
+  # What Prometheus does not ask itself: scripts/check-stack.sh --write-metrics looks at the containers.
+  - name: libredi-stack
+    rules:
+      - alert: LibrediServiceNotRunning
+        expr: min by (service) (libredi_stack_service_up{service=~"sftp-gateway|proxy|proxy-tls|web"}) == 0
+        # Longer than a restart, and than the 10 minutes between two looks.
+        for: 12m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservicenotrunning"
+          summary: "{{ $labels.service }} is stopped or not healthy"
+          description: "Partners cannot send files (sftp-gateway), or nobody reaches the API and the console (proxy, proxy-tls, web). See docs/operations.md#health-of-the-services-and-their-logs."
+
+      # Only once it was set up: an installation without this cron line has its other alerts.
+      - alert: LibrediStackNotChecked
+        expr: time() - max(libredi_stack_check_timestamp_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistacknotchecked"
+          summary: "scripts/check-stack.sh has not looked at the services for more than 30 minutes"
+          description: "Its cron job stopped, Docker does not answer it, or it cannot write in the folder of the textfile collector: the SFTP gateway and the proxy are not watched."

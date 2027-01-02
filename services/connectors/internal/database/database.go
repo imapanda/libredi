@@ -10,6 +10,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
 	"time"
@@ -68,13 +69,18 @@ func Configure(cfg *pgx.ConnConfig, limits Limits) {
 	cfg.Tracer = deadlines{acquire: limits.Connect, statement: limits.Statement + limits.Margin}
 }
 
+// ErrConnectionString stands for the error of pgx, which quotes the connection string: it hides the
+// password of the forms it knows only.
+var ErrConnectionString = errors.New("the connection string cannot be read: write it as postgres://user:password@host:5432/database, " +
+	"with the characters of the password that an address reserves as %XX")
+
 // Open opens a pool of at most size connections, each with the limits: every one counts against
 // PostgreSQL's max_connections, with those of the other services and replicas
 // (docs/operations.md#connections).
 func Open(ctx context.Context, dsn string, size int32, limits Limits) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, err
+		return nil, ErrConnectionString
 	}
 	Configure(cfg.ConnConfig, limits)
 	cfg.MaxConns = size

@@ -26,7 +26,7 @@ go-live is written ([below](#the-record-of-the-go-live)).
 | 3 | [Keys kept apart](#3-keys-kept-apart) | The sealing key pair of the endpoints' secrets set (a leftover `LIBREDI_MASTER_KEYS` is a note); `.env` and the token and secret files readable by their owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the sealing keys, the age private key and the signing key's public half are kept |
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
 | 5 | [Alerts](#5-alerts) | Channels for production, not the example's; alerts delivered; none that failed in 7 days | One alert received on each channel |
-| 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
+| 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the files of each partner that is live recorded in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
 | 7 | [SFTP gateway](#7-sftp-gateway) | Each user: keys only, a session limit, no file of `in/` overwritten; the rules of this version; the sweeper set, with its key and its account, and what its last sweep met; the admin API on the machine only, and closed | Host key fingerprints given |
 | 8 | [Retention](#8-retention) | `LIBREDI_RETENTION_APPLY` of `.env`, when set | What is kept, and for how long, agreed |
 | 9 | [Upgrades and access](#9-upgrades-and-access) | Installed with `install.sh`; token files the install left (`first-admin-token`, `.auth`, and the `.sftpgo-auth` of earlier guides) | An upgrade from the previous release tried on a copy |
@@ -156,8 +156,13 @@ own.
   provider sent. The command names the partners of production that nobody set a number for, whose
   first interchange would be number 1, as notes: set 1 for one that received none. A partner whose
   next number no longer fits is a problem: nothing leaves for it.
-- **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
-  must be `production`, or the partners' files are recorded in test, and never reach the ERP.
+- **Where the files go**: each endpoint that polls, and each user of the SFTP gateway, records its
+  files in an environment: its own (`environment`, `sftpGateway.environments`), or else
+  `intake.environment` ([connectors](connectors.md#environments)). The command lists them by
+  environment. A partner with a flow enabled in production whose files all go to test is a problem:
+  they would never reach the ERP. So is a source whose partner belongs to the other environment: the
+  api refuses its files. Leave `intake.environment` at `test`, and name `production` for what is live:
+  a partner added later then starts in test.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note
   (when the connectors' intake token expires, the files wait at their source, and
   `LibrediIntakeRefused` fires); so is an admin token that lasts

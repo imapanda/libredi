@@ -105,6 +105,23 @@ incident Our SFTP gateway is down
   tells LibrediSftpGatewayFailing
   holds LibrediSftpGatewayUsersNotSwept
 
+incident The container of our SFTP gateway is stopped
+  tells LibrediServiceNotRunning service=sftp-gateway
+  holds LibrediSftpGatewayFailing
+  holds LibrediSftpGatewayUsersNotSwept
+
+incident The proxy is stopped
+  tells LibrediServiceNotRunning service=proxy
+  holds LibrediProbeFailing
+
+incident The console is stopped, and the probe fails for another reason
+  tells LibrediServiceNotRunning service=web
+  tells LibrediProbeFailing
+
+incident No backup is made any more
+  tells LibrediBackupMissing
+  holds LibrediVerifiedBackupOld
+
 incident A partner is out of reach in production, and messages are stuck for other reasons
   tells LibrediDeliveriesFailing endpoint=partner-a environment=production
   holds LibrediMessagesStuck environment=production state=mapped

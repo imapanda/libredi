@@ -1,0 +1,56 @@
+# Every rotation of scripts/rotate.sh on a working installation (scripts/test-rotations.sh): each of its
+# secrets is changed while orders go through, one of the changes being killed in the middle. About ten
+# minutes (the images are built), so it runs every week, by hand, and on a pull request that changes the
+# rotations. Its report goes to the summary of the job. See docs/security-operations.md#rotations and
+# docs/ci-cd.md.
+name: Rotations drill
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/rotations.yml"
+      - "scripts/rotate.sh"
+      - "scripts/test-rotations.sh"
+  schedule:
+    - cron: "11 4 * * 0"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rotations:
+    name: Rotations drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Change every secret while orders go through, with fictitious data only
+        run: |
+          set -o pipefail
+          scripts/test-rotations.sh 2>&1 | tee rotations.log
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## Rotations drill"
+            echo
+            if grep -q '^OK: every secret' rotations.log 2>/dev/null; then grep '^OK: every secret' rotations.log; else echo "**The drill failed**: see the log below and the job's output."; fi
+            echo
+            echo '```text'
+            tail -n 120 rotations.log || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

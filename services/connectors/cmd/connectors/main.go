@@ -58,6 +58,13 @@ func main() {
 //	                         key after a rotation of LIBREDI_SEAL_PRIVATE_KEYS, then exits (0: done,
 //	                         1: a value could not be rewrapped or the database failed, 2: bad
 //	                         configuration); it listens on no port
+//	connectors check-endpoints  tests every endpoint of CONNECTORS_CONFIG and the intake token,
+//	                         transferring nothing, and writes a line for each (0: none failed, 1:
+//	                         one failed, 2: bad configuration); scripts/diagnose.sh runs it
+//	connectors check-config  says every problem of CONNECTORS_CONFIG, and of the secrets it
+//	                         names, that would keep the connectors from starting, without
+//	                         starting them or calling a partner (0: none, 1: some, 2: no
+//	                         configuration); an upgrade runs it with the new image first
 //	connectors seal-public-key  prints the api's LIBREDI_SEAL_PUBLIC_KEY line: the public key of
 //	                         the current key of LIBREDI_SEAL_PRIVATE_KEYS (2: not set or bad)
 //	connectors               serves until SIGTERM or SIGINT, then drains and exits
@@ -96,6 +103,12 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	if len(args) > 0 && args[0] == "rewrap-secrets" {
 		return rewrapSecrets(getenv, logger)
 	}
+	if len(args) > 0 && args[0] == "check-endpoints" {
+		return checkEndpoints(getenv, stdout)
+	}
+	if len(args) > 0 && args[0] == "check-config" {
+		return checkConfig(getenv, stdout)
+	}
 	if len(args) > 0 && args[0] == "seal-public-key" {
 		ring, err := secret.ParseKeyring(getenv(secret.KeysVariable))
 		if err != nil {
@@ -105,6 +118,12 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		// A public key is not a secret: it goes to the api's environment.
 		_, _ = fmt.Fprintf(stdout, "LIBREDI_SEAL_PUBLIC_KEY=%s\n", ring.PublicKey())
 		return 0
+	}
+
+	if len(args) > 0 {
+		// Started instead, it would take the files of partners while a script waits for an answer.
+		logger.Error("unknown command", "command", args[0])
+		return 2
 	}
 
 	// The shadow mode (docs/pilot.md): a folder that cannot be used stops the start here, before

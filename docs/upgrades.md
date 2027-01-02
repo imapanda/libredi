@@ -326,19 +326,30 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 ```
 
-It gets and checks the files of the new version and puts them in place, keeping `.env`, `config/`,
-`data/` and `compose.override.yaml`. It stops there, while the old version runs, when Docker Compose
-refuses the result (an override that names what the new version no longer has), and says why. Then
-it runs the [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running
-stack: when one lists something, it stops there and the old version keeps running; fix it, then run
-the same command again. When all that is listed is past and cannot be fixed (a test file received
-from no partner stays in the list for 90 days), `--accept-checks` goes on all the same. It does not
-recheck the mappings: do it first, from a checkout of the new version (step 2 of a git checkout).
-Then it pulls the new images while the old version runs, asks them how long their migrations would
-hold the large tables, and stops there when that is over the limit
-(`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it), stops the services that take files, backs
-up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
-install](install.md#upgrades)).
+In this order, and the old version runs until the fifth:
+
+1. It gets the files of the new version, checks them, and runs the [checks before an
+   upgrade](#checks-before-an-upgrade) of that version on the running stack. When one lists
+   something, it stops, and no file of the installation has changed: fix it, then run the same
+   command again. When all that is listed is past and cannot be fixed (a test file received from
+   no partner stays in the list for 90 days), `--accept-checks` goes on all the same. It does not
+   recheck the mappings: do it first, from a checkout of the new version (step 2 of a git
+   checkout).
+2. It puts the files in place, keeping `.env`, `config/`, `data/` and `compose.override.yaml`, and
+   stops when Docker Compose refuses the result (an override that names what the new version no longer
+   has).
+3. It pulls the new images and asks them how long their migrations would hold the large tables: over
+   the limit, it stops (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it).
+4. It asks the new connectors whether they would start with your configuration
+   ([`check-config`](connectors.md#checking-a-configuration)): a value that the old version took
+   and the new one refuses, a secret that is not there. They call no partner. When they say
+   something, it stops: fix it in the configuration, then run the same command again
+   (`--accept-connectors` goes on all the same: partners' files then wait until it is fixed). The
+   folder has the files of the new version by then, and the old one runs: no `docker compose up`
+   until the command has passed. To give the upgrade up, run the same command towards the version
+   that runs, with `--allow-downgrade`.
+5. It stops the services that take files, backs up and checks the backup, and starts the new version,
+   whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -372,7 +383,9 @@ the folder of the stack:
    runs now, up to their canonical document, and lists those this version would refuse, and what it
    could not check. A release that changes the engine is best upgraded all at once, not one service
    at a time.
-3. **Build its images**: `docker compose build`. Nothing restarts yet.
+3. **Build its images**: `docker compose build`. Nothing restarts yet. Then ask the new connectors
+   whether they would start with your configuration: `docker compose run --rm --no-deps connectors
+   check-config`.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
    to the start, so nothing is lost if you roll back ([backup](backup.md)):
@@ -438,6 +451,10 @@ the limit: set the variable in `.env`, then run the same command again.
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
 it). Their own durations, which add to the time a table stays locked, are in the output of
 `migrate`.
+
+Once the services have started, `scripts/diagnose.sh` says whether the new version runs as it should:
+its images and its migrations in place, each service's role logging in, every endpoint answering
+([diagnose an installation](operations.md#diagnose-an-installation)).
 
 ## Rolling back
 
@@ -672,6 +689,29 @@ Upgrade the api before using `libredi flow import` of this version against it: a
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### The command line and plain http (#828)
+
+`libredi flow import` and `libredi recheck` send their token over https, or over http to this
+machine only (`localhost`, `127.0.0.1`, `::1`). A job that calls an api of another machine over
+http stops with a message that says so: put https in front of that api, or, on a network that is
+yours from end to end, add `--allow-http`. In the scripts, `scripts/new-admin-token.sh` refuses an
+argument, and a shell where `LIBREDI_ADMIN_TOKEN` is set, which would win over the one it writes.
+
+`scripts/backup.sh` refuses two things that it took before, each of which made backups that were not
+worth their name. Look at its line in cron before the upgrade, or the backups stop there, and cron
+mails why:
+
+- an `--out` inside what it backs up (`objects/` of the archive, or the configuration folder): each
+  backup held all those before it;
+- a `--sign-key` with a passphrase, which nobody is there to give at night.
+
+### The check of a backup (#746)
+
+`scripts/verify-backup.sh` now fails on a backup that does not have the objects its database refers
+to. When your archive is kept another way (an S3 bucket), add `--no-archive` to its line in cron, or
+it mails you every week. Add `--max-age 8` to it in any case ([schedule](backup.md#schedule)): a
+check that finds the same old backup every week then fails.
 
 ### Tokens made for an AI assistant (migration 0047)
 

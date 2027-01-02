@@ -60,6 +60,7 @@ tokens ([tokens](#api-tokens)); read the release notes, and [upgrade](#upgrades)
 
 | What you see | First command | Where |
 | --- | --- | --- |
+| Something is wrong, and you do not know what | `scripts/diagnose.sh` | [Diagnose an installation](#diagnose-an-installation) |
 | An alert email or webhook: a message failed | The console, the message's problem panel | [A failed message](#a-failed-message-and-replay) |
 | An alert: a message is stuck | `scripts/check-postgres.sh --verbose`, then `docker compose ps worker` | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | An alert: no acknowledgement from a partner | The message in the console: what was sent, and when | [Alerts](#alerts): ask the partner whether it received the file |
@@ -85,11 +86,12 @@ One command, which changes nothing, for what needs a person now. For each part, 
 
 | Part | A problem when |
 | --- | --- |
-| Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
+| Services | A service of the stack is not started, or a replica is not running and healthy; one runs with a profile that `.env` does not name; `migrate` did not exit 0 |
 | Database | PostgreSQL does not answer, or no migration was applied |
 | Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
 | Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |
 | Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
+| API tokens | A token made for more than 30 days ends within a week, or ended in the last one (within 30 days: a note); or no admin token is left |
 | Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
 | Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
 
@@ -107,8 +109,103 @@ MAILTO=ops@example.org
 That needs a mail transfer agent on the machine, and tells you nothing when the machine itself is
 down: the monitoring overlay (`compose.monitoring.yaml`, `docs/monitoring.md`) does both, with a
 heartbeat seen from outside. It works on the stack of its own folder,
-with its `.env` (`COMPOSE_FILE` included), and prints counts and names of queues, never a document
-value.
+with its `.env` (`COMPOSE_FILE` included), and prints counts, and names of queues and tokens, never
+a secret or a document value.
+
+## Diagnose an installation
+
+```bash
+scripts/diagnose.sh --backups /backups
+```
+
+Everything a command can check on the machine itself: run it at the end of an install, an upgrade
+or a restore, when something is wrong and you do not know what, and before asking for help. It runs
+`check-stack.sh` (above), [`check-postgres.sh`](#postgresql) and [`check-storage.sh`](#storage), then
+checks what they do not. It connects to the partners' servers and takes longer than
+`check-stack.sh`: seconds when all is well, and up to three minutes when hundreds of partners do not
+answer (each has 9 seconds, 32 at a time). Keep `check-stack.sh` for cron.
+
+One line for each check: `pass`, `warn` or `fail`, what was checked, what was found and, after an
+arrow, what to do:
+
+```text
+pass  images: every container runs the image of Libredi 1.0.0
+warn  settings: the settings changed since these services started: api -> docker compose up --detach --wait
+fail  endpoint production/acme-sftp: The server refused the credentials (authentication, AUTHENTICATION_FAILED) -> check the user and the secret with the partner, then store the new one and restart the connectors
+
+1 failed, 1 warnings, 24 passed
+```
+
+| Check | It fails (or warns) when |
+| --- | --- |
+| `installation` | The last `install.sh` did not end, or the files and the images of `.env` are two versions |
+| `images` | A container runs another image than the one the settings name (an image pulled since: a warning) |
+| `settings`, `restarts` | Warnings: `.env` or the Compose files changed since a container started; a container stopped by itself three times or more, or for lack of memory |
+| `rotation` | A warning: a rotation of `scripts/rotate.sh` was stopped before its end. Running it again finishes it |
+| `networks` | A container is not on a network it needs (on one it should not be on: a warning). The networks keep the services apart: the translator must not reach PostgreSQL |
+| `services`, `database`, `queues`, `messages`, `scheduler`, `tokens`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
+| `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
+| `recovery` | Only where point-in-time recovery is on: the log of the database is not archived, or has a hole, or has no recent base backup (warnings): `scripts/pitr-check.sh` says the same |
+| `migrations` | A migration of this version is not applied, was applied with another text, or the database has one of a newer version |
+| `databases set aside` | A warning: a restore left the databases it replaced, or did not end. They take disk until you drop them |
+| `role api`, `role worker`, `role connectors` | The role of a service cannot log in with the password the service runs with, or lost its rights: a service keeps its open connections for a while after its password stopped working |
+| `role owner`, `role sftp-gateway` | `POSTGRES_PASSWORD` or `SFTPGO_DB_PASSWORD` of `.env` is not the one of the database: the next start of the stack, or of the gateway, would fail |
+| `clocks` | A container's clock is more than 2 seconds from the machine's (the machine's clock not synchronised: a warning) |
+| `proxy`, `https` | A route does not answer; the certificate of `LIBREDI_DOMAIN` is refused, or has less than a tenth of its life left (a quarter: a warning; Caddy renews at a third) |
+| `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
+| `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning. The endpoints of AS2 are not tested: [`LibrediAs2EndpointNotReady`](runbook.md#libredias2endpointnotready) tells of them |
+| `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
+| `connectors` | They do not start, with each thing of their configuration that keeps them from it ([`check-config`](connectors.md#checking-a-configuration)): a secret that cannot be read, or that is sealed to a key `.env` no longer has; they gave up on an endpoint after an error that they do not try again, and no file is taken from it until they restart; or `connectors.json` changed since they started (a warning) |
+| `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
+
+It exits 1 when a check failed, 0 otherwise, 2 on a wrong option. A check that could not be made says
+so, as a warning or a failure, never as a pass; a call to Docker or PostgreSQL gives up after 20
+seconds (`CHECK_STACK_TIMEOUT`). `--quiet` prints only the warnings and the failures,
+`--skip-endpoints` connects to no partner, and `--json` writes one document for a program:
+`schemaVersion` (1), `at`, `version` (`LIBREDI_VERSION`), `status`, `counts`, and `checks`, each with
+`check`, `status`, `message` and `next` (null when there is nothing to do). It changes nothing, and
+prints names, versions, states and counts, never a secret. Those names are the ones of your
+endpoints, partners, hosts and folders: to share it, make a support bundle, which gives each a
+pseudonym, or replace them first.
+
+## A support bundle
+
+```bash
+scripts/support-bundle.sh --backups /backups
+```
+
+When you ask someone for help, one archive with what they need: the
+[diagnosis](#diagnose-an-installation), the versions, the state of the containers, their recent logs
+(the last 24 hours, 5,000 lines of each service at most: `--since`, `--tail`), the configuration,
+and counts of the database (messages by state, queues, sizes of the tables). Nothing is sent: it
+writes two files, readable by you only.
+
+- **`libredi-support-<time>.tar.gz`**: the bundle. Read it (`tar -xzf`), then send it.
+- **`libredi-support-<time>.names`**: who each pseudonym of the bundle is (`[partner-3]`). It names
+  your partners: keep it, and send it to nobody. When the person who helps asks about
+  `[endpoint-2]`, look it up there.
+
+What is removed, and how:
+
+| What | How |
+| --- | --- |
+| Every value of a secret setting (`.env`, the environment of the containers) and of a secret file (`config/secrets/`, `first-admin-token`, Alertmanager's) | Found wherever it is, also written in base64, in hexadecimal or in an address, and replaced by `[secret]`. `.env` shows each setting, and the value of those that hold a number or a choice only (`LIBREDI_PORT`, the limits) |
+| The names of partners, their identifiers, endpoints, flows, mappings, tokens, hosts, accounts and the gateway's users | One pseudonym each, the same in every file, so that a line of a log still goes with its endpoint in the configuration. A name is found with or without its accents, and as a file or a host writes it (`acme-corp`) |
+| Webhook addresses, other addresses, emails, public IP addresses, numbers of 8 digits and more (a GLN, a SIRET) | By their shape, whoever they belong to. The path of a webhook is taken for a secret |
+| Documents | No message or file is read. A log line keeps the fields of a list (the time, the code, the state, the ids...); any other field and the text of an error are removed, and so is a line of PostgreSQL that is not one of a list of sentences |
+| Tokens, keys, certificates, anything that looks random | By their shape, even when the installation does not know them |
+
+Then the files are read once more: if one still holds a known value, or something with the shape of
+a secret or of a document, the command says where, writes no bundle and exits 1. The ids of
+messages stay (they follow a message from service to service), and so do times, counts and the
+names of the containers. The rules are in
+[`packages/support-bundle`](../packages/support-bundle/README.md), and run in the image of the api,
+in a container without a network: the machine needs nothing more.
+
+It is made even when the stack is down, as long as Docker answers and the image of the api is
+there. Without the database, the names of the partners are not known, and a name that a sentence
+quotes can stay: the bundle says so, and you read it with that in mind before you send it. Otherwise,
+send what `scripts/diagnose.sh` prints, which you read first.
 
 ## Before exposing the stack
 
@@ -1171,8 +1268,9 @@ scripts/check-archive.sh --read
 ## Storage
 
 On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the
-database, the archive folder and the backup target, in space and in files (inodes), and says when
-one is past 80 % or 90 % ([backup alerts](backup.md#alerts)).
+database, the archive folder, the backup target and, when it is another one, the disk of the system,
+in space and in files (inodes), and says when one is past 80 % or 90 %
+([backup alerts](backup.md#alerts)).
 
 ```bash
 scripts/check-storage.sh --archive ./data/archive --backups /backups --verbose
@@ -1187,6 +1285,7 @@ docker system df
 | `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
 | `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
+| `system` | The logs of the machine, packages, a folder of `/home` | `journalctl --vacuum-size=500M`, `du -xsh /var /home` |
 | any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to XFS |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
 
@@ -1384,11 +1483,14 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT pid, usename,
 | `LibrediPostgresDeadlocks` | Deadlocks broken in the last hour | Each job is tried again; many of them are a bug: the PostgreSQL log has the statements |
 | `LibrediDeadLetters` | Jobs wait in a dead-letter queue | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediQueueStuck` | The oldest job of a queue waits for more than 10 minutes, now for every queue | [A queue that does not drain](#a-queue-that-does-not-drain) |
-| `LibrediHostDiskFilling` | A disk of the machine is more than 85 % full | [Storage](#storage): Docker's own files count too |
+| `LibrediHostDiskFilling` | A disk of the machine is more than 85 % full, when your own node_exporter measures them (the one of the overlay does not: `check-storage.sh` measures the system's disk there) | [Storage](#storage): Docker's own files count too |
 
 Without Prometheus, cron mails what the script prints: a line, and exit 1, for connections,
 transactions, transaction ids, replication slots, dead letters and queues not drained; exit 2 when
-PostgreSQL does not answer or a query fails. Deadlocks and the disks of the machine need Prometheus.
+PostgreSQL does not answer or a query fails or takes more than 10 seconds
+(`CHECK_POSTGRES_TIMEOUT`). The time of the check is then left out of the metrics, and
+`LibrediPostgresNotChecked` fires: what was not read is not taken for well. Deadlocks and the
+disks of the machine need Prometheus.
 
 ### Connections
 
@@ -1504,6 +1606,10 @@ to 3,650), and acts on `test` only unless it is given `production` too (#274); t
 tokens* page says when it expires. Tokens are kept in PostgreSQL: a restart keeps them, and every
 api replica serves them.
 
+`scripts/check-stack.sh` names those that end soon: as a note for a month, then as a problem in the
+last week, which the mail of cron tells, and with the monitoring an alert comes two weeks before. A
+token made for 30 days or less is taken to end on purpose.
+
 **Rotate a token** before it expires, or when its secret may have leaked, with one call (#149):
 a new token with the same name, role and environments, whose secret is in this answer only, and
 the old one keeps working for `graceHours` (24 by default, 0 to 168, 0 to cut it at once), so that
@@ -1523,6 +1629,15 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens
       | "\(.expiresAt) \(.name) \(.id)"'
 curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
 ```
+
+**The connectors' own token** (`intake.token`) has a command: `scripts/rotate.sh connectors-token`
+gives them a new one, checks that the api takes it from them, then revokes the old one
+([rotations](security-operations.md#rotations)).
+
+**The answer of a rotation is lost** (a cut connection): the new secret is gone, and the old token
+still works until the end of the grace period but is not rotated twice (409). Before then, create a
+token with the same role and environments, and revoke the one whose secret was lost, which the
+console lists under the same name.
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
 "expiresInDays":…,"assistant":…}`), or on the console's *API tokens* page; `assistant` is for an [AI
@@ -1567,7 +1682,9 @@ the command below prints it).
   an id that says when, such as `2030-12`. Its public key, for the api, is what the connectors
   print once the private key is first in their list:
   `docker compose run --rm --no-deps connectors seal-public-key`.
-- **Rotation**:
+- **Rotation**: `scripts/rotate.sh sealing-keys` does it, and goes on from where it was if it is
+  stopped ([rotations](security-operations.md#rotations)). What it does, for an installation that is
+  not one of Compose:
   1. Put the new private key first and keep the old ones after it:
      `LIBREDI_SEAL_PRIVATE_KEYS=2030-12:<new>,2030-06:<old>`, and set
      `LIBREDI_SEAL_PUBLIC_KEY` to what `connectors seal-public-key` prints. Values sealed before
@@ -1580,7 +1697,8 @@ the command below prints it).
      meanwhile is kept, already sealed to the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
      `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old private key from
-     `LIBREDI_SEAL_PRIVATE_KEYS` and restart the connectors.
+     `LIBREDI_SEAL_PRIVATE_KEYS` and restart the connectors. Keep a copy of it apart for as long as
+     you keep the backups made before: their stored secrets open with it only.
 - **The private keys are in `.env`, not in the backups**: a backup without its keys cannot open
   its secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
   again. The public key is not a secret.

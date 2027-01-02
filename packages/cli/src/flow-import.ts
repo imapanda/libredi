@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { ApiError, createApiClient, isTemporary, type LibrediApi } from "@libredi/api-client";
 import { documentSha256 } from "@libredi/mapping/digest";
 import { parse } from "yaml";
+import { checkApiAddress } from "./api-address.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { loadFlow } from "./flow.ts";
 import { mappingVersions } from "./mapping-versions.ts";
@@ -30,7 +31,10 @@ an environment, through the api: the worker runs the flows the api stores, not f
     but for the settings a flow file cannot hold (acceptTests, fileNames), which stay.
 
 Options:
-  --api <url>                 The api, such as http://localhost:8080 or https://edi.example.com/api.
+  --api <url>                 The api, such as http://localhost:8080 or https://edi.example.com/api:
+                              over https, or http to this machine.
+  --allow-http                Send the token over http to another machine: on a network you trust
+                              only.
   --environment <key>         A test environment (default test): production is reached by
                               promotion only, in the console or the api.
   --partner <name>            The partner of the flow, by name or id: it must exist.
@@ -297,7 +301,7 @@ export async function flowCommand(
   }
   if (subcommand !== "import") {
     context.stderr(
-      `libredi flow: ${subcommand === undefined ? "a subcommand is needed" : `unknown subcommand "${subcommand}"`}\n\n${FLOW_USAGE}`,
+      `libredi flow: ${subcommand === undefined ? "a subcommand is needed" : `unknown subcommand "${plain(subcommand)}"`}\n\n${FLOW_USAGE}`,
     );
     return EXIT.usage;
   }
@@ -315,11 +319,12 @@ export async function flowCommand(
         source: { type: "string" },
         acknowledgements: { type: "string" },
         json: { type: "boolean", default: false },
+        "allow-http": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
     }));
   } catch (error) {
-    context.stderr(`libredi flow import: ${reason(error)}\n\n${FLOW_USAGE}`);
+    context.stderr(`libredi flow import: ${plain(reason(error))}\n\n${FLOW_USAGE}`);
     return EXIT.usage;
   }
   if (values["help"] === true) {
@@ -333,6 +338,12 @@ export async function flowCommand(
     );
     return EXIT.usage;
   }
+  try {
+    checkApiAddress(values["api"] as string, values["allow-http"] === true);
+  } catch (error) {
+    context.stderr(`libredi flow import: ${plain(reason(error))}\n\n${FLOW_USAGE}`);
+    return EXIT.usage;
+  }
   const token = context.env["LIBREDI_API_TOKEN"];
   if (token === undefined || token === "") {
     context.stderr("libredi flow import: LIBREDI_API_TOKEN is needed: an admin token of the api\n");
@@ -343,7 +354,7 @@ export async function flowCommand(
   try {
     flow = await readFlowImport(path);
   } catch (error) {
-    context.stderr(`libredi flow import: ${reason(error)}\n`);
+    context.stderr(`libredi flow import: ${plain(reason(error))}\n`);
     return EXIT.unreadable;
   }
   for (const warning of flow.warnings) {
@@ -371,27 +382,27 @@ export async function flowCommand(
           ? []
           : [`  settings kept, which a flow file cannot hold: ${result.kept.join(", ")}`]),
       ];
-      await context.stdout(`${lines.join("\n")}\n`);
+      await context.stdout(`${lines.map(plain).join("\n")}\n`);
     }
     return EXIT.ok;
   } catch (error) {
     if (error instanceof ImportRefused) {
-      context.stderr(`libredi flow import: ${error.message}\n`);
+      context.stderr(`libredi flow import: ${plain(error.message)}\n`);
       return EXIT.invalid;
     }
     if (isTemporary(error)) {
       // Nothing is wrong with the flow: what was written stays, and the same import goes on from
       // there (a mapping version that is there already is used again).
       context.stderr(
-        `libredi flow import: the api cannot take it now: ${reason(error)}\nRun the same command again once it can: what is already imported is not imported twice.\n`,
+        `libredi flow import: the api cannot take it now: ${plain(reason(error))}\nRun the same command again once it can: what is already imported is not imported twice.\n`,
       );
       return EXIT.failed;
     }
-    if (error instanceof ApiError) {
-      context.stderr(`libredi flow import: the api refused it: ${error.message}\n`);
+    if (error instanceof ApiError && error.status !== 0) {
+      context.stderr(`libredi flow import: the api refused it: ${plain(error.message)}\n`);
       return EXIT.invalid;
     }
-    context.stderr(`libredi flow import: ${reason(error)}\n`);
+    context.stderr(`libredi flow import: ${plain(reason(error))}\n`);
     return EXIT.failed;
   }
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/imapanda/libredi/services/connectors/internal/database"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
@@ -79,8 +80,11 @@ func (w Wait) For(ctx context.Context, try func(context.Context) error) error {
 	}
 }
 
-// Database waits until PostgreSQL answers at dsn.
+// Database waits until PostgreSQL answers at dsn. A dsn that cannot be read is never quoted.
 func Database(ctx context.Context, dsn string, log *slog.Logger) error {
+	if _, err := pgx.ParseConfig(dsn); err != nil {
+		return database.ErrConnectionString
+	}
 	return Wait{What: "database", MayPass: DatabaseMayPass, Log: log}.For(ctx, func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()

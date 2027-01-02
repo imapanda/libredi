@@ -290,11 +290,7 @@ func (s *Sender) attach(ctx context.Context, w *gomail.Writer, a Attachment) err
 // wait for the answer to that end has its own bound, and only ctx, the job's, cuts it short.
 func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, size int64) error {
 	c := s.Config
-	port := c.Port
-	if port == 0 {
-		port = map[string]int{"": 587, TLSStartTLS: 587, TLSImplicit: 465, TLSNone: 25}[c.TLS]
-	}
-	conn, err := dialIdle(tries, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
+	conn, err := dialIdle(tries, c.address(), c.timeout())
 	if err != nil {
 		return err
 	}
@@ -370,6 +366,38 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	conn.wait(c.timeout())
 	_ = client.Quit()
 	return nil
+}
+
+// Check opens a session as a submission does, TLS and login included, and leaves without sending a mail:
+// the test of the endpoints (conntest).
+func (s *Sender) Check(ctx context.Context) error {
+	conn, err := dialIdle(ctx, s.Config.address(), s.Config.timeout())
+	if err != nil {
+		return err
+	}
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	client, err := s.connect(replies.Limit(conn, replies.Reply))
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer func() { _ = client.Close() }()
+	// Without a login, nothing was asked of the server yet: the greeting and the TLS handshake run on
+	// the first command.
+	if err := client.Noop(); err != nil {
+		return err
+	}
+	_ = client.Quit()
+	return nil
+}
+
+// address is where the mail is submitted, at the usual port of the TLS mode unless one is given.
+func (c SMTPConfig) address() string {
+	port := c.Port
+	if port == 0 {
+		port = map[string]int{"": 587, TLSStartTLS: 587, TLSImplicit: 465, TLSNone: 25}[c.TLS]
+	}
+	return net.JoinHostPort(c.Host, strconv.Itoa(port))
 }
 
 // connect greets the server, starts TLS and logs in, as the configuration says.

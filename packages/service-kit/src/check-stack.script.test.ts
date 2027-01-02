@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,11 +25,12 @@ writeFileSync(
   `#!/bin/sh
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
-  "compose ps --all --format"*) printf '%s\\n' "$STUB_PS" ;;
+  "compose ps --all --format"*) [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS" ;;
   *"pg_isready"*) [ -z "\${STUB_HANG:-}" ] || sleep 5; [ -z "\${STUB_DB_DOWN:-}" ] ;;
   *"libredi_migrations.applied"*) echo "\${STUB_MIGRATION:-0017}" ;;
   *"api.environments"*) printf '%s\\n' "$STUB_MESSAGES" ;;
   *"worker.schedules"*) printf '%s' "\${STUB_LATE:-}" ;;
+  *"api.tokens"*) [ -z "\${STUB_NO_TOKENS:-}" ] || exit 1; printf '%s\\n' "\${STUB_TOKENS:-admins 1 3}" ;;
   # The queues: the query comes on the input (\\gexec), not as --command.
   *"psql"*) grep -q 'pgmq.meta' && printf '%s\\n' "$STUB_QUEUES" ;;
   *"amtool alert query"*) printf '%s\\n' "Alertname Starts At Summary" "\${STUB_FIRING:-}" ;;
@@ -61,7 +62,7 @@ function check(args: string[], env: Record<string, string> = {}) {
   );
   writeFileSync(
     join(metrics, "libredi_backup_verify.prom"),
-    `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\n`,
+    `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\nlibredi_backup_last_verified_created_timestamp_seconds ${env["CHECKED_MADE"] ?? now - 2 * 86400}\n`,
   );
   const result = spawnSync("sh", [script, "--metrics", metrics, ...args], {
     encoding: "utf8",
@@ -80,6 +81,7 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("ok       migrate: the migrations ran");
     expect(run.out).toContain("ok       every queue is drained");
     expect(run.out).toContain("note     no compose.monitoring.yaml");
+    expect(run.out).toContain("ok       no api token ends within 30 days");
     expect(run.out).toContain("ok       the last backup is 1 h 0 min old");
     expect(run.out).toMatch(/OK: nothing needs a person\n$/);
     expect(run.status).toBe(0);
@@ -119,6 +121,27 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     ]);
   });
 
+  it("names the api tokens that end soon", () => {
+    const ending = check([], {
+      STUB_TOKENS:
+        "admins 2 5\ntoken -172800 operator ERP of the warehouse\ntoken 300000 admin first admin (install.sh)\ntoken 1900800 viewer dashboard",
+    });
+    expect(ending.out).toContain(
+      '  PROBLEM  the operator token "ERP of the warehouse" ended 2 d 0 h ago: what uses it is refused. Make another, or revoke it if nothing does (docs/operations.md#api-tokens)\n' +
+        '  PROBLEM  the admin token "first admin (install.sh)" ends in 3 d 11 h: rotate it before, or revoke it if nothing uses it (docs/operations.md#api-tokens)\n' +
+        '  note     the viewer token "dashboard" ends in 22 d 0 h: rotate it before (docs/operations.md#api-tokens)\n',
+    );
+    expect(ending.out).toContain("2 problems need a person");
+    // A new installation has no token yet: it is fine.
+    expect(check(["--quiet"], { STUB_TOKENS: "admins 0 0" })).toMatchObject({ status: 0, out: "" });
+    expect(check(["--quiet"], { STUB_TOKENS: "admins 0 2" }).out).toContain(
+      "PROBLEM  no admin token is left: nobody can make a token, nor rotate one",
+    );
+    expect(check(["--quiet"], { STUB_NO_TOKENS: "1" }).out).toContain(
+      "PROBLEM  cannot read the api tokens",
+    );
+  });
+
   it("says when a service is not started, and when PostgreSQL does not answer", () => {
     const run = check(["--quiet"], {
       STUB_PS: "postgres|exited||1\nmigrate|exited||0\napi|running|healthy|0",
@@ -153,6 +176,43 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.status).toBe(1);
   });
 
+  it("says when the watchdog, which always fires, is missing, and not that no alert fires", () => {
+    const env = {
+      STUB_SERVICES: "postgres migrate api worker alertmanager",
+      STUB_PS: `${HEALTHY["STUB_PS"]}\nalertmanager|running|healthy|0`,
+      LIBREDI_CONFIG_PATH: join(folder, "config"),
+    };
+    const silent = check([], env);
+    expect(silent.status).toBe(1);
+    expect(silent.out).toMatch(/PROBLEM {2}the watchdog, which always fires, is not there/);
+    expect(silent.out).not.toContain("no alert fires");
+    const alive = check([], {
+      ...env,
+      STUB_FIRING: "LibrediWatchdog 2026-12-12 01:00:00 UTC Prometheus works",
+    });
+    expect(alive.out).toContain("ok       no alert fires");
+    expect(alive.status).toBe(0);
+  });
+
+  it("checks a service started with a profile that .env does not name", () => {
+    const gateway = (state: string) => ({ STUB_PS: `${HEALTHY["STUB_PS"]}\n${state}` });
+    const well = check([], gateway("sftp-gateway|running|healthy|0"));
+    expect(well.out).toContain(
+      "PROBLEM  sftp-gateway was started with the profile sftp, which .env does not name",
+    );
+    expect(well.out).toContain("ok       sftp-gateway: 1 running, healthy");
+    expect(well.status).toBe(1);
+    const stopped = check(["--quiet"], gateway("sftp-gateway|exited||0"));
+    expect(stopped.status).toBe(1);
+    expect(stopped.out).toContain(
+      "PROBLEM  sftp-gateway: 1 of 1 replicas not healthy (exited): docker compose logs sftp-gateway",
+    );
+    // A container of a service that the stack no longer has is said, and not waited for.
+    const old = check([], gateway("old-service|exited||0"));
+    expect(old.out).toContain("note     old-service has a container and is not in the stack");
+    expect(old.status).toBe(0);
+  });
+
   it("says when the receivers of Alertmanager are still those of the example", () => {
     mkdirSync(join(folder, "config", "alertmanager"), { recursive: true });
     writeFileSync(
@@ -182,6 +242,46 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.status).toBe(1);
   });
 
+  it("writes which services run, for the alerts on those that Prometheus does not ask", () => {
+    const written = join(folder, "written");
+    mkdirSync(written, { recursive: true });
+    const figures = () => readFileSync(join(written, "libredi_stack.prom"), "utf8");
+    const services = "postgres migrate api worker web proxy";
+    const states = `${HEALTHY["STUB_PS"]}\nweb|running|healthy|0\nproxy|exited||0\nsftp-gateway|running|unhealthy|0`;
+    const run = check(["--quiet", "--write-metrics", written], {
+      STUB_SERVICES: services,
+      STUB_PS: states,
+    });
+    expect(run.status).toBe(1);
+    expect(figures()).toMatch(/^libredi_stack_service_up\{service="web"\} 1$/m);
+    expect(figures()).toMatch(/^libredi_stack_service_up\{service="proxy"\} 0$/m);
+    expect(figures()).toMatch(/^libredi_stack_service_up\{service="sftp-gateway"\} 0$/m);
+    expect(figures()).not.toContain("migrate");
+    expect(figures()).toMatch(/^libredi_stack_check_timestamp_seconds \d{10}$/m);
+    // Docker does not answer: nothing was looked at, so no service is said to be down, and the time
+    // of the last look grows old.
+    const before = figures();
+    const blind = check(["--quiet", "--write-metrics", written], { STUB_PS_FAILS: "1" });
+    expect(blind.status).toBe(1);
+    expect(blind.out.trimEnd().split("\n")).toEqual([
+      "  PROBLEM  Docker does not list the containers, or not within 20 s: the services are not checked",
+      "1 problems need a person",
+    ]);
+    const none = check(["--quiet", "--write-metrics", written], { STUB_SERVICES: "", STUB_PS: "" });
+    expect(none.out).toContain("PROBLEM  Compose names no service in");
+    expect(figures()).toBe(before);
+    expect(check(["--write-metrics", join(folder, "none")]).status).toBe(2);
+  });
+
+  it("says when the backup that is checked every week is always the same one", () => {
+    const made = String(Math.floor(Date.now() / 1000) - 180 * 86400);
+    const run = check(["--quiet"], { CHECKED_MADE: made });
+    expect(run.status).toBe(1);
+    expect(run.out).toMatch(
+      /PROBLEM {2}the last backup that was checked was made 180 d 0 h ago: do newer ones still arrive/,
+    );
+  });
+
   it("says when no backup is known", () => {
     const run = spawnSync("sh", [script, "--quiet", "--metrics", join(folder, "bin")], {
       encoding: "utf8",
@@ -189,6 +289,14 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     });
     expect(run.stdout).toContain("PROBLEM  no backup is known");
     expect(run.status).toBe(1);
+  });
+
+  it("takes the check of the archive, which runs in a container of migrate, for no fault", () => {
+    const run = check([], {
+      STUB_PS: `migrate|running||0\n${HEALTHY["STUB_PS"]}`,
+    });
+    expect(run.out).toContain("ok       migrate: the migrations ran");
+    expect(run.status).toBe(0);
   });
 
   it("checks only the services it is given, and never reads a time in exponent form", () => {

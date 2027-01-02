@@ -143,6 +143,15 @@ inhibit_rules:
   # The SFTP gateway down: nobody can be looked at.
   - source_matchers: [alertname="LibrediSftpGatewayFailing"]
     target_matchers: [alertname=~"LibrediSftpGatewayUsersNotSwept|LibrediSftpGatewayFilesLeft"]
+  # Its container is stopped: the connectors say so too, later.
+  - source_matchers: [alertname="LibrediServiceNotRunning", service="sftp-gateway"]
+    target_matchers: [alertname=~"LibrediSftpGatewayFailing|LibrediSftpGatewayUsersNotSwept|LibrediSftpGatewayFilesLeft"]
+  # The probe goes through the proxy.
+  - source_matchers: [alertname="LibrediServiceNotRunning", service=~"proxy|proxy-tls"]
+    target_matchers: [alertname="LibrediProbeFailing"]
+  # No backup is made: the one that is checked every week is always the same.
+  - source_matchers: [alertname="LibrediBackupMissing"]
+    target_matchers: [alertname="LibrediVerifiedBackupOld"]
   # A job given up on is a dead letter: one of the two, which lasts until someone deals with it.
   - source_matchers: [alertname="LibrediDeadLetters"]
     target_matchers: [alertname="LibrediJobsDeadLettered"]

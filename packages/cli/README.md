@@ -1,6 +1,7 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has these commands:
+The `libredi` command line program, for people who make and check flows. What an operator of an
+installation runs is in `scripts/` ([operations](../../docs/operations.md)). Its commands:
 
 | Command | What it does |
 | --- | --- |
@@ -13,6 +14,7 @@ The `libredi` command line program. Today it has these commands:
 | `libredi pilot differences <pilot.yaml>` | Lists the differences of the pilot that its log does not settle yet, with the entries to fill in ([#162](https://github.com/imapanda/libredi/issues/162)) |
 | `libredi pilot report <pilot.yaml>` | Computes the exit criteria of the pilot: met or not met, why, and the files that show it ([#162](https://github.com/imapanda/libredi/issues/162)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
+| `libredi recheck` | Runs again the fixtures of the mappings that an instance runs, on the engine of this release, before an [upgrade](../../docs/upgrades.md#running-an-upgrade) ([#515](https://github.com/imapanda/libredi/pull/515)) |
 | `libredi format propose <sample>` | Drafts the description of an ERP file from a sample of it, with each choice it made and how sure it is ([Describing an ERP file](../../docs/erp-files.md)) |
 | `libredi format check <description> [<file>...]` | Checks the description of an ERP file, and reads files of the ERP with it: how many documents each holds, what does not follow, and what has no value in any of them |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
@@ -233,7 +235,7 @@ promotion to production; they do not change the exit status.
 ## `libredi recheck`
 
 ```text
-libredi recheck --api <url> [--messages <n>] [--timeout <ms>]
+libredi recheck --api <url> [--messages <n>] [--timeout <ms>] [--allow-http]
 ```
 
 Runs again the fixtures of the **promoted** and **retired** mapping versions an instance stores, on
@@ -241,7 +243,9 @@ the engine of this release (`jsonata` of the catalog, named in the first line). 
 is frozen, the engine is not: run it from the new release, against the instance about to be
 upgraded, before the upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the
 environments, their flows and the mappings through the API (`--api`, or `LIBREDI_API_URL`) with the
-token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and changes nothing.
+token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and changes nothing. The
+token goes over https, or over http to this machine; `--allow-http` sends it over http to another
+machine, for a private network you trust.
 
 - **What decides is the versions that an enabled flow runs**, in any environment. To repair one that
   fails, make a version that passes, and have the flows run it: the old one stays in the instance,
@@ -663,13 +667,14 @@ that those two differences are found, and no other.
 
 ```text
 libredi flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
-  [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
+  [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json] [--allow-http]
 ```
 
 The worker runs the flows the api stores, never files
 ([#452](https://github.com/imapanda/libredi/issues/452)). This command writes a flow file there,
-through the api, with the admin token in `LIBREDI_API_TOKEN`. The file is checked first as `libredi
-convert` checks it. Then:
+through the api, with the admin token in `LIBREDI_API_TOKEN` (over https, or http to this machine,
+as for [`recheck`](#libredi-recheck)). The file is checked first as `libredi convert` checks it.
+Then:
 
 - each mapping is found by its name, or created, and its document becomes a new draft version,
   unless a version has the same document, which is used instead;

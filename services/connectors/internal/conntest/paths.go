@@ -64,8 +64,17 @@ func forbiddenEnv(name string) bool {
 
 // allowedPath returns p with its symbolic links resolved when the result lies in one of
 // the allowed folders (resolved too), and errPath otherwise. The resolved path is the
-// one to open: a link inside an allowed folder that points elsewhere is refused.
+// one to open: a link inside an allowed folder that points elsewhere is refused. In a check of the
+// configuration, it returns the path of the configuration that is p, and errPath when there is none.
 func (t *Tester) allowedPath(p string) (string, error) {
+	if t.configured != nil {
+		for _, named := range t.configured {
+			if named == p {
+				return named, nil // never p itself: what is opened is not what is asked
+			}
+		}
+		return "", errPath
+	}
 	if !filepath.IsAbs(p) {
 		return "", errPath
 	}
@@ -144,7 +153,7 @@ func (t *Tester) optionalPath(p string) (string, error) {
 // connects to dest. The copy is what the test reads: never the reference as the request gave
 // it.
 func (t *Tester) allowRef(r secret.Ref, endpointID string, dest Destination) (secret.Ref, error) {
-	if r.Env != "" && !t.envAllowed(r.Env, endpointID, dest) {
+	if r.Env != "" && t.configured == nil && !t.envAllowed(r.Env, endpointID, dest) {
 		return secret.Ref{}, errEnv
 	}
 	file, err := t.optionalPath(r.File)
@@ -153,7 +162,7 @@ func (t *Tester) allowRef(r secret.Ref, endpointID string, dest Destination) (se
 	}
 	// A file an endpoint names is its secret: for a test of that endpoint only, under any of
 	// its names.
-	if file != "" {
+	if file != "" && t.configured == nil {
 		if pins, named := pinsOf(t.Pins.Files, file); named && !allows(pins, endpointID, dest) {
 			return secret.Ref{}, errPath
 		}

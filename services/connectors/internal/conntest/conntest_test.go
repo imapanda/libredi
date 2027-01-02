@@ -229,7 +229,8 @@ func (ftpDriver) AuthUser(_ ftpserver.ClientContext, user, pass string) (ftpserv
 	return nil, errors.New("denied")
 }
 
-func TestFTPS(t *testing.T) {
+func startFTPS(t *testing.T) (int, string) {
+	t.Helper()
 	cfg, ca := pki(t, time.Now().Add(40*24*time.Hour))
 	srv := ftpserver.NewFtpServer(ftpDriver{tls: cfg})
 	if err := srv.Listen(); err != nil {
@@ -239,6 +240,11 @@ func TestFTPS(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Stop() })
 	_, ps, _ := net.SplitHostPort(srv.Addr())
 	p, _ := strconv.Atoi(ps)
+	return p, ca
+}
+
+func TestFTPS(t *testing.T) {
+	p, ca := startFTPS(t)
 	res, err := tester().Run(t.Context(), Request{Kind: "ftp-remote", Write: true, Settings: settings(t, map[string]any{
 		"host": "127.0.0.1", "port": p, "user": "edi", "password": map[string]string{"env": "PW"}, "caFile": ca, "dir": "/"})})
 	if err != nil || steps(res) != "dns:ok tcp:ok tls:ok authentication:ok list:ok write:ok" {
@@ -266,7 +272,8 @@ func TestWebhookChecksTheCertificateWithoutPosting(t *testing.T) {
 	}
 }
 
-func TestMailbox(t *testing.T) {
+func startIMAP(t *testing.T) (int, string) {
+	t.Helper()
 	cfg, ca := pki(t, time.Now().Add(90*24*time.Hour))
 	user := imapmemserver.NewUser("edi", password)
 	_ = user.Create("INBOX", nil)
@@ -280,7 +287,12 @@ func TestMailbox(t *testing.T) {
 	})
 	ln := tls.NewListener(listen(t), cfg)
 	go func() { _ = srv.Serve(ln) }()
-	base := map[string]any{"host": "127.0.0.1", "port": port(ln), "user": "edi", "caFile": ca}
+	return port(ln), ca
+}
+
+func TestMailbox(t *testing.T) {
+	p, ca := startIMAP(t)
+	base := map[string]any{"host": "127.0.0.1", "port": p, "user": "edi", "caFile": ca}
 	base["password"] = map[string]string{"env": "PW"}
 	res, err := tester().Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, base)})
 	if err != nil || steps(res) != "dns:ok tcp:ok tls:ok authentication:ok list:ok" || *res.Steps[4].FileCount != 0 {

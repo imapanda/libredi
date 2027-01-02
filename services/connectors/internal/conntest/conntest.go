@@ -76,6 +76,7 @@ var messages = map[string]string{
 	"LIST_FAILED":           "The folder could not be listed.",
 	replies.Code:            "The server answered with more than the connectors read: a folder with too many files, or not a server of this kind.",
 	"WRITE_FAILED":          "A test file could not be written and removed.",
+	"SESSION_REFUSED":       "The server answers, and refuses the session.",
 	"SHADOW_MODE":           "This installation is in shadow mode: it reaches no endpoint, and writes to none.",
 }
 
@@ -109,6 +110,11 @@ type Tester struct {
 	// destination.
 	Opener    Opener
 	Endpoints map[string]Destination
+	// configured are the files and folders that the endpoints of the configuration name, for a check of
+	// the configuration itself (CheckConfigured, which alone sets it). Such a check opens these,
+	// wherever they are, and no other; it reads the variables as the transfers do. Nil for the tests
+	// asked of the service, which the lists above hold.
+	configured []string
 	// Shadow is the shadow mode of the service (docs/pilot.md): a test reaches no server, and writes
 	// no file into a folder.
 	Shadow bool
@@ -263,8 +269,10 @@ func connectFailure(ctx context.Context, err error) string {
 	return timeoutOr(ctx, "CONNECT_FAILED")
 }
 
+// timeoutOr is TIMEOUT once the time of ctx has run out. A connection has the deadline of ctx, and
+// can fail a moment before ctx itself says so.
 func timeoutOr(ctx context.Context, code string) string {
-	if ctx.Err() != nil {
+	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
 		return "TIMEOUT"
 	}
 	return code

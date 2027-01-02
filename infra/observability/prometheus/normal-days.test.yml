@@ -240,6 +240,18 @@ tests:
         values: '-76200x169 10200x1439 96600x1439 183000x1269'
       - series: 'libredi_backup_last_verified_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
         values: '-507600x1739 104400x2579'
+      - series: 'libredi_backup_last_verified_created_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-515400x1739 96600x2579'
+
+      # The containers, looked at every ten minutes: the look that falls in the upgrade holds until the next.
+      - series: 'libredi_stack_service_up{job="libredi-host", instance="node-exporter:9100", service="sftp-gateway"}'
+        values: '1x719 0x9 1x3589'
+      - series: 'libredi_stack_service_up{job="libredi-host", instance="node-exporter:9100", service="proxy"}'
+        values: '1x719 0x9 1x3589'
+      - series: 'libredi_stack_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-600+60x4319'
+
+      # The archive, checked whole every night.
       - series: 'libredi_archive_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true"}'
         values: '-73800x209 12600x1439 99000x1439 185400x1229'
       - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="missing"}'

@@ -31,6 +31,22 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `shadow` | `true` when this configuration runs in [shadow mode](#shadow-mode) only: the service then starts only with `LIBREDI_SHADOW_DIR`, and never with it otherwise |
 | `endpoints` | The endpoints, below |
 
+## Checking a configuration
+
+```bash
+docker compose run --rm --no-deps -T connectors check-config
+```
+
+It reads `connectors.json` and every secret it names as the start does, the stored ones included,
+and writes all that would keep the connectors from starting, a problem on each line. It calls no
+partner, no api and no SFTP gateway, takes no file and changes nothing: run it beside the
+connectors that run, before you restart them with a new configuration. It exits 0 when they would
+start, 1 when they would not or would leave an endpoint off, 2 without a configuration. It does
+not look at the queues, which the migrations make, and connects to the database only to open
+stored secrets. An [upgrade](upgrades.md#running-an-upgrade) runs it with the new version before
+it stops anything, and `scripts/diagnose.sh` when the connectors do not run. To see that the
+endpoints answer as well, there is [`check-endpoints`](#testing-an-endpoint).
+
 ## In Compose
 
 In [`compose.yaml`](../compose.yaml) the connectors read `connectors/connectors.json` of the
@@ -934,6 +950,15 @@ fingerprint presented, against the pinned one),
 fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
 endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
 The SFTP gateway's folders and AS2 cannot be tested from the connectors.
+
+Every endpoint of `connectors.json` at once, with an `id` or not, from the command line of the
+machine: `docker compose exec connectors /connectors check-endpoints`, which
+[`scripts/diagnose.sh`](operations.md#diagnose-an-installation) runs. It takes the same steps, with
+the secrets the endpoints use, and also logs in to the `smtp` endpoints, checks that a drop folder
+can be written to, and asks the api whether it takes the intake token and has the endpoints that
+files come through. Nothing is transferred, written or sent. It prints one line for each, its
+fields separated by tabs (`pass`, `warn` or `fail`; the endpoint; what was found; what to do), and
+exits 1 when one failed, 2 when the configuration cannot be used.
 
 The request comes from the api, but the connectors do not trust the paths in it: every
 file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a

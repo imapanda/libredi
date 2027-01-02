@@ -39,6 +39,9 @@ coverage/
 # What scripts/restore.sh keeps of a configuration folder it replaced
 /config.before-restore-*.tar
 
+# What scripts/rotate.sh keeps of a rotation under way
+/.rotation/
+
 # What the install guide's commands leave in an installation, or in a clone run as one.
 first-admin-token
 first-admin-token.json

@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
 import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@libredi/mapping";
+import { checkApiAddress } from "./api-address.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { mappingVersions } from "./mapping-versions.ts";
@@ -30,7 +31,8 @@ It reads the instance through its API and changes nothing.
 Options:
   --api <url>           Where the API is, such as https://edi.example.com/api, or
                         LIBREDI_API_URL. The token is read from LIBREDI_API_TOKEN (any role,
-                        allowed in every environment).
+                        allowed in every environment). Over https, or http to this machine.
+  --allow-http          Send the token over http to another machine: on a network you trust only.
   --messages <n>        How many messages to check in each environment for each state of a mapped
                         message (mapped, delivered, acknowledged), the newest first: 0 to 100.
                         Default ${DEFAULT_MESSAGES}. With 0, the fixtures only.
@@ -58,6 +60,7 @@ function parseArguments(
       api: { type: "string" },
       messages: { type: "string" },
       timeout: { type: "string" },
+      "allow-http": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
     allowPositionals: true,
@@ -66,7 +69,7 @@ function parseArguments(
   if (positionals.length > 0) throw new UsageError(`unexpected argument: ${positionals[0]}`);
   const api = values.api ?? env["LIBREDI_API_URL"];
   if (api === undefined || api === "") throw new UsageError("--api <url> is required");
-  if (!/^https?:\/\//.test(api)) throw new UsageError("--api must be an http or https URL");
+  checkApiAddress(api, values["allow-http"] === true);
   const timeoutMs =
     values.timeout === undefined ? DEFAULT_LIMITS.timeoutMs : Number(values.timeout);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {

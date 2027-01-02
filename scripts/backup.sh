@@ -45,6 +45,7 @@ plaintext=""
 metrics=""
 
 usage() {
+  [ $# -eq 0 ] || echo "backup: $*" >&2
   echo "Usage: scripts/backup.sh (--recipients <file> | --plaintext) [--sign-key <file>] [--out <folder>] [--archive <archive folder>] [--config <folder> | --no-config] [--config-secrets] [--metrics <folder>]" >&2
   exit 2
 }
@@ -55,17 +56,17 @@ fail() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
-    --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
-    --config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || usage "$1 needs a value"; out=$2; shift 2 ;;
+    --archive) [ $# -ge 2 ] || usage "$1 needs a value"; archive=$2; shift 2 ;;
+    --config) [ $# -ge 2 ] || usage "$1 needs a value"; config=$2; shift 2 ;;
     --no-config) no_config=1; shift ;;
     --config-secrets) config_secrets=1; shift ;;
-    --recipients) [ $# -ge 2 ] || usage; recipients=$2; shift 2 ;;
-    --sign-key) [ $# -ge 2 ] || usage; sign_key=$2; shift 2 ;;
+    --recipients) [ $# -ge 2 ] || usage "$1 needs a value"; recipients=$2; shift 2 ;;
+    --sign-key) [ $# -ge 2 ] || usage "$1 needs a value"; sign_key=$2; shift 2 ;;
     --plaintext) plaintext=1; shift ;;
-    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
-    -h | --help) usage ;;
-    *) echo "backup: unknown argument $1" >&2; usage ;;
+    --metrics) [ $# -ge 2 ] || usage "$1 needs a value"; metrics=$2; shift 2 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    *) usage "unknown argument $1" ;;
   esac
 done
 
@@ -91,8 +92,13 @@ fi
 if [ -n "$sign_key" ]; then
   [ -f "$sign_key" ] && [ -r "$sign_key" ] || fail "cannot read the signing key $sign_key"
   command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to sign: install openssh-client"
+  # A key with a passphrase asks for it, which nobody answers at night: after the whole backup.
+  ssh-keygen -y -P '' -f "$sign_key" >/dev/null 2>&1 ||
+    fail "$sign_key is not a private key without a passphrase, which is what signs a backup with nobody there (docs/backup.md#the-keys)"
 fi
 [ ! -e "$out" ] || fail "$out already exists: give another --out"
+parent=$(dirname "$out")
+[ -d "$parent" ] && [ -w "$parent" ] || fail "cannot write in $parent: create it, or give another --out"
 if [ -n "$archive" ]; then
   [ -d "$archive/objects" ] || fail "$archive is not an archive folder (it has no objects/)"
 fi
@@ -122,6 +128,12 @@ fi
 # archive: taken for the configuration, they would go into the backup.
 [ -z "$config" ] || [ ! -f "$config/compose.yaml" ] ||
   fail "$config is the folder of Libredi, not its configuration folder"
+# A backup inside what it backs up would hold a part of itself, and each one all those before it.
+here=$(cd "$parent" && pwd)/
+for folder in "${archive:+$archive/objects}" "$config"; do
+  [ -n "$folder" ] || continue
+  case "$here" in "$(cd "$folder" && pwd)"/*) fail "$out is inside $folder, which is backed up: give another --out" ;; esac
+done
 if [ -n "$config_secrets" ]; then
   [ -z "$plaintext" ] || fail "--config-secrets needs an encrypted backup: passwords and keys never go unencrypted"
   [ -n "$config" ] || fail "--config-secrets: there is no configuration folder to back up"
@@ -141,8 +153,15 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Not a reason to go without a backup, but the one who reads cron's mail must know.
+rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+again=$(sed -n 's/^COMMAND=//p' "$repo/.rotation/$rotation" 2>/dev/null | head -n 1)
+[ -z "$rotation" ] ||
+  echo "backup: a rotation of the secrets did not end: run scripts/rotate.sh ${again:-$rotation} again (docs/security-operations.md#rotations)" >&2
 
 image=$(compose config --images postgres)
 # age, from the image of PostgreSQL, as the caller, with no network, no capability and a read-only
@@ -274,7 +293,10 @@ fi
 # is in the archive. The volumes are found by the labels Compose gives them, and read by root with
 # no other right than reading.
 sftpgo=""
-if [ "$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'")" = 1 ]; then
+# The answer first: a query that fails is not a stack without a gateway.
+gateway=$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'" | tr -d '\r') || gateway=""
+case "$gateway" in 0 | 1) ;; *) fail "cannot tell whether this stack has an SFTP gateway: PostgreSQL did not answer" ;; esac
+if [ "$gateway" = 1 ]; then
   {
     compose exec -T postgres pg_dump --username=libredi --dbname=sftpgo --format=custom ||
       echo "pg_dump of sftpgo" >>"$work/failed"
@@ -294,13 +316,25 @@ volume_tar() {
     --security-opt no-new-privileges:true --user 0:0 --volume "$1:/volume:ro" --entrypoint sh \
     "$image" -c "cd /volume && $2 >/tmp/list && tar --numeric-owner --no-recursion -T /tmp/list -cf -"
 }
-keys=$(volume sftpgo-keys)
+keys=$(volume sftpgo-keys) || fail "cannot list the volumes of Docker"
+data=$(volume sftpgo-data) || fail "cannot list the volumes of Docker"
+# The database is there from the first start of PostgreSQL, its tables from the first one of the gateway.
+# A gateway that lacks a volume does not stop the backup of all the rest: it is said, here and in
+# backup.txt, and verify-backup.sh refuses the backup when partners' accounts need what is not there.
+lacks=""
+if [ "$gateway" = 1 ] && { [ -z "$keys" ] || [ -z "$data" ]; }; then
+  started=$(compose exec -T postgres psql --username=libredi --dbname=sftpgo --quiet --tuples-only --no-align \
+    --command="SELECT to_regclass('public.users') IS NOT NULL" | tr -d '\r') || started=""
+  if [ "$started" != f ]; then
+    [ -n "$keys" ] || lacks="its host keys (sftpgo-keys)"
+    [ -n "$data" ] || lacks="${lacks:+$lacks, }its folders (sftpgo-data)"
+  fi
+fi
 if [ -n "$keys" ]; then
   { volume_tar "$keys" "find ." || echo "tar of the SFTP gateway's host keys" >>"$work/failed"; } |
     store sftpgo-keys.tar
   sftpgo="${sftpgo:+$sftpgo, }its host keys"
 fi
-data=$(volume sftpgo-data)
 if [ -n "$data" ]; then
   { volume_tar "$data" "find . -type d" || echo "tar of the SFTP gateway's folders" >>"$work/failed"; } |
     store sftpgo-folders.tar
@@ -315,7 +349,7 @@ fi
   echo "latest migration: $migration"
   echo "archive objects: $objects"
   echo "configuration: $config_line"
-  echo "SFTP gateway: ${sftpgo:-none}"
+  echo "SFTP gateway: ${sftpgo:-none}${lacks:+; NO VOLUME FOUND for $lacks}"
   if [ -n "$plaintext" ]; then
     echo "encryption: none"
   else
@@ -340,10 +374,17 @@ if [ -n "$sign_key" ]; then
 fi
 
 bytes=$(($(du -sk "$out" | cut -f1) * 1024))
+# The backup is whole: nothing that fails from here on takes it away.
+created=""
+[ -z "$lacks" ] ||
+  echo "backup: WARNING: the SFTP gateway has a database, and this project has no volume for $lacks: partners would refuse a gateway restored without its host keys. If you do not run the gateway any more, drop its database, which docs/backup.md#back-up explains" >&2
+echo "Backed up the database and $objects archive objects to $out ($bytes bytes$([ -n "$plaintext" ] && echo ", not encrypted"))"
 if [ -n "$metrics" ]; then
+  unsaid() { rm -f "${temporary:-}"; fail "the backup is in $out, whole; its time could not be written in $metrics, so the alert LibrediBackupMissing will say that there is none"; }
+  temporary=""
   # Written aside and renamed, so that node_exporter never reads half a file.
-  temporary=$(mktemp "$metrics/.libredi_backup.prom.XXXXXX")
-  cat >"$temporary" <<EOF
+  temporary=$(mktemp "$metrics/.libredi_backup.prom.XXXXXX" 2>/dev/null) || unsaid
+  cat >"$temporary" <<EOF || unsaid
 # HELP libredi_backup_last_success_timestamp_seconds When the last backup of scripts/backup.sh ended.
 # TYPE libredi_backup_last_success_timestamp_seconds gauge
 libredi_backup_last_success_timestamp_seconds $(date +%s)
@@ -351,9 +392,5 @@ libredi_backup_last_success_timestamp_seconds $(date +%s)
 # TYPE libredi_backup_last_size_bytes gauge
 libredi_backup_last_size_bytes $bytes
 EOF
-  chmod 0644 "$temporary"
-  mv "$temporary" "$metrics/libredi_backup.prom"
+  { chmod 0644 "$temporary" && mv "$temporary" "$metrics/libredi_backup.prom"; } || unsaid
 fi
-
-created=""
-echo "Backed up the database and $objects archive objects to $out ($bytes bytes$([ -n "$plaintext" ] && echo ", not encrypted"))"

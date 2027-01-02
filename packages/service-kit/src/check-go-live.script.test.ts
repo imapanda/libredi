@@ -32,12 +32,14 @@ stub(
   `rows() { printf '%s' "$1" | tr '\\n' '\\000'; }
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
+  "compose ps --all --format {{.Service}}") printf '%s\\n' $STUB_SERVICES $STUB_STRAY ;;
   "compose config --format json")
     [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1
     printf '{"services":{"connectors":{"environment":{"LIBREDI_SEAL_PRIVATE_KEYS":"the-private-keys"%s}}}}' "\${STUB_SHADOW:-}" ;;
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
-  "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
+  # Compose knows a service of a profile only when the profile is named.
+  "compose port sftp-gateway 8080") case "$STUB_SERVICES,\${COMPOSE_PROFILES:-}" in *sftp-gateway*,* | *,sftp | *,*,sftp) ;; *) exit 1 ;; esac; [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
   "compose exec -T sftp-gateway sh -c "*" sh SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN false")
     [ -z "\${STUB_WEB_ADMIN:-}" ] ;;
   *"--dbname=sftpgo"*)
@@ -57,6 +59,9 @@ case "$*" in
       *worker.alert_sends*) rows "\${STUB_ALERTS:-2|2030-10-14|0}" ;;
       *api.alert_settings*) [ -z "\${STUB_SAVED_FAILS:-}" ] || exit 1; rows "\${STUB_SAVED_ALERTS:-}" ;;
       *api.reference_counters*) [ -z "\${STUB_NUMBERS_FAIL:-}" ] || exit 1; rows "\${STUB_NUMBERS:-}" ;;
+      *api.partners*) [ -z "\${STUB_PARTNERS_FAIL:-}" ] || exit 1; rows "$STUB_PARTNERS" ;;
+      *api.endpoints*) rows "$STUB_API_ENDPOINTS" ;;
+      *"direction = 'outbound'"*) rows "\${STUB_OUTBOUND:-0}" ;;
       *api.flows*) rows "\${STUB_FLOWS:-3|3}" ;;
       *api.tokens*) rows "\${STUB_TOKENS:-}" ;;
       *) echo "unexpected query: $query" >&2; exit 9 ;;
@@ -112,6 +117,11 @@ const READY: Record<string, string> = {
   // a quota | a limit to the size of a file
   STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|", "wholesale|0|2|4|0|0|1||0|0|"),
   STUB_UNSWEPT: "0",
+  // id | environment | a flow for what it sends is enabled | name
+  STUB_PARTNERS:
+    "3|test|1|Sample Retail\n7|production|1|Sample Retail\n8|production|0|Sample Wholesale\n",
+  // environment | partner | name
+  STUB_API_ENDPOINTS: "production|7|sftp-retail\nproduction||erp-out\ntest|3|sftp-gateway\n",
 };
 /** The users of the gateway: the sweeper's account, and the partners given, without their folders. */
 function gatewayUsers(...partners: string[]) {
@@ -256,14 +266,18 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     );
     expect(run.out).toContain("ok       a backup was restored and checked within 8 days");
     expect(run.out).toContain("ok       the alerts of production go to 1 channels");
-    expect(run.out).toContain("ok       2 alerts were delivered, the last on 2030-10-14");
+    expect(run.out).toContain(
+      "ok       2 alerts were handed to the connectors, the last on 2030-10-14",
+    );
     expect(run.out).toContain("ok       every partner has its identifiers");
     expect(run.out).toContain("ok       3 flows are enabled in production");
+    expect(run.out).toContain(
+      "ok       files taken in and recorded in production: retail (SFTP), wholesale (SFTP)",
+    );
     expect(run.out).toContain(
       "ok       the interchanges to each partner with a flow in production have numbers",
     );
     expect(run.out).toContain("[ ] the numbers of the interchanges to each partner go on from");
-    expect(run.out).toContain("ok       the connectors record what they take in production");
     expect(run.out).toContain(
       "ok       2 active users log in with keys only, each with a session limit, and overwrite nothing in in/",
     );
@@ -421,14 +435,150 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
       "2 alerts of the last 7 days were not delivered: the endpoints of their channels (docs/operations.md#alerts)",
       "production, Sample[2J Retail: no identifiers: add the identifier its interchanges give as sender (UNB)",
       "no flow is enabled in production: import it into test, then promote it (docs/partner-onboarding.md)",
-      "the connectors record what they take in test, not production (intake.environment of ./config/connectors/connectors.json)",
+      // Nobody says production: all of it goes to test, the partners of production included.
+      "retail (SFTP) records in test the files of Sample Retail, a partner of production: the api refuses them (environment of the endpoint, or sftpGateway.environments, in ./config/connectors/connectors.json)",
+      "wholesale (SFTP) records in test the files of Sample Wholesale, a partner of production: the api refuses them (environment of the endpoint, or sftpGateway.environments, in ./config/connectors/connectors.json)",
+      "Sample Retail has a flow enabled in production, and its files go to test: retail (SFTP) (environment of the endpoint, or sftpGateway.environments, in ./config/connectors/connectors.json)",
     ]);
     expect(run.out).toContain("note     test, Sample Wholesale: no identifiers");
     expect(run.out).toContain('note     the token "connectors intake" expires on 2030-10-30');
     expect(run.out).toContain("note     the first admin token of install.sh is still active");
     expect(run.out).toContain('note     the admin token "ops admin" lasts until never');
-    expect(run.out).toMatch(/5 problems to fix before real traffic\n$/);
+    expect(run.out).toMatch(/7 problems to fix before real traffic\n$/);
     expect(run.status).toBe(1);
+  });
+
+  const sources = (connectors: unknown, env: Record<string, string> = {}) => {
+    writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(connectors));
+    return check(env).out;
+  };
+
+  it("accepts the layout of the install guide: test by default, production named for what is live", () => {
+    const guide = {
+      intake: { environment: "test" },
+      sftpGateway: {
+        endpoints: { retail: "sftp-gateway", "retail-live": "sftp-retail" },
+        partners: { retail: "3", "retail-live": 7 },
+        environments: { "retail-live": "production" },
+        sweep: CONNECTORS.sftpGateway.sweep,
+      },
+      endpoints: [
+        { name: "erp-orders", environment: "test", folder: {} },
+        { name: "erp-out", environment: "production", folder: {}, poll: { interval: "30s" } },
+      ],
+    };
+    const out = sources(guide, {
+      STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|", "retail-live|0|1|2|1|0|1||0|0|"),
+      STUB_OUTBOUND: "1",
+    });
+    expect(problems(out)).toEqual([]);
+    expect(out).toContain(
+      "ok       files taken in and recorded in production: erp-out, retail-live (SFTP)",
+    );
+    expect(out).toContain("note     files taken in and recorded in test: retail (SFTP)");
+  });
+
+  it("finds a partner that is live and whose files go to test, whatever the default says", () => {
+    const out = sources(
+      {
+        intake: { environment: "production" },
+        sftpGateway: {
+          partners: { retail: "3" },
+          environments: { retail: "test" },
+          sweep: CONNECTORS.sftpGateway.sweep,
+        },
+      },
+      { STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|") },
+    );
+    expect(problems(out)).toEqual([
+      "Sample Retail has a flow enabled in production, and its files go to test: retail (SFTP) (environment of the endpoint, or sftpGateway.environments, in ./config/connectors/connectors.json)",
+    ]);
+  });
+
+  it("knows the partner of a polled endpoint by the endpoint of the api, and says who sends nothing", () => {
+    const polled = {
+      intake: { environment: "production" },
+      endpoints: [{ name: "sftp-retail", sftp: {}, poll: {} }],
+    };
+    expect(sources(polled, { STUB_OUTBOUND: "2" })).toContain(
+      "note     flows to partners are enabled in production, and no endpoint or SFTP user takes in the files of the ERP there",
+    );
+    const silent = sources({
+      intake: { environment: "production" },
+      endpoints: [{ name: "erp-out", poll: {} }],
+    });
+    expect(silent).toContain(
+      "note     Sample Retail has a flow enabled in production, and no endpoint or SFTP user that records its files there",
+    );
+    expect(sources({ endpoints: [{ name: "erp-in", folder: {} }] })).toContain(
+      "note     no endpoint polls and the gateway has no user: the connectors take nothing in",
+    );
+  });
+
+  it("checks a gateway started with a profile that .env does not name, and says so", () => {
+    const run = check({
+      STUB_SERVICES: "postgres migrate api worker connectors",
+      STUB_STRAY: "sftp-gateway",
+      STUB_ADMIN_PORT: "0.0.0.0:8080",
+    });
+    expect(problems(run.out)).toEqual([
+      expect.stringMatching(
+        /^the SFTP gateway was started with a profile that \.env does not name/,
+      ),
+      expect.stringMatching(/^the gateway's admin API is published on 0\.0\.0\.0:8080/),
+    ]);
+    expect(run.out).toContain("ok       2 active users log in with keys only");
+  });
+
+  it("says so of the HTTPS proxy too", () => {
+    const run = check({
+      STUB_SERVICES: "postgres migrate api worker connectors sftp-gateway",
+      STUB_STRAY: "proxy-tls",
+    });
+    expect(problems(run.out)).toEqual([
+      expect.stringMatching(/^the HTTPS proxy was started with a profile that \.env does not name/),
+    ]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says which files it could not read, and not that none holds an age private key",
+    () => {
+      const secret = join(install, "of-another-user.key");
+      writeFileSync(secret, `${AGE_KEY}\n`);
+      chmodSync(secret, 0o000);
+      const run = check();
+      expect(run.err).toBe("");
+      expect(run.out).not.toContain("ok       no age private key");
+      expect(run.out).toMatch(
+        /note {5}\d+ files or folders could not be read, so whether one holds an age private key is not known: .*of-another-user\.key/,
+      );
+      rmSync(secret);
+      expect(check().out).toContain("ok       no age private key");
+    },
+  );
+
+  it("finds a user of the gateway that the connectors refuse, as others are named", () => {
+    const out = sources({
+      intake: { environment: "production" },
+      sftpGateway: {
+        endpoints: { retail: "sftp-retail" },
+        partners: { retail: "7", wholesale: "8" },
+        sweep: { ...CONNECTORS.sftpGateway.sweep, users: ["retail"] },
+      },
+    });
+    expect(problems(out)).toEqual([
+      "wholesale (SFTP) is not in sftpGateway.endpoints, which names others: the connectors refuse its files (sftpGateway.endpoints of ./config/connectors/connectors.json)",
+    ]);
+    expect(out).toContain("ok       files taken in and recorded in production: retail (SFTP)\n");
+  });
+
+  it("says when it cannot compare, instead of passing", () => {
+    expect(problems(sources(CONNECTORS, { STUB_PARTNERS_FAIL: "1" }))).toEqual([
+      "cannot read the partners and the endpoints (api.partners, api.endpoints): where their files go is not checked",
+    ]);
+    expect(problems(sources({ endpoints: "none" }))[0]).toMatch(
+      /^cannot work out where the files go from .*connectors\.json: /,
+    );
   });
 
   it("names the partners whose interchanges start at 1, and those none can be sent to (#784)", () => {

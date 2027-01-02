@@ -63,7 +63,9 @@ The `sftp-gateway` service of `compose.yaml` is off by default. To turn it on:
 
 1. Set `SFTPGO_DB_PASSWORD` in `.env` **before PostgreSQL first starts**: the PostgreSQL
    image then creates the `sftpgo` role and database (`infra/postgres/20-sftpgo.sh`).
-2. Start the stack with the profile: `COMPOSE_PROFILES=sftp docker compose up --wait`.
+2. Name its profile in `.env`, beside the others if there are any: `COMPOSE_PROFILES=sftp`, or
+   `COMPOSE_PROFILES=tls,sftp`. Given on the command line only, the checks, the upgrades and the next
+   `docker compose up` would not know the gateway. Then `docker compose up --detach --wait`.
 3. SFTP listens on `127.0.0.1:${LIBREDI_SFTP_PORT}` (2022 by default). SFTPGo generates
    its host keys on first start, in the `sftpgo-keys` volume, and keeps files in the
    `sftpgo-data` volume.

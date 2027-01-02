@@ -82,6 +82,32 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# The diagnosis of an installation finds nothing wrong with this one but the backup it never had, and
+# perhaps the disk of the machine that runs this test, which is not what it tests.
+# Before the ban below, which would refuse its own look at the gateway's host keys.
+scripts/diagnose.sh --json >"$run/diagnosis.json" || true
+wrong=$(jq -r '.checks[] | select(.status == "fail" and .check != "backups" and .check != "storage") | "\(.check): \(.message)"' \
+  "$run/diagnosis.json") || fail "scripts/diagnose.sh --json did not write its document"
+[ -z "$wrong" ] || fail "scripts/diagnose.sh found: $wrong"
+for check in images settings networks migrations "role api" "role worker" "role connectors" \
+  "role sftp-gateway" proxy; do
+  jq -e --arg check "$check" 'any(.checks[]; .check == $check and .status == "pass")' \
+    "$run/diagnosis.json" >/dev/null || fail "scripts/diagnose.sh did not pass the check $check"
+done
+
+# The support bundle, which the image of the api of this build redacts: it is made, it holds the logs of
+# each service, and no password of this run is in it.
+scripts/support-bundle.sh --out "$run" --skip-endpoints >/dev/null || fail "scripts/support-bundle.sh made no bundle"
+mkdir "$run/bundle"
+tar -xzf "$run"/libredi-support-*.tar.gz --strip-components=1 -C "$run/bundle"
+for file in diagnosis.txt config/connectors.json logs/api.log logs/postgres.log logs/sftp-gateway.log; do
+  [ -s "$run/bundle/$file" ] || fail "the support bundle has no $file"
+done
+printf '%s\n' "$POSTGRES_PASSWORD" "$SFTPGO_DB_PASSWORD" "$LIBREDI_API_DB_PASSWORD" \
+  "$LIBREDI_WORKER_DB_PASSWORD" "$LIBREDI_CONNECTORS_DB_PASSWORD" >"$run/passwords"
+held=$(grep -rlF -f "$run/passwords" "$run/bundle" || true)
+[ -z "$held" ] || fail "the support bundle holds a password, in $held"
+
 # Nobody can claim its administrator's account (#611): no administrator exists in this run, the
 # state in which SFTPGo's web admin would offer its setup page, and every page of it answers 404.
 # Its health answers, so that the 404s are its own.

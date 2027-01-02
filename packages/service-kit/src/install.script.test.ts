@@ -61,6 +61,8 @@ case "$*" in
   # Images from before migrate --plan.
   "compose config --images migrate") echo ghcr.io/imapanda/libredi-api:stub ;;
   *"--entrypoint grep "*) exit 1 ;;
+  # As compose.images.yaml names it: by its digest, once that is known.
+  "compose config --images connectors") echo "ghcr.io/imapanda/libredi-connectors:$LIBREDI_VERSION\${LIBREDI_DIGEST_CONNECTORS:-}" ;;
 esac
 exit 0`,
 );
@@ -303,11 +305,12 @@ describe("scripts/install.sh", () => {
     const upgrade = install([...args, "--upgrade", "--backup-plaintext"]);
     expect([upgrade.status, upgrade.err]).toEqual([0, ""]);
     const order = [
-      `would copy the files of ${root} into ${dir}`,
       "would run the checks before an upgrade of the source",
+      `would copy the files of ${root} into ${dir}`,
       "would check the signature of each image sha-2222222, and run it by its digest",
       "Pulling the images sha-2222222, while Libredi images:sha-1111111 (source) runs",
       `would run: docker compose pull --quiet, in ${dir}`,
+      "would run their check-config, which calls no partner and changes nothing",
       "Stopping the services that take files (api worker connectors sftp-gateway)",
       `would run: docker compose stop api worker connectors sftp-gateway, in ${dir}`,
       "would run: scripts/backup.sh --plaintext --out backups/before-sha-2222222-",
@@ -937,6 +940,10 @@ describe("scripts/install.sh", () => {
       expect(upgraded.calls).toContain(".env at the pull: LIBREDI_DIGEST_API=@sha256:old");
       expect(order(upgraded.calls, /^backup/)).toBeGreaterThan(
         order(upgraded.calls, /compose pull/),
+      );
+      // The connectors that are asked whether they would start are the new ones, not those of .env.
+      expect(upgraded.calls).toContain(
+        `docker run --rm --network none ghcr.io/imapanda/libredi-connectors:sha-2222222${digest("connectors")} check-config`,
       );
       expect(env(dir)).toMatchObject({
         LIBREDI_VERSION: "sha-2222222",

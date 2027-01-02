@@ -1,6 +1,7 @@
 package conntest
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -14,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-smtp"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
@@ -36,6 +39,11 @@ func (r *run) tlsStep(target certcheck.Target, now time.Time) bool {
 			return replies.Code
 		}
 		if err != nil {
+			// A mail relay that refuses the session in its greeting, before STARTTLS.
+			var reply *smtp.SMTPError
+			if errors.As(err, &reply) && (reply.Code == 421 || reply.Code == 554) {
+				return "SESSION_REFUSED"
+			}
 			return timeoutOr(r.ctx, "TLS_FAILED")
 		}
 		if !f.NotAfter.IsZero() {
@@ -247,6 +255,8 @@ func (t *Tester) ftp(r *run, req Request) error {
 		return nil
 	}
 	defer func() { _ = session.Close() }()
+	// The idle timeout of the session starts again at every answer: the time of the test does not.
+	defer context.AfterFunc(r.ctx, func() { _ = session.Close() })()
 	dir := s.Dir
 	if dir == "" {
 		dir = "/"
@@ -396,7 +406,8 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		mailbox = "INBOX"
 	}
 	r.step("list", func(st *Step) string {
-		data, err := client.Select(mailbox, nil).Wait()
+		// EXAMINE: what a check reads stays unread, and nothing else changes in the mailbox.
+		data, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
 		if err != nil {
 			return timeoutOr(r.ctx, "FOLDER_MISSING")
 		}
