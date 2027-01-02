@@ -52,8 +52,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     await owner.query("BEGIN");
     await owner.query("SET LOCAL session_replication_role = replica");
     await owner.query(
-      `INSERT INTO api.messages (id, environment_id, direction, state, duplicate_of, replay_of, error)
-        SELECT $1, e.id, 'outbound', $2, $3, $4, $5 FROM api.environments e WHERE e.key = 'test'`,
+      `INSERT INTO api.messages (id, environment_id, direction, state, duplicate_of, replay_of, replay,
+          error)
+        SELECT $1, e.id, 'outbound', $2, $3, $4, $4 IS NOT NULL, $5
+          FROM api.environments e WHERE e.key = 'test'`,
       [
         id,
         state,
@@ -211,6 +213,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     const fourth = await message("failed", third);
     expect(await fate(DELIVER, fourth)).toBe("waits");
     expect(await fate(DELIVER, third)).toBe("replayed");
+    // Retention removed the original: what links the replays is gone with it (0041).
+    const one = await message("failed", await message("failed"));
+    expect(await fate(DELIVER, one)).toBe("waits");
+    await owner.query("UPDATE api.messages SET replay_of = NULL WHERE id = $1", [one]);
+    expect(await fate(DELIVER, one)).toBe("replayed");
   });
 
   it("judges the letters of a batch and no more, however many wait", async () => {

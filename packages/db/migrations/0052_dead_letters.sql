@@ -18,7 +18,8 @@ SET LOCAL ROLE libredi_owner;
 --   unsure      a mail whose server did not say whether it took it (UNCONFIRMED): its recipient may
 --               have it, and is asked before this letter is sent, alone
 --   replayed    the message was replayed, or the one it replays was, later: of a file, only the
---               newest message may still deliver it
+--               newest message may still deliver it. So is a replay whose original is past its
+--               retention (0041): nothing tells any more what the other replays did
 --   done        nothing is left to do: this file was delivered, or its message was, or acknowledged,
 --               or refused by the partner, who has the file then; or it is a duplicate, or past its
 --               retention
@@ -49,7 +50,7 @@ BEGIN
   ELSIF message_id IS NULL OR message_id !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' THEN
     RETURN 'unreadable';
   END IF;
-  SELECT m.state, EXISTS (
+  SELECT m.state, (m.replay AND m.replay_of IS NULL) OR EXISTS (
         WITH RECURSIVE before AS (
           SELECT m.id, m.replay_of
           UNION SELECT b.id, b.replay_of FROM before JOIN api.messages b ON b.id = before.replay_of
