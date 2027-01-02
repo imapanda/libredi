@@ -616,6 +616,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * the step before keeps what it did (its transitions, the CONTRL it sent). A crash retries the
    * whole job: nothing of it was committed, and each step starts from the state it finds. A message
    * of many `documents` is never run here (see {@link MOST_DOCUMENTS_CHAINED}).
+   *
+   * The savepoint is released once rolled back to. The savepoints of two steps, one in the other,
+   * have the same name, and PostgreSQL goes back to the latest: left there, that of the inner step
+   * would be the one the outer goes back to when sending the inner step's job fails too. What the
+   * outer step did would then commit, with a job for that same step, which finds it done: the
+   * message would stay where it is, with no job to move it on.
    */
   const next = async (
     client: SqlClient,
@@ -635,6 +641,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        await client.query("RELEASE SAVEPOINT next_step");
       }
     }
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);

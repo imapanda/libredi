@@ -782,6 +782,69 @@ describe("the pipeline of the worker", () => {
       expect(await deliveries()).toHaveLength(1);
     });
 
+    it("undoes a step whose next one fails, then cannot be sent: no message is left without a job", async () => {
+      // The moves as the database keeps them: undone with the savepoint of their step.
+      await db.query("CREATE TABLE moves (id serial, message text, state text)");
+      const record = store.record.bind(store);
+      store.record = async (client, id, transition) => {
+        const sql = client as SqlClient;
+        const { rows } = await sql.query<{ state: string }>(
+          "SELECT state FROM moves WHERE message = $1 ORDER BY id DESC LIMIT 1",
+          [id],
+        );
+        // What the memory store holds is not undone: put back to what the database says.
+        const message = store.messages.get(id);
+        const state = (rows[0]?.state ?? "received") as "received";
+        if (message !== undefined) store.messages.set(id, { ...message, state });
+        if (!(await record(client, id, transition))) return false;
+        await sql.query("INSERT INTO moves (message, state) VALUES ($1, $2)", [id, transition.to]);
+        return true;
+      };
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+
+      // The render step fails when it reads its flow, then PostgreSQL refuses its job, once each.
+      let reads = 0;
+      const flows: Flows = {
+        get: async () => {
+          if (++reads === 3) throw new Error("the flow cannot be read");
+          return flow;
+        },
+      };
+      let refused = false;
+      const client: SqlClient = {
+        query: (text, values) => {
+          if (!refused && text.includes("pgmq.send") && String(values?.[1]).includes("render")) {
+            refused = true;
+            return db.query("SELECT 1/0") as never;
+          }
+          return db.query(text, values) as never;
+        },
+      };
+      const handler = createPipeline({
+        store,
+        archive,
+        translator: new LocalTranslator(archive),
+        flows,
+      });
+      await processJobs(client, pipelineJobs, MESSAGES_QUEUE, handler);
+      expect(refused).toBe(true);
+
+      // The map step is undone with the step it led to, and its job is the one that is sent.
+      const moves = await db.query<{ state: string }>("SELECT state FROM moves ORDER BY id");
+      expect(moves.rows.map((row) => row.state)).toEqual(["parsed", "validated"]);
+      const jobs = await db.query<{ type: string }>(
+        `SELECT message->>'type' AS type FROM pgmq.q_${MESSAGES_QUEUE}`,
+      );
+      expect(jobs.rows).toEqual([{ type: "message.map" }]);
+
+      // And it goes on from there, to one delivery.
+      const message = store.messages.get(id);
+      if (message !== undefined) store.messages.set(id, { ...message, state: "validated" });
+      await work(undefined, undefined, true);
+      expect(store.messages.get(id)?.state).toBe("mapped");
+      expect(await deliveries()).toHaveLength(1);
+    });
+
     it("still fails a message the mapping cannot map at validated, with its error", async () => {
       flow = await ordersFlow([
         {
