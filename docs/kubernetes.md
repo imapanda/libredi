@@ -277,8 +277,9 @@ To turn it on:
    the autoscaler's: a service has one replica until it says otherwise, in a new installation and for
    a moment in one that turns it on. Turn it on at a quiet hour.
 
-KEDA counts every 30 seconds, by the index of each queue, and stops at what the most replicas would
-ask for: a queue of a million jobs costs no more to look at than a short one. Workers that keep up
+KEDA counts every 30 seconds, by the indexes of each queue, and stops at what the most replicas would
+ask for. What it reads follows the number of partners and endpoints with jobs in hand, and not the
+number of jobs: 16 MB, in memory, for a million jobs of 500 of them. Workers that keep up
 leave nothing waiting, which reads as no need of them, so they go slowly: one a minute, after five
 minutes without need, and never below `minReplicas`, 1 at least, as the worker also runs the alerts
 and the retention. When PostgreSQL does not answer KEDA, the number of replicas stays as it is.
