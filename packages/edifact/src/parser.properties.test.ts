@@ -214,13 +214,15 @@ describe("character sets", () => {
             ...new TextEncoder().encode("'UNZ+0+1'"),
           ]);
           const { issues, interchanges } = parseInterchanges(file);
-          const bad = bytes.findIndex((b) => !allowed(b));
+          // What UNOA lacks of printable ASCII can be read: a warning, like the next one.
+          const known = (b: number) => allowed(b) || (name === "UNOA" && b >= 0x20 && b < 0x7f);
+          const bad = bytes.findIndex((b) => !known(b));
 
           // Two letters of UNOC may look like one of UTF-8: a warning, which is not the matter here.
-          const invalid = issues.filter((issue) => issue.code !== "SUSPECT_ENCODING");
+          const invalid = issues.filter((issue) => issue.code === "INVALID_CHARACTER");
           expect(invalid).toHaveLength(bad === -1 ? 0 : 1);
           if (bad !== -1) {
-            expect(issues[0]).toMatchObject({
+            expect(invalid[0]).toMatchObject({
               code: "INVALID_CHARACTER",
               offset: head.length + bad,
               position: { segment: 2, tag: "FTX", element: 4, component: 1 },

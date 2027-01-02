@@ -365,7 +365,7 @@ describe("the report", () => {
 
   it("puts the issues in file order even when they were not found in that order", () => {
     // The bad character comes first in the file but is found by the reader, before the envelope check.
-    const text = file(UNB, UNH, "BGM+220+po1", "UNT+9+1", "UNZ+1+REF1");
+    const text = file(UNB, UNH, "BGM+220+P\xc91", "UNT+9+1", "UNZ+1+REF1");
     const { issues } = validate(bytesOf(text));
     expect(issues.map((i) => i.code)).toEqual(["INVALID_CHARACTER", "UNT_COUNT_MISMATCH"]);
     expect(issues[0]?.found).toMatch(/not a character of UNOA/);
@@ -374,7 +374,7 @@ describe("the report", () => {
   });
 
   it("counts the character issues that were not kept", () => {
-    const text = file(UNB, UNH, "BGM+220+aaa+bbb+ccc", "UNT+3+1", "UNZ+1+REF1");
+    const text = file(UNB, UNH, "BGM+220+\xc9+\xc9+\xc9", "UNT+3+1", "UNZ+1+REF1");
     const report = validate(bytesOf(text), { maxIssues: 1 });
     expect(report.issues).toHaveLength(1);
     expect(report).toMatchObject({ issueCount: 3, errorCount: 3, valid: false });
@@ -627,7 +627,7 @@ describe("the report, more", () => {
 
   it("names the repetition of an element in which a character is not allowed", () => {
     const v4 = UNB.replace(":3", ":4").replace("301015", "20301015");
-    const text = `UNA:+.?*'\n${file(v4, UNH, BGM, "FTX+AAI+++OK*b:OK", "UNT+4+1", "UNZ+1+REF1")}`;
+    const text = `UNA:+.?*'\n${file(v4, UNH, BGM, "FTX+AAI+++OK*\xc9:OK", "UNT+4+1", "UNZ+1+REF1")}`;
     const [issue] = validate(bytesOf(text)).issues;
     expect(issue).toMatchObject({
       code: "INVALID_CHARACTER",
@@ -643,7 +643,7 @@ describe("the report, more", () => {
 
   it("keeps the first issues of the file when there are too many, whoever found them", () => {
     // The bad character is the first issue in the file, but the envelope check finds its own first.
-    const text = file(UNB, UNH, "BGM+220+po1", "UNT+9+1", "UNZ+1+REF1");
+    const text = file(UNB, UNH, "BGM+220+P\xc91", "UNT+9+1", "UNZ+1+REF1");
     const { issues, issueCount } = validate(bytesOf(text), { maxIssues: 1 });
     expect(issueCount).toBe(2);
     expect(issues.map((i) => i.code)).toEqual(["INVALID_CHARACTER"]);

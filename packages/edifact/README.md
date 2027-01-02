@@ -659,6 +659,11 @@ The first component of S001 in UNB names the character set of the values:
 
 - A byte that the set does not have is an issue, `INVALID_CHARACTER`, at that byte; it is never read
   as something else. When the byte is part of a character of UTF-8, the message shows which.
+- UNOA is the set that most translators name, and many senders leave it there and write names in
+  lowercase letters. What UNOA lacks of the printable ASCII is the same in every set, so it is read,
+  with a warning, `CHARACTER_OUTSIDE_UNOA`, once per interchange (#933). The engine never writes it:
+  `serializeData` refuses it in UNOA, and the CONTRL that answers such an interchange is in UNOB when
+  its references or its parties have some.
 - A file often names UNOC and is written in UTF-8. The bytes of "é" in UTF-8 are two letters of
   ISO 8859-1, so nothing is invalid and the value reads "Ã©": that is `SUSPECT_ENCODING`, a warning,
   once per interchange (UNOC, UNOK and UNOL). The value is still read as UNB says. It is a guess: a

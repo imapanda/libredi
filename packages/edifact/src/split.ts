@@ -5,6 +5,7 @@ import {
   characterSetOf,
   decodeText,
   explainInvalidCharacter,
+  OUTSIDE,
   otherEncoding,
   SUSPECT,
   utf8Around,
@@ -115,6 +116,8 @@ export class InterchangeFacts implements InterchangeInfo {
   checker: CharacterChecker | null = null;
   /** A value that is probably UTF-8 in a set that is not was found and said: once is enough. */
   suspected = false;
+  /** A value has printable ASCII that UNOA lacks, and it was said. */
+  outside = false;
   /** A UTF-8 byte order mark stands just before it... */
   marked = false;
   /** ... and its UNB names a part of ISO 8859: until a value shows the contradiction, and is said. */
@@ -153,6 +156,7 @@ function iso646(bytes: Uint8Array, start: number, end: number): string {
 
 /** The codes of what is allowed in a value, and probably not meant. */
 const WARNINGS: ReadonlySet<ParseIssue["code"]> = new Set([
+  ParseIssueCode.OutsideUnoa,
   ParseIssueCode.SuspectEncoding,
   ParseIssueCode.UnneededRelease,
 ]);
@@ -481,8 +485,9 @@ export class Splitter {
   ): void {
     const bytes = this.source.bytes;
     if (bad < 0) {
-      const utf8 = bad === SUSPECT && !node.suspected ? checker.suspectAt : -1;
-      this.#suspects(node, checker, start, end, utf8);
+      const utf8 = bad === SUSPECT && !node.suspected ? checker.notedAt : -1;
+      const outside = bad === OUTSIDE && !node.outside ? checker.notedAt : -1;
+      this.#suspects(node, checker, start, end, utf8, outside);
       return;
     }
     // The explanation is only worth building for an issue that is kept.
@@ -549,8 +554,8 @@ export class Splitter {
   }
 
   /**
-   * What is allowed in a value, and not what its sender meant: a release character that releases
-   * nothing, UTF-8 under the name of another set. Said in the order of the file.
+   * What can be read in a value, and is worth a word: a release character that releases nothing,
+   * UTF-8 under the name of another set, lowercase letters under UNOA. Said in the order of the file.
    */
   #suspects(
     node: InterchangeFacts,
@@ -558,6 +563,7 @@ export class Splitter {
     start: number,
     end: number,
     utf8: number,
+    outside: number,
   ): void {
     const bytes = this.source.bytes;
     const found: { at: number; say: () => void }[] = [];
@@ -599,6 +605,19 @@ export class Splitter {
           `"${read}", which is "${meant}" in UTF-8`,
         );
       found.push({ at: utf8, say });
+    }
+    if (outside >= 0) {
+      node.outside = true;
+      const byte = describeByte(bytes[outside] as number);
+      const say = (): void =>
+        this.report(
+          ParseIssueCode.OutsideUnoa,
+          `UNB names UNOA, which does not have ${byte}: the value is read as it is written`,
+          outside,
+          "a character of UNOA",
+          byte,
+        );
+      found.push({ at: outside, say });
     }
     node.suspected ||= wrong >= 0 || utf8 >= 0;
     for (const { say } of found.sort((one, other) => one.at - other.at)) {

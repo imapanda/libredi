@@ -46,7 +46,7 @@ const FILES: Readonly<Record<string, () => string>> = {
       contrl(`UCI+${"C".repeat(900)}+A+B+7'${`UCM+${"M".repeat(900)}+A+7'`.repeat(100)}`),
       12 * MILLION,
     ),
-  "invalid characters": () => filled(order("FTX+a'".repeat(1000)), 8 * MILLION),
+  "invalid characters": () => filled(order("FTX+\xc9'".repeat(1000)), 8 * MILLION),
   "UCI of a CONTRL": () => filled(contrl("UCI+1+A+B+7'".repeat(1000)), 8 * MILLION),
   "UCM of a CONTRL": () =>
     filled(contrl(`UCI+1+A+B+7'${"UCM+1+A:B:C:D+7'".repeat(1000)}`), 8 * MILLION),

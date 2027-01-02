@@ -428,7 +428,6 @@ describe("the character sets of the syntax identifier", () => {
 
   it("refuses a byte that the set does not have, at that byte", () => {
     for (const [set, byte] of [
-      ["UNOA", 0x61],
       ["UNOA", 0xe9],
       ["UNOB", 0xe9],
       ["UNOC", 0x80],
@@ -613,6 +612,86 @@ describe("the character sets of the syntax identifier", () => {
       const before = Buffer.from("BGM+220+É", encoding).length;
       expect(report.issues[0]?.column).toBe(before + 1);
     }
+  });
+});
+
+describe("lowercase letters under UNOA (#933)", () => {
+  it("are read as they are written, and said once per interchange, where the first one is", () => {
+    const input = file({ text: "12 RUE DE L?'Eglise, lot #4 @HOME" });
+    const report = validate(bytesOf(input + input));
+    expect(report).toMatchObject({ valid: true, issueCount: 2 });
+    expect(report.issues[0]).toMatchObject({
+      code: "CHARACTER_OUTSIDE_UNOA",
+      severity: "warning",
+      position: { segment: 4, tag: "FTX", element: 4, component: 1 },
+      offset: input.indexOf("glise"),
+      found: '"g"',
+      message: 'UNB names UNOA, which does not have "g": the value is read as it is written.',
+    });
+    expect(report.issues[1]?.offset).toBe(input.length + input.indexOf("glise"));
+    expect(freeText(input)).toBe("12 RUE DE L'Eglise, lot #4 @HOME");
+  });
+
+  it("are all that it lacks of printable ASCII, and nothing else can be read", () => {
+    const level = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,-()/='+:?!\"%&*;<>";
+    for (let code = 1; code < 256; code++) {
+      const char = String.fromCharCode(code);
+      const text = "+:?'".includes(char) ? `X?${char}X` : `X${char}X`;
+      const expected = level.includes(char)
+        ? []
+        : code >= 0x20 && code < 0x7f
+          ? ["CHARACTER_OUTSIDE_UNOA"]
+          : ["INVALID_CHARACTER"];
+      expect(codes(file({ text })), `0x${code.toString(16)}`).toEqual(expected);
+    }
+  });
+
+  it("do not hide a byte that means nothing after them, in the same value or in another", () => {
+    const input = file({ text: "Soci\xe9t\xe9", sender: "abc:14" });
+    expect(validate(bytesOf(input)).issues).toMatchObject([
+      { code: "CHARACTER_OUTSIDE_UNOA", offset: input.indexOf("abc") },
+      { code: "INVALID_CHARACTER", severity: "error", offset: input.indexOf("\xe9") },
+    ]);
+  });
+
+  it("can be an error, or nothing, by a partner's rule", () => {
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const input = file({ text: "lower" });
+    for (const [severity, valid, count] of [
+      ["error", false, 1],
+      ["off", true, 0],
+    ] as const) {
+      const overrides = [{ directory, severity: { CHARACTER_OUTSIDE_UNOA: severity } }];
+      const report = validate(bytesOf(input), { overrides });
+      expect([report.valid, report.issueCount], severity).toEqual([valid, count]);
+    }
+  });
+
+  it("are never written: the serializer refuses them in UNOA", () => {
+    const [interchange] = parseInterchanges(bytesOf(file({ text: "lower" }))).interchanges;
+    const data = interchangeData(interchange as Interchange);
+    expect(() => serializeData(data)).toThrow(
+      expect.objectContaining({ code: "INVALID_CHARACTER" }),
+    );
+  });
+
+  it("are answered in UNOB when the answer repeats some, and in UNOA otherwise", () => {
+    const answer = (input: string) => {
+      const [one] = acknowledge(bytesOf(input), { reference: "C1", always: true }).interchanges;
+      expect(one?.outcome).toBe("accepted");
+      const written = one?.contrl as Uint8Array;
+      expect(validate(written).issues).toEqual([]);
+      return textOf(written);
+    };
+    expect(answer(file({ text: "lower" }))).toContain("UNB+UNOA:3+");
+    const sender = answer(file({ sender: "acme#1:14" }));
+    expect(sender).toContain("UNB+UNOB:3+R:14+acme#1:14+");
+    expect(sender).toContain("UCI+REF1+acme#1:14+R:14+7'");
+    const reference = answer(file().replaceAll("REF1", "ref_1"));
+    expect(reference).toContain("UNB+UNOB:3+");
+    expect(reference).toContain("UCI+ref_1+S:14+R:14+7'");
+    const message = answer(file().replace("UNH+1+", "UNH+m1+").replace("UNT+4+1", "UNT+4+m1"));
+    expect(message).toContain("UCM+m1+ORDERS:D:96A:UN+7'");
   });
 });
 

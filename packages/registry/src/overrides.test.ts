@@ -217,6 +217,7 @@ describe("contracts/overrides/overrides.schema.json", () => {
       "MESSAGE_NOT_CHECKED",
       "VALUE_TOO_SHORT",
       "SUSPECT_ENCODING",
+      "CHARACTER_OUTSIDE_UNOA",
       "UNNEEDED_RELEASE_CHARACTER",
     ]) {
       expect(validateOverrides(edit((o) => (o["severity"][code] = "warning"))), code).toEqual([]);

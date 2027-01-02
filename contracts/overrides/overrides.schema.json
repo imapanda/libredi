@@ -243,6 +243,7 @@
       "propertyNames": {
         "enum": [
           "AMBIGUOUS_NUMBER",
+          "CHARACTER_OUTSIDE_UNOA",
           "ELEMENT_REPEATED_TOO_OFTEN",
           "EMPTY_GROUP",
           "EMPTY_INTERCHANGE",

@@ -230,7 +230,7 @@ describe("character sets", () => {
   });
 
   it("keep at most maxIssues of them but count them all", () => {
-    const text = bytesOf(`UNB+UNOA:3+A'${"FTX+AAI+++lower'".repeat(5)}UNZ+0+1'`);
+    const text = bytesOf(`UNB+UNOA:3+A'${"FTX+AAI+++\xc9'".repeat(5)}UNZ+0+1'`);
     const stream = splitMessages(text, { maxIssues: 2 });
     [...stream];
     expect(stream.issues).toHaveLength(2);
@@ -328,7 +328,7 @@ describe("the name of the character set", () => {
 
   it("is taken once: a repetition in S001 does not replace it", () => {
     const stream = splitMessages(
-      bytesOf("UNA:+.?*'UNB+UNOA:3*UNOX:3+A'UNH+1+X'FTX+AAI+++lower'UNT+2+1'"),
+      bytesOf("UNA:+.?*'UNB+UNOA:3*UNOX:3+A'UNH+1+X'FTX+AAI+++\xc9'UNT+2+1'"),
     );
     const [slice] = [...stream];
     expect(slice?.interchange.syntaxIdentifier).toBe("UNOA");
@@ -352,7 +352,7 @@ describe("where an issue is", () => {
   });
 
   it("counts a component from the repetition separator, and an element after it from its own start", () => {
-    const stream = splitMessages(bytesOf("UNA:+.?*'UNB+UNOA:3'FTX+AAI+++A:B*c+d'"));
+    const stream = splitMessages(bytesOf("UNA:+.?*'UNB+UNOA:3'FTX+AAI+++A:B*\xc9+\xc9'"));
     [...stream];
     expect(stream.issues.map((i) => i.position)).toEqual([
       { segment: 2, tag: "FTX", element: 4, component: 1 },
@@ -371,7 +371,7 @@ describe("where an issue is", () => {
   });
 
   it("is found in the values of UNB after S001, and in the third component of S001", () => {
-    const stream = splitMessages(bytesOf("UNB+UNOA:3:lower+lower'UNZ+0+1'"));
+    const stream = splitMessages(bytesOf("UNB+UNOA:3:\xc9+\xc9'UNZ+0+1'"));
     [...stream];
     expect(stream.issues.map((i) => i.position)).toEqual([
       { segment: 1, tag: "UNB", element: 1, component: 3 },
@@ -391,7 +391,7 @@ describe("where an issue is", () => {
   });
 
   it("keeps the first hundred issues by default, and counts the rest", () => {
-    const stream = splitMessages(bytesOf(`UNB+UNOA:3+A'${"FTX+AAI+++lower'".repeat(150)}`));
+    const stream = splitMessages(bytesOf(`UNB+UNOA:3+A'${"FTX+AAI+++\xc9'".repeat(150)}`));
     [...stream];
     expect(stream.issues).toHaveLength(100);
     expect(stream.issueCount).toBe(150);

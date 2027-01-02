@@ -12,6 +12,7 @@ import { referenceTokenize } from "./reference.ts";
 export interface RefIssue {
   readonly code:
     | "INVALID_CHARACTER"
+    | "CHARACTER_OUTSIDE_UNOA"
     | "UNSUPPORTED_CHARSET"
     | "WRONG_ENCODING"
     | "SUSPECT_ENCODING"
@@ -182,6 +183,8 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
 
   /** The interchanges that come after a byte order mark, until one value has shown what it says. */
   const marked = new Set<number>();
+  /** The interchanges of which it was said that they have more than UNOA. */
+  const outsideIn = new Set<number>();
   const newFacts = (una: string | null, start: number): RefFacts => {
     const before = Array.from(bytes.subarray(Math.max(0, start - 3), start));
     if (before.join() === "239,187,191") {
@@ -298,8 +301,12 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
             report("INVALID_CHARACTER", null, token.start);
             break;
           }
-          const bad = Array.from(bytes.subarray(token.start, token.end)).findIndex(
-            (byte) => set !== "UNOW" && !allowedByte(set, byte, separators),
+          const value = Array.from(bytes.subarray(token.start, token.end));
+          const not = (byte: number) => set !== "UNOW" && !allowedByte(set, byte, separators);
+          const outside = value.findIndex(not);
+          // In UNOA, what UNOB has can be read.
+          const bad = value.findIndex(
+            (byte) => not(byte) && !(set === "UNOA" && allowedByte("UNOB", byte, separators)),
           );
           if (bad >= 0) {
             report("INVALID_CHARACTER", token.start + bad, token.start + bad);
@@ -308,6 +315,11 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
           const suspected = suspectedIn === current.index;
           const contradicted = marked.has(current.index);
           const found = suspects(bytes, token, set, separators, suspected, contradicted);
+          if (outside >= 0 && !outsideIn.has(current.index)) {
+            outsideIn.add(current.index);
+            found.push({ code: "CHARACTER_OUTSIDE_UNOA", at: token.start + outside });
+            found.sort((a, b) => a.at - b.at);
+          }
           for (const { code, at } of found) {
             report(code, at, at);
             if (code === "SUSPECT_ENCODING") {

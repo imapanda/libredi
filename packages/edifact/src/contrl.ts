@@ -68,7 +68,10 @@ export interface ContrlOptions {
   readonly reference: string;
   /** Date and time of preparation, in UTC. Default: now. */
   readonly now?: Date;
-  /** Character set of the CONTRL. Default: that of the interchange answered, UNOA if unknown. */
+  /**
+   * Character set of the CONTRL. Default: that of the interchange answered, UNOA if unknown, and
+   * UNOB for one that says UNOA and has lowercase letters in its references or its parties.
+   */
   readonly characterSet?: CharacterSet;
   /** Syntax version of the CONTRL. Default: that of the interchange answered, 3 if unknown. */
   readonly syntaxVersion?: "3" | "4";
@@ -297,6 +300,30 @@ function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
   return [date, `${two(now.getUTCHours())}${two(now.getUTCMinutes())}`];
 }
 
+/** Printable ASCII that UNOA does not have: a lowercase letter, a sign such as `#`. */
+const OUTSIDE_UNOA = /[#$@[\\\]^_`a-z{|}~]/;
+
+/**
+ * The character set that answers an interchange: its own. One that says UNOA and has lowercase
+ * letters in what the answer repeats (`CHARACTER_OUTSIDE_UNOA`) is answered in UNOB, which has them:
+ * in UNOA its references could not be written, and the sender would not know its interchange.
+ */
+function setOf(summary: InterchangeSummary): CharacterSet {
+  const set = summary.characterSet ?? "UNOA";
+  if (set !== "UNOA") {
+    return set;
+  }
+  const outside = (texts: readonly string[] | null) =>
+    texts?.some((text) => OUTSIDE_UNOA.test(text)) === true;
+  const named = ({ reference, sender, recipient }: GroupSummary | InterchangeSummary) =>
+    outside([reference ?? ""]) || outside(sender) || outside(recipient);
+  return named(summary) ||
+    summary.groups.some(named) ||
+    summary.messages.some((message) => outside([message.reference, ...message.identifier]))
+    ? "UNOB"
+    : "UNOA";
+}
+
 /** The options are the caller's: a reference that cannot be written, or a date that is not one, is refused. */
 function checkOptions(
   options: ContrlOptions,
@@ -341,7 +368,7 @@ export function contrlData(
   const sender = summary.sender as readonly string[];
   const recipient = summary.recipient as readonly string[];
   const version = options.syntaxVersion ?? (summary.syntaxVersion === "4" ? "4" : "3");
-  const set = options.characterSet ?? summary.characterSet ?? "UNOA";
+  const set = options.characterSet ?? setOf(summary);
   checkOptions(options, set, summary);
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);

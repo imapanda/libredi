@@ -447,7 +447,7 @@ describe("character sets", () => {
   });
 
   it("keep at most maxIssues of them but count them all", () => {
-    const text = `UNB+UNOA:3+A'${"FTX+AAI+++lower'".repeat(5)}UNZ+0+1'`;
+    const text = `UNB+UNOA:3+A'${"FTX+AAI+++\xc9'".repeat(5)}UNZ+0+1'`;
     const result = parseInterchanges(bytesOf(text), { maxIssues: 2 });
     expect(result.issues).toHaveLength(2);
     expect(result.issueCount).toBe(5);
@@ -497,7 +497,7 @@ describe("parseMessages", () => {
   });
 
   it("tells the issues it found while it read", () => {
-    const stream = parseMessages(bytesOf(`${ENVELOPE}UNH+1+X'FTX+AAI+++lower'UNT+2+1'UNZ+1+IC1'`));
+    const stream = parseMessages(bytesOf(`${ENVELOPE}UNH+1+X'FTX+AAI+++\xc9'UNT+2+1'UNZ+1+IC1'`));
     expect([...stream]).toHaveLength(1);
     expect(stream.issues.map((i) => i.code)).toEqual(["INVALID_CHARACTER"]);
     expect(stream.issueCount).toBe(1);

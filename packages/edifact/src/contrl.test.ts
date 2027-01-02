@@ -285,7 +285,7 @@ describe("a summary of what a validation found", () => {
   it("puts the errors found in values on the message that holds them, even those not kept", () => {
     const text =
       "UNB+UNOA:3+A:1+B:1+301015:0830+R1'UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+3+1'" +
-      "UNH+2+ORDERS:D:96A:UN'BGM+aaa+bbb+ccc'UNT+3+2'UNZ+2+R1'";
+      "UNH+2+ORDERS:D:96A:UN'BGM+\xc9+\xc9+\xc9'UNT+3+2'UNZ+2+R1'";
     const report = validate(bytesOf(text), { summary: true, maxIssues: 1 });
     const [summary] = report.interchanges;
     expect(summary?.messages.map((m) => m.errorCount)).toEqual([0, 3]);
@@ -750,7 +750,7 @@ describe("what the review of the CONTRL found", () => {
   });
 
   it("tells an error in a simple data element of a service segment without a component", () => {
-    const text = `${ASKING}${MSG}UNZ+1+r1'`;
+    const text = `${ASKING}${MSG}UNZ+1+\xc91'`;
     const [one] = answer(text).interchanges;
     expect(lines(one?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+21+UNZ+3'");
   });
@@ -784,6 +784,7 @@ describe("what the review of the CONTRL found", () => {
       VALUE_TOO_LONG: "39",
       VALUE_TOO_SHORT: "40",
       INVALID_CHARACTER: "21",
+      CHARACTER_OUTSIDE_UNOA: "21",
       UNKNOWN_CODE: "12",
       SEGMENT_OUT_OF_ORDER: "15",
       UNKNOWN_SEGMENT: "15",

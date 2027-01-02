@@ -36,6 +36,7 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   VALUE_TOO_LONG: "39",
   VALUE_TOO_SHORT: "40",
   INVALID_CHARACTER: "21",
+  CHARACTER_OUTSIDE_UNOA: "21",
   UNKNOWN_CODE: "12",
   SEGMENT_OUT_OF_ORDER: "15",
   UNKNOWN_SEGMENT: "15",
