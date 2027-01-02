@@ -336,6 +336,10 @@ validate(bytes, { registries: [registry] }).valid;
   `serializeData` takes them. UNT counts the segments of its message, UNH and UNT included, and
   UNZ the messages. The references are given by the caller: allocating them is the job of the
   numbering of a flow, not of this package.
+- **`writeInterchange(envelope, messages, registries, options)`** gives the bytes that
+  `serializeData` writes of it, message by message: the segments of one message are in memory at a
+  time, and the `document` of each is read when its turn comes (an accessor can then load it). For
+  an interchange of many messages, whose segments as objects take some twenty times its size.
 - It checks the shape of each document and throws a `DocumentError` with a `code` and the `path`
   of the value (`messages[1].SG26[0].QTY.e1.c5`): `UNKNOWN_PROPERTY` (a segment, group, element or
   component that is not there in the structure), `INVALID_VALUE` (text for a composite, a list for
