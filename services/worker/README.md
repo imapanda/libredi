@@ -76,9 +76,9 @@ a time per environment (an advisory lock), each job one short transaction:
 
 A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
 while the worker removes it, so the writer's retry stores the bytes again. Each job of the
-pipeline also stores again, before it commits, the files it stored or read if they are no longer
-there (`src/pipeline/archive-guard.ts`), as the api's intake does in its transaction. A file the
-worker cannot remove is put off an hour.
+pipeline also looks, before it commits, for the files it stored or read
+(`src/pipeline/archive-guard.ts`): when one is no longer there, the job fails and is tried again,
+which stores it again. A file the worker cannot remove is put off an hour.
 
 A policy is written by document type (`invoice`); the database knows message types (`INVOIC`):
 `MESSAGE_TYPES` maps one to the other, for EDIFACT and X12. A message's retention counts from when
@@ -133,8 +133,8 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file |
-| `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, a few messages at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file |
+| `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried. Documents are mapped four at a time, and a job that has worked for 10 s leaves the rest to another (see "A file of many messages") |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 
 - **Idempotent.** A job delivered again (a retry, a lease that ended after the commit) finds the
@@ -144,6 +144,27 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
   and the queue removes the job in that transaction, fenced by its attempt: a step commits with
   its next job, or not at all. The stores of the data model will write through the same client;
   the in-memory stores of `src/pipeline/memory.ts`, for the tests, cannot.
+- **A file of many messages.** A file of the 10,000 messages it may have goes through like any
+  other, in a memory and a time that grow with its size and no faster:
+  - a message of more than 100 documents does each step in a job of its own, and its
+    `message.map` jobs work for about 10 s each (`MAPPING_SLICE_MS`; longer with a slow translator,
+    so that 64 jobs are enough): each commits what it mapped and sends the next (version 2 of the
+    job) with the documents left, so that no time limit bounds the file, a crash redoes one job, and
+    the messages of other partners are taken in between. All are mapped by the same versions: if
+    the flow's change meanwhile, the new ones start from the first document. A call to the
+    translator that fails is made once more; a job that then fails keeps its work if it did its
+    share;
+  - 8 files are written or read and 4 documents mapped at a time (`src/pipeline/in-parallel.ts`).
+    The jobs of a replica have as many calls to the translator in hand together as it runs jobs, so
+    a large file takes the places that the others leave. A translator that has all it can take is
+    waited for as it asks (`Retry-After`), which is no failure of the job. A job asks the translator
+    for 2 minutes at most, its waits included;
+  - what writes the files holds one document at a time as an object, the others compressed
+    (`src/pipeline/packed-documents.ts`), and a job keeps the addresses of its files, not their
+    bytes;
+  - the jobs of a replica have at most 64 MiB of received files in hand together, those under
+    1 MiB not counted, and a larger one alone (`src/pipeline/room.ts`): the next waits for 5 s,
+    then comes back 10 s later.
 - **Ports.** `MessageStore`, `Archive`, `Translator` and `Flows` (`src/pipeline/ports.ts`) are
   what the pipeline needs of the rest of Libredi; `LocalTranslator` runs the same evaluator as
   the translator service, in the process.
@@ -156,7 +177,7 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed` |
+| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed`, and so does one of more than 10,000 (`TOO_MANY_DOCUMENTS`) |
 | `message.map` | `validated` → `mapped` | The mappings of the flow (the ERP mappings, then the partner's), through the translator |
 | `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it, and sends it to the connectors with `transport.deliver` as `<reference>.edi` ([names](#what-goes-to-a-partner)) |
 

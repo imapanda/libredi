@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Mapping } from "@libredi/mapping";
 import { Outage, PermanentError, UnavailableError } from "@libredi/queue";
 import { Circuit, CircuitOpenError, type CircuitOptions, type Verdict } from "@libredi/service-kit";
+import { unlessAborted } from "../pipeline/in-parallel.ts";
 import { MappingFailed, MappingInputUnreadable, type Translator } from "../pipeline/ports.ts";
 
 /**
@@ -14,19 +15,37 @@ export class TranslatorUnavailable extends UnavailableError {
 
 /**
  * The translator has as many calls as it takes, and says so: it works, at its capacity. The worker
- * waits a little for a place; a job that finds none comes back in seconds, whatever its age, so that
- * the translator never runs out of work while a backlog waits.
+ * waits for a place; a job that finds none for {@link PATIENCE_MS} comes back in seconds, whatever
+ * its age and without spending an attempt, so that the translator never runs out of work while a
+ * backlog waits.
  */
 export class TranslatorBusy extends UnavailableError {
   override readonly name = "TranslatorBusy";
+  /** How long it asks to be left alone, in milliseconds (its `Retry-After`). */
+  readonly askedMs: number;
 
-  constructor(message: string) {
+  constructor(message: string, askedMs = 1_000) {
     super(message, { downForSeconds: 0 });
+    this.askedMs = askedMs;
   }
 }
 
-/** How long a call waits for a place in all, in milliseconds, and before its first new try. */
-const PLACE_MS = { all: 5_000, first: 100 };
+/**
+ * How long a call waits in all for a translator that is too busy to take it, in milliseconds: then
+ * its job comes back. Well within the time limit of a job (5 minutes).
+ */
+const PATIENCE_MS = 60_000;
+/** The longest wait the translator is given before such a call, in seconds. */
+const MOST_WAIT_SECONDS = 5;
+/** The first wait, in milliseconds: a place is free again once a document is mapped. */
+const FIRST_REST_MS = 100;
+
+/** What a `Retry-After` asks for, in milliseconds; undefined when there is none in seconds. */
+function asked(headers: Headers): number | undefined {
+  const value = headers.get("retry-after");
+  if (value === null || !/^\d{1,5}$/.test(value)) return undefined;
+  return Math.min(Number(value), MOST_WAIT_SECONDS) * 1000;
+}
 
 /**
  * The call was accepted and never answered: the translator stopped, was cut off or is stuck, which
@@ -68,8 +87,8 @@ interface Answer {
 }
 
 export interface TranslatorOptions extends Omit<CircuitOptions, "dependency" | "judge"> {
-  /** For the tests: how long a call waits for a place. */
-  readonly place?: typeof PLACE_MS;
+  /** For the tests: waits for a place. */
+  readonly pause?: (ms: number) => Promise<unknown>;
 }
 
 /**
@@ -78,9 +97,12 @@ export interface TranslatorOptions extends Omit<CircuitOptions, "dependency" | "
  * the answer.
  *
  * - A 422 is a mapping that fails on the document (MappingFailed).
- * - A 503 `overloaded` is a translator at its capacity: the call is made again a few times, a little
- *   later each time, then the job comes back in seconds (TranslatorBusy). It works, so it is never
- *   left alone for that.
+ * - A 503 `overloaded`, or a 429 that says when to come back, is a translator at its capacity: the
+ *   call is made again, for {@link PATIENCE_MS} at most, then the job comes back in seconds
+ *   (TranslatorBusy). It waits a little, then longer each time that nothing was mapped meanwhile, up
+ *   to what the translator asks and as much again at random. The other calls of the worker wait with
+ *   it: if they went on, each place would be taken again at once by the next of them, and the call
+ *   that waits could find none for ever. The translator works, so its circuit stays closed.
  * - **No document can be the cause** (TranslatorUnavailable): a connection refused, the statuses of
  *   {@link NOT_NOW}, a refusal that is not the translator's own (a proxy, another service), no
  *   answer within `timeoutMs` from a translator that does not answer its health check either. After
@@ -101,10 +123,18 @@ export class HttpTranslator implements Translator {
   readonly #timeoutMs: number;
   readonly #circuit: Circuit;
   readonly #outage: Outage;
-  readonly #place: typeof PLACE_MS;
+  readonly #pause: (ms: number) => Promise<unknown>;
+  /** While the calls wait for a translator at its capacity, and for how long. */
+  #rest: { readonly over: Promise<unknown>; readonly ms: number } | undefined;
+  /** Rests since a document was last mapped. */
+  #rests = 0;
 
-  constructor(baseUrl: string, timeoutMs = 30_000, { place, ...circuit }: TranslatorOptions = {}) {
-    this.#place = place ?? PLACE_MS;
+  constructor(
+    baseUrl: string,
+    timeoutMs = 30_000,
+    { pause = sleep, ...circuit }: TranslatorOptions = {},
+  ) {
+    this.#pause = pause;
     this.#outage = new Outage(circuit.now);
     this.#url = new URL("/v1/mappings/run", baseUrl);
     this.#health = new URL("/healthz", baseUrl);
@@ -123,23 +153,34 @@ export class HttpTranslator implements Translator {
       this.#json.set(mapping, json);
     }
     const body = `{"mapping":${json},"input":${JSON.stringify({ sha256: inputSha256 })}}`;
-    const until = performance.now() + this.#place.all;
-    for (let wait = this.#place.first; ; wait *= 2) {
+    let waited = 0;
+    for (;;) {
+      while (this.#rest !== undefined) await unlessAborted(this.#rest.over, signal);
       try {
         const sha256 = await this.#circuit.run(() => this.#ask(body, signal));
         this.#outage.over();
+        this.#rests = 0;
         return sha256;
       } catch (error) {
         if (error instanceof Stopped) throw error.reason;
-        // With some chance in it: those refused together do not come back together.
-        const pause = wait * (0.5 + Math.random());
-        if (!(error instanceof TranslatorBusy) || performance.now() + pause > until) {
-          throw this.#told(error);
-        }
-        await sleep(pause, undefined, signal === undefined ? {} : { signal }).catch(() => {});
-        signal?.throwIfAborted();
+        if (!(error instanceof TranslatorBusy) || waited >= PATIENCE_MS) throw this.#told(error);
+        waited += this.#leaveAlone(error.askedMs);
       }
     }
+  }
+
+  /** Makes the calls of the worker wait, all together: for how long, in milliseconds. */
+  #leaveAlone(askedMs: number): number {
+    if (this.#rest === undefined) {
+      const ms = Math.min(askedMs, FIRST_REST_MS * 2 ** Math.min(this.#rests, 10));
+      const some = ms * (1 + Math.random());
+      this.#rests += 1;
+      const over = this.#pause(some).finally(() => {
+        this.#rest = undefined;
+      });
+      this.#rest = { over, ms: some };
+    }
+    return this.#rest.ms;
   }
 
   /** The error of a call as the job gets it: an outage says how long it has lasted. */
@@ -158,6 +199,7 @@ export class HttpTranslator implements Translator {
   async #ask(request: string, signal: AbortSignal | undefined): Promise<string> {
     const limit = AbortSignal.timeout(this.#timeoutMs);
     let status: number;
+    let headers: Headers;
     let text: string;
     try {
       const answer = await fetch(this.#url, {
@@ -166,7 +208,7 @@ export class HttpTranslator implements Translator {
         body: request,
         signal: signal === undefined ? limit : AbortSignal.any([limit, signal]),
       });
-      status = answer.status;
+      ({ status, headers } = answer);
       text = await answer.text();
     } catch (error) {
       if (signal?.aborted === true) throw new Stopped(signal.reason);
@@ -190,7 +232,10 @@ export class HttpTranslator implements Translator {
     if (problem === "archive-object-not-found" || problem === "archive-corrupted") {
       throw new MappingInputUnreadable(said);
     }
-    if (problem === "overloaded") throw new TranslatorBusy(said);
+    const wait = asked(headers);
+    if (problem === "overloaded" || (status === 429 && wait !== undefined)) {
+      throw new TranslatorBusy(said, wait);
+    }
     if (NOT_NOW.has(status) && problem !== "worker-failed") throw new TranslatorUnavailable(said);
     if (status >= 400 && status < 500) {
       // A request the translator refuses is refused the same way next time. A refusal of something

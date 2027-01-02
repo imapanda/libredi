@@ -31,7 +31,7 @@ export function storageFault(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const { code, syscall, cause } = error as { code?: unknown; syscall?: unknown; cause?: unknown };
   if (error instanceof ArchiveError) {
-    if ((code as string) !== "UNAVAILABLE") return undefined;
+    if (code !== "UNAVAILABLE") return undefined;
     // The archive says that it is its storage: whatever the system's word for it.
     const system = (cause as { code?: unknown } | undefined)?.code;
     return typeof system === "string" ? system : "UNAVAILABLE";

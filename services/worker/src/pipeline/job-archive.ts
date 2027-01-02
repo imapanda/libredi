@@ -89,7 +89,7 @@ export function jobArchive(archive: Archive, signal: () => AbortSignal | undefin
       throw meaningOf(error, outage);
     }
   };
-  const { has } = archive;
+  const { has, size } = archive;
   return {
     put: async (bytes) => {
       signal()?.throwIfAborted();
@@ -100,5 +100,6 @@ export function jobArchive(archive: Archive, signal: () => AbortSignal | undefin
       return step(() => archive.get(sha256));
     },
     ...(has === undefined ? {} : { has: (sha256) => step(() => has.call(archive, sha256)) }),
+    ...(size === undefined ? {} : { size: (sha256) => step(() => size.call(archive, sha256)) }),
   };
 }
