@@ -109,8 +109,9 @@ flowchart LR
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
 by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
-backup scripts or the restore drill. It is not required to merge: it builds every image and runs
-the whole chain with fictitious data, about twelve minutes, too long for each pull request.
+suite itself, the backup scripts or the restore drill. It is not required to merge: it builds every
+image and runs the whole chain with fictitious data, about fifteen minutes, too long for each pull
+request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
@@ -119,6 +120,15 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
 - **#452**: the two flows are created through the api; the flow of orders is promoted to
   production, which runs its promoted mapping version only while test runs a new draft, and the
   new version once it is promoted too (`e2e/promotion.sh`).
+- **The first production setup** (`e2e/pilot.sh`): two partners with servers of their own, one over
+  SFTP (OpenSSH, its host key pinned) and one over FTP with TLS (its certificate checked), set up
+  through the api as an operator does. With each, an order polled from its server and the CONTRL it
+  asked for, and a despatch pushed there, which the partner's CONTRL acknowledges. Then a despatch
+  the partner refuses, and its replay as the console sends it; an order with an error and its
+  negative CONTRL; an interchange received again; a file of exactly the size limit (50 MiB) and one
+  a byte larger; a partner at its daily limit; and the flows promoted to production, on
+  endpoints of their own. It ends with the accounts: every file sent is one message, and the files
+  the partners and the ERP hold are those the api recorded as delivered, byte for byte.
 - **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60
   orders dropped at once in the partner's folder, which three replicas of the connectors poll under
   their leases. Each order must be one message and one CSV, and the replicas' own counters, added
