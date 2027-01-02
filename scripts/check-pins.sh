@@ -83,6 +83,15 @@ done
 expect "SFTPGo image in docs/sftp-gateway.md" "$sftpgo_image" \
   "$(grep -oE 'drakkan/sftpgo:[A-Za-z0-9.-]+@sha256:[0-9a-f]{64}' docs/sftp-gateway.md | sort -u)"
 
+# The release that the guides install is the last one, between the marks that release-please updates
+# (`extra-files` of release-please-config.json).
+release=$(sed -n 's/^ *"\.": "\(.*\)".*$/\1/p' .release-please-manifest.json)
+for file in README.md docs/install.md docs/pilot.md; do
+  expect "release named in $file" "$release" \
+    "$(sed -n '/x-release-please-start-version/,/x-release-please-end/p' "$file" |
+      grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]*[0-9A-Za-z])?' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+done
+
 for version in "$node" "$pnpm" "$go"; do
   grep -q -F "$version" docs/development.md || {
     echo "MISMATCH docs/development.md does not mention $version" >&2
