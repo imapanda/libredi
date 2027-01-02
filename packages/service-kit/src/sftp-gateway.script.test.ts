@@ -306,8 +306,10 @@ describe("scripts/sftp-gateway.sh", () => {
   it("locks out no partner that logs in with a password, and turns it off with its first key", async () => {
     const user = { username: "retail", status: 1, home_dir: "/srv/sftpgo/retail" };
     const before = { ...user, has_password: true, permissions: { "/": ["*"] } };
-    const denied = () =>
-      (objects.get("users/retail")?.["filters"] as Record<string, unknown>)["denied_login_methods"];
+    const denied = () => {
+      const filters = objects.get("users/retail")?.["filters"] ?? {};
+      return (filters as Record<string, unknown>)["denied_login_methods"];
+    };
     objects.set("users/retail", before);
     // The gateway takes keys only: the password is of no use, and the user is left as it is.
     const refused = await run("user", "retail");
