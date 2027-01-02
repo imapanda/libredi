@@ -256,6 +256,67 @@ describe("the audit log", () => {
     ]);
   });
 
+  it("refuses what an assistant would change in production, whatever its token, and records it", async () => {
+    const { call, audit } = await setup();
+    const mcp = { "libredi-client": "mcp", "libredi-mcp-tool": "create_partner" };
+    // An admin of production: without the MCP server in between, these are allowed.
+    const partner = { name: "Sample Retail" };
+    const refused = await call(
+      "POST",
+      "/environments/production/partners",
+      partner,
+      undefined,
+      mcp,
+    );
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().detail).toMatch(/An assistant changes nothing in production/);
+    for (const [method, url] of [
+      ["PUT", "/environments/production/alert-settings"],
+      ["POST", "/environments/production/alert-settings/test"],
+      ["PATCH", "/environments/production/endpoints/1"],
+      ["POST", "/environments/production/messages/replays"],
+      ["DELETE", "/environments/production/specifications/1"],
+      // From test, and into production: the promotion is a person's.
+      ["POST", "/environments/test/flows/1/promotion"],
+      ["POST", "/messages?environment=production&partnerId=1"],
+    ] as const) {
+      const answer = await call(method, url, {}, undefined, mcp);
+      expect(answer.statusCode, `${method} ${url}`).toBe(403);
+      expect(answer.json().detail, `${method} ${url}`).toMatch(/in production/);
+    }
+    // Refused before the request is read, and recorded as refused, with the tool.
+    const recorded = (await audit.list({ limit: 20 })).items;
+    expect(recorded.every((entry) => entry.action === "mcp.call")).toBe(true);
+    expect(recorded).toHaveLength(8);
+    expect(recorded.at(-1)).toMatchObject({
+      environment: "production",
+      outcome: "refused",
+      details: { tool: "create_partner", status: 403 },
+    });
+    // Production is read, test is changed, and a person changes production.
+    const read = await call("GET", "/environments/production/partners", undefined, undefined, mcp);
+    expect(read.statusCode).toBe(200);
+    const test = await call("POST", "/environments/test/partners", partner, undefined, mcp);
+    expect(test.statusCode).toBe(201);
+    // The check of a promotion changes nothing: refused for the flow that is not there.
+    const check = "/environments/test/flows/1/promotion/check";
+    expect((await call("POST", check, undefined, undefined, mcp)).statusCode).toBe(404);
+    // An environment named in the body counts as one of the path.
+    const archived = {
+      environment: "production",
+      archiveSha256: "a".repeat(64),
+      size: 10,
+      receivedAt: "2030-10-15T08:00:00.000Z",
+      idempotencyKey: "one",
+      partnerId: "1",
+    };
+    const body = await call("POST", "/messages/archived", archived, undefined, mcp);
+    expect(body.statusCode).toBe(403);
+    expect(body.json().detail).toMatch(/An assistant changes nothing in production/);
+    const person = await call("POST", "/environments/production/partners", partner);
+    expect(person.statusCode).toBe(201);
+  });
+
   it("allows a token a limited number of calls through MCP, apart from its other calls", async () => {
     const { call, viewer, entries } = await setup();
     const mcp = { "libredi-client": "mcp" };
