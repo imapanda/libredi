@@ -257,10 +257,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
   });
 
   it("can be replayed", async () => {
-    const all = await messages();
-    const { id } = all.find(
-      ({ state, environment }) => state === "delivered" && environment === "test",
-    );
+    // The one that failed: sending a delivered one again is a decision of its own.
+    const { items } = await read("/messages", { environment: "test", state: "failed" });
+    const { id } = items[0];
     const response = await fetch(`${base}/environments/test/messages/${id}/replay`, {
       method: "POST",
       headers: {
