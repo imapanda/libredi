@@ -84,6 +84,17 @@ the worker makes them again.
 | The archive | Has no such file, or holds it damaged | 404 `archive-object-not-found`, 500 `archive-corrupted`: the worker looks at the file itself, and the message fails if it is lost | `services/translator/src/mappings.test.ts` |
 | A mapping | Runs for ever, or fills the memory | Its worker process is stopped and replaced: 422 `TIMEOUT` or `OUT_OF_MEMORY` for that document | `packages/mapping/src/pool.test.ts` |
 
+## For a long time
+
+A service that forgets a timer, a socket or a listener at each failure works for days, then stops.
+`services/worker/src/pipeline/long-run.test.ts` runs the worker's loop while the archive, the
+translator and the statements of its jobs fail at random, and
+`services/api/src/storage/long-run.test.ts` the api on a PostgreSQL whose network cuts, freezes and
+refuses, with clients that leave in the middle. Every message arrives, each file is recorded once, no
+caller is told that it is wrong, and the process holds no more at the end than after a while: memory,
+sockets, timers, listeners. They take a few seconds; before a release, or after a change to one of
+these loops, make them last ([development](development.md)).
+
 ## With a pooler in front of PostgreSQL
 
 The limits are given to PostgreSQL when a connection opens (`statement_timeout`,
