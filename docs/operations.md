@@ -375,7 +375,7 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
-| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its polling stopped on a refused login or host key | The line `endpoint disabled` or `polling stopped` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its server refuses the login, or has another host key | The line `endpoint disabled` or `polling paused` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
 | `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
 | `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
 | `LibrediSftpGatewayFailing` (critical) | Our SFTP gateway has given no folder to the connectors for 30 minutes | `docker compose ps sftp-gateway`, then the connectors' log (`scan failed`) |
@@ -622,6 +622,10 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+- **A mail**: the recipient gets a second mail, with the same Message-ID, which few mail servers drop.
+  When the delivery failed with `UNCONFIRMED`, the mail may have gone: ask the recipient first, and
+  send the letter again only if it did not come. If it came, there is nothing to send: the message
+  stays `failed`.
 
 A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
 their control reference) means that something else writes those names in that folder. Partners that
