@@ -219,7 +219,7 @@ describe("what the engine does with what it read takes a time in proportion to i
 
   it("the acknowledgements matched with the interchanges that were sent", async () => {
     const [acknowledged] = readContrl(
-      new TextEncoder().encode(contrl("UCI+R1+A:14+B:14+8'", 1)),
+      new TextEncoder().encode(contrl("UCI+R1+A:14+B:14+7'", 1)),
     ).acknowledgements;
     if (acknowledged === undefined) throw new Error("the CONTRL was not read");
     expect(correlate([acknowledged], [{ reference: "R1", sender: "A", recipient: "B" }])).toEqual(
