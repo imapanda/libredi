@@ -208,6 +208,11 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		}
 		defer closeStore()
 		opts := service.Options{Metrics: registry, Shadow: shadow}
+		if opts.AS2, err = service.AS2FromEnv(getenv); err != nil {
+			_ = listener.Close()
+			logger.Error("invalid configuration", "error", err)
+			return 2
+		}
 		if store != nil {
 			tester.Opener, tester.Endpoints = store, conntest.DestinationsFrom(cfg)
 			opts.Secrets = store

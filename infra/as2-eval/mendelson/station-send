@@ -1,0 +1,14 @@
+#!/bin/sh
+# station-send FILE: puts FILE in mendelson's outbox for the partner, waits (60 s at most)
+# for the final state of the message, prints one JSON line:
+# {"messageId","ok","disposition","mic","ms","error"}. ok: mendelson recorded the message as
+# finished, with an MDN and a matching MIC.
+set -eu
+f=$1
+outbox="${MENDELSON_HOME:-/opt/mendelson}/messages/$PEER_ID/outbox/$SELF"
+name="$(date +%s%N)-$(basename "$f")"
+mkdir -p "$outbox"
+start=$(date +%s%3N)
+cp "$f" "$outbox/$name.tmp" # *.tmp is ignored by the poller until the rename
+mv "$outbox/$name.tmp" "$outbox/$name"
+exec java -Xmx64m -cp "${STATION_CLASSES:-/opt/station}:${MENDELSON_HOME:-/opt/mendelson}/jlib/db/hsqldb.jar" Station await "$name" "$start" "${TIMEOUT:-60}"

@@ -20,6 +20,7 @@
   "dependencies": {
     "@libredi/alerts": "workspace:*",
     "@libredi/archive": "workspace:*",
+    "@libredi/contracts": "workspace:*",
     "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/einvoice": "workspace:*",

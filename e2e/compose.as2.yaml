@@ -1,0 +1,29 @@
+# What scripts/test-as2.sh adds to compose.yaml and compose.as2.yaml, which it runs as an installation
+# would. Added here: the api on 127.0.0.1 for the run, so that the script sets the partner up through
+# it; the ERP's folder; and a partner with an AS2 station of its own, the test partner of
+# tools/as2-partner, on the networks a partner is on: the one the proxy listens on, and the one the
+# connectors reach the outside by. Nothing in it is on the network of the gateway. Fictitious data
+# and certificates of the run only.
+services:
+  api:
+    ports:
+      - "127.0.0.1:${E2E_API_PORT:?}:8080"
+
+  connectors:
+    environment:
+      LIBREDI_CONNECTORS_API_TOKEN: ${LIBREDI_ADMIN_TOKEN:?}
+    volumes:
+      - ${E2E_DIR:?}/erp:/srv/erp
+
+  partner:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    user: "${LIBREDI_UID:?}:${LIBREDI_GID:?}"
+    networks: [edge, egress]
+    command: >-
+      /station/as2-partner -self ACME -cert /station/acme.pem -key /station/acme.key
+      -partner LIBREDI,http://proxy/as2,/station/libredi.pem,http://proxy/as2/receipts
+      -async-url http://partner:8081/ -out /received
+    volumes:
+      - ${E2E_DIR:?}/station:/station:ro
+      - ${E2E_DIR:?}/received:/received
+      - ./examples/flows:/flows:ro

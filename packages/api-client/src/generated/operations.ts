@@ -28,6 +28,16 @@ export interface LibrediApi {
   listAlertIncidents(input: { params: { environment: "test" | "production" }; query?: { limit?: string } }, options?: CallOptions): Promise<Schemas["AlertIncidentList"]>;
   /** Say "I am on it" for an incident. */
   acknowledgeAlertIncident(input: { params: { environment: "test" | "production"; incident: string }; body: Schemas["AlertAcknowledge"] }, options?: CallOptions): Promise<Schemas["AlertIncident"]>;
+  /** The certificates of the AS2 gateway. */
+  listAs2Certificates(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["As2CertificateList"]>;
+  /** Add a certificate to an AS2 identifier. */
+  addAs2Certificate(input: { params: { environment: string }; body: Schemas["NewAs2Certificate"] }, options?: CallOptions): Promise<Schemas["As2CertificateDetail"]>;
+  /** One certificate, with its PEM. */
+  getAs2Certificate(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["As2CertificateDetail"]>;
+  /** Remove a certificate, and its private key. */
+  deleteAs2Certificate(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<void>;
+  /** Make a certificate the current one of its identifier. */
+  promoteAs2Certificate(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["As2CertificateDetail"]>;
   /** List the endpoints of an environment. */
   listEndpoints(input: { params: { environment: string }; query?: { name?: string; partnerId?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
   /** Create an endpoint. */
@@ -144,6 +154,11 @@ export function bindOperations(transport: Transport): LibrediApi {
     sendTestAlert: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alert-settings/test", statuses: [202] }, input, options),
     listAlertIncidents: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alerts", statuses: [200] }, input, options),
     acknowledgeAlertIncident: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alerts/{incident}/acknowledge", statuses: [200, 201] }, input, options),
+    listAs2Certificates: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/as2-certificates", statuses: [200] }, input, options),
+    addAs2Certificate: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/as2-certificates", statuses: [201] }, input, options),
+    getAs2Certificate: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/as2-certificates/{id}", statuses: [200] }, input, options),
+    deleteAs2Certificate: (input, options) => transport.call({ method: "DELETE", path: "/environments/{environment}/as2-certificates/{id}", statuses: [204] }, input, options),
+    promoteAs2Certificate: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/as2-certificates/{id}/promotion", statuses: [200] }, input, options),
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
     getEndpoint: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),

@@ -1,6 +1,4 @@
-import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
-import { canonicalSchemas } from "./generated/canonical-schemas.ts";
+import { canonicalChecker, canonicalProblemText, canonicalSide } from "./canonical-check.ts";
 
 /*
  * What running the fixtures of a mapping cannot show (contracts/mapping, "Fixtures", #537): a
@@ -8,7 +6,8 @@ import { canonicalSchemas } from "./generated/canonical-schemas.ts";
  * of real messages. Two checks of the fixtures themselves:
  *
  * - the canonical side (`expected` of an inbound mapping, `input` of an outbound one) is a valid
- *   canonical document of the type the mapping names;
+ *   canonical document of the type the mapping names, by the check that every message goes through
+ *   in production (`./canonical-check.ts`, #638);
  * - the input of an inbound EDIFACT mapping is something the reader can give: text only, since
  *   `readMessage` gives every value as a string. A fixture that compares with the number 21 passes,
  *   and never matches a message.
@@ -33,37 +32,8 @@ export interface MappingFixtures {
 /** The code a runner shows before the problem of a fixture. */
 export const FIXTURE_INVALID = "FIXTURE_INVALID";
 
-let validators: ReadonlyMap<string, ValidateFunction> | undefined;
-
-/** The validator of a canonical document type of version 1, compiled on first use. */
-function validatorFor(documentType: string): ValidateFunction | undefined {
-  if (validators === undefined) {
-    // The first error only: a fixture of millions of wrong lines must not make millions of errors
-    // in the api, which checks fixtures at the promotion gate.
-    const ajv = new Ajv2020({ strict: true, allErrors: false });
-    addFormats(ajv);
-    ajv.addSchema(canonicalSchemas.common);
-    validators = new Map(
-      Object.entries(canonicalSchemas.documents).map(([type, schema]) => [
-        type,
-        ajv.compile(schema),
-      ]),
-    );
-  }
-  return validators.get(documentType);
-}
-
 /** A part of a document shown in a message, cut: names and paths come from the fixture. */
 const cut = (text: string): string => (text.length > 200 ? `${text.slice(0, 200)}...` : text);
-
-function describeError(side: string, error: ErrorObject | undefined): string {
-  if (error === undefined) return `${side} is invalid`;
-  const extra =
-    error.keyword === "additionalProperties"
-      ? ` (${cut(String((error.params as { additionalProperty?: unknown }).additionalProperty))})`
-      : "";
-  return `${side}${cut(error.instancePath)} ${error.message ?? "is invalid"}${extra}`;
-}
 
 /** The first value of a document that is not text, with its path, or undefined. */
 function firstNotText(value: unknown, path: string): { path: string; value: unknown } | undefined {
@@ -88,17 +58,13 @@ function firstNotText(value: unknown, path: string): { path: string; value: unkn
 
 /**
  * The problem of each fixture of a mapping that its run cannot show, by fixture name; a fixture
- * with none is not in the map. A mapping without a known canonical document type is left to the
- * schema of mappings, which refuses it.
+ * with none is not in the map. A mapping that names no canonical document is left to the schema of
+ * mappings, which refuses it.
  */
 export function fixtureProblems(mapping: MappingFixtures): Map<string, string> {
   const problems = new Map<string, string>();
   const direction = mapping.flow?.direction;
-  const documentType = mapping.flow?.canonical?.documentType;
-  const validate =
-    typeof documentType === "string" && mapping.flow?.canonical?.schemaVersion === 1
-      ? validatorFor(documentType)
-      : undefined;
+  const canonical = canonicalSide(mapping);
   const readsEdifact = direction === "inbound" && mapping.flow?.message?.syntax === "edifact";
   const names = new Set<string>();
   for (const fixture of mapping.fixtures ?? []) {
@@ -122,13 +88,19 @@ export function fixtureProblems(mapping: MappingFixtures): Map<string, string> {
         continue;
       }
     }
-    if (validate === undefined || (direction !== "inbound" && direction !== "outbound")) continue;
-    const [side, document] =
-      direction === "inbound" ? ["expected", fixture.expected] : ["input", fixture.input];
-    if (!validate(document)) {
+    if (canonical === null) continue;
+    const side = canonical.side === "output" ? "expected" : "input";
+    const document = side === "expected" ? fixture.expected : fixture.input;
+    const problem = canonicalChecker.check(
+      canonical.documentType,
+      canonical.schemaVersion,
+      document,
+    );
+    if (problem !== null) {
+      const at = problem.path.startsWith("[") || problem.path === "" ? "" : ".";
       problems.set(
         fixture.name,
-        `${describeError(side, validate.errors?.[0])}: the ${side} of the fixture is not a valid canonical ${String(documentType)} (contracts/canonical/v1).`,
+        `${side}${at}${problem.path}: ${canonicalProblemText(problem)}. The ${side} of the fixture is not a valid canonical ${canonical.documentType}.`,
       );
     }
   }
