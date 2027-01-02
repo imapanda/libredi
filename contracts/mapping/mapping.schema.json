@@ -43,7 +43,16 @@
         "canonical": {
           "type": "object",
           "properties": {
-            "documentType": { "enum": ["order", "orderResponse", "despatchAdvice", "invoice"] },
+            "documentType": {
+              "enum": [
+                "order",
+                "orderResponse",
+                "despatchAdvice",
+                "invoice",
+                "receivingAdvice",
+                "orderChange"
+              ]
+            },
             "schemaVersion": { "description": "Only version 1 exists.", "const": 1 }
           },
           "required": ["documentType", "schemaVersion"],

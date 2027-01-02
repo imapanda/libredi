@@ -30,6 +30,8 @@ export const MESSAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   orderResponse: ["ORDRSP", "855"],
   despatchAdvice: ["DESADV", "856"],
   invoice: ["INVOIC", "810"],
+  receivingAdvice: ["RECADV", "861"],
+  orderChange: ["ORDCHG", "860"],
 };
 
 /**
