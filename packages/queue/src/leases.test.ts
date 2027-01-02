@@ -148,7 +148,7 @@ describe("leases and shutdown", () => {
         return { rows: [{ msg_id: 1 }] } as never;
       },
     };
-    await processJobs(db, types, QUEUE, () => sleep(3300), { visibilitySeconds: 3, heartbeat });
+    await processJobs(db, types, QUEUE, () => sleep(4500), { visibilitySeconds: 3, heartbeat });
     expect(pushes.length).toBeGreaterThanOrEqual(2);
     for (const seconds of pushes) {
       expect(seconds).toBeGreaterThanOrEqual(3);

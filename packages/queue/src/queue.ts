@@ -259,7 +259,8 @@ export interface ProcessOptions {
   readonly signal?: AbortSignal;
   /**
    * Keeps the lease of the job in hand while its handler runs, by pushing its visibility back by
-   * `visibilitySeconds` every `visibilitySeconds / 3`. Needs a second connection: the first is in
+   * `visibilitySeconds` (up to twice as long, at random, for a job read before) every
+   * `visibilitySeconds / 3`. Needs a second connection: the first is in
    * the handler's transaction, where the change would not be seen until it ends. It also counts
    * the runs past `timeoutMs`, when the first connection cannot be used any more.
    */
