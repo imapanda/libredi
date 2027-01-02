@@ -27,9 +27,9 @@ and comes back is the same, byte for byte: `packages/cli/src/reference-messages.
 with what each message is refused for. The
 [mapping reference](../docs/mapping-reference.md#message-types) says what each mapping reads.
 
-**A flow refuses what it cannot carry.** A file of the partner or of the ERP that says something the
-other side has no place for (a cancellation, free goods, a price for a hundred, two dates where one is
-read) fails with a sentence that names it, rather than be booked without it
+**A flow refuses what it cannot carry.** A file of the partner or of the ERP that says something
+the other side has no place for (a cancellation, free goods, a price for a hundred, two dates where
+one is read) fails with a sentence that names it, rather than be booked without it
 (`packages/cli/src/reference-refusals.test.ts`). When you copy a flow, keep these checks, or give
 what they refuse a column of its own.
 
