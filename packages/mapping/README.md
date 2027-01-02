@@ -164,6 +164,13 @@ so that a mistake of the caller gets a message rather than a `TypeError`:
 - **Expressions are compiled once** per mapping and per worker (each worker keeps its last 32
   mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
   input, `$root`, `$lookups` and `$index` as bindings.
+- **Two forms of JSONata are evaluated by the runner** (`rewrite.ts`), which replaces them in the
+  syntax tree. `lines[number = $n]` compares directly, and finds the items in an index from the second
+  search of a list on: JSONata evaluates the predicate for each item, so that the despatch advice of
+  the examples took 48 s of processor time for 4,000 lines without packages, and takes 0.3.
+  `lines{code: amount}` evaluates the values of the groups one after the other: JSONata does it side by
+  side, counts them as a recursion, and writes an item into an empty list of the document. What they
+  give is compared with JSONata on random documents. Any other predicate or path is JSONata's.
 - **The functions that Libredi adds** to JSONata's (`library.ts`) are those of the
   [contract](../../contracts/mapping/README.md#functions-of-libredi): the tests compare them with the
   reference evaluator, which has its own, on random values.
@@ -237,6 +244,6 @@ the [EDIFACT benchmark](../edifact/README.md#benchmark).
 and each limit, in the evaluator and in both kinds of pool: values that share their parts, a runaway
 recursion, a backtracking regular expression stopped by ending its worker while the next document
 goes on, a document that fails while another of its branches never ends, a worker over its heap. The
-functions the runner replaces are compared with those of JSONata on random values, and a worker
-process that tries the file system, another process, the network and the environment is refused
+functions and the forms that the runner replaces are compared with those of JSONata on random values,
+and a worker process that tries the file system, another process, the network and the environment is refused
 each.

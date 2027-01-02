@@ -353,6 +353,8 @@ that the new limits stop on its fixtures. It cannot show one that only a larger 
   (`EXPRESSION_FAILED`, `TIMEOUT`); the codes of JSONata at the end of a message, such as `(D3030)`,
   are gone. A search or an alert on that text needs
   [the new reasons](validation-errors.md#errors-of-a-mapping).
+- A mapping that searches a list for each item of another one, `$root.lines[number = $n]`, and one
+  that groups a list into more than a few hundred groups no longer fail on long documents.
 - A mapping that calls `$fromEdiDate`, `$toEdiDate` or one of the `$decimal...` functions does not
   run on an earlier version: wait until no rollback is planned before promoting one.
 

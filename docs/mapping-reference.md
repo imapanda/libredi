@@ -137,6 +137,7 @@ Each result below was computed by the runner on the message above, with
 | A number, where the target is one | `$number(LIN.e1)` (in a `forEach` of `SG25`) | `1` |
 | The position of an item, from 1 | `$index + 1` (in a `forEach`) | `1` |
 | Read the document from an item | `$root.BGM.e2` (in a `forEach`) | `"PO-0001"` |
+| An item of another list, by its number | `($n := LIN.e1; $root.SG25[LIN.e1 = $n].QTY.e1.c2)` (in a `forEach`) | `"10"` |
 | What UNB and UNH say | `interchange.sender.id`, `message.type & " " & message.version & message.release` | `"9520000000011"`, `"ORDERS D96A"` |
 | A decimal comma to a point | `$replace("12,50", ",", ".")` | `"12.50"` |
 | A total, exact | `$decimalSum(lines.lineAmount)` (outbound) | `"144.00"` |
@@ -153,6 +154,11 @@ Pitfalls:
   `$decimalSum`, `$decimalSubtract`, `$decimalMultiply`, `$decimalDivide` and `$decimalRound`, which
   are exact and give canonical decimals
   ([functions of Libredi](../contracts/mapping/README.md#functions-of-libredi)).
+- **Search a list with a plain comparison.** `$root.lines[number = $n]`, where `$n` is bound before,
+  finds its item at once, however long the list: the runner has an index. Any other condition, such
+  as `[$string(number) = $n]`, `[number = $n and x]` or `$filter(...)`, is evaluated for each item,
+  in some 10 µs. For each line of a document of 1,000 lines, that is a million evaluations, and a
+  `TIMEOUT`.
 - **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A date that does not exist fails the document.** `$toMillis` refuses `"20300231"` read with
