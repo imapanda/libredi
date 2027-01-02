@@ -232,6 +232,14 @@ const RULES: [LintRule, mistake: LintedMapping, says: string, right: LintedMappi
   ],
   [
     "wrong-kind",
+    inbound({ lines: { forEach: "SG25", fields: { lineNumber: { expression: "LIN.e1" } } } }),
+    "lineNumber of lines of a canonical order is a number, and this gives a text: put it in $number().",
+    inbound({
+      lines: { forEach: "SG25", fields: { lineNumber: { expression: "$number(LIN.e1)" } } },
+    }),
+  ],
+  [
+    "wrong-kind",
     inbound({
       lines: {
         forEach: "SG25",
@@ -451,6 +459,52 @@ describe("the lint of a mapping", () => {
         expression,
       ).toEqual([]);
     }
+  });
+
+  it("is silent on a whole number that an EDIFACT message takes, and on what is always there", async () => {
+    const outbound = (fields: LintedMapping["fields"]) => ({
+      flow: {
+        direction: "outbound",
+        message: { syntax: "edifact" },
+        canonical: { documentType: "order" },
+      },
+      fields,
+    });
+    const e1 = (expression: string) => ({ BGM: { fields: { e1: { expression } } } });
+    const c2 = { fields: { c2: { expression: "$count(lines)" } } };
+    expect(await lint(outbound({ CNT: { fields: { e1: c2 } } }))).toEqual([]);
+    expect(await lint(outbound(e1('documentNumber & "/" & issueDate')))).toEqual([]);
+    expect(await lint(outbound(e1("lines[0].lineNumber & '-'")))).toEqual([]);
+    // Neither is required of an order.
+    const found = await lint(outbound(e1('currency & "/" & requestedDeliveryDate')));
+    expect(found.map(({ rule }) => rule)).toEqual(["text-without-value"]);
+    // In a message, only a qualifier that no segment has is certain to leave nothing.
+    expect(await lint(number('BGM.e2 & "/" & BGM.e3'))).toEqual([]);
+    expect(await lint(number('SG2@$p{$p.NAD.e1: $p.NAD.e2.c1}.BY & "/"'))).toEqual([]);
+  });
+
+  it("finds a number compared with a text", async () => {
+    const flow = {
+      direction: "outbound",
+      message: { syntax: "edifact" },
+      canonical: { documentType: "order" },
+    };
+    const of = (expression: string) =>
+      lint({ flow, fields: { BGM: { fields: { e2: { expression } } } } });
+    expect(
+      (await of('lines[lineNumber = "1"].product.gtin')).map(({ message }) => message),
+    ).toEqual([
+      'A number is compared with the text "1", which is never true: write 1 without quotes.',
+    ]);
+    expect((await of('$count(lines) != "none" ? "x"')).map(({ message }) => message)).toEqual([
+      'A number is compared with the text "none", which is always true.',
+    ]);
+    expect(await of("lines[lineNumber = 1].product.gtin")).toEqual([]);
+  });
+
+  it("runs no regular expression, whose search nothing could stop", async () => {
+    const slow = `$replace("${"a".repeat(40)}!", /(a+)+$/, "") & DTM[e1.c1 = "2"].e1.c2`;
+    expect(await lint(number(slow))).toEqual([]);
   });
 
   it("refuses an expression that does not parse, as the runner does", async () => {

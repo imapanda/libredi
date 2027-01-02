@@ -16,6 +16,8 @@ export interface Shape {
   child(name: string): Shape | "none" | undefined;
   /** The name that was probably meant by one that does not exist. */
   nearest(name: string): string | undefined;
+  /** A document may leave it out. Undefined when that is not known. */
+  readonly optional?: boolean;
   /** What this is, for a message: `a canonical order`, `a segment`. */
   readonly label: string;
   /** Why a literal value is not one of this leaf, or undefined when it is or is not known. */
@@ -33,6 +35,7 @@ export interface Schema {
   readonly enum?: readonly unknown[];
   readonly pattern?: string;
   readonly properties?: Readonly<Record<string, Schema>>;
+  readonly required?: readonly string[];
   readonly additionalProperties?: boolean | Schema;
   readonly items?: Schema;
 }
@@ -76,7 +79,10 @@ export function schemaShape(root: Schema, others: readonly Schema[], label: stri
       label: name,
       child(child) {
         const found = properties?.[child];
-        if (found !== undefined) return shapeOf(found, base, `${child} of ${name}`);
+        if (found !== undefined) {
+          const shape = shapeOf(found, base, `${child} of ${name}`);
+          return shape && { ...shape, optional: schema.required?.includes(child) !== true };
+        }
         const leaf = kind !== undefined && kind !== "object";
         return closed || leaf ? "none" : undefined;
       },

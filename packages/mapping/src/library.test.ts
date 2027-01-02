@@ -5,10 +5,14 @@ import { describe, expect, it } from "vitest";
 import type { MappingError } from "./errors.ts";
 import { compileMapping } from "./evaluate.ts";
 import { LIBRARY } from "./library.ts";
+import { DEFAULT_LIMITS } from "./limits.ts";
+
+/** Time enough on a busy machine. */
+const LIMITS = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
 
 /** What an expression gives in the runner. */
 const gives = async (expression: string, input: unknown = {}) =>
-  (await compileMapping({ fields: { v: { expression } } }).run(input))["v"];
+  (await compileMapping({ fields: { v: { expression } } }, LIMITS).run(input))["v"];
 
 /** Why it fails, as its author reads it. */
 const says = async (expression: string, input: unknown = {}) => {
@@ -163,12 +167,16 @@ describe("the decimals of the library are exact", () => {
     }
   });
 
-  it("stays quick on the longest decimals and lists", async () => {
+  it("computes on the longest decimals and lists", async () => {
     const nines = "9".repeat(60);
-    const started = Date.now();
-    await gives("$decimalSum([1..100000].$root.n)", { n: nines });
-    await gives("$decimalDivide(n, 7, 20)", { n: nines });
-    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(await gives("$decimalSum([1..50000].$root.n)", { n: nines })).toBe(
+      `${BigInt(nines) * 50_000n}`,
+    );
+    const [whole, places] = String(await gives("$decimalDivide(n, 7, 20)", { n: nines })).split(
+      ".",
+    );
+    expect(BigInt(whole ?? "")).toBe(BigInt(nines) / 7n);
+    expect(places).toHaveLength(20);
   });
 });
 

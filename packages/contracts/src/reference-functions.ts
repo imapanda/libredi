@@ -16,7 +16,8 @@ const UNIT = 10n ** BigInt(PLACES);
 
 const shape = (value: Json): RegExpExecArray => {
   // Fifteen digits are the most that a floating point number gives back as they were written.
-  const exact = typeof value === "number" && Number(value.toPrecision(15)) === value;
+  const exact =
+    typeof value === "number" && Math.abs(value) < 1e15 && Number(value.toPrecision(15)) === value;
   const text = exact ? `${value}` : value;
   const match =
     typeof text === "string" && text.length <= 60 ? /^-?\d+(?:\.(\d+))?$/.exec(text) : null;

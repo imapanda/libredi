@@ -118,6 +118,10 @@ class Reader {
   readonly #uses: (table: string | null) => void;
   /** Whether the values of the input are texts, whatever they look like: EDIFACT and CSV. */
   readonly #texts: boolean;
+  /** How many predicates are around what is being read. */
+  #filters = 0;
+  /** It read, outside any predicate, what a document may always have. */
+  readsWhatIsThere = false;
 
   constructor(options: {
     root: Shape | undefined;
@@ -143,11 +147,20 @@ class Reader {
     // `lines@$l#$i[...]`: the predicate reads the item and its place.
     if (typeof node["focus"] === "string") scope.set(node["focus"], shape);
     if (typeof node["index"] === "string") scope.set(node["index"], plain("number"));
+    this.#filters += 1;
     for (const filter of [...list(node["predicate"]), ...list(node["stages"])]) {
       if (isNode(filter)) this.read(filter["expr"], shape, scope);
     }
+    this.#filters -= 1;
     if (isNode(node["group"])) {
-      for (const pair of list(node["group"]["lhs"])) this.read(pair, shape, scope);
+      // `SG2@$p{$p.NAD.e1: ...}`: the grouping reads the variables of its path.
+      const inner = new Map(scope);
+      for (const step of list(node["steps"]).filter(isNode)) {
+        for (const name of [step["focus"], step["index"]]) {
+          if (typeof name === "string") inner.set(name, undefined);
+        }
+      }
+      for (const pair of list(node["group"]["lhs"])) this.read(pair, shape, inner);
       return undefined;
     }
     return shape;
@@ -279,6 +292,9 @@ class Reader {
       }
     }
     let shape = context;
+    // What starts with a variable was read where the variable was given its value.
+    const isOwn = first?.["type"] !== "variable" || ["", "root"].includes(String(first["value"]));
+    let mayBeMissing = false;
     for (const step of steps) {
       if (step["type"] === "sort") {
         for (const term of list(step["terms"])) {
@@ -290,7 +306,10 @@ class Reader {
       shape = this.read(step, shape, scope);
       // `lines@$l.x` goes on from where `lines` was read, with the item in $l.
       if (typeof step["focus"] === "string") shape = before;
+      // A qualifier that no segment has, or a property that the schema does not require.
+      if (shape?.optional === true || list(step["stages"]).some(isCondition)) mayBeMissing = true;
     }
+    if (isOwn && !mayBeMissing && this.#filters === 0) this.readsWhatIsThere = true;
     return shape;
   }
 
@@ -348,6 +367,13 @@ class Reader {
       if (value === undefined) continue;
       if (typeof value === "number" && (other.kind === "text" || this.#isRaw(other))) {
         const message = `A text is compared with the number ${value}, which is ${never}: write "${value}" in quotes.`;
+        this.#report("never-true", message, node);
+        continue;
+      }
+      if (typeof value === "string" && other.kind === "number") {
+        const text = JSON.stringify(value);
+        const instead = /^-?\d+(?:\.\d+)?$/.test(value) ? `: write ${value} without quotes` : "";
+        const message = `A number is compared with the text ${text}, which is ${never}${instead}.`;
         this.#report("never-true", message, node);
         continue;
       }
@@ -443,6 +469,10 @@ class Reader {
   }
 }
 
+/** Whether a predicate is a condition, and not a place in the list. */
+const isCondition = (filter: unknown): boolean =>
+  isNode(filter) && isNode(filter["expr"]) && filter["expr"]["type"] !== "number";
+
 /** The one name that an operand is, such as `BY` in `e1 = BY`. */
 function bareName(node: unknown): Node | undefined {
   if (!isNode(node) || node["type"] !== "path") return undefined;
@@ -497,6 +527,12 @@ function joinsText(node: unknown): boolean {
   return false;
 }
 
+/** Whether an expression has a regular expression, whose search nothing in this process can stop. */
+function hasPattern(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasPattern);
+  return isNode(node) && (node["type"] === "regex" || Object.values(node).some(hasPattern));
+}
+
 /** Whether an expression reads its input: a name, or `$`. */
 function readsInput(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(readsInput);
@@ -544,7 +580,7 @@ export async function lintMapping(
     field: string,
     context: Shape | undefined,
     target?: Shape,
-  ): Shape | undefined => {
+  ): Reader & { shape?: Shape } => {
     const said = new Set<string>();
     const report = (rule: LintRule, text: string, node: Node, table?: string): void => {
       const position = typeof node["position"] === "number" ? node["position"] : null;
@@ -566,7 +602,8 @@ export async function lintMapping(
           report("wrong-value", says, node, table);
         }
       }
-      const isText = shape?.kind === "text";
+      // An element of a message is a text or an object, which the registry knows, and no number.
+      const isText = shape?.kind === "text" || (texts && shape?.read && shape.kind === undefined);
       if (target.kind === "number" && isText) {
         report(
           "wrong-kind",
@@ -574,7 +611,8 @@ export async function lintMapping(
           ast as Node,
         );
       }
-      if (target.kind === "text" && shape?.kind === "number") {
+      // A whole number is written as it is in an EDIFACT message, not in a canonical document.
+      if (inbound && target.kind === "text" && shape?.kind === "number") {
         report(
           "wrong-kind",
           `${target.label} is a text, and this gives a number: copy the text of the message, or write it with $string() or $formatNumber().`,
@@ -582,7 +620,7 @@ export async function lintMapping(
         );
       }
     }
-    return shape;
+    return Object.assign(reader, shape === undefined ? {} : { shape });
   };
 
   const visit = async (
@@ -606,12 +644,13 @@ export async function lintMapping(
       }
       const under = child === "none" ? undefined : child;
       if (node.expression !== undefined) {
-        readField(node.expression, field, context, under);
-        const text = await textWithoutValue(node.expression);
+        const { readsWhatIsThere } = readField(node.expression, field, context, under);
+        const text = readsWhatIsThere ? undefined : await textWithoutValue(node.expression);
         if (text !== undefined) findings.push({ ...text, field });
         continue;
       }
-      const item = node.forEach === undefined ? context : readField(node.forEach, field, context);
+      const item =
+        node.forEach === undefined ? context : readField(node.forEach, field, context).shape;
       await visit(node.fields ?? {}, field, item, under);
     }
   };
@@ -635,12 +674,13 @@ export async function lintMapping(
 
 /**
  * A text put together with `&` from values that are missing: only the separators are left, `--` for
- * a date whose segment is not there. Found by running the expression on an empty input. Words or
- * digits beside the separators may be meant: a prefix, a count of nothing.
+ * a date whose segment is not there. Found by running the expression on an empty input, for one
+ * that reads only what may be missing: a qualifier, a property that is not required. Words or digits
+ * beside the separators may be meant: a prefix, a count of nothing.
  */
 async function textWithoutValue(expression: string): Promise<Omit<Finding, "field"> | undefined> {
   const ast: unknown = jsonata(expression).ast();
-  if (!joinsText(ast) || !readsInput(ast)) return undefined;
+  if (!joinsText(ast) || !readsInput(ast) || hasPattern(ast)) return undefined;
   try {
     const { value } = await compileMapping({ fields: { value: { expression } } }).run({});
     if (typeof value !== "string" || !/^[^\p{L}\p{N}]+$/u.test(value)) return undefined;

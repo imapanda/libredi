@@ -220,12 +220,12 @@ the fixtures show, it says one thing: that one is another written differently, `
 | `unknown-variable` | A variable that nothing gives a value, `$$`, or a function that does not exist, in a branch that no fixture takes | `$lookups`, `$root`, `$uppercase` |
 | `unknown-lookup` | A lookup table, or a key written in the expression, that is not there | The name of the table in `lookups` |
 | `wrong-value` | A constant that the field does not accept, or a value of a lookup table that only this field reads | `"cancellation"`, not `"cancelled"` |
-| `wrong-kind` | A text where the field is a number, or a number where it is a text | `$number(LIN.e1)` for a line number, `QTY.e1.c2` as it is for a quantity |
-| `never-true` | A comparison of a text with a number, or with a value the field never has | `c1 = "21"`, not `c1 = 21` |
+| `wrong-kind` | A text where a canonical field is a number, or a number where it is a text | `$number(LIN.e1)` for a line number, `QTY.e1.c2` as it is for a quantity |
+| `never-true` | A comparison of a text with a number, or with a value the field never has | `c1 = "21"`, not `c1 = 21`; `lineNumber = 1`, not `lineNumber = "1"` |
 | `always-true` | A code alone beside `or` | `e1 in ["BY", "OB"]`, not `e1 = "BY" or "OB"` |
 | `date-without-picture` | `$toMillis(date)` of a `DTM` | `$fromEdiDate(DTM[e1.c1 = "137"].e1)` |
 | `two-digit-year` | A picture with a year of two digits, `[Y01]`, which JSONata reads in the 1900s | `$fromEdiDate(date, "101")` |
-| `text-without-value` | A text of which only the separators are left when its values are missing: `"--"` for no date | `$d ? ... & "-" & ...` |
+| `text-without-value` | A text of which only the separators are left when its values are missing, `"--"` for no date: after a predicate that no segment may meet, or on fields that the schema does not require | `$d ? ... & "-" & ...` |
 | `unused-lookup` | A lookup table that no expression reads | Remove it, or use it |
 
 What no rule can know is whether a mapping drops something that matters. `libredi lint <mapping>
