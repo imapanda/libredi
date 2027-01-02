@@ -153,13 +153,15 @@ What the receiver counted, against what was announced.
 | `SG16.SG22.LIN`, and its `PIA` `SA` | One of `lines`; the levels (`CPS`) are not kept, and a line on several levels is refused |
 | `QTY` 12, 48, 194 | `despatchedQuantity`, `receivedQuantity` (required), `acceptedQuantity` |
 | `QVR` | One of `discrepancies`: its quantity, and its reason from the discrepancy code (`AC` `excess`, `AE` `notAnnounced`, `AF` `damaged`, `AG` `late`) or else from the quantity qualifier (119 `missing`, 121 `excess`, 124 `damaged`) |
-| `SG26.GIN` `BX`, `BJ` | `batchNumber`, `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
+| `SG26.GIN` `BX`, `BJ` | `batchNumber` (one: several are refused), `sscc`. A line without an SSCC takes those of the packages of its level (`SG17.SG18.SG20.GIN`), else of the level that holds it |
 
 - **No accepted quantity means that all of it is accepted**: the ERP mapping writes the quantity
   received in its place, and refuses a line that is damaged, expired or of another product without
   saying how much of it is accepted.
 - **An ERP file has less room than the message.** The ERP mapping refuses what its file cannot say:
   an advice that replaces or cancels an earlier one, a line in several units, a note.
+- **A quantity that the table does not name is refused.** QTY 195 and 196 are received and not
+  accepted, to be returned or destroyed: left unread, the whole of the line would count as accepted.
 - **QVR gives no unit**: its quantity is in the unit of the quantity received. A document that has
   a discrepancy in another unit is refused on the way out.
 - **Refused on the way out**: a reason without an agreed code (`expired`, `wrongProduct`, `other`),
@@ -187,6 +189,9 @@ What changes in an order that was already sent, or the whole order again.
   ordered. Ask your partner which of the two it sends.
 - **A cancellation cancels the whole order.** One that has lines is refused: partners write it to
   cancel those lines only, which is a change with action 2.
+- **Refused on the way in**: a change that changes nothing, as a whole or in a line; a replacement
+  without lines; a line number given twice; a quantity the table does not name; a price for another
+  unit than that of the quantity (`C509`, sixth component).
 - **Refused on the way out**: a note longer than one line of `FTX` (70 characters), rather than
   cut. Refused by the ERP mapping, whose file has no column for it: an invoicee, a reference to
   something else than the order, a price for several units and a line in several units.
@@ -327,6 +332,12 @@ Pitfalls:
 - **`$sum` and arithmetic go through floating point.** `$sum(...)` of quantities gives the number
   `10`, and `0.1 + 0.2` is not `0.3`. Copy amounts from the message; compute totals only where a
   rounding error cannot reach an invoice, or check them in a fixture.
+- **Looking for the rows of each line among all the rows is quadratic**: `$root.taxes[line = $n]` in
+  a `forEach` of 2,000 lines reads 2,000 rows 2,000 times, and a document has one second. Group
+  them once, in the `forEach` itself, which then gives each line with its rows:
+  `($byLine := taxes{$string(line): [$]}; lines.{"row": $, "taxes": $lookup($byLine, $string(line))})`.
+  Keep `function` out of an expression that groups: with one, more than a few hundred groups fail
+  with `TOO_DEEP` ([#724](https://github.com/imapanda/libredi/issues/724)).
 - **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A date that does not exist fails the document.** `$toMillis` refuses `"20300231"` read with
@@ -351,10 +362,15 @@ Pitfalls:
 ## What the sandbox refuses
 
 `$eval`, `$now`, `$millis`, `$random` and `$shuffle` are not available: the result must depend on
-the input alone. A document is also stopped by limits on time (1 s), recursion depth, sequence
-length, string length, padding, the size of its output (10,000,000 characters of JSON) and memory;
-[`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
-error codes.
+the input alone. An expression reads its input and its lookup tables, and nothing else: no file,
+no network, no environment.
+
+A document is also stopped by limits, far above what a message needs: 1 second for all its fields, a
+list of 1,000,000 items, a string of 1,000,000 characters, an output of 10,000,000 characters of
+JSON and a list or an object of 20,000,000 on the way, 100 levels of nesting, 128 MiB of memory. A
+mapping has at most 2,000 fields, and an expression 1,000 characters. The error names the limit,
+`A list may have at most 1000000 items (limit maxSequence)`, and
+[`@libredi/mapping`](../packages/mapping/README.md#what-a-run-may-cost) lists them with their codes.
 
 The lookup tables cannot be changed by an expression: each compiled mapping reads its own frozen
 copy, so a document never changes the output of the next ones

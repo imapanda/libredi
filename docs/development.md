@@ -79,7 +79,7 @@ containers have them.
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
 | `examples/flows` | The reference flows, such as ORDERS to CSV and CSV to DESADV: mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
-| `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads that sandboxes it with time, depth, sequence and memory limits. See its [README](../packages/mapping/README.md). |
+| `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads or processes that sandboxes it with limits on time, memory and the size of what it builds. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
@@ -88,8 +88,8 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`. |
-| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`. |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -130,7 +130,10 @@ partner: the body is the file as is, whatever its content type, up to 50 MiB, 60
 per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
 the bytes, records the message, then answers 201; a retry with the same `Idempotency-Key` answers
 200 with the same message, and
-a file received again is recorded as a `duplicate` of the original. A connector that has written
+a file received again is recorded as a `duplicate` of the original. A file is read back
+(`GET /api/messages/{id}/content` and `/files/{sha256}`) as the client takes it, never held whole:
+16 at once per replica, 8 of them for one token (503 with `Retry-After` beyond), 3 minutes at most
+for each, after which the connection is cut. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
@@ -154,11 +157,12 @@ document. A mapping that fails there (a runaway expression is stopped by the tra
 fixture, as before. A translator that does not answer (after three tries, `TRANSLATOR_TIMEOUT_MS`,
 10 s, each), is busy, or does not see the same archive makes the promotion, and its check, answer
 **503 with the reason** and promote nothing: it is never a pass and never a silent fall back.
-Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mapping/pool` (one worker,
-1 s per fixture, 128 MiB), so a mapping that loops or fills its heap fails its fixture and the api
-keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
-`work` network and share an archive volume with the translator. All of it is in memory until the M3
-schema lands.
+Without `TRANSLATOR_URL`, fixtures run in a worker process of `@libredi/mapping/pool` (one worker,
+1 s per fixture, 128 MiB, started when a mapping needs it), so a mapping that loops or fills its heap
+fails its fixture and the api keeps answering. Either way, the fixtures of a mapping have a minute
+together: those left after it fail. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would
+have to join the `work` network and share an archive volume with the translator. All of it is in
+memory until the M3 schema lands.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -222,6 +226,7 @@ against the partner's identifiers. So (#480):
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
 | `pnpm --filter @libredi/api dev` | Run a service from source with `node --watch`. |
 | `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db migrate` | Apply the migrations to a database: see the [README](../packages/db/README.md#migrations). |
+| `LIBREDI_DATABASE_URL=... pnpm --filter @libredi/db seed` | Fill a scratch database with a year of invented traffic, 2 million messages by default, to measure queries on large tables: see the [README](../packages/db/README.md#a-database-of-a-year). |
 | `scripts/test-database.sh` | The tests of `packages/db` against the PostgreSQL image of `infra/postgres`, in a container removed afterwards. |
 | `pnpm --filter @libredi/web dev` | Run the console with Vite; it forwards `/api` to `API_URL` (default `http://127.0.0.1:8080`, the api run as above with `PORT=8080`). Sign in with an API token. |
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
@@ -241,7 +246,7 @@ against the partner's identifiers. So (#480):
 | `scripts/scan-image.sh api [<image>]` | Scan that image for vulnerabilities with Grype, or pull and scan a published one such as `ghcr.io/imapanda/libredi-api:edge` (needs `docker`, `jq`, `curl`). |
 | `scripts/check-proxy.sh` | The limits of the reverse proxy on its image, with stubs behind it: requests per address, bodies, slow clients, security headers, HSTS (needs `docker`, `curl`, `jq`, `bash`; `PROXY_IMAGE` to skip the build). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, an encrypted backup checked and restored. |
-| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_REPLICAS=60` has three connectors replicas take a burst of files, each once (#109), `E2E_CHAOS=500` kills replicas under load (#101), `E2E_DRILL=1` backs up, destroys every volume and restores ([restore drill](backup.md#the-restore-drill)), `E2E_CONSOLE=1` runs the console in a real browser (Playwright in its official image, `services/web/e2e/`, with axe and contrast). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
+| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL; an ORDERS by mail over IMAP, its CSV as a signed webhook and its CONTRL back by mail); `E2E_MEASURE=300` then measures the chain, `E2E_REPLICAS=60` has three connectors replicas take a burst of files, each once (#109), `E2E_CHAOS=500` kills replicas under load (#101), `E2E_DRILL=1` backs up, destroys every volume and restores ([restore drill](backup.md#the-restore-drill)), `E2E_CONSOLE=1` runs the console in a real browser (Playwright in its official image, `services/web/e2e/`, with axe and contrast). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl` (with SMTP and IMAP), `openssl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up, encrypted with age, and restore the database of the stack, its roles and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/check-upgrade.sh` | Before an upgrade, with the stack of the current version running and the new code checked out: run the read-only queries of `scripts/upgrade-checks/` on its database and list what the new version would refuse ([upgrades](upgrades.md#checks-before-an-upgrade)). |
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |
@@ -261,6 +266,8 @@ against the partner's identifiers. So (#480):
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 | `scripts/test-connectors-resilience.sh` | Cut and slow the network in front of a real SFTP server (OpenSSH behind Toxiproxy, in containers), and check that the connectors end their polls and pushes in time, stop on a changed host key and take a folder of 10,000 files in bounded polls (needs `docker`): see [When a partner's server misbehaves](connectors.md#when-a-partners-server-misbehaves). |
+| `scripts/sftp-gateway.sh` | Set up the SFTP gateway through SFTPGo's REST API, or bring it up to date: its event rules, the account of the connectors' sweeper and its key, and the users of the partners and the ERP (`rules`, `sweeper`, `user <name>`; needs `curl`, `jq`, and `docker` for `user`): see [Install](install.md#first-partner-over-sftp). |
+| `scripts/test-sftp-intake.sh` | Check what a partner's upload becomes on SFTPGo itself, in one container, with the limits of `compose.yaml` and the rules, the sweeper's account and the users that `scripts/sftp-gateway.sh` makes: recorded once, kept under a name of its own while the connectors are down, never replaced, and sent again by the sweeper whatever the partner's own limits (needs `docker`, `go`, `node`, `curl`, `jq`, `ssh-keygen`): see the [SFTP gateway](sftp-gateway.md#files-left-in-in). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
 Go, from `services/connectors`:

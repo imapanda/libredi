@@ -249,6 +249,15 @@ describe("canonical documents, version 1", () => {
     it("rejects a negative discrepancy: its reason says which way it goes", () => {
       expect(line("discrepancies.0.quantity.value", "-6")).toBe(false);
     });
+    it("asks how much is accepted of a line whose goods may not be, and of no other", () => {
+      for (const reason of ["damaged", "expired", "wrongProduct", "missing", "late"]) {
+        const document = edit("receivingAdvice", "lines.0.discrepancies", [{ reason }]);
+        const unsaid = editDocument(document, "lines.0.acceptedQuantity");
+        expect(validate("receivingAdvice", unsaid), reason).toBe(
+          reason === "missing" || reason === "late",
+        );
+      }
+    });
     it("accepts a line of which nothing arrived", () => {
       expect(line("receivedQuantity.value", "0")).toBe(true);
     });

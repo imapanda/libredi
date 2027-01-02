@@ -11,49 +11,69 @@ const (
 	AuthNone  = "none"  // no check: the From header is taken as the sender wrote it
 )
 
+// Field is a header field of a mail: its name and its value.
+type Field struct{ Name, Value string }
+
 // Authenticated reports whether the receiving server authServID vouches for fromDomain
-// with the given method, in its Authentication-Results header (RFC 8601).
+// with the given method, in its Authentication-Results headers (RFC 8601). fields is the header
+// of the mail, top first.
 //
-// Only the topmost Authentication-Results header counts, and only if it carries
-// authServID: servers add trace headers at the top, so the first one is the receiving
-// server's own verdict. A sender can write Authentication-Results headers too, even with
+// Only the block of Authentication-Results headers at the top counts, and only if it carries
+// authServID: servers add trace headers at the top, so the first ones are the receiving
+// server's own verdict. It writes one header for all its checks, or one per check (RFC 8601,
+// section 2.2), as OpenDKIM and OpenDMARC behind Postfix do. A sender can write
+// Authentication-Results headers too, even with
 // the right authserv-id, and they sit below; and a header of another server above the
-// receiving server's is suspect. headers must be in the order of the message, top first.
+// receiving server's is suspect. So the block ends at the header of another server, or at the
+// next Received, which a server adds above what it was given.
 // The receiving server must add its verdict to every mail, and remove the
 // Authentication-Results headers that come from outside with its authserv-id (RFC 8601,
-// section 5). A mail with another header of that id below the first is refused: the server
-// does not remove them, and nothing tells which one it wrote.
+// section 5). A mail with another header of that id below the block is refused: the server
+// does not remove them, and nothing tells which one it wrote. So is one where two headers of the
+// block have a result of the method: a server writes each check once.
 //
 // For DKIM, only the signing domain (header.d) counts, never header.i, which the signer
 // chooses. Alignment is relaxed, as in DMARC: header.d may be the From domain or a parent of
 // it ("partner.example" vouches for "mail.partner.example"), but not a top-level domain.
-func Authenticated(headers []string, fromDomain, authServID, method string) bool {
+func Authenticated(fields []Field, fromDomain, authServID, method string) bool {
 	fromDomain = strings.ToLower(strings.TrimSuffix(fromDomain, "."))
-	if fromDomain == "" || authServID == "" || len(headers) == 0 {
+	if fromDomain == "" || authServID == "" {
 		return false
 	}
-	parts := resinfos(headers[0])
-	if len(parts[0]) == 0 || !strings.EqualFold(parts[0][0], authServID) {
-		return false
-	}
-	for _, h := range headers[1:] {
-		if below := resinfos(h); len(below[0]) > 0 && strings.EqualFold(below[0][0], authServID) {
-			return false
+	// The results of the method in the one header of the block that has any.
+	var results [][]string
+	started, ended := false, false
+	for _, f := range fields {
+		if strings.EqualFold(f.Name, "Received") {
+			ended = ended || started
+			continue
 		}
+		if !strings.EqualFold(f.Name, "Authentication-Results") {
+			continue
+		}
+		parts := resinfos(f.Value)
+		switch ours := len(parts[0]) > 0 && strings.EqualFold(parts[0][0], authServID); {
+		case ours && ended:
+			return false // below the block
+		case !ours && !started:
+			return false // another server above ours
+		case !ours:
+			ended = true
+			continue
+		}
+		started = true
+		of := resultsOf(parts[1:], method)
+		if len(of) > 0 && len(results) > 0 {
+			return false // the check twice
+		}
+		results = append(results, of...)
 	}
 	// A pass for the domain, and no other result of the method for it: a server that copied a
 	// sender's value unquoted could have let a second verdict in, and a fail next to a pass for
 	// the same domain is no pass (another signature, for another domain, may fail).
 	passed := false
-	for _, words := range parts[1:] {
-		if len(words) == 0 {
-			continue
-		}
-		name, result, ok := strings.Cut(words[0], "=")
-		name, _, _ = strings.Cut(name, "/") // method version, if any
-		if !ok || name != method {
-			continue
-		}
+	for _, words := range results {
+		_, result, _ := strings.Cut(words[0], "=")
 		for _, prop := range words[1:] {
 			key, value, _ := strings.Cut(prop, "=")
 			value = strings.Trim(value, `"`)
@@ -74,6 +94,22 @@ func Authenticated(headers []string, fromDomain, authServID, method string) bool
 		}
 	}
 	return passed
+}
+
+// resultsOf are the parts of an Authentication-Results header that hold a result of a method.
+func resultsOf(parts [][]string, method string) [][]string {
+	var of [][]string
+	for _, words := range parts {
+		if len(words) == 0 {
+			continue
+		}
+		name, _, ok := strings.Cut(words[0], "=")
+		name, _, _ = strings.Cut(name, "/") // method version, if any
+		if ok && name == method {
+			of = append(of, words)
+		}
+	}
+	return of
 }
 
 // resinfos splits an Authentication-Results value into its parts, separated by ";", and each
