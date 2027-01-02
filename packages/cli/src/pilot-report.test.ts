@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pilotCommand } from "./pilot.ts";
-import type { DaySummary, FlowSummary } from "./pilot-day.ts";
+import { type DaySummary, type FlowSummary, settingsOf } from "./pilot-day.ts";
 import { addDays, isWorkingDay } from "./pilot-days.ts";
 import type { DayDifference } from "./pilot-differences.ts";
 import type { Pilot } from "./pilot-file.ts";
@@ -34,6 +34,7 @@ const pilot: Pilot = {
     rules: [],
     notCompared: [],
     quiet: [],
+    mayBeEmpty: "as expected",
   })),
 };
 
@@ -47,6 +48,10 @@ const flow = (name: string, type: string, both: number, more: Partial<FlowSummar
     summary: { identical: both, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 },
     types: both === 0 ? {} : { [type]: { both, oneSide: 0 } },
     rules: [],
+    settings: settingsOf(
+      pilot,
+      pilot.flows.find((one) => one.name === name) as Pilot["flows"][number],
+    ),
     ...(both === 0 ? { emptyBecause: "as expected" } : {}),
     ...more,
   }) satisfies FlowSummary;
@@ -101,7 +106,8 @@ function complete(): { -readonly [K in keyof Recorded]: Recorded[K] } & { days: 
     inbound: [{ partner: "retail", folder: "/inbound/retail", waiting: 0, refused: 0 }],
     unseen: [],
     aside: [],
-    earlier: new Set(),
+    repeated: [],
+    elsewhere: new Set(),
     today: "2030-11-05",
   };
 }
@@ -289,6 +295,48 @@ describe("the exit criteria of the pilot", () => {
         r.today = "2030-11-07"; // what comes in today is compared tomorrow
       },
       "2 later days with files, not compared (2030-11-05, 2030-11-06)",
+    ],
+    [
+      "a folder that may be a day written otherwise",
+      4,
+      (r) => {
+        r.aside = [{ flow: "orders", side: "ours", folder: "2030-10-1", files: 2 }];
+      },
+      "orders, ours, 2030-10-1/: 2 files in a folder that is no day, compared by nobody",
+    ],
+    [
+      "a flow with nothing to compare, whose explanation was taken back",
+      4,
+      (r) => {
+        change(r, day("2030-10-08"), ({ date }) => ({
+          date,
+          differences: [],
+          summary: quietDay(date),
+        }));
+        r.pilot = {
+          ...pilot,
+          flows: pilot.flows.map(({ mayBeEmpty: _, ...one }) =>
+            one.name === "orders" ? one : { ...one, mayBeEmpty: "as expected" },
+          ),
+        };
+      },
+      "2030-10-08, orders: nothing to compare, and nobody said why",
+    ],
+    [
+      "an interchange with the reference of another day",
+      6,
+      (r) => {
+        r.repeated = [
+          { flow: "invoices", reference: "R1", date: "2030-10-09", first: "2030-10-08" },
+        ];
+      },
+      "1 interchange of Libredi with the reference of an earlier one to the same recipient, who would drop it as a duplicate (R1: 2030-10-08, then 2030-10-09)",
+    ],
+    [
+      "days compared with other folders than today's",
+      5,
+      (r) => change(r, day("2030-10-08"), withFlow("orders", { settings: "[]" })),
+      "1 day compared with other folders, types or pairing than the pilot file has now: to compare again (2030-10-08)",
     ],
     [
       "an entry left aside",
@@ -573,7 +621,7 @@ describe("the exit criteria of the pilot", () => {
   it("take an explanation of a day before the first one, when the pilot was started again", () => {
     const recorded = complete();
     recorded.log = new Map([["d-9", entry()]]);
-    recorded.earlier = new Set(["d-9"]);
+    recorded.elsewhere = new Set(["d-9"]);
     expect(evaluate(recorded).met).toBe(true);
   });
 
@@ -903,8 +951,58 @@ flows:
     await compareDay();
     expect(await missing("--until", "2030-10-16")).toEqual([]);
     expect(out).toContain(
-      "invoices, ours, replaced/: 1 file set aside in a folder that is no day, compared by nobody",
+      "invoices, ours, replaced/: 1 file in a folder that is no day, compared by nobody",
     );
+  });
+
+  it("do not take a file sent again on a day that nobody compared for the one of before", async () => {
+    await compareDay();
+    await write(
+      "theirs/2030-10-19/1.edi",
+      await readFile(join(root, "theirs/2030-10-15/1.edi"), "utf8"),
+    );
+    await run("report", "pilot.yaml");
+    expect(out).toContain("1 later day with files, not compared (2030-10-19)");
+    // One whose time changed since its comparison is the same file.
+    await write("ours/2.edi", invoice("1.00"));
+    const at = (path: string, time: string) =>
+      utimes(join(root, path), new Date(time), new Date(time));
+    await at("ours/2.edi", "2030-10-16T09:00Z");
+    await run("day", "pilot.yaml", "--date", "2030-10-16");
+    await at("ours/2.edi", "2030-10-18T09:00Z");
+    await run("report", "pilot.yaml", "--until", "2030-10-18");
+    expect(out).not.toContain("that no comparison has");
+  });
+
+  it("see a reference that Libredi gives again on another day, which no comparison of a day can", async () => {
+    const numbered = (number: string, reference: string) =>
+      invoice("1.00").replace("INV-1", number).replaceAll("R1", reference);
+    for (const [day, ours, theirs] of [
+      ["2030-10-15", "R1", "501"],
+      ["2030-10-16", "R1", "502"],
+    ] as const) {
+      await rm(join(root, "ours", day), { recursive: true, force: true });
+      await rm(join(root, "theirs", day), { recursive: true, force: true });
+      await write(`ours/${day}/a.edi`, numbered(`INV-${day}`, ours));
+      await write(`theirs/${day}/1.edi`, numbered(`INV-${day}`, theirs));
+      expect(await run("day", "pilot.yaml", "--date", day)).toBe(0);
+    }
+    await run("report", "pilot.yaml");
+    expect(out).toContain(
+      "1 interchange of Libredi with the reference of an earlier one to the same recipient, who would drop it as a duplicate (R1: 2030-10-15, then 2030-10-16)",
+    );
+  });
+
+  it("know the differences of the days after the last one that was chosen", async () => {
+    await compareDay();
+    const entries = (await ids()).map(
+      ({ id }) =>
+        `- { ids: [${id}], category: provider, reason: it rounds, author: A. Example, agreedBy: B. Example }\n`,
+    );
+    await write("differences.yaml", entries.join(""));
+    await write("pilot.yaml", PILOT.replace("start: 2030-10-15", "start: 2030-10-14"));
+    await run("report", "pilot.yaml", "--until", "2030-10-14");
+    expect(out).not.toContain("that no day of the pilot has");
   });
 
   it("do not take a day that is not over for a clean one", async () => {

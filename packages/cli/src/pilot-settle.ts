@@ -15,7 +15,7 @@ import {
   type Unsettled,
   unsettled,
 } from "./pilot-report.ts";
-import { unseenOf } from "./pilot-sources.ts";
+import { repeatedOf, unseenOf } from "./pilot-sources.ts";
 import { plain, reason } from "./plain.ts";
 import { writeWhole } from "./write-whole.ts";
 
@@ -118,16 +118,21 @@ export async function reportCommand(
   try {
     inbound = await inboundOf(criteria.partners);
   } catch (error) {
-    throw new PilotError(`the inbound folder of a partner cannot be read: ${reason(error)}`);
+    throw new PilotError(
+      `the inbound folder of a partner cannot be read: ${reason(error)}. Create it, or say why there is none with sendsNothing`,
+    );
   }
   const { start } = criteria;
   const withReports = await daysWithReports(pilot.reports);
-  const earlier = new Set<string>();
-  for (const date of withReports.filter((date) => date < start)) {
-    for (const { id } of await differencesOf(pilot.reports, date)) earlier.add(id);
+  const last = options.until ?? withReports.at(-1) ?? "";
+  const elsewhere = new Set<string>();
+  for (const date of withReports.filter((date) => date < start || date > last)) {
+    for (const { id } of await differencesOf(pilot.reports, date)) elsewhere.add(id);
   }
+  const within = withReports.filter((date) => date >= start && date <= last);
   const report = evaluate({
-    ...{ pilot, criteria, log, inbound, earlier },
+    ...{ pilot, criteria, log, inbound, elsewhere },
+    repeated: await repeatedOf(pilot, within),
     days: await recordedDays(pilot.reports, start, options.until),
     ...(await unseenOf(pilot, withReports, start)),
     today: dayOf(now, pilot.timeZone),

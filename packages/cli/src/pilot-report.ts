@@ -1,11 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DaySummary } from "./pilot-day.ts";
+import { type DaySummary, emptyBecause, settingsOf } from "./pilot-day.ts";
 import { addDays, daysBetween, isWorkingDay, weekdayOf } from "./pilot-days.ts";
 import { type DayDifference, differencesOf } from "./pilot-differences.ts";
 import type { Criteria, Pilot } from "./pilot-file.ts";
 import { CATEGORIES, type Category, type LogEntry, missingOf } from "./pilot-log.ts";
-import type { Aside, Unseen } from "./pilot-sources.ts";
+import type { Aside, Repeated, Unseen } from "./pilot-sources.ts";
 
 /*
  * `libredi pilot report`: whether the shadow pilot may end. It computes each criterion of
@@ -56,8 +56,10 @@ export interface Recorded {
   readonly unseen: readonly Unseen[];
   /** The folders in them that are no day, which nothing reads. */
   readonly aside: readonly Aside[];
-  /** The differences of the days before the first one, which the log may explain too. */
-  readonly earlier: ReadonlySet<string>;
+  /** The interchanges of Libredi's with a reference of another day. */
+  readonly repeated: readonly Repeated[];
+  /** The differences of the days before the first one or after the last, which the log may explain. */
+  readonly elsewhere: ReadonlySet<string>;
   /** The day it is, in the time zone of the pilot: it is not over. */
   readonly today: string;
   /** The last day was chosen (`--until`), and is not the last one that was compared. */
@@ -303,9 +305,13 @@ function partners(recorded: Recorded): CriterionResult {
   return criterion.result(3, "Partners");
 }
 
+/** The folder of what a fix replaced, next to the folders of the days (docs/pilot.md). */
+const REPLACED = "replaced";
+
 /** 4: nothing that one side only has, and nothing left aside without a reason. */
 function sameFiles(recorded: Recorded): CriterionResult {
-  const { days } = recorded;
+  const { days, pilot } = recorded;
+  const flows = new Map(pilot.flows.map((flow) => [flow.name, flow]));
   const criterion = new Criterion();
   let compared = 0;
   for (const day of days) {
@@ -325,7 +331,12 @@ function sameFiles(recorded: Recorded): CriterionResult {
       compared += count("identical") + count("different");
       const others = Object.values(flow.uncompared ?? {}).reduce((sum, n) => sum + n, 0);
       const skipped = flow.skipped.ours + flow.skipped.theirs;
-      const unexplained = flow.result === "empty" && flow.emptyBecause === undefined;
+      // An explanation that was taken back since explains nothing any more.
+      const now = flows.get(flow.name);
+      const unexplained =
+        flow.result === "empty" &&
+        (flow.emptyBecause === undefined ||
+          (now !== undefined && emptyBecause(now, date) === undefined));
       const problems = [
         ...(flow.result === "failed" ? ["not compared"] : []),
         ...(count("onlyOurs") === 0 ? [] : [`${count("onlyOurs")} only in ours`]),
@@ -345,8 +356,11 @@ function sameFiles(recorded: Recorded): CriterionResult {
     criterion.lacks(`${date}, ${flow}, ${side}: ${what} (${some(names, 3)})`, what);
   }
   for (const { flow, side, folder, files } of recorded.aside) {
-    const what = `${plural(files, "file")} set aside in a folder that is no day, compared by nobody`;
-    criterion.found(`${flow}, ${side}, ${folder}/: ${what}`, what);
+    const what = `${plural(files, "file")} in a folder that is no day, compared by nobody`;
+    const text = `${flow}, ${side}, ${folder}/: ${what}`;
+    // What a fix replaced has its name; anything else may be a day written otherwise (2030-10-1).
+    if (folder === REPLACED) criterion.found(text, what);
+    else criterion.lacks(text, what);
   }
   const both = plural(compared, "file or message", "files and messages");
   criterion.foundCount(`${both} that both sides have`);
@@ -479,8 +493,20 @@ function differences(recorded: Recorded): CriterionResult {
     const which = gone.map(({ flow, rule }) => `${flow}: ${rule}`);
     criterion.lacks(`${what} (${some([...new Set(which)])})`, what);
   }
+  const current = new Map(
+    recorded.pilot.flows.map((flow) => [flow.name, settingsOf(recorded.pilot, flow)]),
+  );
+  const otherwise = days.filter(({ summary }) =>
+    summary?.flows.some(
+      ({ name, settings }) => current.has(name) && settings !== current.get(name),
+    ),
+  );
+  if (otherwise.length > 0) {
+    const what = `${plural(otherwise.length, "day")} compared with other folders, types or pairing than the pilot file has now: to compare again`;
+    criterion.lacks(`${what} (${some(otherwise.map(({ date }) => date))})`, what);
+  }
   const known = new Set(all.map(({ id }) => id));
-  const strangers = [...log.keys()].filter((id) => !known.has(id) && !recorded.earlier.has(id));
+  const strangers = [...log.keys()].filter((id) => !known.has(id) && !recorded.elsewhere.has(id));
   if (strangers.length > 0) {
     const what = `the log explains ${plural(strangers.length, "difference")} that no day of the pilot has`;
     criterion.lacks(`${what}: ${some(strangers)}`, what);
@@ -528,6 +554,12 @@ function nothingLost(recorded: Recorded): CriterionResult {
     criterion.lacksCount(
       `${plural(open.length, "difference")} in the acknowledgements not settled: ${reasons(open)}`,
     );
+  }
+  const { repeated } = recorded;
+  if (repeated.length > 0) {
+    const what = `${plural(repeated.length, "interchange")} of Libredi with the reference of an earlier one to the same recipient, who would drop it as a duplicate`;
+    const which = repeated.map((one) => `${one.reference}: ${one.first}, then ${one.date}`);
+    criterion.lacks(`${what} (${some(which, 3)})`, what);
   }
   for (const { partner, folder, waiting, refused } of inbound) {
     for (const [count, what] of [

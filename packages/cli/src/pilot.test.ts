@@ -544,7 +544,7 @@ flows:
       { name: "acknowledgements", result: "identical", summary: { identical: 1 } },
     ]);
     const text = out.join("");
-    expect(text).toContain("- invoices: interchange-reference 1, numbers 1\n");
+    expect(text).toContain("- invoices: interchange-reference 2, numbers 1\n");
     expect(text).toContain(
       "- invoices: document-time on, because the provider writes the hour of the invoice\n",
     );

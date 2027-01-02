@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { parseInterchanges } from "@libredi/edifact";
 import { dayOf, isDay } from "./pilot-days.ts";
 import { type Pilot, PilotError } from "./pilot-file.ts";
 import { reason } from "./plain.ts";
@@ -36,7 +37,13 @@ async function* entriesOf(
   folder: string,
   timeZone: string,
   aside: (folder: string, files: number) => void,
-): AsyncGenerator<{ readonly date: string; readonly name: string; readonly path: string }> {
+): AsyncGenerator<{
+  readonly date: string;
+  readonly name: string;
+  readonly path: string;
+  /** In the folder of its day, and not of the time it has. */
+  readonly dated: boolean;
+}> {
   for (const { name } of await readdir(folder, { withFileTypes: true })) {
     const path = join(folder, name);
     const found = await stat(path).catch((error: unknown) => {
@@ -45,10 +52,11 @@ async function* entriesOf(
       throw error;
     });
     if (found === undefined) continue;
-    if (!found.isDirectory()) yield { date: dayOf(found.mtime, timeZone), name, path };
+    if (!found.isDirectory())
+      yield { date: dayOf(found.mtime, timeZone), name, path, dated: false };
     else if (isDay(name)) {
       for (const inner of await readdir(path)) {
-        yield { date: name, name: inner, path: join(path, inner) };
+        yield { date: name, name: inner, path: join(path, inner), dated: true };
       }
     } else aside(name, (await readdir(path)).length);
   }
@@ -103,12 +111,13 @@ export async function unseenOf(
         const other = (folder: string, files: number) => {
           if (files > 0) aside.push({ flow: flow.name, side, folder, files });
         };
-        for await (const { date, name, path } of entriesOf(flow[side], pilot.timeZone, other)) {
+        const entries = entriesOf(flow[side], pilot.timeZone, other);
+        for await (const { date, name, path, dated } of entries) {
           if (date < start) continue;
           // The copy of its own day first: the others are for a file whose time changed since.
-          const having = (copies.get(name) ?? []).toSorted(
-            (a, b) => Number(b === date) - Number(a === date),
-          );
+          const having = (copies.get(name) ?? [])
+            .filter((day) => !dated || day === date)
+            .sort((a, b) => Number(b === date) - Number(a === date));
           let seen = false;
           for (const day of having) {
             seen = await same(path, join(pilot.reports, day, flow.name, side, name));
@@ -125,4 +134,50 @@ export async function unseenOf(
     }
   }
   return { unseen, aside };
+}
+
+/** An interchange of Libredi's with the reference of an earlier one, on another day. */
+export interface Repeated {
+  readonly flow: string;
+  readonly reference: string;
+  readonly date: string;
+  readonly first: string;
+}
+
+/**
+ * The interchanges of Libredi's that have the reference of one of another day, for the same
+ * recipient: each comparison sees its day only, and a partner drops the second as a duplicate.
+ */
+export async function repeatedOf(pilot: Pilot, days: readonly string[]): Promise<Repeated[]> {
+  const repeated: Repeated[] = [];
+  const first = new Map<string, { date: string; name: string; bytes: Buffer }>();
+  // Flows of one folder have the same copies: each folder once.
+  const folders = new Map(
+    pilot.flows.filter(({ files }) => "edifact" in files).map((flow) => [flow.ours, flow.name]),
+  );
+  for (const flow of folders.values()) {
+    for (const date of days) {
+      const folder = join(pilot.reports, date, flow, "ours");
+      const names = await readdir(folder).catch((error: unknown) => {
+        if (isMissing(error)) return [];
+        throw error;
+      });
+      for (const name of names.sort()) {
+        const bytes = await readFile(join(folder, name));
+        for (const { unb } of parseInterchanges(bytes).interchanges) {
+          const reference = unb?.text(5, 1) ?? "";
+          if (unb === null || reference === "") continue;
+          const party = (element: number) => [unb.text(element, 1), unb.text(element, 2) ?? ""];
+          const key = JSON.stringify([party(2), party(3), reference]);
+          const before = first.get(key);
+          if (before === undefined) first.set(key, { date, name, bytes });
+          // The same file, compared on two days as its time changed, is one interchange.
+          else if (before.date !== date && !(before.name === name && before.bytes.equals(bytes))) {
+            repeated.push({ flow, reference, date, first: before.date });
+          }
+        }
+      }
+    }
+  }
+  return repeated;
 }

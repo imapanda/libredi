@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { compare, type ErpReport } from "./compare.ts";
 import { compareEdifact, type EdifactReport } from "./compare-edifact.ts";
 import { type CliContext, EXIT } from "./context.ts";
@@ -100,6 +100,8 @@ export interface FlowSummary {
   readonly error?: string;
   /** The rules of the pilot for this flow, each with its reason. */
   readonly rules: readonly { readonly rule: string; readonly reason: string }[];
+  /** What else the pilot file said of it that day: see settingsOf. */
+  readonly settings: string;
   /** How often each rule took two values as equal; the report has the values. */
   readonly absorbed?: Readonly<Record<string, number>>;
   /**
@@ -138,6 +140,19 @@ const COUNTS = ["identical", "different", "onlyOurs", "onlyTheirs", "unreadable"
 
 const isCounts = (value: unknown): value is Record<string, number> =>
   isObject(value) && Object.values(value).every((count) => typeof count === "number");
+
+/**
+ * What a flow compares and how, its rules apart: the report asks for the days to be compared again
+ * when it changes. The folders are written from the reports, so that the pilot may be moved.
+ */
+export function settingsOf({ reports }: Pilot, flow: PilotFlow): string {
+  const from = (path: string) => relative(reports, path);
+  return JSON.stringify([
+    ...[from(flow.ours), from(flow.theirs), flow.pairBy ?? ""],
+    "flow" in flow.files ? from(flow.files.flow) : flow.files.edifact.toSorted(),
+    flow.notCompared.map(({ type }) => type).sort(),
+  ]);
+}
 
 /** The comparison of a flow: its command, and the arguments after the two folders. */
 function comparisonOf(flow: PilotFlow): { command: typeof compare; args: string[] } {
@@ -212,9 +227,10 @@ async function compareFlow(
 ): Promise<Compared> {
   const folder = join(pilot.reports, day, flow.name);
   const rules = flow.rules.map(({ rule, reason }) => ({ rule, reason }));
+  const settings = settingsOf(pilot, flow);
   const none = { ours: 0, theirs: 0 };
   const failed = (error: string, files = none, skipped = none): Compared => ({
-    summary: { name: flow.name, result: "failed", files, skipped, error, rules },
+    summary: { name: flow.name, result: "failed", files, skipped, error, rules, settings },
   });
   let files: { ours: number; theirs: number };
   let skipped: { ours: number; theirs: number };
@@ -271,6 +287,7 @@ async function compareFlow(
       skipped,
       summary,
       rules,
+      settings,
       ...detailsOf(parsed, pilot, flow),
     } as const;
     if ("edifact" in flow.files) {
@@ -301,7 +318,7 @@ const isSettled = (flow: FlowSummary) =>
   flow.uncompared === undefined;
 
 /** Why a flow may have nothing to compare this day, as far as the pilot file says. */
-function emptyBecause(flow: PilotFlow, day: string): string | undefined {
+export function emptyBecause(flow: PilotFlow, day: string): string | undefined {
   const quiet = flow.quiet.find(({ date }) => date === day);
   return quiet?.reason ?? flow.mayBeEmpty ?? (isWorkingDay(day) ? undefined : "not a working day");
 }

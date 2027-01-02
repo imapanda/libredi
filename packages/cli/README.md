@@ -438,11 +438,12 @@ each pair of values (`absorbed`), ignored ones included.
 
 The counts and references of each side's envelope (`UNT`, `UNE`, `UNZ`) are checked against its own
 file, and a wrong one is a difference. So is a reference that one side gives twice, which a partner
-takes for a duplicate and drops. The other errors of a message (a character that its character
-set does not have) are listed with it, by code (`otherErrors`), and are no difference when both
-sides have the same value; a text that cannot be decoded is compared by its bytes. Two messages that
-need more than 2,000 edits to align are paired by what their segments are, and the segments that are
-in another order are differences like the others.
+takes for a duplicate and drops: within the files that are compared (`libredi pilot report` looks
+across the days). The other errors of a message (a character that its character set does not have)
+are listed with it, by code (`otherErrors`), and are no difference when both sides have the same
+value; a text that cannot be decoded is compared by its bytes. Two messages that need more than
+2,000 edits to align are paired by what their segments are, and the segments that are in another
+order are differences like the others.
 
 ```text
 INVOIC INV-2030-0101 (out.edi / 77001.edi): 3 differences
