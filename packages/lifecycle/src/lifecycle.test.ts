@@ -95,6 +95,15 @@ describe("the lifecycle", () => {
     expect(move("parsed", "failed", { component: "worker", error }).error).toEqual(error);
   });
 
+  it("says that a delivery went to the shadow folder, and only a delivery (#806)", () => {
+    const shadow = { component: "worker", shadow: true };
+    expect(move("mapped", "delivered", shadow).shadow).toBe(true);
+    expect(move("mapped", "delivered", { component: "worker", shadow: false })).not.toHaveProperty(
+      "shadow",
+    );
+    expect(() => move("parsed", "validated", shadow)).toThrow("only a delivery");
+  });
+
   it("needs an error to fail, an original to be a duplicate, and neither otherwise", () => {
     expect(() => move("parsed", "failed", { component: "worker" })).toThrow(
       "an error goes with a move to failed",

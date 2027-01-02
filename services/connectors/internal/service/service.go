@@ -885,6 +885,11 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
+	if s.shadow != "" {
+		// Every delivery passes here, whatever registered its destination: in shadow mode, nothing
+		// else is called.
+		send = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, string(env.Environment), d) }
+	}
 	if err := send(ctx, d); err != nil {
 		s.refused(string(env.Environment), d.Endpoint, err)
 		return err

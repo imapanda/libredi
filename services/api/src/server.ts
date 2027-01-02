@@ -11,6 +11,7 @@ import { TokenService } from "./auth/service.ts";
 import { MappingChecker } from "./configuration/document-checker.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
+import { environmentsOf } from "./configuration/model.ts";
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
@@ -124,6 +125,7 @@ export async function createApiServer(
   );
   // On PostgreSQL with the database (#288's interface, PgConfigurationRepository); in memory otherwise.
   const configuration = new ConfigurationService({
+    environments: environmentsOf(env),
     fixtures,
     checker,
     ...(storage === undefined ? {} : { repository: storage.configuration }),

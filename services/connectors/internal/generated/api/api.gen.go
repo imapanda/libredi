@@ -1255,6 +1255,11 @@ type Environment struct {
 	IsProduction bool   `json:"isProduction"`
 	Key          string `json:"key"`
 	Name         string `json:"name"`
+
+	// Shadow True in shadow mode, which is the same for every environment of an installation: what it
+	// would send is written to a folder of the machine, and nobody receives it. A message is
+	// `delivered` once its files are there.
+	Shadow bool `json:"shadow"`
 }
 
 // EnvironmentList defines model for EnvironmentList.
@@ -1677,7 +1682,11 @@ type MessageTransition struct {
 
 	// Mappings Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
 	Mappings []MappingVersionRef `json:"mappings"`
-	To       MessageTransitionTo `json:"to"`
+
+	// Shadow True for a move to `delivered` in shadow mode: the files were written to the shadow
+	// folder, and nobody received them.
+	Shadow bool                `json:"shadow"`
+	To     MessageTransitionTo `json:"to"`
 }
 
 // MessageTransitionFrom defines model for MessageTransition.From.

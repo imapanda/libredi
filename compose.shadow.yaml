@@ -16,6 +16,8 @@
 # so that losing this file (an upgrade, another .env) stops them instead of sending. Check both with
 # scripts/check-shadow.sh. Only compose.override.yaml, which is yours and read last, could undo it.
 #
+# The api is told too, and only says so: the console shows it on every page.
+#
 # packages/contracts/src/compose-shadow.test.ts checks this file.
 
 networks:
@@ -24,6 +26,9 @@ networks:
     internal: true
 
 services:
+  api:
+    environment:
+      LIBREDI_SHADOW_MODE: "on"
   connectors:
     environment:
       LIBREDI_SHADOW_DIR: /var/lib/libredi/shadow

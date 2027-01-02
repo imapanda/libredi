@@ -2867,7 +2867,8 @@ export const openapi: { readonly [key: string]: unknown } = {
         "required": [
           "key",
           "name",
-          "isProduction"
+          "isProduction",
+          "shadow"
         ],
         "additionalProperties": false,
         "properties": {
@@ -2880,6 +2881,10 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "isProduction": {
             "type": "boolean"
+          },
+          "shadow": {
+            "type": "boolean",
+            "description": "True in shadow mode, which is the same for every environment of an installation: what it\nwould send is written to a folder of the machine, and nobody receives it. A message is\n`delivered` once its files are there.\n"
           }
         }
       },
@@ -4013,7 +4018,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "flowId",
           "mappingVersions",
           "mappings",
-          "error"
+          "error",
+          "shadow"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4090,6 +4096,10 @@ export const openapi: { readonly [key: string]: unknown } = {
                 "type": "string"
               }
             }
+          },
+          "shadow": {
+            "type": "boolean",
+            "description": "True for a move to `delivered` in shadow mode: the files were written to the shadow\nfolder, and nobody received them.\n"
           }
         }
       },

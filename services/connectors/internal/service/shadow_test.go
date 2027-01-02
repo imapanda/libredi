@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -236,6 +237,63 @@ func TestShadowModeReachesNoEndpoint(t *testing.T) {
 	}
 	if !strings.Contains(registry.Render(), "libredi_connector_shadow_mode 1\n") {
 		t.Error("the metrics do not say the shadow mode is on")
+	}
+}
+
+// The way out is closed where every delivery passes, not only where the endpoints of the
+// configuration are registered: a destination that anything else adds is in the shadow folder too.
+func TestShadowModeHoldsADestinationOfAnyOrigin(t *testing.T) {
+	o := everyOutboundPath(t)
+	shadow := t.TempDir()
+	svc, queue := o.run(t, map[string]string{"INTAKE_TOKEN": "intake-token"}, Options{Shadow: shadow})
+	drained(t, queue)
+	svc.senders[senderKey("production", "added-elsewhere")] = func(context.Context, Delivery) error {
+		t.Error("the destination was reached")
+		return nil
+	}
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNH+1+ORDERS'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.send(t, queue, "production", "added-elsewhere", "orders.edi", string(ref))
+	drained(t, queue)
+	if got := deliveredUnder(t, shadow); !slices.Contains(got, "production/added-elsewhere/orders.edi") {
+		t.Errorf("the shadow folder holds %v", got)
+	}
+}
+
+// The result of a delivery says that the file went to the shadow folder, for the history of its
+// message (#806); without the mode, it says nothing of it.
+func TestTheResultSaysThatTheFileWentToTheShadowFolder(t *testing.T) {
+	validate := resultSchema(t)
+	for _, shadow := range []string{t.TempDir(), ""} {
+		o := everyOutboundPath(t)
+		if shadow == "" {
+			o.cfg.Endpoints = slices.DeleteFunc(o.cfg.Endpoints, func(e Endpoint) bool { return e.Name != "erp-orders" })
+		}
+		_, queue := o.run(t, map[string]string{"INTAKE_TOKEN": "intake-token"}, Options{Shadow: shadow})
+		o.send(t, queue, "production", "nowhere", "orders.edi", strings.Repeat("a", 64))
+		drained(t, queue)
+		results, err := queue.Claim(t.Context(), ResultQueue, 20, time.Minute)
+		if err != nil || len(results) < 2 {
+			t.Fatalf("%d results, %v", len(results), err)
+		}
+		for _, r := range results {
+			var env struct{ Payload map[string]any }
+			if err := json.Unmarshal(r.Message, &env); err != nil {
+				t.Fatal(err)
+			}
+			if err := validate.Validate(any(env.Payload)); err != nil {
+				t.Errorf("%s: %v", r.Message, err)
+			}
+			said, want := env.Payload["shadow"], any(nil)
+			if shadow != "" && env.Payload["outcome"] == "delivered" {
+				want = true
+			}
+			if said != want {
+				t.Errorf("shadow %q, outcome %v: the result says shadow %v, want %v", shadow, env.Payload["outcome"], said, want)
+			}
+		}
 	}
 }
 

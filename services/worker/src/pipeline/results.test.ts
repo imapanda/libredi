@@ -123,6 +123,17 @@ describe("the results of deliveries", () => {
     expect(history(id)).toHaveLength(4);
   });
 
+  it("says in the history of a message that its file went to the shadow folder (#806)", async () => {
+    const { id, csv } = await mapped();
+    await result(id, { archiveSha256: csv, outcome: "delivered", shadow: true });
+    await handle();
+    expect(store.transitions.get(id)?.at(-1)).toMatchObject({ to: "delivered", shadow: true });
+    const other = await mapped();
+    await result(other.id, { archiveSha256: other.csv, outcome: "delivered" });
+    await handle();
+    expect(store.transitions.get(other.id)?.at(-1)).not.toHaveProperty("shadow");
+  });
+
   it("fails a message whose file the connectors could not deliver, with their error", async () => {
     const { id, csv } = await mapped();
     await result(id, {

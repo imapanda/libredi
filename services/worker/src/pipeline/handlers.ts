@@ -1289,6 +1289,7 @@ export function createEventHandler(
       outcome: "delivered" | "failed";
       at: string;
       error?: { code: string; message: string };
+      shadow?: true;
     };
     const at = new Date(result.at);
     if (result.outcome === "failed") {
@@ -1305,10 +1306,11 @@ export function createEventHandler(
       return;
     }
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
+    const shadow = result.shadow === true;
     if (marked === "all" && message.state === "mapped") {
-      await store.record(client, message.id, move("mapped", "delivered", { component, at }));
+      await store.record(client, message.id, move("mapped", "delivered", { component, at, shadow }));
     } else if (marked === "all" && message.state === "failed") {
-      await store.record(client, message.id, move("failed", "delivered", { component, at }));
+      await store.record(client, message.id, move("failed", "delivered", { component, at, shadow }));
     }
   };
 }

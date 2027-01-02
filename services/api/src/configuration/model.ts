@@ -4,6 +4,20 @@ export interface Environment {
   readonly key: string;
   readonly name: string;
   readonly isProduction: boolean;
+  /** In shadow mode, nothing it sends leaves (docs/pilot.md). */
+  readonly shadow?: boolean;
+}
+
+/** compose.shadow.yaml says it here to the api, as it says it to the connectors, which enforce it. */
+const SHADOW_VARIABLE = "LIBREDI_SHADOW_MODE";
+
+/** The environments of an installation, all in shadow mode when it is on. */
+export function environmentsOf(env: NodeJS.ProcessEnv): readonly Environment[] {
+  const mode = env[SHADOW_VARIABLE] || "off";
+  if (mode !== "on" && mode !== "off") {
+    throw new Error(`${SHADOW_VARIABLE} is on or off, not ${JSON.stringify(mode)}`);
+  }
+  return DEFAULT_ENVIRONMENTS.map((environment) => ({ ...environment, shadow: mode === "on" }));
 }
 
 export const DEFAULT_ENVIRONMENTS: readonly Environment[] = [

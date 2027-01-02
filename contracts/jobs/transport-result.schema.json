@@ -47,6 +47,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "shadow": {
+      "description": "For outcome delivered, in shadow mode (docs/pilot.md): the file was written to the shadow folder, and its endpoint never had it. Absent otherwise.",
+      "const": true
     }
   },
   "allOf": [
@@ -61,7 +65,8 @@
       },
       "then": {
         "properties": {
-          "error": true
+          "error": true,
+          "shadow": false
         },
         "required": ["error"]
       },

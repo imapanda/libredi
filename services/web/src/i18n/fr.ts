@@ -98,6 +98,10 @@ export const fr: Messages = {
   "nav.flows": "Flux",
   "form.save": "Enregistrer",
   "form.cancel": "Annuler",
+  "shadow.title": "Mode fantôme\u00A0: rien n’est envoyé.",
+  "shadow.text":
+    "Ce que Libredi enverrait va dans un dossier de sa machine. Un message affiché comme livré n’a atteint ni le partenaire ni l’ERP.",
+
   "partners.title": "Partenaires",
   "partners.new": "Nouveau partenaire",
   "partners.editTitle": "Modifier le partenaire",

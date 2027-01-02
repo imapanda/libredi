@@ -100,6 +100,7 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
         mappingVersions: [...transition.mappingVersions],
         mappings: (transition.mappings ?? []).map((ref) => ({ ...ref })),
         error: transition.error === null ? null : { ...transition.error },
+        shadow: transition.shadow === true,
       }),
     ),
     transitionsTruncated: history.transitionsTruncated,

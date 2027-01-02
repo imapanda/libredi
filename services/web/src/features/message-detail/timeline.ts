@@ -17,6 +17,8 @@ export type TimelineEvent =
       readonly component: string;
       readonly mappingVersions: readonly string[];
       readonly error: { readonly code: string; readonly message: string } | null;
+      /** Delivered in shadow mode: to its folder, and to nobody. */
+      readonly shadow: boolean;
     }
   | {
       readonly kind: "output";
@@ -53,6 +55,7 @@ export function timelineOf(message: Message, history: History): TimelineEvent[] 
         component: transition.component,
         mappingVersions: versionLabels(transition.mappings, transition.mappingVersions),
         error: transition.error,
+        shadow: transition.shadow,
       }),
     ),
     ...history.outputs.flatMap((output): TimelineEvent[] => [

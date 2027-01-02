@@ -96,6 +96,10 @@ export const en = {
   "nav.flows": "Flows",
   "form.save": "Save",
   "form.cancel": "Cancel",
+  "shadow.title": "Shadow mode: nothing is sent.",
+  "shadow.text":
+    "What Libredi would send goes to a folder of its machine. A message shown as delivered reached neither the partner nor the ERP.",
+
   "partners.title": "Partners",
   "partners.new": "New partner",
   "partners.editTitle": "Change the partner",

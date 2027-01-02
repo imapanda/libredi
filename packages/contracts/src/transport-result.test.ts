@@ -25,6 +25,12 @@ describe("contracts/jobs/transport-result.schema.json", () => {
     expect(payload({ ...rest, outcome: "delivered", attempt: 1 })).toBe(true);
   });
 
+  it("accepts a delivery to the shadow folder, which is no failure (#806)", () => {
+    const { error: _error, ...rest } = example.payload;
+    expect(payload({ ...rest, outcome: "delivered", attempt: 1, shadow: true })).toBe(true);
+    expect(payload({ ...rest, outcome: "delivered", attempt: 1, shadow: false })).toBe(false);
+  });
+
   it.each(["deliveryId", "archiveSha256", "outcome", "at", "attempt"])(
     "rejects a payload without %s",
     (field) => {
@@ -36,6 +42,7 @@ describe("contracts/jobs/transport-result.schema.json", () => {
   it.each([
     ["a failure without its error", { error: undefined }],
     ["a success with an error", { outcome: "delivered" }],
+    ["a failure in the shadow folder", { shadow: true }],
     ["an outcome that is not one", { outcome: "sent" }],
     ["an attempt of 0", { attempt: 0 }],
     ["a time that is not a date-time", { at: "yesterday" }],

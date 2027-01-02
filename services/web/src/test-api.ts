@@ -21,6 +21,8 @@ export function fakeApi() {
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
+    /** Whether the installation is in shadow mode (#806). */
+    shadow: false,
     partners: [] as Schemas["Partner"][],
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
@@ -333,6 +335,14 @@ export function fakeApi() {
     if (method === "GET") {
       if (path.endsWith("/partners")) {
         return json(200, { items: config.partners.filter((p) => p.environment === environment) });
+      }
+      if (path === "/environments") {
+        const environment = (key: string, name: string, isProduction: boolean) => ({
+          ...{ key, name, isProduction, shadow: config.shadow },
+        });
+        return json(200, {
+          items: [environment("test", "Test", false), environment("production", "Production", true)],
+        });
       }
       if (path === "/mappings") return json(200, { items: config.mappings });
       if (path.endsWith("/endpoints")) {
