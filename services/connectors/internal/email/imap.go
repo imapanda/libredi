@@ -153,6 +153,8 @@ type Poller struct {
 	cut      []imap.UID
 	validity uint32
 	stopped  map[imap.UID]bool // the messages earlier polls stopped at: they go last
+	// The logins refused in a row, for other reasons than their credentials.
+	failedLogins int
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -170,18 +172,47 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 // PollOnce processes the unseen messages under the mailbox lease. It returns
 // lease.ErrHeld when another replica holds it.
 func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
-	var got []Received
+	got, _, err := p.pollOnce(ctx, 0)
+	return got, err
+}
+
+func (p *Poller) leaseKey() string { return "imap:" + p.Endpoint }
+
+// pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
+// leaves the mailbox alone until then.
+func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Received, wait time.Duration, err error) {
+	wait = interval
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
-		return nil, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
+		return nil, wait, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
 	}
-	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
 		defer cancel()
 		var err error
 		got, err = p.poll(ctx, h)
+		if interval > 0 {
+			wait = p.waitAfter(err, interval)
+			h.Rest(wait)
+		}
 		return err
 	})
-	return got, err
+	return got, wait, err
+}
+
+// waitAfter is the wait after a poll: the interval, or the wait the intake asked for
+// (Retry-After), whichever is longer; longer each time after login failures in a row.
+func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
+	var failed loginFailed
+	if errors.As(err, &failed) {
+		p.failedLogins++
+	} else {
+		p.failedLogins = 0
+	}
+	wait := retry.Wait(err, interval)
+	if p.failedLogins > 1 {
+		wait = max(wait, loginBackoff(interval, p.failedLogins))
+	}
+	return wait
 }
 
 // dial connects to the server. It returns the TCP connection under the client too: closing it
@@ -673,44 +704,19 @@ func safeName(name string) string {
 	return name
 }
 
-// Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A login refused for its
+// Run polls every interval until ctx is done: one poll an interval for all the replicas of a
+// database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
+// other errors go to onError, which may be nil. A login refused for its
 // credentials stops Run after reporting it; after other login failures in a row, Run waits
 // longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	failedLogins := 0
-	for {
-		_, err := p.PollOnce(ctx)
-		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			if onError != nil {
-				onError(err)
-			}
-			if retry.IsPermanent(err) {
-				return err
-			}
+	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
+		_, wait, err := p.pollOnce(ctx, interval)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
+			onError(err)
 		}
-		var failed loginFailed
-		if errors.As(err, &failed) {
-			failedLogins++
-		} else if !errors.Is(err, lease.ErrHeld) {
-			failedLogins = 0
-		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
-		timer := time.NewTimer(retry.Wait(err, interval))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-		if failedLogins > 1 {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(loginBackoff(interval, failedLogins) - interval):
-			}
-		}
-	}
+		return wait, err
+	})
 }
 
 // errConnectionCut ends a session whose connection was closed in the middle of a message.
