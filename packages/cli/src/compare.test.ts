@@ -47,7 +47,110 @@ describe("libredi compare", () => {
     const b = await write("b/orders.csv", theirs(provider));
     const ran = await cli(["compare", a, b, "--flow", FLOW]);
     expect([ran.status, ran.err]).toEqual([0, ""]);
-    expect(ran.out).toBe("orders.csv: identical (4 records)\n");
+    expect(ran.out).toBe(
+      [
+        "orders.csv: identical (4 records)",
+        "Taken as equal by the rules: numbers 4, writing 2.",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says what each rule took as equal, and gives it as a difference when it is off", async () => {
+    const a = await write("rules/a.csv", libredi(ours));
+    const b = await write("rules/b.csv", theirs(provider));
+    const json = async (...args: string[]) => {
+      const ran = await cli(["compare", a, b, "--flow", FLOW, "--json", ...args]);
+      return { status: ran.status, report: JSON.parse(ran.out) };
+    };
+    const on = await json("--ignore", "line.DESCRIPTION");
+    expect(on.status).toBe(0);
+    expect(on.report.rules).toEqual([
+      { rule: "numbers", on: true, applied: 4, text: expect.stringContaining("decimal mark") },
+      { rule: "writing", on: true, applied: 2, text: expect.stringContaining("line endings") },
+    ]);
+    expect(on.report.files[0].absorbed).toEqual([
+      {
+        rule: "writing",
+        what: "byte order mark",
+        count: 1,
+        examples: [{ ours: "UTF-8", theirs: "none" }],
+      },
+      {
+        rule: "writing",
+        what: "line ending",
+        count: 1,
+        examples: [{ ours: "CRLF", theirs: "LF" }],
+      },
+      {
+        rule: "numbers",
+        what: "line.QUANTITY",
+        count: 1,
+        examples: [{ ours: "12", theirs: "12.0" }],
+      },
+      {
+        rule: "numbers",
+        what: "line.UNIT_PRICE",
+        count: 3,
+        examples: [
+          { ours: "1,00", theirs: "1.0" },
+          { ours: "2,50", theirs: "2.5" },
+          { ours: "12,00", theirs: "12" },
+        ],
+      },
+    ]);
+    const off = await json("--no-rule", "numbers", "--no-rule", "writing");
+    expect(off.status).toBe(1);
+    expect(off.report.files[0].absorbed).toEqual([]);
+    expect(
+      off.report.files[0].differences.map(
+        (one: { kind: string; column?: string; what?: string }) => one.column ?? one.what,
+      ),
+    ).toEqual([
+      "byte order mark",
+      "line ending",
+      "QUANTITY",
+      "UNIT_PRICE",
+      "UNIT_PRICE",
+      "UNIT_PRICE",
+    ]);
+    const text = await cli(["compare", a, b, "--flow", FLOW, "--no-rule", "writing"]);
+    expect(text.out).toContain("  line ending: ours CRLF, theirs LF\n");
+    expect(text.out).toContain("Turned off: writing.\n");
+    const unknown = await cli(["compare", a, b, "--flow", FLOW, "--no-rule", "dates"]);
+    expect([unknown.status, unknown.out]).toEqual([2, ""]);
+    expect(unknown.err).toContain("no rule is named dates: numbers, writing");
+  });
+
+  it("counts all that a rule took as equal, and keeps the first pairs of each column", async () => {
+    const lines = (price: (i: number) => string) => [
+      ours[0] as string,
+      ...Array.from({ length: 50 }, (_, i) => `L;${i + 1};9520000010010;S;N;1;PCE;${price(i)}`),
+    ];
+    const a = await write("many/a.csv", libredi(lines((i) => `${i + 1},50`)));
+    const b = await write("many/b.csv", theirs(lines((i) => `${i + 1}.5`)));
+    const ran = await cli(["compare", a, b, "--flow", FLOW, "--json"]);
+    const report = JSON.parse(ran.out);
+    expect([ran.status, report.rules[0].applied]).toEqual([0, 50]);
+    const prices = report.files[0].absorbed.at(-1);
+    expect(prices).toMatchObject({ rule: "numbers", what: "line.UNIT_PRICE", count: 50 });
+    expect(prices.examples).toHaveLength(20);
+    expect(prices.examples[19]).toEqual({ ours: "20,50", theirs: "20.5" });
+  });
+
+  it("gives an ignored column with both values, so that it can be looked at", async () => {
+    const other = provider.map((line) => line.replace("SAMPLE JUICE 1L", "SAMPLE JUICE 2L"));
+    const a = await write("ignored/a.csv", libredi(ours));
+    const b = await write("ignored/b.csv", theirs(other));
+    const args = ["--flow", FLOW, "--ignore", "line.DESCRIPTION", "--json"];
+    const report = JSON.parse((await cli(["compare", a, b, ...args])).out);
+    expect(report.ignore).toEqual([{ place: "line.DESCRIPTION", applied: 1 }]);
+    expect(report.files[0].absorbed).toContainEqual({
+      rule: "ignore",
+      what: "line.DESCRIPTION",
+      count: 1,
+      examples: [{ ours: "SAMPLE JUICE 1L", theirs: "SAMPLE JUICE 2L" }],
+    });
   });
 
   it("gives each field that differs, with its line, column and both values, and exits 1", async () => {
@@ -62,6 +165,7 @@ describe("libredi compare", () => {
         "ours.csv / theirs.csv: 2 differences (4 records)",
         '  line 3, line, column 6 QUANTITY: ours "24", theirs "25"',
         '  line 3, line, column 8 UNIT_PRICE: ours "2,50", theirs "2.40"',
+        "Taken as equal by the rules: numbers 3, writing 2.",
         "",
       ].join("\n"),
     );
@@ -73,7 +177,7 @@ describe("libredi compare", () => {
     const b = await write("e/orders.csv", theirs(changed));
     const ran = await cli(["compare", a, b, "--flow", FLOW, "--json"]);
     expect(ran.status).toBe(1);
-    expect(JSON.parse(ran.out)).toEqual({
+    expect(JSON.parse(ran.out)).toMatchObject({
       result: "different",
       summary: {
         identical: 0,
@@ -132,7 +236,10 @@ describe("libredi compare", () => {
       "--ignore",
       "header.DELIVERY_DATE",
     ]);
-    expect([ran.status, ran.out]).toEqual([0, "orders.csv: identical (4 records)\n"]);
+    expect([ran.status, ran.out]).toEqual([
+      0,
+      "orders.csv: identical (4 records)\nTaken as equal by the rules: numbers 4, writing 2, ignore header.DELIVERY_DATE 1.\n",
+    ]);
   });
 
   it("says which side does not follow the format", async () => {
@@ -182,6 +289,7 @@ describe("libredi compare", () => {
           "PO-3 (po-3.orders.csv): only in ours",
           "PO-4 (0004.orders.csv): only in theirs",
           `${join(theirFolder, ".hidden")}: not compared: hidden`,
+          "Taken as equal by the rules: numbers 7, writing 4.",
           "Identical: 1, different: 1, only in ours: 1, only in theirs: 1, not readable: 0, not compared: 1.",
           "",
         ].join("\n"),
@@ -266,6 +374,7 @@ describe("libredi compare", () => {
           `${join(a, "gone.orders.csv")}: not compared: a link to nothing`,
           `${join(b, ".swap")}: not compared: hidden`,
           `${join(b, "2030-10-15")}: not compared: a subfolder, whose files are not compared`,
+          "Taken as equal by the rules: numbers 4, writing 2.",
           "Identical: 1, different: 0, only in ours: 0, only in theirs: 0, not readable: 0, not compared: 4.",
           "",
         ].join("\n"),

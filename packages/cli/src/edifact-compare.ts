@@ -209,14 +209,15 @@ function textOf(segment: Segment): { text: string; trailing: number } {
     return parts.slice(0, count).join(separator);
   };
   const elements = segment.elements.map(({ repetitions }) =>
-    repetitions
-      .map((repetition) =>
+    join(
+      repetitions.map((repetition) =>
         join(
           repetition.map((component) => component.text().replaceAll(/[?'+:]/g, "?$&")),
           ":",
         ),
-      )
-      .join("*"),
+      ),
+      "*",
+    ),
   );
   return { text: join([segment.tag, ...elements], "+"), trailing };
 }

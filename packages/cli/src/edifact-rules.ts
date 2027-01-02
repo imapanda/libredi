@@ -3,7 +3,7 @@
  * being a difference: each as a rule with a name, its reason, and whether it is on by default.
  *
  * A rule is only as wide as what it is for. None may hide a difference that a partner would see:
- * edifact-rules.test.ts holds, for each rule, real-looking differences that it must let through.
+ * compare-edifact.test.ts holds, for each rule, real-looking differences that it must let through.
  * What needs a judgment on the document itself (a time in it, an order) is off until someone turns
  * it on with a reason.
  */

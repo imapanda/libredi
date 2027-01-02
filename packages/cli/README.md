@@ -10,6 +10,8 @@ The `libredi` command line program. Today it has these commands:
 | `libredi compare-edifact <ours> <theirs>` | Compares the EDIFACT messages that two tools wrote for the same documents, element by element, with explicit rules for what may differ ([#159](https://github.com/imapanda/libredi/issues/159)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi pilot day <pilot.yaml>` | Compares the files of a day (ERP files and EDIFACT messages) from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
+| `libredi pilot differences <pilot.yaml>` | Lists the differences of the pilot that its log does not settle yet, with the entries to fill in ([#162](https://github.com/imapanda/libredi/issues/162)) |
+| `libredi pilot report <pilot.yaml>` | Computes the exit criteria of the pilot: met or not met, why, and the files that show it ([#162](https://github.com/imapanda/libredi/issues/162)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
@@ -319,7 +321,8 @@ environment, is the numbering of M3.
 
 ```text
 libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [--file <name>]
-                [--sort <record>=<column>,...]... [--ignore <column>]... [--pair-by <how>]
+                [--sort <record>=<column>,...]... [--ignore <column>]... [--no-rule <name>]...
+                [--pair-by <how>]
                 [--allow-empty] [--json] [--limit <n>]
 ```
 
@@ -336,6 +339,9 @@ normalized before it is compared, so that only what changes a value is a differe
   three): in a format with a decimal comma, `1.500` is fifteen hundred to some tools and one and a
   half to others, so it is not read as a number, and `1.500` against `1,500` is a difference whose
   reason says so (#536);
+- the first and the third are rules, `writing` and `numbers`: the report says how often each took
+  two things as equal, its JSON has that count for each column with the first 20 pairs
+  (`absorbed`), and `--no-rule` turns one off, which makes them differences, all listed;
 - `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
   the columns given, for records whose order carries no meaning; records of other types stay
   where they are;
@@ -476,6 +482,54 @@ without a reason, 2 on a usage error,
 3 when the pilot file cannot be read or a flow could not be compared, 4 when the reports cannot be
 written or another run compares the same day (`<reports>/.run-<date>/`). What the folder of a day
 holds and is not a file is not compared, and counted in the summary.
+
+Each difference of the day is also kept in `<reports>/<date>/differences.json`, with an id made from
+what it is (the flow, the document, the place and both values, never a line number). A day compared
+again keeps those that are gone, marked so: what was reported once has to be explained. The command
+does not run on folders that are in a Git checkout, as what they hold is real.
+
+## `libredi pilot differences`
+
+```text
+libredi pilot differences <pilot.yaml> [--all | --yaml | --json]
+```
+
+Lists the differences that the log of differences (`log` in the pilot file) does not settle, by flow
+and by place, with what each lacks. Each entry of the log names the differences it explains by their
+id, its category (`libredi`, `provider`, `convention`, `timing` or `open`), its reason, its author
+and who agreed; `--yaml` writes the entries to fill in. A difference is settled when:
+
+- it is gone from the comparison of its day, and its category is `libredi` (fixed) or `timing`;
+- or its category is `provider` or `convention`, and someone other than the author agreed (or the
+  author, when `criteria.alone` of the pilot file names them).
+
+An id changes with the values, so an entry never covers another difference than those it names. The
+status is 0 when every difference is settled, 1 when some are not, 2 on a usage error, 3 when the
+pilot file or the log cannot be read or is not valid, 4 when the reports cannot be.
+
+## `libredi pilot report`
+
+```text
+libredi pilot report <pilot.yaml> [--until <YYYY-MM-DD>] [--outside] [--json]
+```
+
+Computes the six [exit criteria](../../docs/pilot-exit-criteria.md#the-criteria) from what `libredi
+pilot day` recorded, the log and `criteria` of the pilot file, and says for each whether it is met,
+why not, and which files of the reports folder show it. What cannot be established is not met, and a
+file of evidence that cannot be read stops the command. It writes `report.md`, `report.json` and
+`outside.md` in `<reports>/end/`; the last one, which `--outside` prints, has counts only, without a
+name, a document or a value. The status is 0 when every criterion is met, 1 while one is not, 2 on a
+usage error, 3 when the pilot file, the log or a folder it names cannot be read, 4 when a report
+cannot be read or written.
+
+### A rehearsal
+
+`pnpm --filter @libredi/cli rehearse <folder> --registry <folder>` lays out a pilot of four weeks on
+a fictitious business ([`src/rehearsal`](src/rehearsal)), compares every day and prints the report.
+Libredi's side is made by `libredi convert` with the reference flows and by its CONTRLs. The
+provider's is written by a second implementation from the business documents: it differs in every
+way the rules allow, and is wrong twice (`--clean`: never). The tests run two weeks of it and check
+that those two differences are found, and no other.
 
 ## `libredi flow import`
 

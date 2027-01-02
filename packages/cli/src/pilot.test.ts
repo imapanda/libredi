@@ -300,6 +300,20 @@ describe("libredi pilot day", () => {
     expect((await summaryOf("2030-10-16")).cleanWorkingDays).toBe(2);
   });
 
+  it("turns off a rule of the ERP files, with its reason, and counts the others", async () => {
+    const provider = (await order("PO-1")).replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+    await put(join(root, "libredi/orders/a.csv"), await order("PO-1"), "2030-10-15T09:00:00Z");
+    await put(join(root, "provider/orders/a.csv"), provider, "2030-10-15T09:00:00Z");
+    const day = ["day", "pilot.yaml", "--date", "2030-10-15"];
+    expect(await pilotCommand(day, context())).toBe(0);
+    expect((await summaryOf("2030-10-15")).flows[0]?.absorbed).toEqual({ writing: 2 });
+    const rules = "    rules: [{ rule: writing, on: false, reason: the ERP reads CRLF only }]\n";
+    await writeFile(join(root, "pilot.yaml"), `${PILOT}${rules}`);
+    expect(await pilotCommand(day, context())).toBe(1);
+    expect(out.join("")).toContain("- orders: writing off, because the ERP reads CRLF only");
+    expect(out.join("")).toContain("Differences: 2.");
+  });
+
   it("refuses a pilot file it cannot use, and a rule without its reason", async () => {
     await writeFile(
       join(root, "pilot.yaml"),
@@ -585,8 +599,9 @@ flows:
   it.each([
     ["edifact: [INVOIC]", "edifact: INVOIC", "flows[0].edifact is a list of message types"],
     ["edifact: [INVOIC]", "edifact: [INVOIC]\n    flow: flow.yaml", "one of them"],
-    ["rule: document-time", "rule: dates", "no rule is named dates"],
+    ["rule: document-time", "rule: dates", "flows[0].rules[0].rule is one of separators"],
     ["on: false", "on: no thanks", "flows[0].rules[1].on is true or false"],
+    ["rule: batching, on: false", "rule: batching", "the rule batching is on as it is"],
     ["place: UNB.7", "place: unb", "flows[0].ignore[0].place: unb is not a segment"],
     ["place: UNB.7", "column: UNB.7", "flows[0].ignore[0] has no column"],
     ["    rules:", "    rule:", "flows[0] has no rule: its keys are"],

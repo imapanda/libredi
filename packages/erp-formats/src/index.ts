@@ -1,5 +1,7 @@
 export type {
+  Absorbed,
   CompareOptions,
+  CompareRule,
   Difference,
   FieldDifference,
   FileComparison,
@@ -8,6 +10,7 @@ export type {
 } from "./compare.ts";
 export {
   alignSequences,
+  COMPARE_RULES,
   CompareOptionError,
   compareFiles,
   normalizeValue,
