@@ -167,7 +167,7 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
     const set = await run("rules", "--keep-processed", "30");
     expect(set.err).toBe("");
-    expect(set.out).toContain("deleted 30 days after their upload");
+    expect(set.out).toContain("The files of in/.processed are deleted 30 days after");
     expect(objects.get("eventactions/libredi-clean-processed")).toMatchObject({
       type: 8,
       options: { retention_config: { folders: [{ path: "/in/.processed", retention: 720 }] } },
@@ -179,8 +179,11 @@ describe("scripts/sftp-gateway.sh", () => {
         schedules: [{ hour: "3", day_of_week: "*", day_of_month: "*", month: "*" }],
         options: { names: [{ pattern: "libredi-sweeper", inverse_match: true }] },
       },
-      actions: [{ name: "libredi-clean-processed" }],
+      // Then the quota of each user is counted again: what the connectors write in out/ is not.
+      actions: [{ name: "libredi-clean-processed" }, { name: "libredi-count-files" }],
     });
+    expect(objects.get("eventactions/libredi-count-files")).toMatchObject({ type: 5 });
+    expect(objects.has("eventrules/libredi-clean-out")).toBe(false);
     await run("rules"); // it stays when nothing is said of it
     expect(objects.has("eventrules/libredi-clean-processed")).toBe(true);
   });
@@ -189,11 +192,21 @@ describe("scripts/sftp-gateway.sh", () => {
     for (const name of ["eventrules", "eventactions"]) {
       objects.set(`${name}/libredi-clean-processed`, { name: "libredi-clean-processed" });
     }
+    const out = await run("rules", "--keep-out", "90"); // on its own, an hour before the other
+    expect(out.out).toContain("The files of out are deleted 90 days after");
+    expect(objects.get("eventactions/libredi-clean-out")).toMatchObject({
+      options: { retention_config: { folders: [{ path: "/out", retention: 2160 }] } },
+    });
+    expect(objects.get("eventrules/libredi-clean-out")).toMatchObject({
+      conditions: { schedules: [{ hour: "2" }] },
+    });
     await run("rules", "--keep-processed", "0");
+    expect(objects.has("eventrules/libredi-clean-out")).toBe(true);
     expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
     expect(objects.has("eventactions/libredi-clean-processed")).toBe(false);
     for (const days of ["-1", "30d", "030", "1000000"]) {
       expect((await run("rules", "--keep-processed", days)).status, days).toBe(1);
+      expect((await run("rules", "--keep-out", days)).status, days).toBe(1);
     }
   });
 
@@ -209,6 +222,7 @@ describe("scripts/sftp-gateway.sh", () => {
       permissions: {
         "/": ["list"],
         "/*/in": ["list", "download", "rename_files", "create_dirs"],
+        "/*/out": ["list", "download", "upload", "rename_files", "delete_files"],
       },
       filters: { allow_api_key_auth: true, denied_protocols: ["SSH", "FTP", "DAV"] },
     });
@@ -357,7 +371,7 @@ describe("scripts/sftp-gateway.sh", () => {
         "/": ["list"],
         "/in": ["list", "upload", "rename_files"],
         "/in/*": ["list"],
-        "/out": ["list", "download"],
+        "/out": ["list", "download", "delete_files"],
       },
       filters: {
         allow_api_key_auth: false,
@@ -406,10 +420,20 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(quota.out).toContain("5 GB at most");
     expect(objects.get("users/retail")).toMatchObject({
       quota_size: 5_000_000_000,
+      quota_files: 700_000,
       filters: { max_upload_file_size: 9 },
     });
     expect(calls).toContain("POST quotas/users/retail/scan");
+    expect(quota.out).not.toContain("already holds");
+    objects.set("users/retail", { ...objects.get("users/retail"), used_quota_size: 6_140_000_000 });
+    const full = await run("user", "retail", "--quota", "5");
+    expect(full.status).toBe(0);
+    expect(full.out).toContain("retail already holds 6.2 GB in 0 files, its whole quota");
+    expect((await run("user", "retail", "--quota", "7")).out).not.toContain("already holds");
+    objects.set("users/retail", { ...objects.get("users/retail"), used_quota_files: 700_000 });
+    expect((await run("user", "retail", "--quota", "7")).out).toContain("6.2 GB in 700000 files");
     expect((await run("user", "retail", "--quota", "0")).out).toContain("no quota");
+    expect(objects.get("users/retail")?.["quota_files"]).toBe(0);
     expect(objects.get("users/retail")?.["quota_size"]).toBe(0);
     expect((await run("user", "retail", "--quota", "5GB")).status).toBe(1);
 

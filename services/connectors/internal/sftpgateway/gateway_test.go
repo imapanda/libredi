@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"slices"
@@ -23,6 +25,9 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 /*
@@ -168,7 +173,7 @@ func (g gateway) intakeOf(in SweepIntake, users ...string) (*Hook, *Sweeper, *by
 	store := &archive.Memory{}
 	logs := &bytes.Buffer{}
 	return &Hook{Username: "sftpgo", Password: []byte("fictitious-hook-password"), Archive: store, Intake: in},
-		&Sweeper{API: &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}, Users: users, After: 10 * time.Second,
+		&Sweeper{PerMinute: unpaced, API: &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}, Users: users, After: 10 * time.Second,
 			Intake: in, Archive: store, Log: slog.New(slog.NewJSONHandler(logs, nil))}, logs
 }
 
@@ -527,15 +532,7 @@ func TestGatewayTheDiskOfAPartner(t *testing.T) {
 	if before != 5 {
 		t.Fatalf("%d files of scripts/test-sftp-intake.sh, want 5", before)
 	}
-	// The rule runs at night, and SFTPGo starts by hand only a rule made for it: the same, to run now.
-	var nightly map[string]any
-	g.admins(t, "/eventrules/libredi-clean-processed", &nightly)
-	delete(nightly, "id")
-	conditions := nightly["conditions"].(map[string]any)
-	delete(conditions, "schedules")
-	nightly["name"], nightly["trigger"] = "clean-now", 6
-	g.administer(t, http.MethodPost, "/eventrules", nightly, &map[string]any{})
-	g.administer(t, http.MethodPost, "/eventrules/run/clean-now", nil, &map[string]any{})
+	g.now(t, "libredi-clean-processed", "clean-now")
 	eventually(t, "the old file that was taken is deleted", func() bool { return len(names(t, old, ProcessedDir)) == 1 })
 	if kept := names(t, old, ProcessedDir); kept[0] != "2-new.edi" {
 		t.Errorf("kept %v", kept)
@@ -543,6 +540,11 @@ func TestGatewayTheDiskOfAPartner(t *testing.T) {
 	if n := len(names(t, old, WaitingDir)) + len(names(t, old, RejectedDir)) + len(names(t, old, InDir)); n != 3 {
 		t.Errorf("%d files that were not taken are left, want 3", n)
 	}
+	if left := names(t, old, OutDir); len(left) != 2 {
+		t.Fatalf("in the out folder, which that rule leaves alone: %v", left)
+	}
+	g.now(t, "libredi-clean-out", "clean-out-now")
+	eventually(t, "the old file nobody took is deleted", func() bool { return slices.Equal(names(t, old, OutDir), []string{"2-new.edi"}) })
 }
 
 // zeros is an endless file.
@@ -580,38 +582,229 @@ func TestGatewayAFileTakenHasTheTimeItWasTaken(t *testing.T) {
 	}
 }
 
-// The sweeper's account reaches the in folders, and nothing else of a partner: not its out folder, by
-// any spelling; it puts and removes nothing, and does not log in over SSH.
-func TestGatewayTheSweepersAccountReachesTheInFoldersOnly(t *testing.T) {
+// A client whose connection drops between its upload and its rename (#928): its next upload under the
+// temporary name is refused, until the sweeper set the first one aside.
+func TestGatewayAnUploadNeverRenamedDoesNotBlockTheNext(t *testing.T) {
+	g := testGateway(t)
+	in := &ledger{}
+	hook, sweeper, logs := g.intakeOf(in, "gives-up")
+	g.hookServer(t, hook)
+	c := g.login(t, "gives-up")
+	if err := put(c, "/in/orders.edi.filepart", "UNB+1'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(c, "/in/orders.edi.filepart", "UNB+1'"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("the same name again: %v, want it refused: the test proves nothing otherwise", err)
+	}
+	for _, after := range []time.Duration{0, neverRenamed} {
+		sweeper.Now = func() time.Time { return time.Now().Add(after) }
+		if report, err := sweeper.Sweep(t.Context()); err != nil || report.Rejected != int(after/neverRenamed) {
+			t.Fatalf("after %v: %+v, %v\n%s", after, report, err, logs)
+		}
+	}
+	if err := errors.Join(put(c, "/in/orders.edi.filepart", "UNB+1'"), c.Rename("/in/orders.edi.filepart", "/in/orders.edi")); err != nil {
+		t.Fatalf("its next try: %v", err)
+	}
+	eventually(t, "the order is recorded", func() bool { return len(in.of("gives-up")) == 1 })
+	if got := names(t, c, RejectedDir); len(got) != 1 || !strings.HasSuffix(got[0], "-orders.edi.filepart") {
+		t.Errorf("set aside: %v", got)
+	}
+}
+
+// The connectors' account reaches the in and out folders of the users, for what it does there: in in/ it
+// reads and moves, in out/ it writes and deletes too. Nothing else, and not over SSH.
+func TestGatewayTheConnectorsAccountDoesNoMoreThanItNeeds(t *testing.T) {
 	g := testGateway(t)
 	api := &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}
-	if _, err := listed(t.Context(), api, "renames", InDir); err != nil {
+	if _, err := listed(t.Context(), api, "apart", InDir); err != nil {
 		t.Fatalf("the in folder: %v", err)
 	}
-	for _, p := range []string{"/out/secret.edi", "/in/../out/secret.edi", "/in/.processed/../../out/secret.edi"} {
-		if body, _, err := api.Open(t.Context(), "renames", p); err == nil {
+	for _, p := range []string{"/aside/secret.edi", "/in/../aside/secret.edi", "/out/../aside/secret.edi"} {
+		if body, _, err := api.Open(t.Context(), "apart", p); err == nil {
 			_ = body.Close()
 			t.Errorf("read %s", p)
 		}
 	}
-	if err := api.Move(t.Context(), "renames", "/out/secret.edi", "/in/secret.edi"); err == nil {
-		t.Error("moved a file out of /out")
+	if err := api.Move(t.Context(), "apart", "/aside/secret.edi", "/in/secret.edi"); err == nil {
+		t.Error("moved a file out of another folder")
 	}
-	for _, call := range []struct{ method, route string }{
-		{http.MethodPost, "files/upload?path=/renames/in/planted.edi"},
-		{http.MethodDelete, "files?path=/renames/in"},
-		{http.MethodDelete, "dirs?path=/renames/in"},
-	} {
-		resp, err := api.call(t.Context(), "attempt", "renames", call.method, call.route, nil)
+	attempt := func(method, route, p string) error {
+		resp, err := api.send(t.Context(), "attempt", "apart", method, route, url.Values{"path": {p}}, strings.NewReader("x"))
 		if err == nil {
 			_ = resp.Body.Close()
-			t.Errorf("%s %s: allowed", call.method, call.route)
 		}
+		return err
+	}
+	for _, c := range []struct{ method, route, path string }{
+		{http.MethodPost, "files/upload", "/in/planted.edi"},
+		{http.MethodPost, "files/upload", "/planted.edi"},
+		{http.MethodDelete, "files", "/in/.waiting/1797048895164265382-kept.edi"},
+		{http.MethodDelete, "dirs", InDir},
+		{http.MethodDelete, "dirs", OutDir},
+		{http.MethodPost, "dirs", "/out/sub"},
+	} {
+		// Refused for its rights, not as a call SFTPGo does not know.
+		if err := attempt(c.method, c.route, c.path); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s %s %s: %v, want a refusal", c.method, c.route, c.path, err)
+		}
+	}
+	if err := errors.Join(attempt(http.MethodPost, "files/upload", "/out/mine.edi"), attempt(http.MethodDelete, "files", "/out/mine.edi")); err != nil {
+		t.Errorf("in the out folder, where it may: %v", err)
 	}
 	if _, err := g.dial("libredi-sweeper"); err == nil {
 		t.Error("the account logs in over SSH")
 	}
-	if got, err := listed(t.Context(), api, "renames", InDir); err != nil || !slices.ContainsFunc(got, func(e Entry) bool { return path.Join(InDir, e.Name) == ProcessedDir }) {
-		t.Errorf("the folder after the attempts: %v, %v", got, err)
+}
+
+// outbox delivers into the out folder of a user.
+func (g gateway) outbox(user string, files archive.Archive) *remote.Pusher {
+	api := &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}
+	return &remote.Pusher{Dial: api.Outbox(user), Dir: OutDir, Archive: files,
+		Retry: retry.Policy{MaxAttempts: 2, Initial: 100 * time.Millisecond, Max: time.Second}}
+}
+
+func archived(t *testing.T, files archive.Archive, content string) archive.Ref {
+	t.Helper()
+	ref, _, err := files.Put(t.Context(), strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
 	}
+	return ref
+}
+
+// A delivery into the out folder: the partner sees the file whole under its name or not at all, takes it
+// and deletes it. Made again, it sends nothing while the file is there; another file under the name is
+// never replaced.
+func TestGatewayDeliversIntoTheOutFolder(t *testing.T) {
+	g := testGateway(t)
+	store := &archive.Memory{}
+	pusher := g.outbox("collects", store)
+	c := g.login(t, "collects")
+	// What goes into out/ is no upload of the partner: the rules of the gateway do not post it.
+	stopHook := g.hookServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("the gateway posted a delivery to the hook: %s", r.URL)
+	}))
+	defer stopHook()
+
+	large := strings.Repeat("UNB+UNOA:3+9520000000011'", 800_000) // 20 MB
+	ref := archived(t, store, large)
+	watch, stop := context.WithCancel(t.Context())
+	partial := make(chan string, 1)
+	go func() {
+		defer close(partial)
+		for watch.Err() == nil {
+			entries, err := c.ReadDir(OutDir)
+			for _, e := range entries {
+				if !strings.HasSuffix(e.Name(), ".part") && e.Size() != int64(len(large)) {
+					partial <- fmt.Sprintf("%s, %d bytes", e.Name(), e.Size())
+					return
+				}
+			}
+			if err != nil {
+				partial <- err.Error()
+				return
+			}
+		}
+	}()
+	for i := range 2 {
+		d, err := pusher.Push(t.Context(), "despatch.edi", ref)
+		if err != nil || d.AlreadyPresent != (i == 1) {
+			t.Fatalf("delivery %d: %+v, %v", i, d, err)
+		}
+	}
+	stop()
+	if seen := <-partial; seen != "" {
+		t.Errorf("the partner saw %s", seen)
+	}
+	if _, err := pusher.Push(t.Context(), "despatch.edi", archived(t, store, "UNB+OTHER'")); !errors.Is(err, remote.ErrConflict) {
+		t.Errorf("another file under the name: %v, want a conflict", err)
+	}
+	longest := strings.Repeat("n", 196) + ".edi" // what the contract of the deliveries allows
+	for name, content := range map[string]string{"empty.edi": "", "été 100%+1 #2.edi": "UNB+NAMES'", longest: "UNB+LONG'"} {
+		if _, err := pusher.Push(t.Context(), name, archived(t, store, content)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if d, err := pusher.Push(t.Context(), name, archived(t, store, content)); err != nil || !d.AlreadyPresent {
+			t.Errorf("%s again: %+v, %v", name, d, err)
+		}
+	}
+
+	f, err := c.Open("/out/despatch.edi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(got) != large {
+		t.Errorf("the partner took %d bytes, %v; want %d", len(got), err, len(large))
+	}
+	if list := names(t, c, OutDir); len(list) != 4 {
+		t.Errorf("in the folder: %v", list)
+	}
+	// SFTPGo itself refuses what the Pusher looks at first: two deliveries at the same moment.
+	if err := (&API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}).Move(t.Context(), "collects", "/out/empty.edi", "/out/despatch.edi"); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a file moved onto another: %v, want it refused", err)
+	}
+	untaken, err := (&API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}).Untaken(t.Context(), []string{"no-such-user", "collects"})
+	if err != nil || len(untaken) != 2 || untaken[0].Files != 0 || untaken[1].Files != 4 || time.Since(untaken[1].Oldest).Abs() > time.Minute {
+		t.Errorf("what nobody took yet: %+v, %v; want 4 files of a moment ago", untaken, err)
+	}
+	if err := put(c, "/out/mine.edi", "UNB"); err == nil {
+		t.Error("the partner wrote into its out folder")
+	}
+	for _, name := range names(t, c, OutDir) {
+		if err := c.Remove(path.Join(OutDir, name)); err != nil {
+			t.Errorf("the partner deletes %s: %v", name, err)
+		}
+	}
+	_, err = g.outbox("no-such-user", store).Push(t.Context(), "a.edi", ref)
+	if coded := obs.Coder(nil); !errors.As(err, &coded) || coded.Code() != "SFTPGO_OUT_FOLDER" || retry.IsPermanent(err) {
+		t.Errorf("a user the gateway does not have: %v, want no out folder, to try again", err)
+	}
+}
+
+// What the connectors write into out/ is not added to what its user holds, and what the user deletes
+// there is taken off: each night, the rules count again, or its quota would have no end.
+func TestGatewayCountsAgainWhatAUserHolds(t *testing.T) {
+	g := testGateway(t)
+	g.like(t, "renames", map[string]any{"quota_size": 1_000_000}, "counted")
+	store := &archive.Memory{}
+	c := g.login(t, "counted")
+	if err := put(c, "/in/one.tmp", strings.Repeat("x", 1000)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		name := fmt.Sprintf("%d.edi", i)
+		if _, err := g.outbox("counted", store).Push(t.Context(), name, archived(t, store, strings.Repeat("y", 50_000+i))); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Remove(path.Join(OutDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	used := func() int64 {
+		var user struct {
+			Used int64 `json:"used_quota_size"`
+		}
+		g.admins(t, "/users/counted", &user)
+		return user.Used
+	}
+	if got := used(); got >= 1000 {
+		t.Fatalf("SFTPGo counts %d: it adds what the connectors write, and the rule is of no use", got)
+	}
+	g.now(t, "libredi-clean-processed", "count-now")
+	eventually(t, "the count is right", func() bool { return used() == 1000 })
+}
+
+// now runs a nightly rule of scripts/sftp-gateway.sh: SFTPGo starts by hand only a rule made for it, so
+// it is a copy of it, under another name.
+func (g gateway) now(t *testing.T, rule, name string) {
+	t.Helper()
+	var nightly map[string]any
+	g.admins(t, "/eventrules/"+rule, &nightly)
+	delete(nightly, "id")
+	delete(nightly["conditions"].(map[string]any), "schedules")
+	nightly["name"], nightly["trigger"] = name, 6
+	g.administer(t, http.MethodPost, "/eventrules", nightly, &map[string]any{})
+	g.administer(t, http.MethodPost, "/eventrules/run/"+name, nil, &map[string]any{})
 }

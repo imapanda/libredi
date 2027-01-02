@@ -67,14 +67,19 @@ printf 'fictitious-hook-password\n' >"$work/config/secrets/sftpgo-hook-password"
 ssh-keygen -q -t ed25519 -N '' -C partner -f "$work/partner"
 # What an installation does, each step twice: a step done again changes nothing.
 for _ in 1 2; do
-  scripts/sftp-gateway.sh rules --hook "http://connectors:$hook_port/hooks/sftpgo/upload" --keep-processed 30
+  scripts/sftp-gateway.sh rules --hook "http://connectors:$hook_port/hooks/sftpgo/upload" --keep-processed 30 --keep-out 90
   scripts/sftp-gateway.sh sweeper
 done
-for user in renames fixed-name lost-answer no-overwrite; do
+for user in renames fixed-name lost-answer no-overwrite collects apart never-collects gives-up; do
   scripts/sftp-gateway.sh user "$user" --key "$work/partner.pub"
 done
 scripts/sftp-gateway.sh user one-session --key "$work/partner.pub"
 scripts/sftp-gateway.sh user one-session --sessions 1
+# A quota under what the user holds already: the script says it. The file takes no room (sparse).
+scripts/sftp-gateway.sh user full --key "$work/partner.pub" >/dev/null
+docker exec "$name" truncate -s 2G /srv/sftpgo/full/in/.processed/1797048895164265382-large.edi
+scripts/sftp-gateway.sh user full --quota 1 | grep -q '^full already holds 2.2 GB in 1 files, its whole quota' ||
+  { echo "the script does not say that a user holds more than its new quota" >&2; exit 1; }
 # A user set up while the sweeper has no account in connectors.json, and acts as it: 1.0.0-rc.1's.
 mkdir "$work/config/connectors"
 echo '{"sftpGateway": {"sweep": {"url": "http://sftp-gateway:8080"}}}' >"$work/config/connectors/connectors.json"
@@ -83,7 +88,8 @@ rm "$work/config/connectors/connectors.json"
 # A partner whose address is not that of the tests, with a file that waits.
 scripts/sftp-gateway.sh user elsewhere --key "$work/partner.pub" --address 198.51.100.10/32
 docker exec "$name" sh -c 'echo UNB >/srv/sftpgo/elsewhere/in/.waiting/1797048895164265382-orders.edi'
-docker exec "$name" sh -c 'echo secret >/srv/sftpgo/renames/out/secret.edi'
+docker exec "$name" sh -c 'cd /srv/sftpgo/apart && mkdir aside && echo secret >aside/secret.edi &&
+  echo UNB >in/.waiting/1797048895164265382-kept.edi'
 # Links from two partners' folders to another's file and folder, old enough to be swept.
 for user in target links linked-waiting; do
   scripts/sftp-gateway.sh user "$user" --key "$work/partner.pub"
@@ -102,11 +108,12 @@ for user in busy outage disconnects history old-files; do
 done
 docker exec "$name" sh -c 'set -e; cd /srv/sftpgo
   for i in $(seq 0 199); do
-    for p in p q; do mkdir -p $p$i/in/.processed $p$i/in/.waiting $p$i/in/.rejected $p$i/out; done
+    for p in p q r; do mkdir -p $p$i/in/.processed $p$i/in/.waiting $p$i/in/.rejected $p$i/out; done
   done
-  for u in small-disk keeps-times; do mkdir -p $u/in/.processed $u/in/.waiting $u/in/.rejected $u/out; done
+  for u in small-disk keeps-times counted; do mkdir -p $u/in/.processed $u/in/.waiting $u/in/.rejected $u/out; done
   (cd old-files/in && touch .processed/2-new.edi &&
-    touch -d "2026-01-01 00:00:00" .processed/1-old.edi .waiting/1-old.edi .rejected/1-old.edi old.tmp)
+    touch -d "2026-01-01 00:00:00" .processed/1-old.edi .waiting/1-old.edi .rejected/1-old.edi old.tmp &&
+    cd ../out && touch 2-new.edi && touch -d "2026-01-01 00:00:00" 1-old.edi)
   cd history/in/.processed && seq 1 20000 | sed "s/.*/1797048895164265382-po-&.edi/" | xargs touch'
 
 export LIBREDI_TEST_GATEWAY_SFTP LIBREDI_TEST_GATEWAY_API="${SFTPGO_API%/api/v2}" LIBREDI_TEST_GATEWAY_HOOK="$hook_port" \

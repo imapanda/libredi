@@ -315,7 +315,7 @@ func TestSweepRemembersTheUsersAcrossRestarts(t *testing.T) {
 	d, in, first, pass, _ := defendedSetup(t, "acme", "retail")
 	kept := &keptUsers{now: d.now, users: map[string]KnownUser{}}
 	restarted := func() *Sweeper {
-		return &Sweeper{API: first.API, Users: first.Users, After: first.After, Intake: first.Intake, Archive: first.Archive,
+		return &Sweeper{PerMinute: unpaced, API: first.API, Users: first.Users, After: first.After, Intake: first.Intake, Archive: first.Archive,
 			Log: first.Log, Now: first.Now, Known: kept}
 	}
 	s := restarted()

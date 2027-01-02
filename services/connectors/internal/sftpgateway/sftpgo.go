@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,6 +27,8 @@ type API struct {
 	// its addresses, its sessions, its permissions, the logins it is denied (#660).
 	Account string
 	Client  *http.Client // NewClient when nil
+
+	outboxes outboxes // what the deliveries share
 }
 
 // as gives the SFTPGo user a call about a file of user acts as, and the path of the file for it.
@@ -68,6 +71,19 @@ func (e *StatusError) Error() string {
 		return fmt.Sprintf("sftpgo: %s: HTTP %d: %s", e.Op, e.Status, e.Refused)
 	}
 	return fmt.Sprintf("sftpgo: %s: HTTP %d", e.Op, e.Status)
+}
+
+// Is makes the answers about a file the errors of a file system: absent, or not allowed.
+func (e *StatusError) Is(target error) bool {
+	switch {
+	case e.Refused != notRefused:
+		return false
+	case target == fs.ErrNotExist:
+		return e.Status == http.StatusNotFound
+	case target == fs.ErrPermission:
+		return e.Status == http.StatusForbidden
+	}
+	return false
 }
 
 // Code is the errorCode of the logs (obs.Coder).
@@ -156,6 +172,9 @@ func NewClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 30 * time.Second
 	transport.Proxy = nil // on the private network
+	// Before SFTPGo closes an idle connection, after 60 seconds: a call that is not a GET would fail on it.
+	transport.IdleConnTimeout = 30 * time.Second
+	transport.MaxIdleConnsPerHost = 4 + outboxesAtOnce // the sweeper (Parallel) and the deliveries
 	return &http.Client{Timeout: 10 * time.Minute, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
@@ -169,9 +188,14 @@ func (a *API) client() *http.Client {
 	return defaultClient()
 }
 
-// call sends one request about the files of user, whose paths are the "path" and "target" of query.
-// The caller closes the body of a 2xx answer.
+// call is send without a body.
 func (a *API) call(ctx context.Context, op, user, method, path string, query url.Values) (*http.Response, error) {
+	return a.send(ctx, op, user, method, path, query, nil)
+}
+
+// send sends one request about the files of user, whose paths are the "path" and "target" of query.
+// The caller closes the body of a 2xx answer. headers are names, each with its value after it.
+func (a *API) send(ctx context.Context, op, user, method, path string, query url.Values, body io.Reader, headers ...string) (*http.Response, error) {
 	account := ""
 	for _, name := range []string{"path", "target"} {
 		if !query.Has(name) {
@@ -185,14 +209,21 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 		query.Set(name, file)
 	}
 	u := strings.TrimSuffix(a.URL, "/") + "/api/v2/user/" + path + "?" + query.Encode()
-	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("X-SFTPGO-API-KEY", string(a.Key)+"."+account)
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
 	resp, err := a.client().Do(req)
 	if err != nil {
-		return nil, Silent{fmt.Errorf("sftpgo: %s: %w", op, err)}
+		err = Silent{fmt.Errorf("sftpgo: %s: %w", op, err)}
+		if ctx.Err() == nil {
+			a.outboxes.refused(err, notRefused)
+		}
+		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -201,9 +232,22 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 		if refused == userRefused && a.Account != "" {
 			refused = accountRefused
 		}
-		return nil, &StatusError{Op: op, Status: resp.StatusCode, Refused: refused}
+		err := &StatusError{Op: op, Status: resp.StatusCode, Refused: refused}
+		if refused != notRefused {
+			a.outboxes.refused(err, refused)
+			return nil, err
+		}
+		a.outboxes.taken()
+		return nil, err
 	}
+	a.outboxes.taken()
 	return resp, nil
+}
+
+// done ends an answer whose text does not matter: read, so that the connection serves the next call.
+func done(resp *http.Response) error {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	return resp.Body.Close()
 }
 
 // Walk gives each the entries of a folder of user, in no order, until it returns false. They are read
@@ -250,7 +294,7 @@ func (a *API) Mkdir(ctx context.Context, user, dir string) error {
 	if err != nil {
 		return err
 	}
-	return resp.Body.Close()
+	return done(resp)
 }
 
 // Move renames a file of user.
@@ -259,5 +303,5 @@ func (a *API) Move(ctx context.Context, user, from, to string) error {
 	if err != nil {
 		return err
 	}
-	return resp.Body.Close()
+	return done(resp)
 }

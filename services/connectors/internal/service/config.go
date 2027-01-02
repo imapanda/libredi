@@ -153,6 +153,10 @@ type SweepConfig struct {
 	Users    []string `json:"users,omitempty"`
 	After    Duration `json:"after,omitempty"`    // a file in /in this old is sent again; 10m
 	Interval Duration `json:"interval,omitempty"` // how often; 1m
+	// RequestsPerMinute is how many requests the sweeper makes to the api in a minute, 600 when zero: a
+	// part of the 1,200 that the api takes of the connectors' token, the rest being for the files that
+	// come meanwhile.
+	RequestsPerMinute int `json:"requestsPerMinute,omitempty"`
 }
 
 // IntakeConfig points at the api's POST /messages.
@@ -346,6 +350,9 @@ func (c *Config) Validate() error {
 			}
 			if sw.Interval != 0 && sw.Interval < Duration(10*time.Second) {
 				errs = append(errs, errors.New("sftpGateway.sweep.interval must be at least 10s"))
+			}
+			if sw.RequestsPerMinute < 0 || sw.RequestsPerMinute > 60_000 {
+				errs = append(errs, errors.New("sftpGateway.sweep.requestsPerMinute must be from 1 to 60000"))
 			}
 			if strings.ContainsAny(sw.Account, "\x00\r\n/\\") {
 				errs = append(errs, errors.New("sftpGateway.sweep.account: an SFTPGo user name has no slash or control character"))

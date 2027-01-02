@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -64,6 +65,25 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+user+" "+p)
 	f.headers = append(f.headers, key)
 	switch r.Method + " " + r.URL.Path {
+	case "POST /api/v2/user/files/upload": // as v2.8.0: whole or not at all, and no overwrite
+		body, err := io.ReadAll(r.Body)
+		switch _, exists := files[p]; {
+		case err != nil:
+			w.WriteHeader(http.StatusInternalServerError)
+		case !files[path.Dir(p)].dir:
+			w.WriteHeader(http.StatusNotFound)
+		case exists:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			files[p] = fakeFile{body: string(body), modified: now}
+			w.WriteHeader(http.StatusCreated)
+		}
+	case "DELETE /api/v2/user/files":
+		if _, ok := files[p]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(files, p)
 	case "GET /api/v2/user/dirs":
 		if d, ok := files[p]; !ok || !d.dir {
 			w.WriteHeader(http.StatusNotFound)
@@ -97,6 +117,16 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Last-Modified", file.modified.UTC().Format(http.TimeFormat))
+		if r.Header.Get("Range") == "bytes=0-0" {
+			if file.body == "" {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(file.body)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, file.body[:1])
+			return
+		}
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
@@ -117,6 +147,10 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		file, ok := files[p]
 		if _, dirOK := files[path.Dir(target)]; !ok || !dirOK {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, exists := files[target]; exists {
+			w.WriteHeader(http.StatusForbidden) // no overwrite
 			return
 		}
 		delete(files, p)
@@ -204,10 +238,10 @@ func sweepSetup(t *testing.T) (*fakeSFTPGo, *recordingIntake, *Sweeper, *bytes.B
 	old := now.Add(-time.Hour)
 	fake := &fakeSFTPGo{key: "apikeyid.apikeysecret", files: map[string]map[string]fakeFile{
 		"retail": {
-			"/in":                  {dir: true},
-			"/in/po-0100.edi":      {body: "UNB+UNOA:3+RETAIL'", modified: old},
-			"/in/po-0101.edi":      {body: "UNB+UNOA:3+FRESH'", modified: now.Add(-time.Minute)},
-			"/in/.upload.tmp":      {body: "partial", modified: old},
+			"/in":             {dir: true},
+			"/in/po-0100.edi": {body: "UNB+UNOA:3+RETAIL'", modified: old},
+			"/in/po-0101.edi": {body: "UNB+UNOA:3+FRESH'", modified: now.Add(-time.Minute)},
+			"/in/.sftpgo-upload.cv7abcdefghijklmnopq.po-0102.edi": {body: "partial", modified: old},
 			"/in/.processed":       {dir: true},
 			"/in/sub":              {dir: true},
 			"/in/refused.edi":      {body: "not edifact", modified: old},
@@ -220,13 +254,14 @@ func sweepSetup(t *testing.T) (*fakeSFTPGo, *recordingIntake, *Sweeper, *bytes.B
 	in := &recordingIntake{refuse: map[string]bool{"refused.edi": true}}
 	var logs bytes.Buffer
 	s := &Sweeper{
-		API:     &API{URL: srv.URL, Key: []byte("apikeyid.apikeysecret")},
-		Users:   []string{"retail", "erp"},
-		After:   10 * time.Minute,
-		Intake:  in,
-		Archive: &archive.Memory{},
-		Log:     slog.New(slog.NewJSONHandler(&logs, nil)),
-		Now:     func() time.Time { return now },
+		PerMinute: unpaced,
+		API:       &API{URL: srv.URL, Key: []byte("apikeyid.apikeysecret")},
+		Users:     []string{"retail", "erp"},
+		After:     10 * time.Minute,
+		Intake:    in,
+		Archive:   &archive.Memory{},
+		Log:       slog.New(slog.NewJSONHandler(&logs, nil)),
+		Now:       func() time.Time { return now },
 	}
 	return fake, in, s, &logs
 }
@@ -257,7 +292,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 		_ = b.Close()
 	}
 	left := strings.Join(fake.in("retail", "/in"), ",")
-	if left != ".upload.tmp,po-0101.edi" && left != "po-0101.edi,.upload.tmp" {
+	if upload := ".sftpgo-upload.cv7abcdefghijklmnopq.po-0102.edi"; left != upload+",po-0101.edi" && left != "po-0101.edi,"+upload {
 		t.Fatalf("left in /in: %s", left)
 	}
 	processed := fake.in("retail", ProcessedDir)

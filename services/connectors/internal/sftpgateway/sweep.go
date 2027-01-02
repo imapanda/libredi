@@ -78,27 +78,65 @@ type Sweeper struct {
 	After    time.Duration // a file this old was not handled by the hook; 10 min when zero
 	Intake   SweepIntake
 	Archive  archive.Archive
-	Known    KnownUsers   // how SFTPGo takes each user, across restarts; this process only when nil
-	MaxSize  int64        // as the hook's; 50 MiB when zero
-	MaxFiles int          // files of a user a sweep holds; the share of each of heldAtOnce when zero
-	Parallel int          // users whose files are sent at once, with an Account; 4 when zero
-	MaxTries int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
-	Log      *slog.Logger // where each file left in /in is reported
-	Now      func() time.Time
+	Known    KnownUsers // how SFTPGo takes each user, across restarts; this process only when nil
+	MaxSize  int64      // as the hook's; 50 MiB when zero
+	MaxFiles int        // files of a user a sweep holds; the share of each of heldAtOnce when zero
+	Parallel int        // users whose files are sent at once, with an Account; 4 when zero
+	// PerMinute is how many requests the sweeper makes to the api in a minute, 600 when zero: the api
+	// takes 1,200 of a token, and after an outage the files that come must not be refused for those that
+	// wait.
+	PerMinute int
+	MaxTries  int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
+	Log       *slog.Logger // where each file left in /in is reported
+	Now       func() time.Time
 
 	mu    sync.Mutex
 	tries map[string]map[string]tries // user -> file -> its failed sweeps
 	waits map[string]time.Time        // user -> when the intake may take its files again
 	stale map[string]map[string]bool  // user -> what a person must look at, reported already
 	// ahead is when the files whose modification time is still to come were first seen: a client
-	// that keeps the times of its files, with its clock ahead, must not hide them from the sweep.
+	// that keeps the times of its files, with its clock ahead, must not hide them from the sweep. And
+	// when those under a client's temporary name were, whose time can be that of the client's own file.
 	ahead   map[string]map[string]time.Time
 	backlog map[string]backlog // user -> what its last listing left to send
 	more    []string           // the users the last sweep left files of: Continue takes them up
 	failed  map[string]bool    // the users whose last sweep ended with an error: they go last
 	calls   callState
 	gave    gaveIDs
+	pace    pace
 	folders Folders
+}
+
+// pace spreads requests over each minute, after a burst of paceBurst.
+type pace struct {
+	mu   sync.Mutex
+	next time.Time // of the request that comes after all those allowed so far
+}
+
+const paceBurst = 60
+
+// turn waits until a request may be made, one of perMinute.
+func (p *pace) turn(ctx context.Context, perMinute int) error {
+	each := time.Minute / time.Duration(perMinute)
+	p.mu.Lock()
+	now := time.Now()
+	if oldest := now.Add(-paceBurst * each); p.next.Before(oldest) {
+		p.next = oldest
+	}
+	p.next = p.next.Add(each)
+	wait := p.next.Sub(now)
+	p.mu.Unlock()
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // gaveIDs are the messages the sweeper's own calls of the intake gave, of askedBack at least, or of the
@@ -120,6 +158,9 @@ func (g *gaveIDs) add(id string, at time.Time) {
 
 // gives is Intake.Receive, and remembers the message.
 func (s *Sweeper) gives(ctx context.Context, u Upload) (string, error) {
+	if err := s.pace.turn(ctx, cmp(s.PerMinute, 600)); err != nil {
+		return "", err
+	}
 	id, err := s.Intake.Receive(ctx, u)
 	if err == nil {
 		s.mu.Lock()
@@ -205,6 +246,15 @@ func (c *callState) refuse(user string, at time.Time) {
 // before the sweeper reports it, once: the client did not rename it, or its real name is one
 // Libredi takes for a temporary one ("report.part"). It is not recorded; a person must look.
 const StaleTemporary = 24 * time.Hour
+
+// neverRenamed is how long a file keeps a client's temporary name in an in folder, from when the sweeper
+// first saw it, before it is set aside. Its client gave up between its upload and its rename, and each
+// upload it makes again under that name is refused, since nobody may replace nor remove a file there
+// (#928). maxTemporary is how many of a user are followed at once: the others are seen once these went.
+const (
+	neverRenamed = 30 * time.Minute
+	maxTemporary = 1_000
+)
 
 // tries counts the failed sweeps of a file: all of them (the first is logged as an error, the
 // next ones as warnings), and those that recorded the file but could not move it.
@@ -575,6 +625,8 @@ type left struct {
 	hooked bool
 	at     time.Time // when it was uploaded
 	id     string    // what tells it from any other file of the user, from one sweep to the next
+	// unnamed is true for a file whose client never renamed it: to set aside (neverRenamed).
+	unnamed bool
 	tries
 }
 
@@ -674,7 +726,8 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 		ahead[f.id] = since
 		return now.Sub(since)
 	}
-	stay := 0
+	stay, temporary := 0, 0
+	var unnamed []left
 	for _, dir := range []string{InDir, WaitingDir} {
 		if dir == WaitingDir && !u.folders[WaitingDir] {
 			break
@@ -704,7 +757,19 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 				if since := now.Sub(f.LastModified); since >= StaleTemporary {
 					odd.temporary(f, since)
 				}
-				return true
+				if dir != InDir || strings.HasPrefix(e.Name, uploading) || temporary >= maxTemporary {
+					return true
+				}
+				temporary++
+				since, ok := seen[f.id]
+				if !ok {
+					since = now
+				}
+				ahead[f.id] = since
+				if now.Sub(since) < neverRenamed {
+					return true
+				}
+				f.unnamed = true
 			case dir == InDir && age(f) < after:
 				return true // its hook call may not be over
 			}
@@ -712,9 +777,12 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 				f.tries = t
 				u.tries[f.id] = t // kept as it is unless this sweep gets to the file
 			}
-			if f.notMoved >= maxTries { // left alone: logged when it was given up
+			switch {
+			case f.notMoved >= maxTries: // left alone: logged when it was given up
 				u.kept.add(f.at)
-			} else {
+			case f.unnamed:
+				unnamed = append(unnamed, f)
+			default:
 				u.first.add(f)
 			}
 			return true
@@ -747,7 +815,8 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 		s.Log.Warn("uploads wait in the in folder, their hook call having failed: sending them again",
 			"user", u.user, "files", all.files, "oldestSeconds", int(now.Sub(all.oldest).Seconds()))
 	}
-	u.paused = now.Before(wait) // the intake asked to wait: nothing is downloaded again before
+	u.files = append(unnamed, u.files...) // they stop the uploads to come, and are few
+	u.paused = now.Before(wait)           // the intake asked to wait: nothing is downloaded again before
 	return nil
 }
 
@@ -767,7 +836,9 @@ func (u *userSweep) left() backlog {
 	all := u.kept
 	all.join(u.first.others)
 	for _, f := range u.files {
-		all.add(f.at)
+		if !f.unnamed {
+			all.add(f.at)
+		}
 	}
 	return all
 }
@@ -1037,6 +1108,9 @@ func cmp[T int | int64 | time.Duration](v, otherwise T) T {
 // not move it to WaitingDir. The next times, it is a warning.
 func (s *Sweeper) resend(ctx context.Context, user string, f left, now time.Time, folders map[string]bool) (rejected bool, err error) {
 	log := s.Log.With("user", user, "file", f.path(), "ageSeconds", int(now.Sub(f.at).Seconds()))
+	if f.unnamed {
+		return true, s.setAside(ctx, user, f, now, folders, log, "its client never renamed it from a temporary name, which refuses its next uploads under that name; ask whether the whole file came since")
+	}
 	switch {
 	case f.failed > 0:
 		log.Warn("an upload left in the in folder is still not recorded: trying again", "tries", f.failed)
@@ -1110,6 +1184,9 @@ func (s *Sweeper) record(ctx context.Context, u Upload, f left, log *slog.Logger
 	since := f.LastModified
 	if oldest := s.now().Add(-askedBack); since.Before(oldest) {
 		since = oldest
+	}
+	if err := s.pace.turn(ctx, cmp(s.PerMinute, 600)); err != nil {
+		return "", false, err
 	}
 	askCtx, cancel := context.WithTimeout(ctx, askTimeout)
 	id, err = s.Intake.Recorded(askCtx, u, since, s.given)

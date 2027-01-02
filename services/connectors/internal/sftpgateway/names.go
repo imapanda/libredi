@@ -10,6 +10,9 @@ import (
 // ".tmp".
 var temporarySuffixes = []string{".tmp", ".part", ".filepart"}
 
+// uploading begins the name SFTPGo gives a file while its upload runs (v2.8.0, atomic uploads).
+const uploading = ".sftpgo-upload."
+
 // Temporary reports whether a file name is one a client gives a file while it writes it: a
 // hidden name (".orders.edi", as rsync and SFTPGo's own atomic uploads write) or a temporary
 // suffix, in any case of the ASCII letters. Such a file is not complete yet: it is renamed once

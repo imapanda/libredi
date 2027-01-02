@@ -103,6 +103,10 @@ path of your installation.
 Since 1.0.0-rc.1, these changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
+- **The SFTP gateway** (#663): SFTPGo keeps its rules, its users and its keys in its own database,
+  which an upgrade does not change: [bring them up to date](#the-sftp-gateway-of-an-earlier-version),
+  in that order. Until then files still come in, but for the ones a client uploads under a temporary
+  name; and a partner that logs in with a password is refused.
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
   `authServId` of that server. Give it to every mailbox in the connectors' configuration before
@@ -147,6 +151,55 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
+
+### The SFTP gateway of an earlier version
+
+For an installation that runs it (profile `sftp`) and was made by 1.0.0-rc.1:
+
+1. **Before the upgrade**, ask the partners that log in with a password for a public key: the gateway
+   now takes keys only. `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env` lets passwords in meanwhile.
+   These users have a password and no key:
+
+   ```bash
+   docker compose exec postgres psql -U libredi -d sftpgo -c \
+     "select username from users where coalesce(password, '') <> '' and coalesce(public_keys::text, '') in ('', 'null', '[]')"
+   ```
+
+2. **After it**, open the administration of the gateway again
+   ([install](install.md#first-partner-over-sftp), step 2), then, in this order:
+
+   ```bash
+   scripts/sftp-gateway.sh rules --keep-processed 30
+   scripts/sftp-gateway.sh sweeper
+   ```
+
+   The first updates the rules, and deletes every night the copies of files taken more than 30 days
+   ago, which fill the disk otherwise; leave `--keep-processed` out to keep them. The second makes the
+   account of the connectors on the gateway, and its key.
+3. **Name the account** in `sftpGateway` of `config/connectors/connectors.json`, then
+   `docker compose restart connectors`:
+
+   ```json
+   "sweep": {
+     "url": "http://sftp-gateway:8080",
+     "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" },
+     "account": "libredi-sweeper"
+   }
+   ```
+
+4. **Each user**, the ERP's too: what it may do, its folders, and, with `--quota`, how many
+   gigabytes (and 700,000 files) it may leave on the disk. Its keys and its addresses stay. The
+   script says when a user already holds more than its quota, which refuses its uploads:
+
+   ```bash
+   scripts/sftp-gateway.sh user <name> --quota 5
+   ```
+
+5. Close the administration. `scripts/check-go-live.sh` (7, SFTP gateway) says what is missing.
+
+The sweeper then sends what was left in the `in/` folders, in about ten minutes. A file that kept a
+client's temporary name is set aside in `in/.rejected/` after half an hour, for a person to look at
+([why](sftp-gateway.md#temporary-names-and-renames)).
 
 ### An installation made by install.sh
 

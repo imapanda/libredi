@@ -114,6 +114,7 @@ func TestSweepRecordsAnUploadLikeAnEarlierOne(t *testing.T) {
 	// And a third upload of it, later, is another one still.
 	first := in.received[0].IdempotencyKey
 	fake.files["retail"]["/in/po-0100.edi"] = fakeFile{body: "UNB+UNOA:3+RETAIL'", modified: now.Add(-30 * time.Minute)}
+	s.Now = func() time.Time { return now.Add(time.Minute) }
 	if _, err := s.Sweep(t.Context()); err != nil || len(in.received) != 2 || in.received[1].IdempotencyKey == first {
 		t.Fatalf("the file uploaded again: %v, %d recorded", err, len(in.received))
 	}

@@ -23,7 +23,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, at `requestsPerMinute` requests to the api at most (600, [why](sftp-gateway.md#files-left-in-in)), with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)), with which the files for a user go into its `out/` ([files for a partner](sftp-gateway.md#files-for-a-partner-the-out-folder)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back once the deployment that serves it is gone ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
@@ -83,6 +83,10 @@ digits, no leading zero), which an endpoint with a stored secret needs.
 | `imap` | `poll`: `interval` (allowed senders, mailboxes) | no |
 | `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
+
+The users of the [SFTP gateway](sftp-gateway.md#files-for-a-partner-the-out-folder) need no endpoint
+here: the api endpoint that `sftpGateway.endpoints` gives a user is a destination too, its `out/`
+folder.
 
 Durations are strings such as `"30s"` or `"2m"`, the `timeout` of a transport section too (an
 integer is still read as nanoseconds, as earlier versions wrote it).
@@ -451,7 +455,7 @@ its messages are `failed` with `FLOW_NOT_CONFIGURED` before they are accepted, w
 name breaks, never the name. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
-Retries do not duplicate: the SFTP and FTP pushes and the drop
+Retries do not duplicate: the SFTP and FTP pushes, the `out/` folders of the SFTP gateway and the drop
 folder find the same bytes already there (and a drop folder in the marker mode gets the
 marker a stopped try did not write); webhooks carry a key of the delivery as
 `Idempotency-Key`, and mails a Message-ID made of it. The key is the SHA-256 of the message
@@ -711,6 +715,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
 | `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |
 | `libredi_sftp_gateway_sweep_errors_total` | counter | none |
+| `libredi_sftp_gateway_untaken_files`, `libredi_sftp_gateway_oldest_untaken_seconds` | gauge | `endpoint`, `environment`: the files in the `out/` folder of a gateway user, and the age of the oldest ([a partner that stopped coming](sftp-gateway.md#files-for-a-partner-the-out-folder)) |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

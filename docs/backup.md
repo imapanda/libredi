@@ -314,5 +314,7 @@ to time: the drill is the procedure of this page, written down.
 
 Point-in-time recovery (continuous archiving of PostgreSQL), the files partners leave in the SFTP
 gateway before Libredi takes them (its `sftpgo-data` volume: they are in the archive once taken),
-and an archive kept in a Docker volume rather than a folder of the host. A hosted PostgreSQL has its
-own backups.
+the files that wait in the `out/` folder of a partner (Libredi has them as `delivered`, and the
+archive keeps them: after a restore, ask each partner which ones it took last, and
+[replay](operations.md#a-failed-message-and-replay) the messages after them), and an archive kept
+in a Docker volume rather than a folder of the host. A hosted PostgreSQL has its own backups.

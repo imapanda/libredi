@@ -182,19 +182,20 @@ database, read-only):
 - **The rules** of the gateway are in SFTPGo's database, which an upgrade does not change: when they
   are not those of this version, it is a problem, and `scripts/sftp-gateway.sh rules` updates them.
 - **The disk**: a user without a quota, or that may send files of any size, and files of
-  `in/.processed/` that nothing deletes are notes; a quota with nothing that deletes them is a
-  problem, since it ends full ([the gateway's disk](sftp-gateway.md#the-gateways-disk)).
+  `in/.processed/` or of `out/` that nothing deletes are notes; a quota with nothing that deletes
+  them is a problem, since it ends full ([the gateway's disk](sftp-gateway.md#the-gateways-disk)).
 - **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file whose call of the
   upload hook failed; without it, such a file waits unseen, while the partner believes it delivered.
   Missing is a problem, as are its API key missing from `config/secrets/`, its
-  [account](sftp-gateway.md#the-sweepers-account) missing from the gateway, and a user whose home
-  folder is not where the account looks. Without an account, which is a note, the sweeper acts as
-  each user, and a user that does not let it in is a problem: without `filters.allow_api_key_auth`,
-  denying the login method `password` (which SFTPGo applies to API keys too), or without `list`,
-  `download`, `rename_files` (or `rename`) and `create_dirs` on `/in`. The command also asks the
-  connectors how their last sweep went: a user it could not look at is a problem. The sweeper looks
-  at the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`: an active user
-  of the gateway that is in none of them is a problem too.
+  [account](sftp-gateway.md#the-sweepers-account) missing from the gateway or without its rights in
+  the `out/` folders (one made by an earlier version), and a user whose home folder is not where the
+  account looks. Without an account, which is a note, the sweeper acts as each user, and a user that
+  does not let it in is a problem: without `filters.allow_api_key_auth`, denying the login method
+  `password` (which SFTPGo applies to API keys too), or without `list`, `download`, `rename_files`
+  (or `rename`) and `create_dirs` on `/in`. The command also asks the connectors how their last
+  sweep went: a user it could not look at is a problem. The sweeper looks at the users of
+  `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`: an active user of the gateway
+  that is in none of them is a problem too.
 - **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem, checked even when
   PostgreSQL does not answer. Close it when you are done, as the install guide says:
   `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.

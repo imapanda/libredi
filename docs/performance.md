@@ -345,8 +345,19 @@ busy, so the times are an order of magnitude; the counts are checked by the test
 | 200 partners at once, 5 files each, while another sends 10,000, one call of the api in ten failing | 11,000 | All, once each: 9,700 to 9,900 by the hook as they came, the others by the sweeper, within 30 s |
 | After an outage in which a partner sent 10,000 files under one name and 200 others 3 each | 10,600 | All, in the order of each partner, in 40 s, with 4 calls of the api at once at most |
 
-The gateway took 309 MiB at most, and from 33 to 209 threads, one for each transfer that waits for
-the disk (`pids_limit` is 1024 for it).
+**The api's own limits are not in these figures**, nor the pace the sweeper keeps to leave it to the
+files that come (`requestsPerMinute`, lifted for the run): with them, the same 10,000 files of one
+partner take about an hour and a half ([after an outage](sftp-gateway.md#files-left-in-in)).
+
+And the other way, into the `out/` folders of the partners, through SFTPGo's REST API:
+
+| | Files | Delivered |
+| --- | --- | --- |
+| 10,000 files for a partner that never takes its own, 5 for each of 200 others, which come every 2 seconds, take theirs and delete them | 11,000 | All, each taken once, in 23 s, 8 at once; 10 tries refused by a gateway that 200 logins had filled, then made again |
+
+The gateway took 309 MiB at most for the uploads, 436 MiB with the deliveries (the cache of its
+files included), and from 33 to 209 threads, one for each transfer that waits for the disk
+(`pids_limit` is 1024 for it).
 
 ### The database at a year of production (2027-01-01)
 

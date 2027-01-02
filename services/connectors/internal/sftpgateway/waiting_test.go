@@ -446,7 +446,7 @@ func manyUsers(t *testing.T, n int, files func(i int) int) (*fakeSFTPGo, *Sweepe
 	}
 	fake := &fakeSFTPGo{key: "id.secret", files: map[string]map[string]fakeFile{"libredi-sweeper": tree}}
 	var logs bytes.Buffer
-	return fake, &Sweeper{API: &API{URL: serve(t, fake.ServeHTTP), Key: []byte("id.secret"), Account: "libredi-sweeper"},
+	return fake, &Sweeper{PerMinute: unpaced, API: &API{URL: serve(t, fake.ServeHTTP), Key: []byte("id.secret"), Account: "libredi-sweeper"},
 		Users: users, Archive: &archive.Memory{}, Log: slog.New(slog.NewJSONHandler(&logs, nil)), Now: func() time.Time { return now }}, &logs
 }
 
@@ -690,7 +690,7 @@ func TestSweepOfAFolderOfAnySize(t *testing.T) {
 	})
 	var logs bytes.Buffer
 	in := &ledger{}
-	s := &Sweeper{API: &API{URL: url, Key: []byte("id.key"), Account: "a"}, Users: []string{"busy"}, MaxFiles: 50,
+	s := &Sweeper{PerMinute: unpaced, API: &API{URL: url, Key: []byte("id.key"), Account: "a"}, Users: []string{"busy"}, MaxFiles: 50,
 		Intake: in, Archive: &archive.Memory{}, Log: slog.New(slog.NewJSONHandler(&logs, nil)), Now: func() time.Time { return now }}
 	for range 2 {
 		if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 50, More: true}) {
@@ -785,7 +785,7 @@ func TestTwoSweepersAtOnceRecordAFileOnce(t *testing.T) {
 	}
 	in := &byKey{messages: map[string]bool{}}
 	s.Intake, s.Archive = in, &archive.Memory{}
-	other := &Sweeper{API: s.API, Users: s.Users, Intake: in, Archive: s.Archive, Log: s.Log, Now: s.Now}
+	other := &Sweeper{PerMinute: unpaced, API: s.API, Users: s.Users, Intake: in, Archive: s.Archive, Log: s.Log, Now: s.Now}
 	done := make(chan error, 2)
 	for _, sweeper := range []*Sweeper{s, other} {
 		go func() { _, err := sweeper.Sweep(t.Context()); done <- err }()
@@ -889,5 +889,55 @@ func TestSweepGivesEachOfTwoUploadsAlikeItsMessage(t *testing.T) {
 		if left := append(fake.in("retail", WaitingDir), fake.in("retail", InDir)...); slices.Contains(left, "orders.edi") || len(fake.in("retail", ProcessedDir)) != 2 {
 			t.Errorf("recorded by the hook before: %v; left %v, taken %v", hooked, left, fake.in("retail", ProcessedDir))
 		}
+	}
+}
+
+// unpaced is a PerMinute that holds no test back.
+const unpaced = 10_000_000
+
+// After a burst, the requests of the sweeper to the api are spread over the minute: what waits after an
+// outage leaves the api's requests to the files that come. Asking whether it has a file is one of them.
+func TestSweepLeavesTheApiToTheFilesThatCome(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	quiet(fake)
+	s.PerMinute = 1
+	for i := range paceBurst {
+		fake.files["retail"][fmt.Sprintf("/in/%d.edi", i)] = fakeFile{body: fmt.Sprintf("UNB+%d'", i), modified: now.Add(-time.Hour)}
+	}
+	requests := func() int {
+		in.mu.Lock()
+		defer in.mu.Unlock()
+		return len(in.received) + len(in.asked)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	go func() { _, _ = s.Sweep(ctx); close(over) }()
+	within(t, 30*time.Second, "a burst", func() bool { return requests() >= paceBurst })
+	time.Sleep(200 * time.Millisecond) // the next one is a minute away
+	cancel()
+	<-over
+	if got := requests(); got != paceBurst {
+		t.Errorf("%d requests at once, want the %d of a burst", got, paceBurst)
+	}
+}
+
+func TestPaceSpreadsTheRequestsAfterABurst(t *testing.T) {
+	var p pace
+	const each = 5 * time.Millisecond
+	took := func(n int) time.Duration {
+		began := time.Now()
+		for range n {
+			if err := p.turn(t.Context(), int(time.Minute/each)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return time.Since(began)
+	}
+	if got := took(paceBurst + 40); got < 39*each {
+		t.Errorf("%d requests in %v, want 40 of them %v apart", paceBurst+40, got, each)
+	}
+	time.Sleep((paceBurst + 20) * each) // as long as it stays quiet, a burst is all that is saved
+	if got := took(paceBurst + 20); got < 19*each {
+		t.Errorf("after a rest, %d requests in %v, want 20 of them %v apart", paceBurst+20, got, each)
 	}
 }

@@ -155,6 +155,8 @@ INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
 -- #546: a second partner and the ERP upload over SFTP too, each through an endpoint of its own.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Second Retail');
+INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+  VALUES (1, 2, 'gln', '14', '9520000000080');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 2, 'globex-sftp', 'sftp-folder'),
   (1, NULL, 'erp-sftp', 'sftp-folder');
@@ -404,6 +406,34 @@ sleep 5
 printf '%s\n' 'ls in/.waiting' | user_sftp forgotten | grep -q 'forgotten-0546.edi' || { echo "the refused file does not wait in in/.waiting" >&2; exit 1; }
 echo "Refused: the upload of a user sftpGateway.endpoints does not name, which waits in its in/.waiting."
 echo "OK: #546, two partners and the ERP upload over SFTP, each through its own endpoint, with its own partner and direction."
+
+# The way back: the order of globex becomes the CSV of the reference flow in the out folder of the ERP's
+# user, which takes it over SFTP and deletes it.
+echo
+echo "globex orders again, and the ERP takes the CSV from its out folder on the gateway..."
+libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+  --partner 'Second Retail' --source globex-sftp --destination erp-sftp
+sed -e 's/IC000101/IC054602/g' -e 's/PO-0100/PO-0547/' -e 's/9520000000011/9520000000080/' examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/po-0547.edi"
+printf '%s\n' "put $work/po-0547.edi in/po-0547.edi" | user_sftp globex
+out_folder() { printf '%s\n' 'ls -1 out' | user_sftp erp | sed -n 's|^out/||p'; }
+tries=0
+until [ -n "$(out_folder)" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "No CSV in the ERP's out folder after 90 s" >&2; query "SELECT file_name, direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+csv=$(out_folder)
+case "$csv" in orders-*.csv) ;; *) echo "in the out folder: $csv" >&2; exit 1 ;; esac
+printf '%s\n' "get out/$csv $work/po-0547.csv" "rm out/$csv" | user_sftp erp
+sed -e 's/PO-0100/PO-0547/' -e 's/9520000000011/9520000000080/' examples/flows/orders-to-csv/fixtures/po-0100.orders.csv | cmp - "$work/po-0547.csv"
+[ -z "$(out_folder)" ] || { echo "The ERP could not delete what it took" >&2; exit 1; }
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE file_name LIKE '%po-0547.edi'")" = "delivered" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "globex's order did not reach delivered" >&2; exit 1; }
+  sleep 1
+done
+echo "OK: the ERP took $csv from its out folder, the reference flow's file, and deleted it."
 # The synthetic probe (#457), as cron runs it on an installation: an order of its own through the
 # intake of the api, the worker, the translator and the connectors, followed until it is
 # delivered, and its figures for node_exporter.
