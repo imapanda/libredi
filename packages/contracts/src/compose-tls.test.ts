@@ -199,18 +199,44 @@ describe("the Caddyfiles", () => {
     expect(globalOf(plainFile)).toContain("trusted_proxies_strict");
     expect(tlsFile).not.toMatch(/trusted_proxies/);
     // The services behind count by the address the proxy found, and by nothing a client wrote.
-    expect(routes).toContain("header_up X-Forwarded-For {client_ip}");
-    expect(routes).toContain("header_up -X-Forwarded-Host");
-    expect(routes).toContain("header_up -X-Forwarded-Proto");
+    const told = /^\t\theader_up .*$/gm;
+    for (const way of ["upstream", "as2"]) {
+      const snippet =
+        new RegExp(`^\\(${way}\\) \\{\\n([\\s\\S]*?)^\\}`, "m").exec(routes)?.[1] ?? "";
+      expect(snippet.match(told), way).toEqual([
+        "\t\theader_up X-Forwarded-For {client_ip}",
+        "\t\theader_up -X-Forwarded-Host",
+        "\t\theader_up -X-Forwarded-Proto",
+      ]);
+    }
+    expect(routes.match(/^\s*reverse_proxy /gm)).toHaveLength(2);
   });
 
   it("limit requests per client address, never per token, and keep no metric per address", () => {
     const limit = /^\trate_limit \{\n([\s\S]*?)^\t\}/m.exec(routes)?.[1] ?? "";
-    // The api and the MCP server, and all the rest: each request is in one of the two zones.
+    // What programs call, and all the rest: each request is in one of the two zones.
     const zones = [...limit.matchAll(/^\t\tzone (\w+) \{\n([\s\S]*?)^\t\t\}/gm)];
     expect(zones.map((zone) => zone[1])).toEqual(["per_address", "console_per_address"]);
     const paths = zones.map((zone) => /^\t{4}((?:not )?path .*)$/m.exec(zone[2] ?? "")?.[1]);
     expect(paths[1]).toBe(`not ${paths[0]}`);
+    // Every route but the console's, those that compose.as2.yaml adds included, counts with the api,
+    // and has no error page for a browser.
+    const counted = (paths[0] ?? "").split(" ").slice(1);
+    const routed = [
+      ...`${routes}\n${text("infra/caddy/as2.caddy")}`.matchAll(
+        /^\t*handle(?:_path)? (\/\S+) \{$/gm,
+      ),
+    ]
+      .map((route) => route[1] ?? "")
+      .filter((path) => path !== "/healthz");
+    expect(routed).toEqual(["/api/*", "/mcp/*", "/as2/receipts", "/as2"]);
+    for (const path of routed) {
+      expect(
+        counted.some((c) => c === path || (c.endsWith("/*") && path.startsWith(c.slice(0, -1)))),
+        path,
+      ).toBe(true);
+    }
+    expect(/@page \{[^}]*?\n\t{3}not (path .*)\n/.exec(routes)?.[1]).toBe(paths[0]);
     for (const [, name, zone] of zones) {
       expect(zone, name).toMatch(/^\t\t\tkey \{client_ip\}$/m);
       expect(zone, name).toMatch(/^\t\t\tipv6_prefix 56$/m);

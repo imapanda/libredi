@@ -52,6 +52,8 @@
 		lb_try_duration 3s
 		lb_try_interval 250ms
 		header_up X-Forwarded-For {client_ip}
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
 		transport http {
 			dial_timeout 500ms
 			keepalive off
@@ -84,17 +86,18 @@
 	log
 
 	# Requests per client address (#396), on every path and host name, before the routes, then 429
-	# with Retry-After: those of the api and of the MCP server, LIBREDI_PROXY_RATE_EVENTS within
-	# LIBREDI_PROXY_RATE_WINDOW; and apart, LIBREDI_PROXY_CONSOLE_RATE_EVENTS, everything else, which
-	# is the console's page and its files, a dozen at a first visit and answered from memory: the
-	# people of one office share an address, and open it together (#881). IPv6 addresses count by
-	# /56, the block one customer site usually has, so that a /48 is 256 counters and not 65,536.
-	# There is no limit per token here: it would count by a header anyone can make up, and every
-	# made-up token would take memory. The api limits each token once it has checked it.
+	# with Retry-After: those of the api, of the MCP server and of the AS2 gateway,
+	# LIBREDI_PROXY_RATE_EVENTS within LIBREDI_PROXY_RATE_WINDOW; and apart,
+	# LIBREDI_PROXY_CONSOLE_RATE_EVENTS, everything else, which is the console's page and its files, a
+	# dozen at a first visit and answered from memory: the people of one office share an address, and
+	# open it together (#881). IPv6 addresses count by /56, the block one customer site usually has,
+	# so that a /48 is 256 counters and not 65,536. There is no limit per token here: it would count
+	# by a header anyone can make up, and every made-up token would take memory. The api limits each
+	# token once it has checked it.
 	rate_limit {
 		zone per_address {
 			match {
-				path /api/* /mcp/*
+				path /api/* /mcp/* /as2 /as2/*
 			}
 			key {client_ip}
 			events {$LIBREDI_PROXY_RATE_EVENTS:100}
@@ -103,7 +106,7 @@
 		}
 		zone console_per_address {
 			match {
-				not path /api/* /mcp/*
+				not path /api/* /mcp/* /as2 /as2/*
 			}
 			key {client_ip}
 			events {$LIBREDI_PROXY_CONSOLE_RATE_EVENTS:200}
@@ -130,7 +133,7 @@
 		@page {
 			method GET HEAD
 			header Accept *text/html*
-			not path /api/* /mcp/*
+			not path /api/* /mcp/* /as2 /as2/*
 			expression {err.status_code} in [429, 502, 503, 504]
 		}
 		handle @page {

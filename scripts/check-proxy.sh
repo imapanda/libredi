@@ -193,6 +193,9 @@ done
   fail "a forged X-Forwarded-For escaped the limit: the address is not read from the right"
 [ "$(status --header "X-Forwarded-For: 198.51.100.2" "$base/api/healthz")" = 200 ] ||
   fail "another client address was limited"
+# A partner's AS2 messages (compose.as2.yaml) count with the calls of programs, not with the console.
+[ "$(status --header "X-Forwarded-For: $client" "$base/as2")" = 429 ] ||
+  fail "the messages of AS2 count with the console's files"
 # The console's page and its files count apart (#881): the people of an office share an address.
 for n in $(seq 1 20); do
   code=$(status --header "X-Forwarded-For: $client" "$base/assets/$n.js") || code="no answer"

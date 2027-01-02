@@ -185,7 +185,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56) for `/api` and `/mcp`; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56) for `/api`, `/mcp` and `/as2`; then 429 with `Retry-After` |
 | `LIBREDI_PROXY_CONSOLE_RATE_EVENTS` | `200` | The same, in the same window, for everything else: the console's page and its files |
 | `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
 | `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
