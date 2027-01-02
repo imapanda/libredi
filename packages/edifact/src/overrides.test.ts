@@ -135,8 +135,10 @@ describe("a rule of a document changes what is valid", () => {
       directory: D96A,
       messages: { ORDERS: { nodes: { DTM: { status: "M" } } } },
     };
+    // A tag alone is every node of that tag, whatever its depth: the DTM of the line too.
     expect(rows(withoutDtm, needed)).toEqual([
       ["MISSING_MANDATORY_SEGMENT", "error", 4, "NAD", null, null],
+      ["MISSING_MANDATORY_SEGMENT", "error", 8, "UNS", null, null],
     ]);
 
     const twice = edit("QTY+21:10:PCE", "QTY+21:10:PCE'\nQTY+21:5:PCE");

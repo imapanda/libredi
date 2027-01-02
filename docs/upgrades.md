@@ -130,6 +130,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   requires) now fails its messages with `FLOW_NOT_CONFIGURED`; the recheck finds those too.
   In a rolling upgrade, upgrade the translator before the worker: the new worker takes no canonical
   document from a translator that does not check it, and tries again until it meets one that does.
+- **Flows copied from `examples/flows`** (#692): the examples of 1.0.0-rc.1 dropped without a word what
+  they do not read: a cancelled order was booked as a new one, a price for a hundred as the price of
+  one, a discount on a supplier's invoice was lost. They now carry it or refuse the file. A copy of
+  yours keeps its former behaviour: compare its mappings with the new ones, and take the checks you
+  need.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.

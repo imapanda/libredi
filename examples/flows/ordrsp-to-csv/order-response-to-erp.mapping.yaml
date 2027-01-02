@@ -36,7 +36,11 @@ fields:
       orderedQuantity: { expression: orderedQuantity.value }
       confirmedQuantity: { expression: confirmedQuantity.value }
       unit: { expression: confirmedQuantity.unit ?? orderedQuantity.unit }
-      unitPrice: { expression: unitPrice.amount }
+      unitPrice:
+        expression: >-
+          $number(unitPrice.basisQuantity ?? "1") != 1
+            ? $error("line " & lineNumber & ": a price for " & unitPrice.basisQuantity & " units, and the confirmation file gives the price of one")
+            : unitPrice.amount
 fixtures:
   - name: a response that changes one line
     input:

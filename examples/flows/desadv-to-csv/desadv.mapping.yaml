@@ -27,7 +27,11 @@ fields:
   schemaVersion:
     expression: "1"
   documentNumber:
-    expression: BGM.e2
+    expression: >-
+      (BGM.e3 ?? "9") = "9" ? BGM.e2
+        : $error("the despatch advice " & BGM.e2 & " is not a new one (message function " & BGM.e3
+          & "): the ERP only books new ones")
+    note: The function of the message (1225) is 9, original, or absent, which means the same.
   issueDate:
     expression: >-
       ($d := DTM[e1.c1 = "137"].e1.c2;
@@ -66,17 +70,34 @@ fields:
       value:
         expression: e1.c2
   lines:
-    forEach: SG10.SG15
+    forEach: 'SG10.SG15{LIN.e1: {"line": $[0].LIN.e1, "parts": [$]}}.*'
+    note: >-
+      A line spread over several pallets has a LIN in each: the despatch line adds their quantities
+      up, and each pallet keeps its own part in its contents. The lines are grouped once, so that a
+      despatch of ten times the lines takes ten times the work.
     fields:
       lineNumber:
-        expression: $number(LIN.e1)
+        expression: $number(line)
       product:
         fields:
-          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          gtin:
+            expression: >-
+              ($gtins := $distinct(parts.LIN.e3[c2 = "EN"].c1);
+              $count($gtins) > 1
+                ? $error("line " & line & " is given for several products: " & $join($gtins, ", "))
+                : $gtins)
       quantity:
         fields:
-          value: { expression: 'QTY.e1[c1 = "12"].c2' }
-          unit: { expression: 'QTY.e1[c1 = "12"].c3' }
+          value:
+            expression: >-
+              ($sent := parts.QTY.e1[c1 = "12"];
+              $count($distinct($sent.c3)) > 1
+                ? $error("line " & line & " is in several units: " & $join($distinct($sent.c3), ", "))
+                : $count($sent) > 1 ? $string($sum($sent.$number(c2))) : $sent.c2)
+            note: >-
+              One part keeps its quantity as written; several are added up as numbers, which is exact
+              for whole quantities.
+          unit: { expression: '$distinct(parts.QTY.e1[c1 = "12"].c3)[0]' }
   packages:
     forEach: SG10
     note: >-

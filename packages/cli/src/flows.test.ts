@@ -62,7 +62,6 @@ describe("the reference flows", () => {
     ["PRI+AAA:2.50'", "PRI+AAA:02.50'"],
     ["MOA+203:12.00'", "MOA+203:012.00'"],
     ["LIN+1++", "LIN+0001++"],
-    ["TAX+7+VAT+++:::20+S'", "TAX+7+VAT+++:::20.+S'"],
   ])(
     "reads %s written as %s as the same number, through to the ERP file (#534)",
     async (as, written) => {

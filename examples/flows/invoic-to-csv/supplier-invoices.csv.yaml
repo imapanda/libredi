@@ -42,6 +42,14 @@ files:
           - { name: UNIT_PRICE, field: unitPrice, type: decimal }
           - { name: LINE_AMOUNT, field: lineAmount, type: decimal, scale: 2, required: true }
           - { name: VAT_RATE, field: vatRate, type: decimal }
+      - name: adjustment
+        source: adjustments
+        columns:
+          - { name: RECORD, value: A }
+          - { name: KIND, field: kind, required: true }
+          - { name: AMOUNT, field: amount, type: decimal, scale: 2, required: true }
+          - { name: VAT_RATE, field: vatRate, type: decimal }
+          - { name: REASON, field: reason }
       - name: tax
         source: taxes
         columns:
