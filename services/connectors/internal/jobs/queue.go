@@ -36,9 +36,12 @@ type ClaimedJob struct {
 
 // Stats describes a queue, at a cost that does not depend on what it holds.
 type Stats struct {
-	Depth            int64 // jobs ready to be claimed now: exact below countCap, then an estimate
-	InFlight         int64 // jobs claimed whose lease has not run out, countCap at most
-	OldestAgeSeconds int64 // age of the oldest ready job; 0 when none is
+	Depth    int64 // jobs ready to be claimed now: exact below countCap, then an estimate
+	InFlight int64 // jobs claimed whose lease has not run out, countCap at most
+	// OldestAgeSeconds is how long the job that has been ready the longest has waited to be claimed;
+	// 0 when none is ready. Since it was ready, not since it was sent: a job tried again every few
+	// minutes while a partner's server is down is old, and waits for nobody.
+	OldestAgeSeconds int64
 	DeadLettered     int64 // jobs given up on, countCap at most
 }
 
