@@ -98,15 +98,18 @@ tags=$("$here/image-tags.sh")
 first=$(printf '%s\n' "$tags" | head -n 1)
 
 # Whether a tag already points to a later release than the one published now (X.Y.Z), as the
-# annotation of its index says. A tag that does not exist yet holds nothing; any other failure to
+# annotation of its index says. A tag that is still not found after every try does not exist yet, and
+# holds nothing (the registry can answer so once for a tag that is there, #463); any other failure to
 # read it stops the run, rather than move it blindly.
 holds_newer() {
   case "$first" in *[!0-9.]*) return 1 ;; esac
-  if ! read_raw "$repository:$1" 2>"$work/error"; then
-    if grep -qi 'not found' "$work/error"; then return 1; fi
-    retry read_raw "$repository:$1" || exit 1
+  if ! retry read_raw "$repository:$1" 2>"$work/error"; then
+    cat "$work/error" >&2
+    # The last answer: the line of `retry` that counts the tries comes after it.
+    if tail -n 2 "$work/error" | grep -qi 'not found'; then return 1; fi
+    exit 1
   fi
-  held=$(jq -r '.annotations["org.opencontainers.image.version"] // ""' "$work/manifest")
+  held=$(jq -r '.annotations["org.opencontainers.image.version"] // ""' "$work/manifest") || exit 1
   case "$held" in "" | *[!0-9.]*) return 1 ;; esac
   [ "$held" != "$first" ] && [ "$(printf '%s\n%s\n' "$held" "$first" | sort -V | tail -n 1)" = "$held" ]
 }

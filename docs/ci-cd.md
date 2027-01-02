@@ -195,7 +195,7 @@ run and no other secret. A **preflight** job runs first: it refuses a tag that i
 version, and a tag whose commit is not on `main`, before anything is built. The images of a tag then
 wait for a maintainer in the environment `release`, as the [files of the
 release](#the-files-of-a-release) do: with required reviewers set there, a write token alone cannot
-have a version signed. Those of `main` do not wait.
+have a version signed. Without them, the job passes at once. Those of `main` do not wait.
 
 | Image                                  | From                                 |
 | -------------------------------------- | ------------------------------------ |

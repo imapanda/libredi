@@ -409,7 +409,7 @@ chmod 700 "$work"
 # --- The signatures -------------------------------------------------------------------------------
 
 oidc_issuer=https://token.actions.githubusercontent.com
-signature_help="The output above says why: a network that does not reach ghcr.io or Sigstore (*.sigstore.dev), or something that is not ours (docs/install.md, \"Signatures\")"
+signature_help="The output above says why: a network that does not reach ghcr.io or Sigstore (*.sigstore.dev) from a container (a proxy on 127.0.0.1 is not reachable there), or something that is not ours (docs/install.md, \"Signatures\")"
 # The files to check: the only folder the container sees, readable by its user, in one that only you
 # can open.
 mkdir -m 755 "$work/signed"

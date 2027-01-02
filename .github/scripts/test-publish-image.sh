@@ -28,7 +28,8 @@ index_digest="sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f 1)"
 # STUB_FAIL_READS: how many reads of a manifest fail first; STUB_STALE_READS: how many serve the
 # stale one next; STUB_FAIL_CREATES: how many `imagetools create` fail first; STUB_OTHER_BUILT: the
 # index pushed for amd64 holds another image; STUB_LATEST: the version that the tags 1.2, 1 and latest
-# hold, "missing" for none. The counters reach the stand-in as variables of the
+# hold, "missing" for none, "broken" and "garbage" for answers that cannot be used; STUB_LATEST_LATE: how
+# many reads of them say first that they are not found. The counters reach the stand-in as variables of the
 # command, then live in files of $STUB.
 mkdir "$work/bin"
 cat >"$work/bin/docker" <<'EOF'
@@ -47,6 +48,8 @@ case "$*" in
       *:1.2" --raw" | *:1" --raw" | *:latest" --raw")
         # Once moved, a tag serves the index it was moved to.
         if ! grep -q "create --tag ${4% --raw}" "$STUB/calls" && [ -n "${STUB_LATEST:-}" ]; then
+          if take STUB_LATEST_LATE; then echo "ERROR: $4: not found" >&2; exit 1; fi
+          if [ "$STUB_LATEST" = garbage ]; then echo "<html>"; exit 0; fi
           if [ "$STUB_LATEST" = missing ]; then echo "ERROR: $4: not found" >&2; exit 1; fi
           if [ "$STUB_LATEST" = broken ]; then echo "ERROR: 503" >&2; exit 1; fi
           printf '{"annotations":{"org.opencontainers.image.version":"%s"}}' "$STUB_LATEST"; exit 0
@@ -139,6 +142,10 @@ expect_in "$work/calls" "create --tag $repo:latest $repo@" "tags: latest is writ
 release 1.2.11 0 "tags: an earlier release started again"
 not_in "$work/calls" "imagetools create" "tags: no tag goes back"
 expect_in "$work/stdout" "$repo:latest stays on 1.2.11, which is newer than 1.2.10" "tags: says why"
+STUB_LATEST_LATE=1 release 1.2.11 0 "tags: a tag that the registry does not find at first"
+not_in "$work/calls" "imagetools create" "tags: it is asked again, and does not go back"
+release garbage 1 "tags: fails on an answer that is not a manifest"
+not_in "$work/calls" "imagetools create" "tags: nothing is moved then"
 release broken 1 "tags: fails when the version of a tag cannot be read"
 not_in "$work/calls" "imagetools create" "tags: nothing is moved blindly"
 
