@@ -117,6 +117,12 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
   After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
   counts the refused ones by reason, and the same page says what each reason asks for.
+- **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
+  take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
+  one folder: such a configuration started before, and each file went to whichever looked first.
+  Give each endpoint its own `allowedSenders`, or its own `pattern` or `dir`, before you upgrade. Look
+  too for the pairs that the connectors cannot see, such as two patterns that fit one file
+  ([connectors](connectors.md#files-in)).
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could

@@ -62,6 +62,7 @@ case "$*" in
       *"stand-in for senders.sql"*) rows "\${STUB_SENDERS:-}" ;;
       *worker.alert_sends*) rows "\${STUB_ALERTS:-2|2030-10-14|0}" ;;
       *api.alert_settings*) [ -z "\${STUB_SAVED_FAILS:-}" ] || exit 1; rows "\${STUB_SAVED_ALERTS:-}" ;;
+      *api.reference_counters*) [ -z "\${STUB_NUMBERS_FAIL:-}" ] || exit 1; rows "\${STUB_NUMBERS:-}" ;;
       *api.flows*) rows "\${STUB_FLOWS:-3|3}" ;;
       *api.tokens*) rows "\${STUB_TOKENS:-}" ;;
       *) echo "unexpected query: $query" >&2; exit 9 ;;
@@ -266,6 +267,10 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("ok       2 alerts were delivered, the last on 2030-10-14");
     expect(run.out).toContain("ok       every partner has its identifiers");
     expect(run.out).toContain("ok       3 flows are enabled in production");
+    expect(run.out).toContain(
+      "ok       the interchanges to each partner with a flow in production have numbers",
+    );
+    expect(run.out).toContain("[ ] the numbers of the interchanges to each partner go on from");
     expect(run.out).toContain("ok       the connectors record what they take in production");
     expect(run.out).toContain(
       "ok       2 active users log in with keys only, each with a session limit, and overwrite nothing in in/",
@@ -432,6 +437,25 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain('note     the admin token "ops admin" lasts until never');
     expect(run.out).toMatch(/5 problems to fix before real traffic\n$/);
     expect(run.status).toBe(1);
+  });
+
+  it("names the partners whose interchanges start at 1, and those none can be sent to (#784)", () => {
+    const run = check({
+      STUB_NUMBERS: "full|10000|Sample\u001b[2J | Retail\nunset||Sample Wholesale\n",
+    });
+    expect(problems(run.out)).toEqual([
+      "production, Sample[2J | Retail: the next interchange, number 10000, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)",
+    ]);
+    expect(run.out).toContain(
+      "note     production, Sample Wholesale: nobody set the numbers of its interchanges, the first will be 1",
+    );
+    expect(run.status).toBe(1);
+  });
+
+  it("does not take numbers that it cannot read for numbers that are set", () => {
+    expect(problems(check({ STUB_NUMBERS_FAIL: "1" }).out)).toEqual([
+      "cannot read the numbers of the interchanges (api.reference_counters)",
+    ]);
   });
 
   it("says when the alert settings or the connectors' file are missing or not valid", () => {
