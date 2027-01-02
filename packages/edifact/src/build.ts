@@ -2,7 +2,14 @@ import { DocumentError, layoutFor, type MessageDocument } from "./document.ts";
 import type { ElementLayout, MessageLayout, NodeLayout } from "./layout.ts";
 import type { RegistryView } from "./registry.ts";
 import type { Separators } from "./separators.ts";
-import type { InterchangeData, SegmentData, ValueData } from "./serialize.ts";
+import {
+  type InterchangeData,
+  type InterchangeSettings,
+  type SegmentData,
+  type SerializeOptions,
+  serializeSegments,
+  type ValueData,
+} from "./serialize.ts";
 
 /** A party of UNB (S002 sender, S003 recipient). */
 export interface InterchangeParty {
@@ -265,6 +272,13 @@ function checkEnvelope(envelope: EnvelopeSettings): void {
 const party = (p: InterchangeParty): string[] =>
   trimmed([p.id, p.qualifier ?? "", p.routingAddress ?? ""], (c) => c === "");
 
+/** How the interchange of an envelope is written. */
+const settingsOf = (envelope: EnvelopeSettings): InterchangeSettings => ({
+  ...(envelope.separators === undefined ? {} : { separators: envelope.separators }),
+  una: envelope.una ?? true,
+  ...(envelope.lineBreak === undefined ? {} : { lineBreak: envelope.lineBreak }),
+});
+
 /**
  * An interchange of messages built from their documents, as the data that `serializeData` writes:
  * UNB from the envelope settings, then for each message UNH, its segments in the order of its
@@ -276,6 +290,36 @@ export function buildInterchange(
   messages: readonly MessageToBuild[],
   registries: readonly RegistryView[],
 ): InterchangeData {
+  return {
+    segments: [...interchangeSegments(envelope, messages, registries)],
+    ...settingsOf(envelope),
+  };
+}
+
+/**
+ * The bytes of {@link buildInterchange}, written message by message: the segments of one message
+ * are in memory at a time, and the document of each is read once, when its turn comes. For an
+ * interchange of many messages, whose segments as objects take some twenty times its size.
+ */
+export function writeInterchange(
+  envelope: EnvelopeSettings,
+  messages: readonly MessageToBuild[],
+  registries: readonly RegistryView[],
+  options: SerializeOptions = {},
+): Uint8Array {
+  return serializeSegments(
+    settingsOf(envelope),
+    interchangeSegments(envelope, messages, registries),
+    options,
+  );
+}
+
+/** The segments of an interchange, those of a message made when the one before it has been taken. */
+function* interchangeSegments(
+  envelope: EnvelopeSettings,
+  messages: readonly MessageToBuild[],
+  registries: readonly RegistryView[],
+): Generator<SegmentData> {
   checkEnvelope(envelope);
   const [date, time] = preparedAt(envelope.preparedAt, envelope.syntax.version);
   const mark = String.fromCharCode(envelope.separators?.decimalMark ?? 0x2e);
@@ -295,45 +339,42 @@ export function buildInterchange(
     ],
     (e) => e === "" || (Array.isArray(e) && e.length === 0),
   );
-  const segments: SegmentData[] = [{ tag: "UNB", elements: unb }];
-  messages.forEach((message, i) => {
+  yield { tag: "UNB", elements: unb };
+  for (const [i, message] of messages.entries()) {
     const where = messages.length === 1 ? "" : `messages[${i}]`;
-    try {
-      const layout = layoutFor(
-        registries,
-        message.type,
-        message.agency,
-        message.version,
-        message.release,
-      );
-      const body: SegmentData[] = [];
-      if (!isObject(message.document)) {
-        throw new DocumentError("INVALID_VALUE", "", "a message document is an object");
-      }
-      writeNodes(layout.nodes, message.document, layout, "", METADATA, body, mark);
-      const identifier = [message.type, message.version, message.release, message.agency];
-      if (message.associationCode !== undefined) identifier.push(message.associationCode);
-      if (message.reference === "") {
-        throw new DocumentError("INVALID_VALUE", "reference", "a message needs a reference");
-      }
-      segments.push({ tag: "UNH", elements: [message.reference, identifier] });
-      // One at a time: spreading a message of 150,000 segments overflows the stack.
-      for (const segment of body) segments.push(segment);
-      segments.push({ tag: "UNT", elements: [String(body.length + 2), message.reference] });
-    } catch (error) {
-      if (!(error instanceof DocumentError) || where === "") throw error;
-      throw new DocumentError(
-        error.code,
-        error.path === "" ? where : `${where}.${error.path}`,
-        error.message.slice(error.path === "" ? 0 : error.path.length + 2),
-      );
+    yield* messageSegments(message, where, registries, mark);
+  }
+  yield { tag: "UNZ", elements: [String(messages.length), envelope.reference] };
+}
+
+/** The segments of a message, from UNH to UNT. `where`: its place among several, for an error. */
+function messageSegments(
+  message: MessageToBuild,
+  where: string,
+  registries: readonly RegistryView[],
+  mark: string,
+): SegmentData[] {
+  try {
+    const { type, version, release, agency, associationCode, reference, document } = message;
+    const layout = layoutFor(registries, type, agency, version, release);
+    if (!isObject(document)) {
+      throw new DocumentError("INVALID_VALUE", "", "a message document is an object");
     }
-  });
-  segments.push({ tag: "UNZ", elements: [String(messages.length), envelope.reference] });
-  return {
-    segments,
-    ...(envelope.separators === undefined ? {} : { separators: envelope.separators }),
-    una: envelope.una ?? true,
-    ...(envelope.lineBreak === undefined ? {} : { lineBreak: envelope.lineBreak }),
-  };
+    const identifier = [type, version, release, agency];
+    if (associationCode !== undefined) identifier.push(associationCode);
+    const segments: SegmentData[] = [{ tag: "UNH", elements: [reference, identifier] }];
+    writeNodes(layout.nodes, document, layout, "", METADATA, segments, mark);
+    if (reference === "") {
+      throw new DocumentError("INVALID_VALUE", "reference", "a message needs a reference");
+    }
+    segments.push({ tag: "UNT", elements: [String(segments.length + 1), reference] });
+    return segments;
+  } catch (error) {
+    if (!(error instanceof DocumentError) || where === "") throw error;
+    throw new DocumentError(
+      error.code,
+      error.path === "" ? where : `${where}.${error.path}`,
+      error.message.slice(error.path === "" ? 0 : error.path.length + 2),
+    );
+  }
 }

@@ -76,6 +76,30 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
     expect(body).toMatchObject({ service: "translator" });
   });
 
+  it("GET /readyz returns a Readiness document, ready or not", { timeout: 15_000 }, async () => {
+    const without = await startReplica(undefined);
+    try {
+      for (const [target, status] of [
+        [replica, 200],
+        [without, 503],
+      ] as const) {
+        // Until its first worker has started, which takes a while on a machine that is busy.
+        const response = await vi.waitFor(
+          async () => {
+            const answer = await fetch(`${target.base}/readyz`);
+            expect(answer.status).toBe(status);
+            return answer;
+          },
+          { timeout: 10_000, interval: 100 },
+        );
+        const validate = validator("Readiness");
+        expect(validate(await response.json()), JSON.stringify(validate.errors)).toBe(true);
+      }
+    } finally {
+      await without.stop();
+    }
+  });
+
   it("answers every status that the contract declares for POST /v1/mappings/run, as declared", async () => {
     const { sha256 } = await archive.put(encode({ n: 1 }));
     const text = await archive.put(new TextEncoder().encode("not json"));
@@ -127,13 +151,28 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
     expect(body).toMatchObject({ status: 422, code: "INVALID_EXPRESSION", field: "a" });
   });
 
+  it("names the limit that stopped a mapping", async () => {
+    const { sha256 } = await archive.put(encode({}));
+    const endless = one("($f := function($n){ $f($n) }; $f(1))");
+    const response = await post(replica, json({ mapping: endless, input: { sha256 } }));
+    expect(await expectConforms(response)).toMatchObject({ code: "TIMEOUT", limit: "timeoutMs" });
+  });
+
+  it("has every code a mapping can fail with", async () => {
+    const { sha256 } = await archive.put(encode({}));
+    // A group without fields: what the schema of a request lets through, and the runner refuses.
+    const empty = { fields: { a: { fields: {} } } };
+    const response = await post(replica, json({ mapping: empty, input: { sha256 } }));
+    expect(await expectConforms(response)).toMatchObject({ status: 422, code: "INVALID_MAPPING" });
+  });
+
   it("the example of the contract is a valid request, for the schema and for the service", () => {
     const example = Object.values(run.requestBody.content["application/json"]?.examples ?? {});
     expect(example.length).toBeGreaterThan(0);
     for (const { value } of example) {
       const validate = validator("RunMappingRequest");
       expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
-      expect(parseRunMappingRequest(value).ok).toBe(true);
+      expect(parseRunMappingRequest(encode(value)).ok).toBe(true);
     }
   });
 
@@ -201,7 +240,7 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
     it.each(cases)("%s", (_name, request, valid) => {
       const validate = validator("RunMappingRequest");
       expect(validate(request), JSON.stringify(validate.errors)).toBe(valid);
-      expect(parseRunMappingRequest(request).ok).toBe(valid);
+      expect(parseRunMappingRequest(encode(request)).ok).toBe(valid);
     });
   });
 });

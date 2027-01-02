@@ -44,6 +44,22 @@ export const pipelineJobs = new JobTypes([
     },
   },
   {
+    // The documents of a message that an earlier job left: a job maps for a few seconds, and sends
+    // the next with what was made of the first documents (`outputs`) by which mapping versions.
+    type: "message.map",
+    version: 2,
+    payloadSchema: {
+      type: "object",
+      required: ["documents", "outputs", "mappedWith"],
+      properties: {
+        documents: { type: "array", minItems: 1, items: sha256 },
+        outputs: { type: "array", items: sha256 },
+        mappedWith: { type: "array", maxItems: 16, items: { type: "string", maxLength: 300 } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     // A CONTRL received from a partner, to match with what was sent (#50).
     type: "contrl.receive",
     version: 1,
@@ -99,15 +115,43 @@ export const MAX_DELIVERY_NAME_BYTES = 200;
 export const fitsAFileSystem = (name: string) =>
   Buffer.byteLength(name, "utf8") <= MAX_DELIVERY_NAME_BYTES;
 
+/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
+export function perMessage(name: string, id: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
+}
+
+/** What a name may break of the contract's `fileName`, in the order it is said. */
+const NAME_RULES: readonly (readonly [RegExp, string])[] = [
+  [/^$/, "is empty"],
+  [/[/\\:*?"<>|]/, 'has a character Windows refuses (/ \\ : * ? " < > |)'],
+  [/\p{Cc}/u, "has a control character"],
+  [
+    /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/,
+    "has an invisible character, which could make it read as another name",
+  ],
+  [/^[ .]|[ .]$/, "starts or ends with a space or a dot"],
+  [
+    /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3]) *(\..*)?$/i,
+    "is a name Windows reserves (CON, NUL, COM1...)",
+  ],
+];
+
 /**
- * Why a delivery may not have this file name, or undefined when it may: too long, or refused by
- * the contract. The reason names the rule, never the name, which can hold values of the document
- * (#435): it goes into the message's error.
+ * Why a delivery may not have this file name, or undefined when it may: the one rule it breaks
+ * first (#654), never the name, which can hold values of the document (#435): it goes into the
+ * message's error. The contract decides; a name it refuses for no rule listed here says so.
  */
 export function deliveryNameProblem(name: string): string | undefined {
+  const because = (rule: string) =>
+    `the file name of the delivery ${rule}: change the file names of the flow's format, or its outputName`;
   if (!fitsAFileSystem(name)) {
-    return `the file name of the delivery is ${Buffer.byteLength(name, "utf8")} bytes of UTF-8, more than ${MAX_DELIVERY_NAME_BYTES}: shorten the file names of the flow's format`;
+    return because(
+      `is ${Buffer.byteLength(name, "utf8")} bytes of UTF-8, more than ${MAX_DELIVERY_NAME_BYTES}`,
+    );
   }
+  const broken = NAME_RULES.find(([rule]) => rule.test(name));
+  if (broken !== undefined) return because(broken[1]);
   try {
     deliverJobs.check({
       type: "transport.deliver",
@@ -118,7 +162,7 @@ export function deliveryNameProblem(name: string): string | undefined {
       payload: { endpoint: "check", fileName: name, archiveSha256: "0".repeat(64) },
     });
   } catch {
-    return "the file name of the delivery is not one partners' systems keep as it is (contracts/jobs/transport-deliver.schema.json): it has a character Windows refuses (such as a colon), a control or an invisible character, a space or a dot at an end, or is a name Windows reserves; change the file names of the flow's format, or its outputName";
+    return because("is refused by contracts/jobs/transport-deliver.schema.json");
   }
   return undefined;
 }
