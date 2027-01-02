@@ -96,15 +96,6 @@ func (o *outboxes) state() (known bool, err error) {
 	return o.known, nil
 }
 
-// Resting is how long no delivery calls SFTPGo from now: nothing, or what is left of the time it is given
-// after it refused the connectors, was full or did not answer.
-func (a *API) Resting() time.Duration {
-	o := &a.outboxes
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return max(o.rest.Sub(o.clock()), 0)
-}
-
 // outFolderError is a file the gateway does not take into the out folder of a user: the folder is not
 // there yet, or the connectors' account may not write in it. Both are for the operator of the gateway to
 // set, and the delivery is tried again meanwhile: unlike on a partner's server, err is not the

@@ -810,26 +810,8 @@ func TestDeliveriesToTheGatewaysOutFolders(t *testing.T) {
 	}
 }
 
-// syncBuffer is a log read while it is written.
-type syncBuffer struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (s *syncBuffer) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *syncBuffer) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}
-
-// The gateway is ours: while it is full, or has no folder for a user yet, the deliveries wait for it, their
-// attempts not counted, and none fails. Through the consumer, as they come.
+// The gateway is ours: while it has no folder for a user yet, as when it is stopped or full, no delivery
+// fails for good: they wait as for any server that is down, and all go out once it takes them.
 func TestDeliveriesWaitForTheGateway(t *testing.T) {
 	var mu sync.Mutex
 	files, refused, ready := map[string]bool{}, 0, false
@@ -859,71 +841,54 @@ func TestDeliveriesWaitForTheGateway(t *testing.T) {
 		ArchiveDir:       t.TempDir(),
 		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "T"}, Environment: "test"},
 		CertificateCheck: &CertCheckConfig{Off: true},
-		Deliver:          &DeliverConfig{Concurrency: 4, PerEndpoint: 4},
+		Deliver:          &DeliverConfig{},
 		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "T"}, Endpoints: map[string]string{"retail": "retail-sftp"},
 			Sweep: &SweepConfig{URL: gateway.URL, APIKey: secret.Ref{Env: "T"}, Account: "libredi-sweeper", Interval: Duration(time.Hour)}},
 	}
-	queue := &jobs.Memory{}
-	var logs syncBuffer
-	svc, err := New(t.Context(), cfg, func(string) string { return "id.key" }, slog.New(slog.NewJSONHandler(&logs, nil)),
-		Options{Queue: queue, ForeignDelay: time.Millisecond})
+	svc, err := New(t.Context(), cfg, func(string) string { return "id.key" }, slog.New(slog.DiscardHandler), Options{Queue: &jobs.Memory{}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer svc.Close()
+	sent := time.Now()
+	clock := sent
+	svc.now = func() time.Time { return clock }
 	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNB'"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	const count = 4
-	for i := range count {
-		job := envelopeIn(t, "test", fmt.Sprintf("%d1111111-1111-4111-8111-111111111111", i),
-			map[string]any{"endpoint": "retail-sftp", "fileName": fmt.Sprintf("%d.edi", i), "archiveSha256": string(ref)})
-		if _, err := queue.Send(t.Context(), DefaultQueue, job, 0); err != nil {
-			t.Fatal(err)
-		}
+	deliver := func(i int) error {
+		id := fmt.Sprintf("%d1111111-1111-4111-8111-111111111111", i)
+		return svc.handle(t.Context(), jobs.ClaimedJob{ID: id, EnqueuedAt: sent, Message: envelopeIn(t, "test", id,
+			map[string]any{"endpoint": "retail-sftp", "fileName": fmt.Sprintf("%d.edi", i), "archiveSha256": string(ref)})}, jobs.JobContext{})
 	}
-	ctx, stop := context.WithCancel(t.Context())
-	over := make(chan struct{})
-	go func() { svc.Run(ctx, time.Second); close(over) }()
-	defer func() { stop(); <-over }()
-	wait := func(what string, ok func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			mu.Lock()
-			yes := ok()
-			mu.Unlock()
-			if yes {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("not in a minute: %s; files %v, dead %+v\n%s", what, files, queue.Dead(DefaultQueue), logs.String())
+	// A night without the folder.
+	for ; clock.Sub(sent) < 12*time.Hour; clock = clock.Add(5 * time.Minute) {
+		for i := range count {
+			var coded obs.Coder
+			err := deliver(i)
+			if err == nil || retry.IsPermanent(err) || !errors.Is(err, jobs.ErrBusy) && (!errors.As(err, &coded) || coded.Code() != "SFTPGO_OUT_FOLDER") {
+				t.Fatalf("after %v: %v, want the file to wait for its folder", clock.Sub(sent), err)
 			}
 		}
 	}
-	// More tries than the 5 a job has, each of 2 uploads.
-	wait("the gateway refuses", func() bool { return refused > count*(5+1)*2 })
 	mu.Lock()
+	if refused < 2 || refused > 200 {
+		t.Errorf("%d uploads tried in the night, want one delivery at a time to try", refused)
+	}
 	ready = true
 	mu.Unlock()
-	wait("every file is delivered", func() bool { return len(files) == count && files["/retail/out/0.edi"] })
-	if dead := queue.Dead(DefaultQueue); len(dead) != 0 {
-		t.Errorf("given up: %+v", dead)
-	}
-	if n := strings.Count(logs.String(), `"errorCode":"SFTPGO_OUT_FOLDER"`); n != 1 {
-		t.Errorf("the log says %d times that the files wait, want once:\n%s", n, logs.String())
-	}
-
-	// After a day, or without the time of sending, the job runs out of attempts as any other.
-	late := gatewayError{errors.New("full"), 0}
-	for name, at := range map[string]time.Time{"a day later": time.Now().Add(-gatewayFor), "without a time": {}} {
-		if err := svc.waitForGateway(t.Context(), jobs.ClaimedJob{EnqueuedAt: at}, "x", late); errors.Is(err, jobs.ErrBusy) {
-			t.Errorf("%s: %v", name, err)
+	clock = clock.Add(11 * time.Minute)
+	for i := range count {
+		if err := deliver(i); err != nil {
+			t.Fatalf("once the folder is there: %v", err)
 		}
 	}
-	resting := gatewayError{errors.New("refused"), time.Hour}
-	err = svc.waitForGateway(t.Context(), jobs.ClaimedJob{EnqueuedAt: time.Now()}, "x", resting)
-	if after, ok := retry.AfterOf(err); !errors.Is(err, jobs.ErrBusy) || !ok || after < time.Hour {
-		t.Errorf("while the deliveries rest: %v, again in %v; want after the rest", err, after)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(files) != count || !files["/retail/out/0.edi"] {
+		t.Errorf("on the gateway: %v", files)
 	}
 }
 

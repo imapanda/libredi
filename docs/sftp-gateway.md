@@ -318,14 +318,15 @@ the protocols of clients only (SFTP, SCP, FTP, WebDAV): a move made through SFTP
 sweeper's, is not a client's rename. The moves of the rules themselves fire no event. The partner's
 user needs the `rename_files` permission in `in/` ([install](install.md)).
 
-The sweeper does not record a file under a temporary name: a client that gave up before its rename may
-not have sent the whole of it. It leaves the file for 30 minutes from when it first saw it, then sets
-it aside in `in/.rejected/` (#928): nobody may replace a file of `in/`, so the client's next upload
-under the same temporary name is refused while the first one is there. The line of the connectors' log
-names the user and the file (`its client never renamed it`), and the alert `LibrediFilesSetAside`
-fires: ask whether the whole file came since. A real name that Libredi takes for a temporary one
-(`report.part`) ends there too: ask the partner for another name. A folder that a client made in `in/`,
-where nothing looks for files, is logged once, at the `warn` level, and a person must look.
+The sweeper does not record a file under a temporary name: a client that gave up before its rename
+may not have sent the whole of it. It leaves the file for 30 minutes from when it first saw it,
+then sets it aside in `in/.rejected/` (#928): nobody may replace a file of `in/`, so the client's
+next upload under the same temporary name is refused while the first one is there. The line of the
+connectors' log (`its client never renamed it`) names the user, and the file at the debug level
+only; the alert `LibrediFilesSetAside` fires. Ask whether the whole file came since. A real name
+that Libredi takes for a temporary one (`report.part`) ends there too: ask the partner for another
+name. A folder that a client made in `in/`, where nothing looks for files, is logged once, at the
+`warn` level, and a person must look.
 
 A client that resumes a broken upload starts again: with atomic uploads, what a broken upload wrote
 is removed, whatever its name.
@@ -495,13 +496,14 @@ these folders. Without it, the endpoint is no destination, and a delivery to it 
 - **Two users with one endpoint** have no destination: the connectors say so when they start, since
   they cannot tell whose folder it is. Give each its own (#546). An endpoint of `endpoints` in
   `connectors.json` that has the same name and environment is the destination, as before.
-- **When the gateway does not take it**, the file waits, for 24 hours at most, and the message does
-  not fail: the gateway is stopped, full, refuses the connectors, or has no folder for the user
-  yet. The connectors' log says so every 10 minutes for each endpoint. `SFTPGO_OUT_FOLDER` in the
-  connectors' log is a user without an `out/` (`scripts/sftp-gateway.sh user <name>` makes it), or
-  an account made by an earlier version, which may not write there (`scripts/sftp-gateway.sh
-  sweeper`; the go-live check says so too). Once SFTPGo refuses the key or the account, or has
-  banned the connectors, no delivery calls it for as long as the
+- **When the gateway does not take it**, the file waits, as for a partner's own server that is down
+  (`deliver.retryFor`, 24 hours by default), and the message does not fail meanwhile: the gateway
+  is stopped, full, refuses the connectors, or has no folder for the user yet. The connectors' log
+  says so at each try (`job will be tried again`), and `LibrediDeliveriesFailing` fires after three
+  hours. `SFTPGO_OUT_FOLDER` there is a user without an `out/` (`scripts/sftp-gateway.sh user
+  <name>` makes it), or an account made by an earlier version, which may not write there
+  (`scripts/sftp-gateway.sh sweeper`; the go-live check says so too). Once SFTPGo refuses the key
+  or the account, or has banned the connectors, no delivery calls it for as long as the
   [sweeper](#against-password-guessing-and-floods) waits, then one asks for all: a backlog gets
   nobody banned.
 

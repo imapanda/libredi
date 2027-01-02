@@ -2,19 +2,16 @@ package service
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
-	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
@@ -31,9 +28,6 @@ type outboxes struct {
 
 	api   *sftpgateway.API
 	users map[string][]string // the gateway's users, by senderKey of their endpoint
-
-	mu   sync.Mutex
-	said map[string]time.Time // endpoint -> when the log last said that its files wait for the gateway
 }
 
 // gatewayAPI is SFTPGo's API as the connectors call it. It is on the private network, like the api: not
@@ -79,10 +73,7 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, metrics *obs.Re
 			Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
 		s.senders[key] = func(ctx context.Context, d Delivery) error {
 			_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
-			if err != nil && !retry.IsPermanent(err) {
-				return gatewayError{err, api.Resting()}
-			}
-			return err
+			return err // the gateway stopped, full or not set up is an outage: the files wait (outage.go)
 		}
 		delivered[of[0]] = key
 		environment, endpoint, _ := strings.Cut(key, "/")
@@ -102,51 +93,6 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, metrics *obs.Re
 // or an account of the connectors on it.
 func (s *Service) Gateway() (api *sftpgateway.API, users map[string][]string) {
 	return s.outboxes.api, s.outboxes.users
-}
-
-// gatewayError is a delivery into an out folder of the SFTP gateway that fails for what may pass: the
-// gateway is stopped, full, refuses the connectors, or has no such folder yet. rest is how long no
-// delivery calls it.
-type gatewayError struct {
-	error
-	rest time.Duration
-}
-
-func (g gatewayError) Unwrap() error { return g.error }
-
-const (
-	// gatewayFor is how long a file waits for the gateway, from when its delivery was asked for.
-	gatewayFor = 24 * time.Hour
-	// gatewaySaid is how often the log says that files wait for it, for each endpoint.
-	gatewaySaid = 10 * time.Minute
-)
-
-// waitForGateway gives back a job whose delivery met a gatewayError, its attempt not counted: the gateway
-// is ours, so its outage, of a minute or of a night, fails no message. Any other error is returned as is,
-// and so is this one after gatewayFor: the job then runs out of attempts.
-func (s *Service) waitForGateway(ctx context.Context, job jobs.ClaimedJob, endpoint string, err error) error {
-	var ours gatewayError
-	waited := time.Since(job.EnqueuedAt)
-	if !errors.As(err, &ours) || ctx.Err() != nil || job.EnqueuedAt.IsZero() || waited >= gatewayFor {
-		return err
-	}
-	now := s.clock()
-	o := &s.outboxes
-	o.mu.Lock()
-	if o.said == nil {
-		o.said = map[string]time.Time{}
-	}
-	say := now.Sub(o.said[endpoint]) >= gatewaySaid
-	if say {
-		o.said[endpoint] = now
-	}
-	o.mu.Unlock()
-	if say {
-		obs.LogWarn(ctx, s.log, "files for a user of the SFTP gateway wait: it does not take them now (said every 10 minutes for each endpoint)", ours.error,
-			"endpoint", endpoint, "waitedSeconds", int(waited.Seconds()))
-	}
-	return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, ours.error),
-		ours.rest+giveBackDelay(cmp.Or(s.foreignDelay, jobs.DefaultBusyDelay), waited))
 }
 
 const (

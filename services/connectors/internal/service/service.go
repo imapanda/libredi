@@ -934,7 +934,7 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
 		s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, err)
 		s.refused(string(env.Environment), d.Endpoint, err)
-		return s.waitForGateway(ctx, job, senderKey(string(env.Environment), d.Endpoint), err)
+		return err
 	}
 	s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, nil)
 	counted.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered })
