@@ -188,6 +188,12 @@ INSERT INTO api.messages_in_progress (message_id)
 DELETE FROM api.messages_in_progress p USING api.messages m
   WHERE m.id = p.message_id AND m.state NOT IN ('received', 'parsed', 'validated', 'mapped');
 SQL
+  if has api.partner_days; then cat <<'SQL'; fi
+-- What each partner sent on its last day, which its limits count: of a partner that is still there.
+INSERT INTO api.partner_days AS d SELECT l.* FROM partner_days_later l
+  WHERE EXISTS (SELECT FROM api.partners p WHERE p.id = l.partner_id AND p.environment_id = l.environment_id)
+  ON CONFLICT (partner_id) DO UPDATE SET day = excluded.day, files = excluded.files, bytes = excluded.bytes;
+SQL
   cat <<'SQL'
 
 ALTER TABLE api.messages ENABLE TRIGGER USER;
@@ -311,7 +317,7 @@ SQL
 # The tables, the referenced before those that refer to them.
 tables=(api.archive_objects api.messages api.interchanges api.documents api.message_files
   api.acknowledgements api.outputs api.output_files api.deliveries api.transitions api.audit_log
-  api.reference_counters api.tokens api.alert_acknowledgements worker.alert_sends
+  api.reference_counters api.partner_days api.tokens api.alert_acknowledgements worker.alert_sends
   connectors.file_failures)
 queues=(messages messages_dlq worker_events worker_events_dlq connectors_deliver connectors_deliver_dlq)
 # Made again from the others, above.
@@ -322,14 +328,14 @@ made=(api.messages_in_progress)
 # shellcheck disable=SC2034 # for the reader, and that test
 stay=(api.environments api.partners api.partner_identifiers api.endpoints api.endpoint_secrets
   api.mappings api.mapping_versions api.flows api.flow_mappings api.specifications
-  api.alert_settings api.alert_tests api.retention_floors
+  api.alert_settings api.alert_tests api.retention_floors api.as2_certificates
   api.message_states api.state_moves api.enqueuing_moves
   worker.schedules worker.archive_removals worker.retention_progress worker.archive_watch
   worker.archive_blind_times connectors.turns
   queue:worker_schedules queue:worker_schedules_dlq queue:worker_retention queue:worker_retention_dlq)
 # Of all these, the tables that came after this script: the database recovered may not have them.
-recent=(api.acknowledgements api.messages_in_progress worker.retention_progress worker.archive_watch
-  worker.archive_blind_times connectors.turns)
+recent=(api.acknowledgements api.messages_in_progress api.partner_days api.as2_certificates
+  worker.retention_progress worker.archive_watch worker.archive_blind_times connectors.turns)
 
 # Libredi may have been upgraded since: the columns are compared, not a version.
 columns="SELECT coalesce(string_agg(format('%s.%s %s %s', c.table_schema, c.table_name, c.column_name, c.udt_name), ',' ORDER BY c.table_schema, c.table_name, c.ordinal_position), '')
