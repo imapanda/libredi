@@ -138,6 +138,10 @@ alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
 
 <!-- x-release-please-end -->
 
+Until that release is out, only the trial with fictitious files ([Try it first](#try-it-first)) can
+be done, from `main`: clone without `--branch`, before the installation, then install with
+`sh cli/scripts/install.sh --source /srv/pilot/cli --images edge --dir /srv/pilot/libredi`.
+
 **The folders of the copies**, for the connectors, in `libredi/compose.override.yaml` (the file of
 your changes, which upgrades keep), replacing its `services: {}`:
 
