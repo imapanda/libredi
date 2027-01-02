@@ -549,6 +549,83 @@ names the endpoint and its environment, as `connectors.json` does.
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
 
+## Point-in-time recovery
+
+For an installation that [turned it on](point-in-time-recovery.md#turn-it-on). `scripts/pitr-check.sh
+--verbose` gives the figures behind all of these.
+
+### LibrediPitrLogNotArchived
+
+- **Means**: the write-ahead log has not reached the repository for more than 5 minutes. Orders go on,
+  what came in since is on the disk of the database only, and the log grows there.
+- **Confirm**: `docker compose logs --since 10m postgres | grep pitr`; `df -h` of `LIBREDI_PITR_PATH`.
+- **Do**: mount the folder again (after a reboot without its disk, PostgreSQL holds an empty folder
+  instead: `docker compose up --detach --wait --force-recreate --no-deps postgres`), or make room in
+  it (`scripts/pitr-base.sh --prune --keep 3` removes the older base backups and their log, and takes
+  none). If its rights changed: it belongs to `LIBREDI_UID`, mode 2770. PostgreSQL archives what
+  waited by itself.
+- **Resolved when**: `scripts/pitr-check.sh` is quiet.
+
+### LibrediPitrLogGivenUp
+
+- **Means**: the log could not be archived, the disk of the database had less than 10 % free, and a
+  part of the log was given up rather than stop the gateway; or a file of it has gone from the
+  repository. No recovery can go past that moment; what comes after it is protected by the nightly
+  backup only.
+- **Confirm**: `scripts/pitr-check.sh` names the file that is missing;
+  `docker compose exec postgres cat /var/lib/postgresql/pitr-gap` says what was given up, and when.
+- **Do**: as above, then `scripts/pitr-base.sh`: recovery works again from there. Then find why the
+  disk of the database was nearly full ([storage](operations.md#storage)).
+- **Resolved when**: the base backup succeeded.
+
+### LibrediPitrBaseMissing
+
+- **Means**: no base backup has succeeded for more than 26 hours. A recovery works from the last one,
+  and replays more log every day.
+- **Confirm**: the mail of the cron job of `scripts/pitr-base.sh`.
+- **Do**: run it by hand and fix what it says: the repository full or gone, the stack down.
+- **Resolved when**: it succeeds.
+
+### LibrediPitrNotCopied
+
+- **Means**: `scripts/pitr-copy.sh` has not succeeded for more than 15 minutes: the last files are not
+  signed, and not in the bucket. They are safe from a lost disk, not from a lost machine.
+- **Confirm**: the mail of its cron job, or run it by hand.
+- **Do**: the network, the credentials or the quota of the bucket; the signing key. The next run goes
+  on from where it stopped. An object that is there "with other contents" was not written by this
+  machine: change the keys of the bucket and find who has them, then give `LIBREDI_PITR_BUCKET` another
+  prefix.
+- **Resolved when**: it succeeds.
+
+### LibrediPitrRepositoryFilling
+
+- **Means**: the volume of the repository is more than 85 % full. Full, it takes no more of the log.
+- **Do**: keep fewer base backups (`scripts/pitr-base.sh --prune --keep 3`, and the same `--keep` in
+  the cron line), or make the volume larger
+  ([its size](point-in-time-recovery.md#the-size-of-the-repository)). Folders of earlier databases
+  (other system identifiers) are never removed by the scripts: remove them once you no longer need
+  them.
+- **Resolved when**: it is under 85 %.
+
+### LibrediPitrKeysReplaced
+
+- **Means**: the recipients file (`LIBREDI_PITR_RECIPIENTS`) was replaced, and the container of
+  PostgreSQL still has the one of before: the log and the base backups are encrypted to the old keys.
+  Once the old private key is destroyed, nobody can recover from them.
+- **Do**: [a new key](point-in-time-recovery.md#a-new-key): make the container again, then a base
+  backup. Do not destroy the old private key before the older base backups are gone.
+- **Resolved when**: `scripts/pitr-check.sh` is quiet.
+
+### LibrediPitrNotChecked
+
+- **Means**: nobody knows whether the recovery works: `scripts/pitr-check.sh` has not run for 10
+  minutes, or PostgreSQL does not answer it or does not archive its log.
+- **Confirm**: run it by hand. "does not archive its log": `compose.pitr.yaml` is no longer in
+  `COMPOSE_FILE` of `.env`.
+- **Do**: put it back, then `docker compose up --detach --wait`; the cron line; PostgreSQL
+  ([LibrediPostgresDown](#libredipostgresdown)).
+- **Resolved when**: it runs every minute and exits 0.
+
 ## PostgreSQL
 
 The section [PostgreSQL](operations.md#postgresql) of operations has the queries.

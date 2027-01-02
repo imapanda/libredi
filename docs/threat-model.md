@@ -262,6 +262,13 @@ On `main`:
   to public keys and signed by the server (#433, #402), with a check for the operator to run
   every week, and a restore drill in CI every night (#436). A backup in clear or unsigned takes an
   explicit choice, and the [go-live check](go-live-checklist.md) reports it.
+- **Point-in-time recovery**, where it is on (`compose.pitr.yaml`): the log of PostgreSQL, its base
+  backups and the new files of the archive are encrypted to the same public keys, and signed by the
+  server before they go to a bucket. A recovery replays what it reads as the superuser, so it takes
+  only what the server signed, checks each file again as it reads it, and says when one is missing.
+  Whoever can write in the folder of the machine is taken for PostgreSQL. Whoever can write in the
+  bucket can remove the newest files, and make a recovery end earlier: it prints the time it ends at;
+  object lock prevents it.
 - **Logs, traces and metrics** follow a message across services; from the level `info` up, logs,
   spans and alerts keep the name, code and position of an error, never a value of a document
   (#277, #435, [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): a rule that reviewers

@@ -493,6 +493,200 @@ tests:
               description: "Its cron job stopped, a volume cannot be measured (cron mails why), or it cannot write in the folder of the textfile collector: storage is not watched."
             exp_labels: { severity: warning }
 
+  # The time starts at 0 here: a timestamp that follows it is `0+60x`, one that stops keeps its value.
+  - name: point-in-time recovery that works is quiet, then its log stops for an hour and is archived again
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_up'
+        values: '1x200'
+      - series: 'libredi_pitr_checked_timestamp_seconds'
+        values: '0+60x200'
+      - series: 'libredi_pitr_archived_timestamp_seconds'
+        values: '0+60x60 3600x59 7200+60x80'
+      - series: 'libredi_pitr_gap'
+        values: '0x200'
+      - series: 'libredi_pitr_repository_used_ratio'
+        values: '0.50x100 0.90x100'
+      - series: 'libredi_pitr_copy_last_success_timestamp_seconds{bucket="yes"}'
+        values: '0+60x200'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LibrediPitrLogNotArchived
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LibrediPitrNotCopied
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LibrediPitrNotChecked
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LibrediPitrRepositoryFilling
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LibrediPitrLogGivenUp
+        exp_alerts: []
+      - eval_time: 68m
+        alertname: LibrediPitrLogNotArchived
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: LibrediPitrLogNotArchived
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrlognotarchived"
+              summary: "The write-ahead log has not been archived for 15m 0s"
+              description: "What PostgreSQL wrote since is on its own disk only, and its log grows there: the repository is full, or gone. Orders go on. See docs/point-in-time-recovery.md#when-the-repository-is-full-or-gone."
+      - eval_time: 130m
+        alertname: LibrediPitrLogNotArchived
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: LibrediPitrRepositoryFilling
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrrepositoryfilling"
+              summary: "The volume of the repository of point-in-time recovery is 90% full"
+              description: "Full, it takes no more of the log, which then grows on the disk of the database. Keep fewer base backups (scripts/pitr-base.sh --keep), or make it larger. See docs/point-in-time-recovery.md#the-size-of-the-repository."
+
+  - name: a part of the log given up, a copy that stops and a base backup that no longer succeeds
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_gap'
+        values: '0x10 1x20 0x1700'
+      - series: 'libredi_pitr_copy_last_success_timestamp_seconds{bucket="yes"}'
+        values: '0+60x30 1800x1700'
+      - series: 'libredi_pitr_base_timestamp_seconds'
+        values: '0x1740'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LibrediPitrLogGivenUp
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LibrediPitrLogGivenUp
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrloggivenup"
+              summary: "A part of the write-ahead log was given up: no recovery can go past it"
+              description: "It could not be archived and the disk of the database was nearly full. Make room in the repository, then run scripts/pitr-base.sh: what comes after the new base backup can be recovered. See docs/point-in-time-recovery.md#when-the-repository-is-full-or-gone."
+      - eval_time: 40m
+        alertname: LibrediPitrLogGivenUp
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: LibrediPitrNotCopied
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LibrediPitrNotCopied
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotcopied"
+              summary: "The repository of point-in-time recovery has not been signed and copied for 15 minutes"
+              description: "With the machine lost, what it received since would be lost too. Read what the cron job of scripts/pitr-copy.sh says. See docs/point-in-time-recovery.md#off-the-machine."
+      - eval_time: 26h
+        alertname: LibrediPitrBaseMissing
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: LibrediPitrBaseMissing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrbasemissing"
+              summary: "No base backup has succeeded for more than a day"
+              description: "Recoveries still work from the last one, and take longer every day: the log since it has to be replayed. Read what the cron job of scripts/pitr-base.sh says. See docs/point-in-time-recovery.md#base-backups."
+
+  - name: the check of point-in-time recovery that stops, or that PostgreSQL does not answer
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_up'
+        values: '1x60 0x30 1x200'
+      - series: 'libredi_pitr_checked_timestamp_seconds'
+        values: '0+60x120 7200x170'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: LibrediPitrNotChecked
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LibrediPitrNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotchecked"
+              summary: "Nothing says whether point-in-time recovery works"
+              description: "scripts/pitr-check.sh stopped running, or PostgreSQL does not answer it or does not archive its log. Run it by hand. See docs/point-in-time-recovery.md#is-it-working."
+      - eval_time: 110m
+        alertname: LibrediPitrNotChecked
+        exp_alerts: []
+      - eval_time: 150m
+        alertname: LibrediPitrNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotchecked"
+              summary: "Nothing says whether point-in-time recovery works"
+              description: "scripts/pitr-check.sh stopped running, or PostgreSQL does not answer it or does not archive its log. Run it by hand. See docs/point-in-time-recovery.md#is-it-working."
+
+  - name: an installation without point-in-time recovery has no alert about it
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: LibrediPitrLogNotArchived
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: LibrediPitrLogGivenUp
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: LibrediPitrBaseMissing
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: LibrediPitrNotCopied
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: LibrediPitrRepositoryFilling
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: LibrediPitrNotChecked
+        exp_alerts: []
+
+  - name: point-in-time recovery that is checked and never copied
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_up'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LibrediPitrNotCopied
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotcopied"
+              summary: "The repository of point-in-time recovery has not been signed and copied for 15 minutes"
+              description: "With the machine lost, what it received since would be lost too. Read what the cron job of scripts/pitr-copy.sh says. See docs/point-in-time-recovery.md#off-the-machine."
+
+  - name: the recipients of point-in-time recovery replaced, then PostgreSQL made again with the new ones
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_recipients_current'
+        values: '1x10 0x20 1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LibrediPitrKeysReplaced
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LibrediPitrKeysReplaced
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrkeysreplaced"
+              summary: "The log of PostgreSQL is still encrypted to the backup keys of before"
+              description: "The recipients file was replaced, and the container of PostgreSQL has the old one. Without the old private key, nothing of the repository opens. See docs/point-in-time-recovery.md#a-new-key."
+      - eval_time: 40m
+        alertname: LibrediPitrKeysReplaced
+        exp_alerts: []
+
   # Every minute, as a scrape would: a series not sampled for 5 minutes is gone.
 
   - name: no backup at all, while node_exporter is scraped

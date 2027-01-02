@@ -14,6 +14,21 @@ and the [restore drill](#the-restore-drill) loses and restores a whole stack eve
 | `scripts/restore.sh` | Restores a backup into the stack |
 | `scripts/check-storage.sh` | Says when the database, the archive or the backups fill up |
 
+## What can be lost
+
+With the backups alone, or with [point-in-time recovery](point-in-time-recovery.md) beside them, which
+is optional:
+
+| What happened | A backup every night | With point-in-time recovery |
+| --- | --- | --- |
+| A mistake in the configuration, or messages deleted | The configuration of the last day, and everything received since the backup | What was configured after the second you choose. What was received and sent since is kept |
+| The disk of the database | Everything since the backup: up to a day | The last minute at most |
+| The machine | Everything since the backup that left it | The last two minutes, with a bucket |
+| **Time to come back**, PostgreSQL only | [About a minute](disaster-recovery.md#measured) for 20,000 messages and their files | [About a minute](point-in-time-recovery.md#measured) for 1 GB of database and 400 MB of log |
+
+The [figures](point-in-time-recovery.md#measured) are measured by
+[a drill](ci-cd.md#point-in-time-recovery), which ends with exact counts.
+
 ## The keys
 
 Backups are encrypted with [age](https://age-encryption.org) to **public keys**: the machine that
@@ -298,7 +313,10 @@ to time: the drill is the procedure of this page, written down.
 
 ## Not yet
 
-Point-in-time recovery (continuous archiving of PostgreSQL), the files partners leave in the SFTP
+The files partners leave in the SFTP
 gateway before Libredi takes them (its `sftpgo-data` volume: they are in the archive once taken),
 and an archive kept in a Docker volume rather than a folder of the host. A hosted PostgreSQL has its
 own backups.
+
+Between two backups, what came in is at risk: [point-in-time recovery](point-in-time-recovery.md)
+archives the log of PostgreSQL as it is written, and brings that down to a minute or two.

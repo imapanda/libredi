@@ -18,6 +18,7 @@ import { WORKER_TITLES_FR } from "./plain.fr.ts";
 const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
   en: {
     PROCESSING_STOPPED: "Processing stopped: the worker gave up after its retries",
+    RECOVERED: "Back after a recovery of the database: look whether it was delivered",
     ERP_FILE_NOT_WRITTEN: "The ERP file cannot be written from this message",
     ERP_FILE_INVALID: "The ERP file cannot be read",
     ERP_FILE_EMPTY: "The ERP file holds no document",

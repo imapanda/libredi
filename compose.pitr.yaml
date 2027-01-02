@@ -1,0 +1,57 @@
+# Point-in-time recovery of PostgreSQL (docs/point-in-time-recovery.md): the write-ahead log is
+# archived as it is written, encrypted, in a folder of the host that must be on ANOTHER volume than
+# the database, so that a restore can stop at any second since the last base backups. Optional, and
+# beside scripts/backup.sh, which it does not replace. Added to the other files in .env:
+#
+#   COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.pitr.yaml
+#   LIBREDI_PITR_PATH=/mnt/pitr
+#   LIBREDI_PITR_RECIPIENTS=/etc/libredi/backup-recipients.txt
+#
+# Then `docker compose up --detach --wait`, which restarts PostgreSQL once (archive_mode is read at
+# its start), a first scripts/pitr-base.sh, and the cron lines of the guide: without a base backup,
+# the log alone restores nothing.
+#
+# packages/contracts/src/compose-pitr.test.ts checks that `command` keeps every setting of
+# compose.yaml, which an overlay replaces as a whole.
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=bash /usr/local/lib/libredi/pitr-wal.sh archive %p %f
+      # The most that is lost with the volume of the database, in seconds: a file of the log is
+      # closed after it at the latest. Each is archived compressed: a quiet minute is a few KB.
+      - -c
+      - archive_timeout=${LIBREDI_PITR_ARCHIVE_TIMEOUT:-60}
+    # The group of the folder, whose owner on the host signs, copies and removes the files.
+    group_add: ["${LIBREDI_GID:?LIBREDI_GID is missing from .env, run scripts/init-env.sh}"]
+    environment:
+      # Under this much free space on the volume of the database, in percent, while the log cannot
+      # be archived, it is given up rather than left to fill the disk (docs, "When the folder is
+      # full or gone"). 0: never; PostgreSQL then stops when its disk is full.
+      LIBREDI_PITR_MIN_FREE_PERCENT: ${LIBREDI_PITR_MIN_FREE_PERCENT:-10}
+    volumes:
+      - type: bind
+        source: ${LIBREDI_PITR_PATH:?LIBREDI_PITR_PATH is missing from .env - docs/point-in-time-recovery.md}
+        target: /var/lib/libredi/pitr
+        # Not its disk, after a reboot: Docker makes an empty folder of root, PostgreSQL starts, cannot
+        # write there, keeps its log, and the alerts say so. The gateway does not wait for it.
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ${LIBREDI_PITR_RECIPIENTS:?LIBREDI_PITR_RECIPIENTS is missing from .env - docs/point-in-time-recovery.md}
+        target: /etc/libredi/pitr-recipients.txt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./scripts/pitr-wal.sh
+        target: /usr/local/lib/libredi/pitr-wal.sh
+        read_only: true
+        bind:
+          create_host_path: false

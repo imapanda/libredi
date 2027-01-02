@@ -38,6 +38,8 @@ coverage/
 /config/
 # What scripts/restore.sh keeps of a configuration folder it replaced
 /config.before-restore-*.tar
+# What scripts/pitr-restore.sh tells of a recovery
+/recovery-*.txt
 
 # What the install guide's commands leave in an installation, or in a clone run as one.
 first-admin-token

@@ -82,7 +82,7 @@ inhibit_rules:
     target_matchers: [alertname=~"LibrediServiceDown|LibrediReplicaNotAnswering|LibrediServiceRestarting|LibrediServerErrors", service=~"api|worker|connectors"]
   - source_matchers: [alertname="LibrediPostgresDown"]
     target_matchers:
-      - alertname=~"LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing"
+      - alertname=~"LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing|LibrediPitrNotChecked|LibrediPitrLogNotArchived"
   # A full disk stops the database, then everything.
   - source_matchers: [alertname="LibrediStorageAlmostFull", volume="database"]
     target_matchers: [alertname="LibrediPostgresDown"]
