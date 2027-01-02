@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ type Gateway struct {
 	problems map[string]Problem  // by endpoint id
 	rendered *Rendered
 	certs    []Certificate
+	measured map[holder]bool
 	revision string
 	loaded   time.Time
 }
@@ -48,6 +50,7 @@ type Gateway struct {
 type Metrics struct {
 	Ready      *obs.Metric // endpoint, environment
 	Oldest     *obs.Metric // direction
+	DaysLeft   *obs.Metric // as2_id, environment
 	ConfigFail *obs.Metric
 }
 
@@ -59,6 +62,7 @@ func NewMetrics(r *obs.Registry) *Metrics {
 	return &Metrics{
 		Ready:      r.Gauge("libredi_as2_endpoint_ready", "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)", "endpoint", "environment"),
 		Oldest:     r.Gauge("libredi_as2_oldest_file_age_seconds", "Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet)", "direction"),
+		DaysLeft:   r.Gauge("libredi_as2_certificate_days_left", "Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after", "as2_id", "environment"),
 		ConfigFail: r.Counter("libredi_as2_configuration_errors_total", "Times the configuration of the AS2 gateway could not be read or written"),
 	}
 }
@@ -184,7 +188,7 @@ func (g *Gateway) load(ctx context.Context) error {
 	if g.Metrics != nil {
 		for id, e := range before {
 			if now, still := byID[id]; !still || now.Name != e.Name || !now.Active {
-				g.Metrics.Ready.Set(0, e.Name, e.Environment)
+				g.Metrics.Ready.Delete(e.Name, e.Environment) // gone or off: nobody expects it to work
 			}
 		}
 		for _, e := range byName {
@@ -226,6 +230,7 @@ func (g *Gateway) Run(ctx context.Context, listener net.Listener, grace time.Dur
 				toSend, received := Backlog(g.Folders, g.now())
 				g.Metrics.Oldest.Set(toSend.Seconds(), "to_send")
 				g.Metrics.Oldest.Set(received.Seconds(), "received")
+				g.measure()
 			}
 		})
 	})
@@ -245,6 +250,42 @@ func (g *Gateway) Run(ctx context.Context, listener net.Listener, grace time.Dur
 	})
 	wg.Wait()
 }
+
+// warnFrom is when a certificate is measured: before, nobody has anything to do, and hundreds of
+// partners would be as many series.
+const warnFrom = 90 * 24 * time.Hour
+
+// measure says how long the current certificates of the identifiers in use still have, near their end.
+// Those of an endpoint that is gone or off are forgotten, and warn nobody.
+func (g *Gateway) measure() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	used := map[holder]bool{}
+	for _, e := range g.byName {
+		used[holder{e.Settings.AS2From, e.Environment}] = true
+		used[holder{e.Settings.AS2To, e.Environment}] = true
+	}
+	measured := map[holder]bool{}
+	for _, c := range g.certs {
+		id := holder{c.Identifier, c.Environment}
+		if c.State != StateCurrent || !used[id] || c.X509 == nil {
+			continue
+		}
+		if left := c.X509.NotAfter.Sub(g.now()); left < warnFrom {
+			g.Metrics.DaysLeft.Set(math.Floor(left.Hours()/24), id.name, id.environment)
+			measured[id] = true
+		}
+	}
+	for id := range g.measured {
+		if !measured[id] {
+			g.Metrics.DaysLeft.Delete(id.name, id.environment)
+		}
+	}
+	g.measured = measured
+}
+
+// holder is who a certificate is of: an AS2 identifier of an environment.
+type holder struct{ name, environment string }
 
 // takeReceived scans the inbox when something is in it: an idle gateway costs the database nothing.
 func (g *Gateway) takeReceived(ctx context.Context) {

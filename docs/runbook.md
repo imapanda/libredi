@@ -133,6 +133,48 @@ needs someone now, even at night; `warning` the same day.
 - **Resolved when**: the sweeper looks at every user
   (`libredi_sftp_gateway_unswept_users` back at 0).
 
+### LibrediAs2CertificateExpiring
+
+- **Means**: the current certificate of an AS2 identifier in use, ours or a partner's, ends in less
+  than 30 days. Messages still go through.
+- **Confirm**: `GET /environments/<environment>/as2-certificates` lists the certificates of each
+  identifier, with their end and which one is current.
+- **Do**: [change it](as2-gateway.md#changing-a-certificate). Ours takes the longest: each partner
+  has to install the new one before it is made current.
+- **Resolved when**: the new certificate is the current one.
+
+### LibrediAs2CertificateEnding
+
+- **Means**: as above, with less than 7 days left, or none (a negative number): the gateway and the
+  partner then refuse each other's messages and receipts.
+- **Confirm** and **do**: as [LibrediAs2CertificateExpiring](#libredias2certificateexpiring), today, and
+  by telephone. What could not be sent waits on the message, and is sent again with a replay.
+- **Resolved when**: the new certificate is the current one.
+
+### LibrediAs2EndpointNotReady
+
+- **Means**: the gateway was not given an AS2 endpoint: it neither sends to the partner nor takes
+  its messages.
+- **Confirm**: `docker compose logs connectors | grep 'cannot exchange'` names the endpoint and the
+  reason: `NO_CERTIFICATE` or `NO_PARTNER_CERTIFICATE` (none that is valid today), `PRIVATE_KEY` (ours
+  cannot be opened: the sealing keys changed), `SETTINGS`, `NO_PARTNER`.
+- **Do**: add the certificate ([docs](as2-gateway.md#certificates)), or correct the endpoint. An
+  endpoint you do not need any more: switch it off.
+- **Resolved when**: the endpoint is ready; the connectors look every few seconds.
+
+### LibrediAs2FilesWaiting
+
+- **Means**: for a quarter of an hour, files have waited in the folders the connectors share with the
+  AS2 gateway. `to_send`: the gateway does not take them. `received`: the connectors do not record
+  what it received. Nothing is lost: they wait.
+- **Confirm**: `docker compose ps as2-gateway`, then its log and the connectors'.
+- **Do**:
+  - `to_send`: the gateway is down or not healthy; its health check says why (a disk nearly full,
+    outcomes it cannot write). It starts again by itself after a crash.
+  - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota): the
+    connectors' log has the code.
+- **Resolved when**: the folders are empty again.
+
 ## Messages
 
 ### LibrediMessagesFailed

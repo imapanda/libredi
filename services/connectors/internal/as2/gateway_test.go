@@ -115,6 +115,9 @@ func TestTheGatewayFollowsTheDatabase(t *testing.T) {
 	if _, ok := g.Find("test", "acme-as2"); ok || g.Serves("test") {
 		t.Error("a disabled endpoint still sends")
 	}
+	if strings.Contains(registry.Render(), "libredi_as2_endpoint_ready{") {
+		t.Errorf("a disabled endpoint is said not to be ready, which alerts:\n%s", registry.Render())
+	}
 	if _, ok := g.Endpoint("12"); !ok {
 		t.Error("the files received for a disabled endpoint would stay for ever")
 	}
@@ -133,5 +136,59 @@ func TestOneReplicaWritesAtATime(t *testing.T) {
 	}
 	if _, ok := g.Find("test", "acme-as2"); !ok {
 		t.Error("the replica that does not write cannot send")
+	}
+}
+
+// What the alert of a certificate that expires reads (#169).
+func TestTheDaysLeftOfTheCertificatesInUse(t *testing.T) {
+	g, source, _, registry := newGateway(t)
+	days := func() map[string]string {
+		got := map[string]string{}
+		for line := range strings.Lines(registry.Render()) {
+			if rest, ok := strings.CutPrefix(line, "libredi_as2_certificate_days_left{"); ok {
+				labels, value, _ := strings.Cut(strings.TrimSpace(rest), "} ")
+				got[labels] = value
+			}
+		}
+		return got
+	}
+	theirs := `as2_id="ACME",environment="test"`
+	soon := held(t, 1, "test", "ACME", StateCurrent, false)
+	soon.X509 = certificate(t, 1, "ACME", testNow.Add(-time.Hour), testNow.Add(29*24*time.Hour+time.Hour))
+	next := held(t, 2, "test", "ACME", StateNext, false)
+	idle := held(t, 2, "test", "NOBODY", StateCurrent, false)
+	source.c.Certificates = []Certificate{source.c.Certificates[0], soon, next, idle}
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.measure()
+	// The next one does not silence the alert: the one that ends is in use until somebody exchanges
+	// them. Ours has six months, and an identifier nobody uses warns nobody.
+	if got := days(); len(got) != 1 || got[theirs] != "29" {
+		t.Errorf("days left: %v", got)
+	}
+	// Exchanged: the new one has months.
+	soon.State, next.State = StatePrevious, StateCurrent
+	source.c.Revision, source.c.Certificates = "2", []Certificate{source.c.Certificates[0], soon, next}
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.measure()
+	if got := days(); len(got) != 0 {
+		t.Errorf("after the exchange: %v", got)
+	}
+	// Expired, then without an endpoint: it warned, and warns nobody any more.
+	g.Now = func() time.Time { return testNow.AddDate(0, 6, 2) }
+	g.measure()
+	if got := days(); got[theirs] != "-2" {
+		t.Errorf("expired: %v", got)
+	}
+	source.c.Revision, source.c.Endpoints[0].Active = "3", false
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.measure()
+	if got := days(); len(got) != 0 {
+		t.Errorf("without an endpoint: %v", got)
 	}
 }

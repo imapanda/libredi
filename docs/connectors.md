@@ -626,6 +626,10 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
+| `libredi_as2_endpoint_ready` | gauge | `endpoint`, `environment`: 0 for an AS2 endpoint the gateway was not given (alert `LibrediAs2EndpointNotReady`) |
+| `libredi_as2_certificate_days_left` | gauge | `as2_id`, `environment`: the current certificate of an identifier in use, from 90 days before its end, negative after (alerts `LibrediAs2CertificateExpiring`, `LibrediAs2CertificateEnding`) |
+| `libredi_as2_oldest_file_age_seconds` | gauge | `direction` (`to_send`, `received`): the folders shared with the AS2 gateway (alert `LibrediAs2FilesWaiting`) |
+| `libredi_as2_configuration_errors_total` | counter | none: the configuration of the AS2 gateway could not be read or written |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
 `endpoint` is the name from the configuration, never a value a partner sends; a job type
