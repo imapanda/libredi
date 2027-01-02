@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -716,37 +718,85 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	}
 }
 
-// A mailbox that takes its From headers as written says so each time the service starts; one that
-// checks its senders says nothing (#674).
-func TestAMailboxThatChecksNoSenderWarnsAtStart(t *testing.T) {
-	mailbox := func(name, mode string) Endpoint {
-		return Endpoint{Name: name, Kind: KindIMAP, Poll: &PollConfig{Interval: Duration(time.Hour)},
-			IMAP: &email.IMAPConfig{Server: email.Server{Host: "imap.mail.example", User: "edi",
-				Password: secret.Ref{Env: "MAIL_PASSWORD"}}, AllowedSenders: []string{"@partner.example"},
-				RequireAuthentication: mode, AuthServID: "mx.mail.example"}}
-	}
+// What the SFTP gateway's hook and sweeper do shows in the metrics an operator is alerted by: the calls
+// by how they ended, the files that wait and since when, and the users nobody can look at.
+func TestTheGatewaysMetrics(t *testing.T) {
+	uploaded := time.Now().Add(-2 * time.Hour)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/files") {
+			_, _ = io.WriteString(w, "UNB'")
+			return
+		}
+		switch r.URL.Query().Get("path") {
+		case "/retail/in":
+			_, _ = io.WriteString(w, `[{"name":".waiting","mode":2147484141}]`)
+		case "/retail/in/.waiting":
+			_, _ = fmt.Fprintf(w, `[{"name":"%d-a.edi","size":4,"mode":420},{"name":"%d-b.edi","size":4,"mode":420}]`,
+				uploaded.UnixNano(), time.Now().UnixNano())
+		default: // globex has no folder there
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gateway.Close()
 	cfg := &Config{
 		ArchiveDir:       t.TempDir(),
 		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
 		CertificateCheck: &CertCheckConfig{Off: true},
-		Endpoints:        []Endpoint{mailbox("unchecked", email.AuthNone), mailbox("checked", "")},
+		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "HOOK_PASSWORD"},
+			Endpoints: map[string]string{"retail": "retail-sftp", "globex": "globex-sftp"},
+			Sweep:     &SweepConfig{URL: gateway.URL, APIKey: secret.Ref{Env: "API_KEY"}, Account: "libredi-sweeper", Interval: Duration(time.Hour)}},
 	}
-	var logs strings.Builder
-	env := map[string]string{"INTAKE_TOKEN": "intake-token", "MAIL_PASSWORD": "not-a-real-password"}
-	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] },
-		slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})), Options{})
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	registry := obs.NewRegistry()
+	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-password", "API_KEY": "id.key"}
+	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.DiscardHandler), Options{Metrics: registry})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	var warned []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "the senders of this mailbox are not checked") {
-			warned = append(warned, line)
+	for _, line := range []string{`libredi_sftp_gateway_uploads_total{outcome="denied"} 0`, `libredi_sftp_gateway_uploads_total{outcome="crowded"} 0`} {
+		if !strings.Contains(registry.Render(), line) {
+			t.Errorf("before the first call, no %s", line)
 		}
 	}
-	if len(warned) != 1 || !strings.Contains(warned[0], `"level":"WARN"`) || !strings.Contains(warned[0], `"endpoint":"unchecked"`) {
-		t.Fatalf("warnings %q, want one, for the mailbox that checks no sender", warned)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, HookPath, nil)
+	r.SetBasicAuth("sftpgo", "another password")
+	svc.Handler(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("the hook answers %d", w.Code)
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	go func() { svc.Run(ctx, time.Second); close(over) }()
+	value := func(name string) string {
+		m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` (.*)$`).FindStringSubmatch(registry.Render())
+		if m == nil {
+			return "none"
+		}
+		return m[1]
+	}
+	for deadline := time.Now().Add(20 * time.Second); value("libredi_sftp_gateway_unswept_users") != "1"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no sweep:\n%s", registry.Render())
+		}
+	}
+	stop()
+	<-over
+	if got := value(`libredi_sftp_gateway_uploads_total{outcome="denied"}`); got != "1" {
+		t.Errorf("%s calls denied, want 1", got)
+	}
+	if got := value("libredi_sftp_gateway_waiting_files"); got != "2" {
+		t.Errorf("%s files wait, want the 2 the intake did not take", got)
+	}
+	if got, err := strconv.ParseFloat(value("libredi_sftp_gateway_oldest_waiting_seconds"), 64); err != nil || got < 7199 || got > 7300 {
+		t.Errorf("the oldest waits for %v s (%v), want two hours", got, err)
+	}
+	if got := value(`libredi_sftp_gateway_swept_total{outcome="failed"}`); got != "1" {
+		t.Errorf("%s files failed, want the first, at which the sweep of the user stopped", got)
 	}
 }
 
