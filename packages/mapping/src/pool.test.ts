@@ -618,6 +618,34 @@ describe("expressions shared by the mappings of a worker", () => {
     expect((await pool.kept()).map(({ expressions }) => expressions)).toEqual([1]);
   });
 
+  it("are not marked by a document that failed half-way", async () => {
+    // Its members are evaluated side by side: one fails while the other still has work.
+    const both: Mapping = {
+      fields: { a: { expression: '{"n": $number(v), "sum": $sum([1..20000].($ * 2))}' } },
+    };
+    for (let round = 0; round < 3; round++) {
+      await expect(pool.run(both, { v: "x" })).rejects.toMatchObject({ code: "EXPRESSION_FAILED" });
+      expect(await pool.run(both, { v: "1" })).toEqual({ a: { n: 1, sum: 400_020_000 } });
+    }
+  });
+
+  it("name the field they fail in when a mapping has them twice", async () => {
+    const twice = {
+      fields: {
+        first: { forEach: "first", fields: { n: { expression: "$number(v)" } } },
+        second: { forEach: "second", fields: { n: { expression: "$number(v)" } } },
+      },
+    };
+    const good = [{ v: "1" }];
+    const bad = [{ v: "1" }, { v: "x" }];
+    await expect(pool.run(twice, { first: good, second: bad })).rejects.toMatchObject({
+      field: "second[1].n",
+    });
+    await expect(pool.run(twice, { first: bad, second: good })).rejects.toMatchObject({
+      field: "first[1].n",
+    });
+  });
+
   it("fail with the name of the field they are in, each time", async () => {
     const at = (name: string, expression: string): Mapping => ({
       fields: { [name]: { expression } },
@@ -638,20 +666,31 @@ describe("expressions shared by the mappings of a worker", () => {
 });
 
 describe("the cache of a worker, for mappings of many fields", () => {
-  it("is bounded by its expressions, so that they do not fill its heap", async () => {
-    const wide = (n: number): Mapping => ({
-      fields: Object.fromEntries(
-        Array.from({ length: 900 }, (_, i) => [`f${i}`, { expression: `${n} + ${i}` }]),
-      ),
-    });
+  const wide = (n: number, count: number, length = 1): Mapping => ({
+    fields: Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        `f${i}`,
+        { expression: `${n} + ${i}${" ".repeat(length)}` },
+      ]),
+    ),
+  });
+
+  it("is bounded by what its expressions weigh, so that they do not fill its heap", async () => {
     const pool = createMappingPool({ size: 1, limits: { timeoutMs: 20_000 } });
+    const expressions = async () => (await pool.kept())[0]?.expressions ?? 0;
     try {
       // All of them kept, they filled the 128 MiB of the worker after a few.
-      for (let n = 1; n <= 12; n++) expect((await pool.run(wide(n), {}))["f1"]).toBe(n + 1);
-      expect(await pool.kept()).toEqual([{ mappings: 12, expressions: 2000 }]);
+      for (let n = 1; n <= 12; n++) expect((await pool.run(wide(n, 900), {}))["f1"]).toBe(n + 1);
+      expect(await pool.kept()).toMatchObject([{ mappings: 12 }]);
+      // About 2,000 short ones.
+      expect(await expressions()).toBeGreaterThan(1500);
+      expect(await expressions()).toBeLessThan(2500);
       // The first one's are long gone: compiled again, and right.
-      expect((await pool.run(wide(1), {}))["f899"]).toBe(900);
-      expect(await pool.kept()).toEqual([{ mappings: 12, expressions: 2000 }]);
+      expect((await pool.run(wide(1, 900), {}))["f899"]).toBe(900);
+      // And fewer of the longest: 80 KB each.
+      for (let n = 1; n <= 5; n++) await pool.run(wide(n, 300, 990), {});
+      expect(await expressions()).toBeGreaterThan(400);
+      expect(await expressions()).toBeLessThan(700);
     } finally {
       await pool.close();
     }

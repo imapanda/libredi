@@ -26,6 +26,15 @@ describe("the values used last", () => {
     expect(keysOf(kept, "dexyz")).toBe("dexyz");
   });
 
+  it("are weighed by their key when they are put without a weight", () => {
+    const kept = new RecentlyUsed<number>(10, (key) => key.length);
+    for (const key of ["aaa", "bbb", "cccc"]) kept.set(key, 1);
+    expect(kept.size).toBe(3);
+    kept.set("d", 1);
+    expect(kept.size).toBe(3);
+    expect(kept.get("aaa")).toBeUndefined();
+  });
+
   it("keep one that is heavier than the most, by itself", () => {
     const kept = new RecentlyUsed<number>(10);
     kept.set("a", 1, 2);

@@ -48,11 +48,14 @@ export interface StatsReply {
 }
 
 /**
- * Most expressions a worker keeps compiled, for all its mappings: about 25 KB each, where parsing
- * one again takes 0.15 ms of a processor. More would fill the heap of a worker, and the document in
- * hand would fail for the memory of those before it. No mapping has more (`maxFields`).
+ * Most memory for the expressions a worker keeps compiled, for all its mappings, in bytes: about 2,000
+ * of them, where parsing one again takes 0.15 ms of a processor. More would fill the 128 MiB of heap
+ * of a worker, and the document in hand would fail for the memory of those before it.
  */
-const KEPT_EXPRESSIONS = 2_000;
+const KEPT_BYTES = 50_000_000;
+
+/** What a compiled expression takes, in bytes, from its length: 22 KB for a short one, 80 for 1,000. */
+const weightOf = (source: string): number => 22_000 + 60 * source.length;
 
 /**
  * Most characters of the mappings a worker keeps read, their expressions apart: several hundred of a
@@ -91,7 +94,7 @@ function parseJson(bytes: Uint8Array): unknown {
  * has used so far, in milliseconds, for a worker whose pool counts it too.
  */
 export function createHandler(limits: Limits, spent?: () => number): Handler {
-  const expressions = new RecentlyUsed<Expression>(KEPT_EXPRESSIONS);
+  const expressions = new RecentlyUsed<Expression>(KEPT_BYTES, weightOf);
   const mappings = new RecentlyUsed<CompiledMapping>(KEPT_CHARACTERS);
   const surroundings = { expressions, ...(spent === undefined ? {} : { spent }) };
   const compiled = (job: Job): CompiledMapping => {

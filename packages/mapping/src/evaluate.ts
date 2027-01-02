@@ -147,7 +147,8 @@ export interface Surroundings {
   /**
    * The expressions compiled so far, by their text. The mappings of several partners are for the most
    * part the same expressions, which are compiled once for all of them; and a mapping then finds its
-   * own again for each document instead of holding them, so that this is all there is in memory.
+   * own again for each document instead of holding them, so that this is all there is in memory. For
+   * one set of limits: an expression is compiled with its own.
    */
   readonly expressions?: RecentlyUsed<Expression>;
 }
@@ -258,6 +259,8 @@ export function compileMapping(
     },
 
     async runToJson(input, timeoutMs = limits.timeoutMs) {
+      // Before its time begins: it is not for this document if they have to be compiled again.
+      const root = rootOf();
       const run: Run = {
         time: new Allowance(timeoutMs, spent),
         scale: new Scale(limits),
@@ -321,7 +324,7 @@ export function compileMapping(
       };
 
       const text = JSON.stringify(
-        (await build(rootOf(), "", { context: input, index: 0, from: "" })) ?? {},
+        (await build(root, "", { context: input, index: 0, from: "" })) ?? {},
       );
       // `measure` counts characters as they are: written as JSON, a quote takes two and a control
       // character six.

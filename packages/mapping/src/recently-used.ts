@@ -4,11 +4,14 @@
  */
 export class RecentlyUsed<V> {
   readonly #most: number;
+  readonly #weigh: (key: string) => number;
   readonly #entries = new Map<string, { readonly value: V; readonly weight: number }>();
   #weight = 0;
 
-  constructor(most: number) {
+  /** `weigh` gives the weight of a value from its key, for those put without theirs. */
+  constructor(most: number, weigh: (key: string) => number = () => 1) {
     this.#most = most;
+    this.#weigh = weigh;
   }
 
   get size(): number {
@@ -24,7 +27,7 @@ export class RecentlyUsed<V> {
     return entry.value;
   }
 
-  set(key: string, value: V, weight = 1): void {
+  set(key: string, value: V, weight = this.#weigh(key)): void {
     this.#drop(key);
     for (const oldest of this.#entries.keys()) {
       if (this.#weight + weight <= this.#most) break;

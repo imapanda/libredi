@@ -183,11 +183,11 @@ in.
 | the documents that had their place before it: one in each worker, one behind it | about 3 s if all of them run to the time limit, a few milliseconds otherwise |
 
 **What is kept between calls.** Each worker keeps the mappings it used last, two million characters
-of them: several hundred partners. What takes time and memory in a mapping is its expressions,
-parsed once (0.15 ms of a processor and 25 KB each), and mappings of several partners are mostly the
-same expressions: a worker keeps 2,000 of them, by their text, for all its mappings. Mappings are
-named by the SHA-256 of their content, not by their name or version: a new version of a mapping is
-another mapping, and an old one can never answer for it.
+of them: several hundred partners. What takes time and memory in a mapping is its expressions, each
+parsed in 0.15 ms of a processor and kept in 22 to 80 KB by its length, and mappings of several
+partners are mostly the same expressions: a worker keeps 50 MB of them, about 2,000, by their text,
+for all its mappings. Mappings are named by the SHA-256 of their content, not by their name or
+version: a new version of a mapping is another mapping, and an old one can never answer for it.
 
 `services/translator/src/places.test.ts` checks the turns, and
 `services/translator/src/mappings.test.ts` the same through the service, with a flood, large files,
