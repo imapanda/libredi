@@ -43,4 +43,7 @@ jobs:
       - name: Start the stack, fill it, and open the console in a browser
         env:
           E2E_CONSOLE: "1"
+          # Without the scenarios of the first production setup (e2e/pilot.sh), which e2e.yml runs: the
+          # specs need none of their messages. Read by the script from #829 on.
+          E2E_SCENARIOS: "0"
         run: scripts/e2e-compose.sh
