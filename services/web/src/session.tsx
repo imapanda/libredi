@@ -9,6 +9,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { forgetOrders } from "./replay-keys.ts";
 import { readSetting, writeSetting } from "./storage.ts";
 
 export type ApiToken = Components["schemas"]["ApiToken"];
@@ -122,6 +123,7 @@ export function SessionProvider({
     // A tab with a token of its own leaves the one of the device to the tabs that have it.
     const own = readSetting(TOKEN_KEY, "session") !== undefined;
     writeSetting(TOKEN_KEY, undefined, own ? "session" : "local");
+    forgetOrders();
     setToken(undefined);
     setMe(undefined);
   }, []);

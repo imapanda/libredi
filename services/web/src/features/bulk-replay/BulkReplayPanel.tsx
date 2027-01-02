@@ -101,14 +101,15 @@ export function BulkReplayPanel({
         SLOW_CALL,
       ),
     // Not waited for: the outcome is known, and is shown before a slow list is read again.
-    onSuccess: () => {
+    onSuccess: (_result, order) => {
+      // Here and not in the call below, which a panel that is gone no longer hears.
+      settled(order.order);
       void queryClient.invalidateQueries({ queryKey: ["messages"] });
     },
   });
 
   // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
   const done = (_result: unknown, order: Review) => {
-    settled(order.order);
     setReview(undefined);
     setConfirmed(false);
     setFocus("outcome");

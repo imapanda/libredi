@@ -204,6 +204,74 @@ describe("a replay whose answer is lost (#686)", () => {
     expect(keys[2]).not.toBe(keys[0]);
   }, 20_000);
 
+  it("is forgotten once the api answered, also when nobody was there to read it", async () => {
+    let answer: () => void = () => {};
+    const { api, user } = await open("/messages?state=failed", (given) => {
+      given.addMessage({ fileName: "a.edi", state: "failed" });
+      const { fetch } = given;
+      given.fetch = (async (input: string, init?: RequestInit) => {
+        const done = await fetch(input, init);
+        if (init?.method === "POST") {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return done;
+      }) as typeof given.fetch;
+    });
+    const replay = async () => {
+      await user.click(await screen.findByRole("checkbox", { name: "Select a.edi" }));
+      await user.click(screen.getByRole("button", { name: /^Review the replay/ }));
+      await user.click(screen.getByRole("button", { name: /^Replay now/ }));
+    };
+    const show = async (state: string) => {
+      await user.selectOptions(screen.getByLabelText("State"), state);
+      await user.click(screen.getByRole("button", { name: "Show" }));
+    };
+    await replay();
+    await waitFor(() => expect(api.bulkReplays).toHaveLength(1));
+    await show("Delivered");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Replay now/ })).toBeNull());
+    answer();
+    await show("Failed");
+    await replay();
+    await waitFor(() => expect(api.bulkReplays).toHaveLength(2));
+    // Asked on purpose, after an answer: another replay.
+    expect(api.bulkReplays[1]?.key).not.toBe(api.bulkReplays[0]?.key);
+    answer();
+  }, 20_000);
+
+  it("is that of the click, when another version is chosen meanwhile", async () => {
+    let answer: () => void = () => {};
+    const { api, user } = await open("/messages", (given) => {
+      given.addMessage({ fileName: "a.edi", state: "failed" });
+      const { fetch } = given;
+      given.fetch = (async (input: string, init?: RequestInit) => {
+        const done = await fetch(input, init);
+        if (init?.method === "POST") {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return done;
+      }) as typeof given.fetch;
+    });
+    const openFirst = async () =>
+      user.click((await screen.findAllByRole("link", { name: "a.edi" })).at(-1) as HTMLElement);
+    await openFirst();
+    await user.click(await screen.findByRole("button", { name: "Replay in test" }));
+    await waitFor(() => expect(api.replays).toHaveLength(1));
+    await user.click(screen.getByLabelText("A version I choose"));
+    answer();
+    await screen.findAllByText(/^Replayed as a new message:/);
+    await user.click(screen.getByRole("link", { name: "Messages" }));
+    await openFirst();
+    await user.click(await screen.findByRole("button", { name: "Replay in test" }));
+    await waitFor(() => expect(api.replays).toHaveLength(2));
+    expect(api.replays[1]?.key).not.toBe(api.replays[0]?.key);
+    answer();
+  }, 20_000);
+
   it("of one message: another version is another replay, and the same one is not made twice", async () => {
     let cut = true;
     const { api, user } = await open(

@@ -4,7 +4,8 @@ import { useI18n } from "./i18n/i18n.tsx";
 
 /** On the document once someone used it: a click or a key. */
 export const USED = "data-used";
-for (const event of ["pointerdown", "keydown"]) {
+// A click too: a screen reader or a voice command may send nothing else.
+for (const event of ["pointerdown", "keydown", "click"]) {
   globalThis.addEventListener(event, () => document.documentElement.setAttribute(USED, ""), {
     capture: true,
     passive: true,

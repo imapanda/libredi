@@ -106,8 +106,11 @@ export function PromotionPage() {
   const compared = versions.every((result) => result.isSuccess);
   const promote = useMutation({
     mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
-    // Also when no answer came: the comparison then says whether production has it.
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
+    // Also when no answer came: the comparison then says whether production has it. Not waited for:
+    // the outcome comes first.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["flows"] });
+    },
   });
 
   const all = [
@@ -181,7 +184,9 @@ export function PromotionPage() {
             ? t("promotion.noChange")
             : t("promotion.changes", { count: changes })}
       </p>
-      {!flow.enabled && <p className="hint">{t("promotion.disabled")}</p>}
+      {!flow.enabled && production?.enabled !== false && (
+        <p className="hint">{t("promotion.disabled")}</p>
+      )}
       {partnerCopied && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
       )}

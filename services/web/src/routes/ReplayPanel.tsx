@@ -62,24 +62,24 @@ export function ReplayPanel({ message }: { message: Message }) {
   // second one; another version is another replay (#686).
   const order = JSON.stringify([message.id, mode === "flow" ? null : [mappingId, Number(version)]]);
   const replay = useMutation({
-    mutationFn: () =>
+    // The order is that of the click: another version may be chosen while it runs.
+    mutationFn: (asked: string) =>
       api.replayMessage({
         params: { environment: message.environment, id: message.id },
-        headers: { "Idempotency-Key": keyOf(order) },
+        headers: { "Idempotency-Key": keyOf(asked) },
         body: {
           // Without versions, the api runs those of the message's flow.
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
         },
       }),
-    onSuccess: () => settled(order),
+    onSuccess: (_replay, asked) => settled(asked),
     // The list, and the history of this message, which names its replays: also when no answer came,
-    // as the history then says whether it was replayed.
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["messages"] }),
-        queryClient.invalidateQueries({ queryKey: ["message-history", message.id] }),
-      ]),
+    // as the history then says whether it was replayed. Not waited for: the outcome comes first.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["messages"] });
+      void queryClient.invalidateQueries({ queryKey: ["message-history", message.id] });
+    },
   });
 
   if (!offered) return null;
@@ -100,7 +100,7 @@ export function ReplayPanel({ message }: { message: Message }) {
           onSubmit={(event) => {
             event.preventDefault();
             // The form goes with its button: the focus goes to the link of the replay.
-            replay.mutate(undefined, { onSuccess: () => focusNext(`${id}-done`) });
+            replay.mutate(order, { onSuccess: () => focusNext(`${id}-done`) });
           }}
         >
           <VersionChoice
