@@ -118,7 +118,7 @@ case "$*" in
     for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'\${name##*_}'"*) ;; *) echo "$name" ;; esac; done ;;
   # Asked twice: before anything changes, and before the restored database takes its place.
   *--command*pg_stat_activity*)
-    if grep -q pg_restore "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
+    if grep -q 'pg_restore --username' "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
   *--command*libredi_before_*pg_tables*) ;;
   *--command*datname*libredi_before_*) echo "\${STUB_RENAMED:-0}" ;;
   *pg_database_size*) echo "\${STUB_NEED:-1000}" ;;
@@ -127,6 +127,7 @@ case "$*" in
   *"COPY (SELECT environment_id"*)
     case "$*" in *libredi_restoring*) printf "$STUB_BACKUP_COUNTERS" ;; *) printf "$STUB_COUNTERS" ;; esac ;;
   *"SELECT environment_id ||"*|*"SELECT p.environment_id ||"*) [ -z "$STUB_LIST_FAILS" ] || exit 1 ;;
+  "run "*) cat >/dev/null ;; # the dumps and the tars, read before anything changes
   *pg_restore*) cat >/dev/null; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
   *--command*|*dropdb*) ;;
   *psql*) sed 's/^/  sql: /' >"$DOCKER_LOG.sql"; cat "$DOCKER_LOG.sql" >>"$DOCKER_LOG"
@@ -176,7 +177,7 @@ exit 0
       log: readFileSync(log, "utf8"),
     };
   }
-  const changes = /CREATE DATABASE|RENAME|pg_restore|dropdb/;
+  const changes = /CREATE DATABASE|RENAME|pg_restore --username|dropdb/;
 
   it("asks what becomes of the numbering, which a backup takes back", () => {
     const none = restore(["--yes"]);
@@ -248,7 +249,7 @@ exit 0
     const again = restore(args, { STUB_ROOM: "1" }, from);
     expect([again.status, again.err]).toEqual([0, ""]);
     expect(again.out).toContain("going on after them");
-    expect(again.log).not.toMatch(/CREATE DATABASE|RENAME|pg_restore/);
+    expect(again.log).not.toMatch(/CREATE DATABASE|RENAME|pg_restore --username/);
     expect(again.log).toContain("tar -x");
     expect(again.out).toContain(`dropdb --username=libredi ${aside}`);
 
