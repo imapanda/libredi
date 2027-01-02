@@ -64,6 +64,17 @@ describe("the settings of a flow, as its contracts have them", () => {
     expect(wrong(expectedParty, { function: "buyer", identifiers: [] })).toHaveLength(2);
   });
 
+  it.each(readdirSync(contract("overrides/examples")))(
+    "takes the partner's rules of %s",
+    (file) => {
+      const text = readFileSync(contract(`overrides/examples/${file}`), "utf8");
+      expect(wrong(flowSettings, { overrides: [parse(text)] })).toEqual([]);
+      expect(wrong(flowSettings, { overrides: [{ ...parse(text), partner: "x" }] })).toEqual([
+        "overrides.0: unrecognized_keys",
+      ]);
+    },
+  );
+
   it("names settings the contract has, and lets through one it does not know", () => {
     const readme = readFileSync(contract("flow/README.md"), "utf8");
     const from = readme.indexOf("What it needs that a column does not say is in `settings`");
@@ -126,6 +137,11 @@ describe("a shape made from a contract", () => {
         { type: "object", propertyNames: { pattern: "^a" }, additionalProperties: {} },
         { ab: 1 },
         { b: 1 },
+      ],
+      [
+        { type: "object", propertyNames: { enum: ["a", "b"] }, additionalProperties: {} },
+        { a: 1 },
+        { c: 1 },
       ],
     ] as const) {
       expect(wrong(shape(schema), good), JSON.stringify(schema)).toEqual([]);

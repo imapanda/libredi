@@ -242,6 +242,7 @@ jobs:
               - 'contracts/erp-formats/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'
+              - 'contracts/overrides/**'
               - 'examples/onboarding/**'
               - 'services/api/**'
               - 'services/mcp/**'
