@@ -56,6 +56,12 @@ pnpm --filter @libredi/cli libredi inspect samples/po-0042.edi \
 Stop when every sample is valid and every remaining warning is understood. Each rule of the
 overrides should point to a line of the guide.
 
+Name the documents in the flow file (`overrides: [retailer.overrides.json]`, step 6): `libredi
+convert` and the worker check with them what the partner sends and what you send it, and the CONTRL
+says what that check found ([the partner's rules](../contracts/flow/README.md#the-partners-rules)).
+`inspect` only validates: a file can be valid by these rules and still hold what no mapping can
+read, which `convert` tells ([partner overrides](partner-overrides.md)).
+
 ## 4. Write the mapping
 
 A [mapping](../contracts/mapping/README.md) turns the partner's message into a canonical document
@@ -165,10 +171,11 @@ from the canonical document to its rows when the ERP needs another shape. One ER
 every partner whose mappings produce the same canonical document.
 
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
-envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
-turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
-the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
-both directions: orders, order responses, despatch advices and invoices.
+envelope of outbound interchanges, and [`libredi
+convert`](../packages/cli/README.md#libredi-convert) turns a sample into the files of the ERP, or
+the files of the ERP into an interchange, checked by the validator on the EDIFACT side. The
+reference flows of `examples/flows` show such chains, in both directions: orders, order responses,
+despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
@@ -233,6 +240,10 @@ The worker runs the flows the api stores, in each environment, never files (#452
    Production runs promoted versions only: a message of a flow whose chain holds a draft or a
    retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
    production has an endpoint of the name it sends them to.
+
+**What is a test** is not in the flow: every interchange and CONTRL of the test environment is
+marked as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is. A partner
+with one inbox for both tells them apart by it: check in test that it does, before you promote.
 
 **Optional: check the parties of a message against the flow's expected parties.** When a partner's
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
