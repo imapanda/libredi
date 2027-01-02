@@ -37,6 +37,8 @@ interface EnvVar {
 interface Probe {
   httpGet?: { path: string };
   exec?: { command: string[] };
+  periodSeconds?: number;
+  failureThreshold?: number;
 }
 interface Container {
   name: string;
@@ -125,6 +127,7 @@ const containersOf = (pod: PodSpec) => [...(pod.initContainers ?? []), ...pod.co
 interface ComposeService {
   environment?: Record<string, string>;
   mem_limit?: string;
+  stop_grace_period?: string;
   cpus?: number;
   networks?: string[];
   volumes?: (string | { target?: string })[];
@@ -531,11 +534,24 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     ).toEqual([{ name: "GOMEMLIMIT", value: "400MiB" }]);
   });
 
-  it("asks the api for the readiness of its database, where the database is", () => {
-    const api = workloads(objects("full")).find((w) => w.component === "api");
-    expect(api?.pod.containers[0]?.readinessProbe?.httpGet?.path).toBe("/readyz");
-    // Not /readyz: a database that is down must not restart every replica.
-    expect(api?.pod.containers[0]?.livenessProbe?.httpGet?.path).toBe("/healthz");
+  it("takes a service as ready when it can work, and restarts it only when it does not answer", () => {
+    const own = workloads(objects("full")).filter((w) => !/migrate|proxy|sftp/.test(w.component));
+    expect(own).toHaveLength(6);
+    // The time that a service waits for its database as it starts (packages/service-kit).
+    const startup = readFileSync(join(root, "packages/service-kit/src/startup.ts"), "utf8");
+    expect(startup).toContain("options.giveUpAfterMs ?? 5 * 60_000");
+    for (const { component, pod } of own) {
+      const { startupProbe, readinessProbe, livenessProbe } = pod.containers[0] ?? {};
+      expect(readinessProbe?.httpGet?.path, component).toBe("/readyz");
+      // A database that is down must not restart every replica.
+      expect(livenessProbe?.httpGet?.path, component).toBe("/healthz");
+      expect(startupProbe?.httpGet?.path, component).toBe("/healthz");
+      const { periodSeconds = 0, failureThreshold = 0 } = startupProbe ?? {};
+      expect(periodSeconds * failureThreshold, component).toBeGreaterThan(5 * 60);
+    }
+  });
+
+  it("gives the api the address of its database", () => {
     const given = new Map(env("full", "api").map((v) => [v.name, v.value]));
     expect(given.get("PGHOST")).toBe("postgres.example.org");
     expect(given.get("PGPORT")).toBe("6432");
@@ -991,17 +1007,19 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
       expect(timing(component).linger, component).toBeGreaterThan(30 + refresh);
     }
     for (const component of services.filter((name) => !/migrate|sftp/.test(name))) {
-      // SHUTDOWN_TIMEOUT_MS of service-kit, 10 s, and some room.
+      // What Docker gives it, which compose.test.ts compares with what it takes.
+      const given = Number.parseInt(String(compose.services[component]?.stop_grace_period), 10);
+      expect(given, component).toBeGreaterThan(0);
       expect(timing(component).grace, component).toBeGreaterThanOrEqual(
-        timing(component).linger + 15,
+        timing(component).linger + given,
       );
     }
   });
 
   it("replaces the pods that hold connections one by one, as the count of them supposes", () => {
     for (const component of ["api", "worker", "connectors"]) {
-      const { linger, settle } = timing(component);
-      expect(settle, component).toBeGreaterThanOrEqual(linger + 15);
+      const { grace, settle } = timing(component);
+      expect(settle, component).toBeGreaterThanOrEqual(grace);
     }
   });
 

@@ -148,6 +148,7 @@ spec:
   "root" . "name" "sftp-gateway" "values" "sftpGateway" "single" true
   "image" .Values.sftpGateway.image
   "user" 1000 "fsGroup" 1000
+  "readiness" "/healthz"
   "extraPorts" (list (dict "name" "sftp" "containerPort" 2022))
   "env" (include "libredi.sftp.env" .)
   "mounts" (include "libredi.sftp.mounts" .) "volumes" (include "libredi.sftp.volumes" .)) }}

@@ -58,7 +58,7 @@ data:
 ---
 {{ end -}}
 {{ include "libredi.deployment" (dict
-  "root" . "name" "worker" "metrics" true "database" true "settle" 20
+  "root" . "name" "worker" "metrics" true "database" true "settle" 25
   "user" .Values.archiveUser "fsGroup" .Values.archiveUser
   "config" (.Values.worker.retention | toJson)
   "env" (include "libredi.worker.env" .)

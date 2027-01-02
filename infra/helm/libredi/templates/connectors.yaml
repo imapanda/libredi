@@ -62,7 +62,7 @@ data:
     {{- .Values.connectors.config | toPrettyJson | nindent 4 }}
 ---
 {{ include "libredi.deployment" (dict
-  "root" . "name" "connectors" "metrics" true "database" true "settle" 20
+  "root" . "name" "connectors" "metrics" true "database" true "settle" 25
   "user" .Values.archiveUser "fsGroup" .Values.archiveUser
   "config" (.Values.connectors.config | toJson)
   "env" (include "libredi.connectors.env" .)

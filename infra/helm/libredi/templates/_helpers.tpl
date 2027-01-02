@@ -170,12 +170,14 @@ The Deployment of a service, and its disruption budget. dict:
   image                   default: the image of the service
   env, mounts, volumes    YAML lists, as text
   config                  what the pod reads at start and must restart for, as text
-  port, liveness, readiness
+  port
+  readiness               the path that says it can work, /readyz by default; /healthz says it is alive
   probeCommand            run in the container in place of asking it from the machine, for every probe
   single                  one replica only, stopped before the next one starts
   database                it has a login: `maintenance` stops it, and its pods are replaced one by one
   linger                  seconds it goes on serving once it is told to stop, 5 by default
-  settle                  seconds a new pod must be ready before the next one is replaced
+  settle                  seconds a new pod must be ready before the next one is replaced; with a
+                          login, no less than linger + 20: the pod before has closed its connections
 */}}
 {{- define "libredi.deployment" -}}
 {{- $values := index .root.Values (default .name .values) -}}
@@ -221,7 +223,8 @@ spec:
       {{- end }}
     spec:
       {{- include "libredi.podSpec" . | nindent 6 }}
-      # The time of preStop below, then the 10 s the services wait for the requests in flight.
+      # The time of preStop below, then the 20 s of compose.yaml, more than a service takes to end
+      # what it has in hand, or hand it back, and close.
       terminationGracePeriodSeconds: {{ add $linger 20 }}
       topologySpreadConstraints:
         - maxSkew: 1
@@ -250,19 +253,20 @@ spec:
               containerPort: 9464
             {{- end }}
           startupProbe:
-            {{- include "libredi.probe" (dict "path" (default "/healthz" .liveness) "command" .probeCommand) | nindent 12 }}
+            {{- include "libredi.probe" (dict "path" "/healthz" "command" .probeCommand) | nindent 12 }}
             periodSeconds: 2
             timeoutSeconds: 3
-            failureThreshold: 60
+            # Longer than the 5 minutes a service waits for its database, and then says why it ends.
+            failureThreshold: 165
           readinessProbe:
-            {{- include "libredi.probe" (dict "path" (default "/healthz" .readiness) "command" .probeCommand) | nindent 12 }}
+            {{- include "libredi.probe" (dict "path" (default "/readyz" .readiness) "command" .probeCommand) | nindent 12 }}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
           # Slower than the health check of compose.yaml: Kubernetes restarts what fails it, and a
           # service that is only busy must not be.
           livenessProbe:
-            {{- include "libredi.probe" (dict "path" (default "/healthz" .liveness) "command" .probeCommand) | nindent 12 }}
+            {{- include "libredi.probe" (dict "path" "/healthz" "command" .probeCommand) | nindent 12 }}
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6

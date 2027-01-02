@@ -7,7 +7,6 @@
 
 {{ include "libredi.deployment" (dict
   "root" . "name" "translator" "metrics" true
-  "readiness" "/readyz"
   "user" .Values.archiveUser "fsGroup" .Values.archiveUser
   "env" (include "libredi.translator.env" .)
   "mounts" (include "libredi.archiveMount" .) "volumes" (include "libredi.archiveVolume" .)) }}

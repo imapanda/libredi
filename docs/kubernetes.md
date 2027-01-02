@@ -219,11 +219,15 @@ machine, for example), name it in `networkPolicy.dns`.
 ## Replicas and failures
 
 Each service has two replicas, on two machines when there are two, and a budget that lets one go at
-a time, so a machine can be drained. An update adds a new pod, waits until it is ready, then stops an
-old one. The api, the MCP server and the console go on serving for 40 seconds then, as the DNS of the
-cluster may still send the proxy to them; each service has 10 more for the requests and the jobs in
-hand. A job that is not done then, or
-whose worker disappears, is not lost: it comes back when its lease ends ([queues](operations.md#a-queue-that-does-not-drain)).
+a time, so a machine can be drained. An update adds a new pod, waits until it can work (`/readyz`),
+then stops an old one. The api, the MCP server and the console go on serving for 40 seconds then, as
+the DNS of the cluster may still send the proxy to them. Each service then ends what it has in hand,
+or hands it back, within 18 seconds ([stopping and starting](operations.md#stopping-and-starting)).
+A job whose worker disappears is not lost: it comes back when its lease ends
+([queues](operations.md#a-queue-that-does-not-drain)).
+
+A service that starts before PostgreSQL answers waits for it, 5 minutes at most. One that loses it
+later is taken out of its Service, and not restarted.
 
 The SFTP gateway has one replica: several need storage and host keys they share
 ([several replicas](sftp-gateway.md#several-replicas)). It stops before the new one starts, and

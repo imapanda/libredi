@@ -47,7 +47,6 @@ Behind the proxy, which finds the pods by the DNS of the cluster: it may still b
 a pod that stops 30 s after, and looks every 5 s. The pod goes on serving for longer than that.
 */ -}}
 {{ include "libredi.deployment" (dict
-  "root" . "name" "api" "metrics" true "database" true "linger" 40 "settle" 55
+  "root" . "name" "api" "metrics" true "database" true "linger" 40 "settle" 60
   "user" .Values.archiveUser "fsGroup" .Values.archiveUser
-  "readiness" "/readyz"
   "env" (include "libredi.api.env" .) "mounts" $mounts "volumes" $volumes) }}
