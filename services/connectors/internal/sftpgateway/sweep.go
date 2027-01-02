@@ -98,6 +98,7 @@ type Sweeper struct {
 	failed  map[string]bool    // the users whose last sweep ended with an error: they go last
 	calls   callState
 	gave    gaveIDs
+	folders Folders
 }
 
 // gaveIDs are the messages the sweeper's own calls of the intake gave, of askedBack at least, or of the
@@ -234,12 +235,32 @@ const (
 	maxReported = 50
 )
 
+// Folders is what the last sweep of every user found in the in folders, whatever it did with it.
+type Folders struct {
+	// Listed counts the users whose in folder SFTPGo told of: none, when it does not answer.
+	Listed int
+	// Left counts the files that have stayed there for more than a day (StaleTemporary), whatever
+	// keeps them: a temporary name, a name that is refused, the partner's quota, a move that fails.
+	// A person must look at them.
+	Left int
+}
+
+// Folders says what the last sweep found. Continue, which looks at a part of the users, leaves it.
+func (s *Sweeper) Folders() Folders {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.folders
+}
+
 // Sweep looks at the in folder of every user once. The error joins what failed; the files
 // that did not fail are handled whatever happened to the others. A user SFTPGo refuses is
 // logged once and counted in the report, not an error; neither is a user the intake asked to
 // wait, whose files wait for the time it gave.
 func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
-	return s.sweep(ctx, s.Users)
+	s.mu.Lock()
+	s.folders = Folders{}
+	s.mu.Unlock()
+	return s.sweep(ctx, s.Users, true)
 }
 
 // Continue is a sweep of the users the last one left files of (SweepReport.More), and of no other.
@@ -247,10 +268,10 @@ func (s *Sweeper) Continue(ctx context.Context) (SweepReport, error) {
 	s.mu.Lock()
 	users := s.more
 	s.mu.Unlock()
-	return s.sweep(ctx, users)
+	return s.sweep(ctx, users, false)
 }
 
-func (s *Sweeper) sweep(ctx context.Context, users []string) (SweepReport, error) {
+func (s *Sweeper) sweep(ctx context.Context, users []string, everybody bool) (SweepReport, error) {
 	s.mu.Lock()
 	s.calls.halted, s.calls.full, s.calls.failing, s.more = false, false, 0, nil
 	s.mu.Unlock()
@@ -267,7 +288,7 @@ func (s *Sweeper) sweep(ctx context.Context, users []string) (SweepReport, error
 	var pending sync.WaitGroup
 	for _, user := range users {
 		pending.Add(1)
-		line <- &userSweep{user: user, first: firstOf{max: share}}
+		line <- &userSweep{user: user, everybody: everybody, first: firstOf{max: share}}
 	}
 	go func() {
 		pending.Wait()
@@ -575,13 +596,15 @@ func leftIn(dir string, e Entry) left {
 
 // userSweep is the part of a sweep that is about one user. One worker at a time has it.
 type userSweep struct {
-	user    string
-	begun   bool
-	files   []left           // to send, in their order
-	folders map[string]bool  // those of the rules that exist
-	tries   map[string]tries // of the files of the listing that failed: the others are forgotten
-	first   firstOf          // the files of the listing to send first
-	kept    backlog          // the files that wait for another sweep: failed, left alone
+	user string
+	// everybody is true in a sweep of every user, which says what it finds (Folders).
+	everybody bool
+	begun     bool
+	files     []left           // to send, in their order
+	folders   map[string]bool  // those of the rules that exist
+	tries     map[string]tries // of the files of the listing that failed: the others are forgotten
+	first     firstOf          // the files of the listing to send first
+	kept      backlog          // the files that wait for another sweep: failed, left alone
 	// answered is true once SFTPGo took a call of this sweep of the user, and listed once the user has
 	// its in folder read.
 	answered, listed bool
@@ -651,6 +674,7 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 		ahead[f.id] = since
 		return now.Sub(since)
 	}
+	stay := 0
 	for _, dir := range []string{InDir, WaitingDir} {
 		if dir == WaitingDir && !u.folders[WaitingDir] {
 			break
@@ -666,6 +690,10 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 				return true
 			}
 			f := leftIn(dir, e)
+			// A hidden file is SFTPGo's own: an upload in progress.
+			if e.Regular() && !strings.HasPrefix(e.Name, ".") && now.Sub(f.at) >= StaleTemporary {
+				stay++
+			}
 			switch {
 			case !e.Regular():
 				return true // a link, a device
@@ -696,6 +724,7 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 		if dir == InDir && errors.As(err, &status) && status.Status == http.StatusNotFound {
 			u.answered = true
 			if s.API.Account != "" {
+				s.found(u, 0)
 				s.noFolder(u.user)
 				return nil
 			}
@@ -705,6 +734,7 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 			return err
 		}
 	}
+	s.found(u, stay)
 	u.listed = true
 	s.acceptedAs(ctx, u.user)
 	odd.end()
@@ -719,6 +749,17 @@ func (s *Sweeper) begin(ctx context.Context, u *userSweep) error {
 	}
 	u.paused = now.Before(wait) // the intake asked to wait: nothing is downloaded again before
 	return nil
+}
+
+// found counts a folder that SFTPGo told of, and the files that stay in it.
+func (s *Sweeper) found(u *userSweep, stay int) {
+	if !u.everybody {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folders.Listed++
+	s.folders.Left += stay
 }
 
 // left is what of the listing still waits: what the sweep did not come to, and what it could not send.

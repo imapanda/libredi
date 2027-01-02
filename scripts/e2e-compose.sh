@@ -50,7 +50,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
     # GreenMail logs its command line, the mail password of the run included: masked.
-    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink 2>&1 |
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink proxy partner-sftp partner-ftp 2>&1 |
       sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
@@ -117,6 +117,9 @@ node --input-type=module -e "
 # Mail in, a webhook and mail out (e2e/mail.sh): its certificate, secrets and flow.
 . ./e2e/mail.sh
 mail_prepare
+# The first production setup, scenario by scenario (e2e/pilot.sh): the partners' own servers.
+. ./e2e/pilot.sh
+pilot_prepare
 chmod -R a+rwX "$work"
 
 # What a run killed before its cleanup left under this name (the compose file needs the variables
@@ -162,6 +165,7 @@ SELECT setval('api.configuration_ids', greatest(
   (SELECT max(id) FROM api.partners), (SELECT max(id) FROM api.endpoints), 1)) \gset
 SQL
 mail_database
+pilot_servers
 # The rows above have the ids of their identity columns; the api names the partners, endpoints,
 # mappings and flows it creates from api.configuration_ids (migration 0014), which must start past
 # them, as the migration makes it do for the rows that existed before it.
@@ -421,6 +425,10 @@ as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
 echo "OK: the synthetic probe was delivered, and its figures are written."
 
 mail_check
+
+# FTP and SFTP servers of the partners, CONTRL both ways, refusals, duplicates, limits, replay and
+# production (e2e/pilot.sh).
+pilot_check
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo

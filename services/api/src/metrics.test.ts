@@ -17,11 +17,15 @@ const figures = (failed: number, oldestSeconds: number): MessageFigures => ({
     { environment: "production", state: "failed", count: 0 },
   ],
   failedUnhandled: [{ environment: "test", count: failed === 0 ? 0 : failed - 1 }],
-  inProgress: [{ environment: "test", oldestSeconds: oldestSeconds / 2 }],
+  inProgress: [
+    { environment: "test", state: "received", oldestSeconds: 0 },
+    { environment: "test", state: "mapped", oldestSeconds: oldestSeconds / 2 },
+  ],
   acknowledgements: [
     { environment: "test", awaited: oldestSeconds === 0 ? 0 : 2, oldestSeconds },
     { environment: "production", awaited: 0, oldestSeconds: 0 },
   ],
+  nextTokenExpiry: failed === 0 ? undefined : new Date("2030-10-15T08:00:00.500Z"),
 });
 
 describe("startMessageMetrics", () => {
@@ -45,9 +49,11 @@ describe("startMessageMetrics", () => {
       expect(
         value(registry, 'libredi_acknowledgement_oldest_wait_seconds{environment="test"}'),
       ).toBe(7200);
-      expect(
-        value(registry, 'libredi_message_oldest_in_progress_seconds{environment="test"}'),
-      ).toBe(3600);
+      const inStep = 'libredi_message_oldest_in_progress_seconds{environment="test",state=';
+      expect(value(registry, `${inStep}"mapped"}`)).toBe(3600);
+      expect(value(registry, `${inStep}"received"}`)).toBe(0);
+      const expiry = "libredi_api_token_next_expiry_timestamp_seconds";
+      expect(value(registry, expiry)).toBe(Date.parse("2030-10-15T08:00:00Z") / 1000);
       expect(value(registry, "libredi_message_figures_timestamp_seconds")).toBeGreaterThan(0);
 
       await metrics.refresh();
@@ -57,6 +63,7 @@ describe("startMessageMetrics", () => {
       expect(
         value(registry, 'libredi_acknowledgement_oldest_wait_seconds{environment="test"}'),
       ).toBe(0);
+      expect(value(registry, expiry)).toBe(0);
       expect(errors).toEqual([]);
     } finally {
       metrics.stop();
