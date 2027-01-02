@@ -4,8 +4,8 @@
 files and mappings. It runs on your machine, talks to the assistant over standard input and
 output ([MCP](https://modelcontextprotocol.io), stdio transport), and reads: it sends and changes
 nothing, and writes only draft mappings, only in a drafts folder you give it (`--drafts`). It is
-the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for building partner mappings while
-the [remote MCP server](mcp-remote.md) reads a running instance, and tries things in test.
+the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for building partner mappings on your
+machine; the [remote MCP server](mcp-remote.md) works on a running instance instead.
 
 The code is in [`packages/mcp-local`](../packages/mcp-local/README.md). It runs the same code as
 the [`libredi` program](../packages/cli/README.md), so a tool and the command give the same answer.
