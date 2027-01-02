@@ -2,6 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { CompareOptionError, compareFiles, normalizeValue } from "./compare.ts";
 import { loadCsvFormat } from "./csv.ts";
+import { compileDatePattern } from "./dates.ts";
 import { loadFixedWidthFormat } from "./fixed-width.ts";
 import type { Column } from "./layout.ts";
 import { bytes } from "./test-support.ts";
@@ -104,6 +105,27 @@ describe("normalizeValue", () => {
     [" 999.000 ", "\u0000999.000"],
   ])("reads the number %j as %j", (text, normalized) => {
     expect(normalizeValue(decimal, text)).toBe(normalized);
+  });
+
+  it.each<[string, Partial<Column>, string, string]>([
+    ["a thousands separator", { thousandsSeparator: "." }, "1.500", "1500"],
+    ["a thousands separator left out", { thousandsSeparator: "." }, "1500,0", "1500"],
+    ["groups that are not of three", { thousandsSeparator: "." }, "1.5", "1.5"],
+    ["a sign at the end", { sign: "trailing" }, "12,50-", "-12.5"],
+    ["a sign on the other side", { sign: "trailing" }, "-12,50", "-12.5"],
+    ["what stands for no value", { emptyAs: "0" }, "0", ""],
+    ["a zero that is one", { emptyAs: "0" }, "0,00", "0"],
+  ])("follows %s", (_name, options, text, normalized) => {
+    expect(normalizeValue({ ...decimal, ...options }, text)).toBe(normalized);
+  });
+
+  it("compares dates as days, and never one written another way", () => {
+    const day = { ...decimal, type: "date", date: compileDatePattern("d/M/yyyy") } as Column;
+    expect(normalizeValue(day, "05/01/2030")).toBe("2030-01-05");
+    expect(normalizeValue(day, "5/1/2030")).toBe("2030-01-05");
+    expect(normalizeValue(day, "2030-01-05")).toBe("\u00002030-01-05");
+    expect(normalizeValue(day, "31/02/2030")).toBe("\u000031/02/2030");
+    expect(normalizeValue(day, "")).toBe("");
   });
 
   it("reads 1,500 as 1500 or 1.5 by the decimal mark of the column, never both", () => {
@@ -381,4 +403,52 @@ describe("compareFiles, fixed width", () => {
       differences: [{ column: "ITEM", ours: { value: "SUP-001" }, theirs: { value: "SUP-002" } }],
     });
   });
+});
+
+describe("large files", () => {
+  const format = loadCsvFormat({
+    formatVersion: 1,
+    format: "csv",
+    lineEnding: "lf",
+    files: [
+      {
+        name: "f.csv",
+        records: [
+          {
+            name: "line",
+            source: "lines",
+            columns: [
+              { name: "N", field: "n" },
+              { name: "V", field: "v" },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  /** More lines than a function takes arguments. */
+  const lines = 130_000;
+  const file = (value: (line: number) => string) =>
+    bytes(Array.from({ length: lines }, (_, i) => `${i},${value(i)}\n`).join(""));
+
+  it("are compared whether few of their lines differ, all of them, or their order", () => {
+    const ours = file(() => "a");
+    const few = compareFiles(
+      format,
+      "f.csv",
+      ours,
+      file((i) => (i % 10_000 === 0 ? "b" : "a")),
+    );
+    expect(few).toMatchObject({ result: "different", aligned: true });
+    expect(few.result === "different" && few.differences).toHaveLength(13);
+    const all = compareFiles(
+      format,
+      "f.csv",
+      ours,
+      file(() => "b"),
+    );
+    expect(all.result === "different" && all.differences).toHaveLength(lines);
+    const sorted = compareFiles(format, "f.csv", ours, ours, { sortKeys: { line: ["V", "N"] } });
+    expect(sorted).toMatchObject({ result: "identical" });
+  }, 60_000);
 });

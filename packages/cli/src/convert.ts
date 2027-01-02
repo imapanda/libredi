@@ -146,6 +146,8 @@ export async function convert(argv: readonly string[], context: CliContext): Pro
     throw error;
   }
 
+  for (const warning of flow.warnings) stderr(`libredi: warning: ${plain(warning)}\n`);
+
   const names = formatFiles(flow);
   if (flow.direction === "inbound" && names.length > 1) {
     if (args.output === undefined) {
