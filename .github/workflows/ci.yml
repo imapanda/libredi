@@ -307,6 +307,11 @@ jobs:
               # configuration of the end-to-end test, which one of them loads.
               - 'compose.yaml'
               - 'e2e/connectors.json'
+              # The pages whose examples of connectors.json must load.
+              - 'docs/connectors.md'
+              - 'docs/install.md'
+              - 'docs/pilot.md'
+              - 'docs/sftp-gateway.md'
               - 'infra/postgres/**'
               - 'packages/db/migrations/**'
               # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
