@@ -50,7 +50,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
     # GreenMail logs its command line, the mail password of the run included: masked.
-    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink 2>&1 |
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink proxy partner-sftp partner-ftp 2>&1 |
       sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
@@ -117,6 +117,9 @@ node --input-type=module -e "
 # Mail in, a webhook and mail out (e2e/mail.sh): its certificate, secrets and flow.
 . ./e2e/mail.sh
 mail_prepare
+# The first production setup, scenario by scenario (e2e/pilot.sh): the partners' own servers.
+. ./e2e/pilot.sh
+pilot_prepare
 chmod -R a+rwX "$work"
 
 # What a run killed before its cleanup left under this name (the compose file needs the variables
@@ -162,6 +165,7 @@ SELECT setval('api.configuration_ids', greatest(
   (SELECT max(id) FROM api.partners), (SELECT max(id) FROM api.endpoints), 1)) \gset
 SQL
 mail_database
+pilot_servers
 # The rows above have the ids of their identity columns; the api names the partners, endpoints,
 # mappings and flows it creates from api.configuration_ids (migration 0014), which must start past
 # them, as the migration makes it do for the rows that existed before it.
@@ -255,18 +259,19 @@ echo
 echo "Dropping a fictitious despatch CSV in the ERP's folder..."
 cp examples/flows/csv-to-desadv/fixtures/des-0001.csv "$work/erp/out/despatch.csv"
 tries=0
-until [ -f "$work/partner/in/IC000901.edi" ]; do
+until [ -f "$work/partner/in/IC000901.test.edi" ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 90 ] || { echo "No DESADV in the partner's folder after 90 s" >&2; ls -R "$work/partner" "$work/erp" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
   sleep 1
 done
-# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019).
-produced partner/in/IC000901.edi >"$work/desadv.edi"
+# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019),
+# and marked as a test, as all that leaves the test environment (UNB 0035, #604).
+produced partner/in/IC000901.test.edi >"$work/desadv.edi"
 undated() { sed -E 's/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/\1<prepared>/' "$1"; }
 undated "$work/desadv.edi" >"$work/desadv.got"
-undated examples/flows/csv-to-desadv/fixtures/des-0001.edi >"$work/desadv.expected"
+undated examples/flows/csv-to-desadv/fixtures/des-0001.edi | sed "/^UNB/s/'\$/++++++1'/" >"$work/desadv.expected"
 cmp "$work/desadv.got" "$work/desadv.expected"
-echo "The partner's folder has IC000901.edi, the reference flow's DESADV but for the time it was prepared."
+echo "The partner's folder has IC000901.test.edi, the reference flow's DESADV, marked as a test, but for the time it was prepared."
 tries=0
 until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "delivered" ]; do
   tries=$((tries + 1))
@@ -420,6 +425,10 @@ as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
 echo "OK: the synthetic probe was delivered, and its figures are written."
 
 mail_check
+
+# FTP and SFTP servers of the partners, CONTRL both ways, refusals, duplicates, limits, replay and
+# production (e2e/pilot.sh).
+pilot_check
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
