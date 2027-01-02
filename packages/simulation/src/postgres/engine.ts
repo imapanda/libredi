@@ -559,7 +559,13 @@ export class Database {
     this.simulation.count("lock waits");
     await new Promise<void>((resolve, reject) => {
       const waiting: Waiting = { tx, mode, grant: resolve, fail: reject, watch: () => {} };
-      queue.push(waiting);
+      // Who holds a weaker lock on the row waits for the others that hold one, and not behind those
+      // that wait, as they may wait for it.
+      const holds = (one: Transaction) =>
+        this.#held.get(key)?.some(({ tx }) => tx === one) === true;
+      const behind = queue.findIndex((other) => !holds(other.tx));
+      if (holds(tx) && behind !== -1) queue.splice(behind, 0, waiting);
+      else queue.push(waiting);
       this.#waiting.set(key, queue);
       tx.waitsFor = key;
       const giveUp = (error: DatabaseError) => {
