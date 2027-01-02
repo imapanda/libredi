@@ -378,6 +378,26 @@ describe("compileMapping", () => {
     });
   });
 
+  it("counts the time the processor spent, once the time on the clock is over", async () => {
+    const limits = { ...DEFAULT_LIMITS, timeoutMs: 5 };
+    const long = { fields: { n: { expression: "$count([1..200000].$string($))" } } };
+    let spent = 0;
+    await expect(compileMapping(long, limits).run({})).rejects.toMatchObject({ code: "TIMEOUT" });
+    // A processor that did nothing for this document in all that time.
+    expect(await compileMapping(long, limits, () => spent).run({})).toEqual({ n: 200_000 });
+    const counting = compileMapping(long, limits, () => (spent += 15));
+    await expect(counting.run({})).rejects.toMatchObject({ code: "TIMEOUT" });
+  });
+
+  it("quotes at most 500 characters of what an expression failed on", async () => {
+    const long = { v: "x".repeat(100_000) };
+    const failed = await compileMapping({ fields: { n: { expression: "$number(v)" } } })
+      .run(long)
+      .catch((error: unknown) => error);
+    expect(failed).toMatchObject({ code: "EXPRESSION_FAILED", field: "n" });
+    expect((failed as Error).message.length).toBeLessThan(520);
+  });
+
   it("says which field of which item failed, and keeps nothing", async () => {
     const mapping: Mapping = {
       fields: {
@@ -607,6 +627,40 @@ describe("compileMapping", () => {
         code: "TOO_DEEP",
         field: "a",
       });
+    });
+
+    it("groups thousands of rows, which are side by side and not nested (#724)", async () => {
+      const rows = Array.from({ length: 5_000 }, (_, i) => ({ line: i % 2_500, kind: `K${i}` }));
+      const grouped = { a: { expression: "$count($keys(rows{$string(line): kind}))" } };
+      expect(await compileMapping({ fields: grouped }).run({ rows })).toEqual({ a: 2_500 });
+    });
+
+    it("does not start any number of groups at once", async () => {
+      const rows = Array.from({ length: 60_000 }, (_, i) => ({ line: i }));
+      const fields = { a: { expression: "$count($keys(rows{$string(line): line}))" } };
+      await expect(
+        compileMapping({ fields }, { ...DEFAULT_LIMITS, timeoutMs: 60_000 }).run({ rows }),
+      ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a", limit: "maxAtOnce" });
+      // A setting like the others, which the message names with its value.
+      const few = { ...DEFAULT_LIMITS, maxAtOnce: 100 };
+      await expect(
+        compileMapping({ fields }, few).run({ rows: rows.slice(0, 200) }),
+      ).rejects.toThrow("more than 100 evaluations under way at once");
+    });
+
+    it.each([
+      ["a function that calls itself", "($f := function($n){ $f($n + 1) + 1 }; $f(1))"],
+      ["one called by a built-in", "($f := function($n){ $map([$n], $f) + 1 }; $f(1))"],
+      ["a transform that applies itself", '($t := |$|{"a": $t($)}|; $t({"b": 1}))'],
+      ["a syntax tree deeper than the limit", `${"[".repeat(600)}1${"]".repeat(600)}`],
+    ])("still stops %s", async (_name, expression) => {
+      // Within the group of an expression too: one function is enough to keep the limit.
+      const limits = { ...DEFAULT_LIMITS, maxExpressionLength: 2_000 };
+      for (const source of [expression, `{"a": ${expression}}`]) {
+        await expect(
+          (async () => compileMapping({ fields: { a: { expression: source } } }, limits).run({}))(),
+        ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a", limit: "maxDepth" });
+      }
     });
 
     it("stops a runaway expression after the time limit", async () => {

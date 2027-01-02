@@ -542,3 +542,20 @@ func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
 		t.Fatalf("the file given up was sent %d times, want 3:\n%s", stuck, logs)
 	}
 }
+
+// What a sweep could not see is told (#650): the gateway that gives no folder at all, and the files
+// that stay in an in folder for more than a day, whatever keeps them there.
+func TestSweepSaysWhatItReadAndWhatStays(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	day := now.Add(-25 * time.Hour)
+	fake.files["retail"]["/in/order.part"] = fakeFile{body: "a temporary name", modified: day}
+	fake.files["retail"]["/in/a\x01b.edi"] = fakeFile{body: "a name that is refused", modified: day}
+	fake.files["retail"]["/in/.hidden"] = fakeFile{body: "SFTPGo's own", modified: day}
+	if _, err := s.Sweep(t.Context()); err != nil || s.Folders() != (Folders{Listed: 2, Left: 2}) {
+		t.Fatalf("%+v, %v; want two users read and two files left", s.Folders(), err)
+	}
+	s.API.Key = []byte("another.key")
+	if _, err := s.Sweep(t.Context()); err == nil || s.Folders() != (Folders{}) {
+		t.Fatalf("a key that is refused: %+v, %v", s.Folders(), err)
+	}
+}

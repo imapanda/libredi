@@ -1,0 +1,39 @@
+{
+  "sample": "answer-without-group.x12",
+  "kind": "valid",
+  "description": "An interchange that only holds TA1, the answer to another interchange, and no group. Its elements are invented.",
+  "encoding": "utf-8",
+  "interchanges": [
+    {
+      "delimiters": {
+        "element": "*",
+        "component": ":",
+        "repetition": "^",
+        "terminator": "~"
+      },
+      "segments": [
+        [
+          "ISA",
+          [["Q0"]],
+          [["          "]],
+          [["Q0"]],
+          [["          "]],
+          [["QA"]],
+          [["SAMPLEBUYER    "]],
+          [["QB"]],
+          [["SAMPLESELLER   "]],
+          [["301015"]],
+          [["0830"]],
+          [["^"]],
+          [["00000"]],
+          [["000000001"]],
+          [["Q"]],
+          [["Q"]],
+          [[":"]]
+        ],
+        ["TA1", [["Q"]], [["Q"]]],
+        ["IEA", [["0"]], [["000000001"]]]
+      ]
+    }
+  ]
+}

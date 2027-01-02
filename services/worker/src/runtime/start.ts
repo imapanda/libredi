@@ -14,7 +14,6 @@ import {
   SCHEDULES_QUEUE,
   scheduleJobs,
 } from "../pipeline/jobs.ts";
-import { LocalTranslator } from "../pipeline/memory.ts";
 import type { MessageStore, References } from "../pipeline/ports.ts";
 import { createDeadLetterHandler } from "../pipeline/stopped.ts";
 import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
@@ -24,6 +23,7 @@ import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
+import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
@@ -124,13 +124,24 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const registries = await loadRegistries(config.registriesDir);
   // The flows the api stores, read with each job and kept until the configuration changes.
   const flows = new StoredFlows(registries);
-  log({ level: "info", msg: "registries loaded", registries: registries.length });
-  const translator =
+  log({
+    level: registries.length === 0 ? "warn" : "info",
+    msg:
+      registries.length === 0
+        ? "no registry (LIBREDI_REGISTRIES_DIR): every flow fails with FLOW_NOT_CONFIGURED until the directories are built and the worker is restarted (docs/install.md)"
+        : "registries loaded",
+    registries: registries.map(({ directory: d }) => `${d.version}.${d.release} (${d.agency})`),
+  });
+  const local =
     config.translatorUrl === undefined
-      ? new LocalTranslator(archive)
-      : new HttpTranslator(config.translatorUrl);
-  if (config.translatorUrl === undefined) {
-    log({ level: "warn", msg: "no LIBREDI_TRANSLATOR_URL: mappings run in the worker's process" });
+      ? new ProcessTranslator(archive, bundledMappingWorker(import.meta.url))
+      : undefined;
+  const translator = local ?? new HttpTranslator(config.translatorUrl as string);
+  if (local !== undefined) {
+    log({
+      level: "warn",
+      msg: "no LIBREDI_TRANSLATOR_URL: mappings run one at a time, in a process of this worker",
+    });
   }
 
   // The temporary files of writes that a stopped process left in the archive: every replica can
@@ -167,7 +178,14 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
   };
-  const pipeline = createPipeline({ store, archive, translator, flows, references });
+  const pipeline = createPipeline({
+    store,
+    archive,
+    translator,
+    flows,
+    references,
+    mappingsAtOnce: config.concurrency,
+  });
   const configuration = new ConfigurationListener(
     connect,
     (cause) => {
@@ -301,6 +319,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await configuration.close();
+      await local?.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
       await shared.end().catch(() => undefined);
     },

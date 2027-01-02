@@ -1,0 +1,55 @@
+{
+  "sample": "iso-8859-1.x12",
+  "kind": "valid",
+  "description": "A letter with an accent in ISO 8859-1, which the reader must be told.",
+  "encoding": "iso-8859-1",
+  "interchanges": [
+    {
+      "delimiters": {
+        "element": "*",
+        "component": ":",
+        "repetition": "^",
+        "terminator": "~"
+      },
+      "segments": [
+        [
+          "ISA",
+          [["Q0"]],
+          [["          "]],
+          [["Q0"]],
+          [["          "]],
+          [["QA"]],
+          [["SAMPLEBUYER    "]],
+          [["QB"]],
+          [["SAMPLESELLER   "]],
+          [["301015"]],
+          [["0830"]],
+          [["^"]],
+          [["00000"]],
+          [["000000001"]],
+          [["Q"]],
+          [["Q"]],
+          [[":"]]
+        ],
+        [
+          "GS",
+          [["QQQ"]],
+          [["BUYERAPP"]],
+          [["SELLERAPP"]],
+          [["20301015"]],
+          [["0830"]],
+          [["1"]],
+          [["Q"]],
+          [["Q00100"]]
+        ],
+        ["ST", [["Q50"]], [["0001"]]],
+        ["QHD", [["PO-0001"]], [["20301015"]]],
+        ["QPT", [["BUYER"]], [["SAMPLE CAFÉ"]]],
+        ["QTL", [["0"]]],
+        ["SE", [["5"]], [["0001"]]],
+        ["GE", [["1"]], [["1"]]],
+        ["IEA", [["1"]], [["000000001"]]]
+      ]
+    }
+  ]
+}

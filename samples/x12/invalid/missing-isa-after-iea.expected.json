@@ -1,0 +1,22 @@
+{
+  "sample": "missing-isa-after-iea.x12",
+  "kind": "invalid",
+  "description": "A segment follows the IEA segment.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": false,
+  "expectedErrors": [
+    {
+      "code": "MISSING_ISA",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 1,
+        "tag": null,
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}

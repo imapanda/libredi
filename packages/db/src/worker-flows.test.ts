@@ -153,6 +153,103 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows of the worker", () => {
     }
   });
 
+  it("says when another partner's files go to the endpoint of the flow, under numbers that may meet (#608)", async () => {
+    const client = await pool.connect();
+    const made = async (sql: string, values: unknown[]) =>
+      String((await client.query(`${sql} RETURNING id`, values)).rows[0]?.id);
+    const partner = (name: string, environment = ids["test"]) =>
+      made("INSERT INTO api.partners (environment_id, name) VALUES ($1, $2)", [environment, name]);
+    const endpoint = (name: string, environment = ids["test"]) =>
+      made(
+        "INSERT INTO api.endpoints (environment_id, name, kind) VALUES ($1, $2, 'sftp-remote')",
+        [environment, name],
+      );
+    const outbound = (owner: string, destination: string, type = "DESADV") =>
+      made(
+        `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+            message_version, destination_endpoint_id)
+          SELECT environment_id, id, $3, 'outbound', $3, 'D.96A', $2 FROM api.partners WHERE id = $1`,
+        [owner, destination, type],
+      );
+    const answering = (owner: string, acknowledgement: string, name: string) =>
+      made(
+        `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+            message_version, acknowledgement, settings)
+          SELECT environment_id, id, 'Invoices', 'inbound', 'INVOIC', 'D.96A', $2, $3::jsonb
+            FROM api.partners WHERE id = $1`,
+        [owner, acknowledgement, JSON.stringify({ acknowledgements: { endpoint: name } })],
+      );
+    const shared = async (flow: string) => {
+      await client.query("SET LOCAL ROLE libredi_worker");
+      const { rows } = await client.query(
+        "SELECT destination_shared, acknowledgements_shared FROM api.worker_flow($1)",
+        [flow],
+      );
+      await client.query("RESET ROLE");
+      return [rows[0]?.destination_shared, rows[0]?.acknowledgements_shared];
+    };
+    const prefix = (owner: string, text: string) =>
+      client.query(
+        `INSERT INTO api.reference_counters (environment_id, partner_id, kind, prefix)
+          SELECT environment_id, id, 'interchange', $2 FROM api.partners WHERE id = $1
+          ON CONFLICT (environment_id, partner_id, kind) DO UPDATE SET prefix = $2`,
+        [owner, text],
+      );
+    try {
+      await client.query("BEGIN");
+      const [one, two] = [await partner("One"), await partner("Two")];
+      const [van, own] = [await endpoint("van"), await endpoint("own")];
+      const first = await outbound(one, van);
+      // Alone, or with another flow of its own partner, which shares its numbers.
+      await outbound(one, van, "INVOIC");
+      expect(await shared(first)).toEqual([false, false]);
+      // Another partner, elsewhere, then to the same endpoint.
+      await outbound(two, own, "INVOIC");
+      expect(await shared(first)).toEqual([false, false]);
+      const second = await outbound(two, van);
+      expect(await shared(first)).toEqual([true, false]);
+      expect(await shared(second)).toEqual([true, false]);
+      // A disabled flow sent files that may still be there.
+      await client.query("UPDATE api.flows SET enabled = false WHERE id = $1", [second]);
+      expect(await shared(first)).toEqual([true, false]);
+      // Prefixes keep the numbers apart, unless one starts with the other: A + 11, A1 + 1.
+      await prefix(one, "A");
+      expect(await shared(first)).toEqual([true, false]);
+      await prefix(two, "A1");
+      expect(await shared(first)).toEqual([true, false]);
+      expect(await shared(second)).toEqual([true, false]);
+      await prefix(two, "B");
+      expect(await shared(first)).toEqual([false, false]);
+      expect(await shared(second)).toEqual([false, false]);
+      await prefix(two, "A");
+      expect(await shared(first)).toEqual([true, false]);
+
+      // The CONTRLs, by the endpoint the settings name. An inbound flow's own destination is the
+      // ERP's, whose files are named per message, and a flow that sends no CONTRL writes none.
+      const answers = await answering(one, "contrl", "van");
+      expect(await shared(answers)).toEqual([false, false]);
+      const silent = await answering(two, "none", "van");
+      expect(await shared(answers)).toEqual([false, false]);
+      await client.query("UPDATE api.flows SET acknowledgement = 'contrl' WHERE id = $1", [silent]);
+      expect(await shared(answers)).toEqual([false, true]);
+      expect(await shared(silent)).toEqual([false, true]);
+
+      // The endpoint of the same name of another environment is another endpoint.
+      const production = await made(
+        "INSERT INTO api.environments (key, name, is_production) VALUES ('production', 'Production', true)",
+        [],
+      );
+      const there = await outbound(
+        await partner("Two", production),
+        await endpoint("van", production),
+      );
+      expect(await shared(there)).toEqual([false, false]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   it("writes an audit entry when a message fails for its parties, with ids and the code only", async () => {
     const message = async (n: number) => {
       await pool.query(
@@ -267,6 +364,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows of the worker", () => {
       }
       await heardAll(2);
       expect(heard.sort()).toEqual(["endpoints", "mappings"]);
+      // A counter's prefix decides the names of what goes to partners (#608). A number taken, which
+      // every interchange does, says nothing.
+      heard.length = 0;
+      for (let i = 0; i < 2; i++) {
+        await pool.query("SELECT api.allocate_reference($1, $2, 'interchange')", [
+          ids["test"],
+          ids["partner"],
+        ]);
+      }
+      await settle();
+      expect(heard).toEqual([]);
+      await pool.query("UPDATE api.reference_counters SET prefix = 'IC' WHERE partner_id = $1", [
+        ids["partner"],
+      ]);
+      await heardAll(1);
+      expect(heard).toEqual(["reference_counters"]);
     } finally {
       await listener.end();
     }

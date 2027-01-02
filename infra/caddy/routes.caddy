@@ -11,16 +11,21 @@
 			port 8080
 			refresh 5s
 		}
+		# A replica that does not take the connection is passed over, request by request: the next one
+		# is tried, for 3 s in all. No replica is left out for the requests before (fail_duration):
+		# a request that its client did not finish says nothing about the service, and with one
+		# replica there is no other to send the next ones to.
 		lb_policy round_robin
 		lb_try_duration 3s
 		lb_try_interval 250ms
-		fail_duration 10s
-		max_fails 3
 		# The service counts requests by the client address this proxy found, not by the chain the
 		# client or a front may have sent (the api believes this proxy, on the private network).
 		header_up X-Forwarded-For {client_ip}
 		transport http {
-			dial_timeout 3s
+			# A replica that was stopped keeps its name for up to 5 s, and its address no longer
+			# answers at all. The services are on the same machine, where a connection takes far less
+			# than a millisecond: after half a second, there is time left to try the others.
+			dial_timeout 500ms
 			# Idle connections to a service are dropped after 3 s, before the 5 s after which the
 			# service (Node.js) closes them: the proxy never reuses a connection being closed.
 			keepalive 3s

@@ -29,6 +29,8 @@ mkdirSync(bin);
 const metrics = join(folder, "metrics");
 mkdirSync(metrics);
 const ID = "0190f4a0-0000-7000-8000-000000000001";
+/** A message of another partner, whose file has the name of a probe. */
+const OTHER = "0190f4a0-0000-7000-8000-000000000002";
 const TOKEN = "libredi_0123456789abcdef_secret";
 
 // Records its arguments, its file of options and the file it sends; answers from STUB_INTAKE and
@@ -39,6 +41,8 @@ writeFileSync(
 echo "$*" >>"$CALLS"
 out=""
 data=""
+last=""
+for argument in "$@"; do last=$argument; done
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) out=$2; shift 2 ;;
@@ -53,10 +57,15 @@ if [ -n "$data" ]; then
   printf '%s' "\${STUB_INTAKE:-201}"
   exit 0
 fi
+case "$last" in
+  */alerts\\?limit=500) printf '%s' "\${STUB_ALERTS:-}" >"$out"; exit "\${STUB_LIST:-0}" ;;
+  */acknowledge) exit "\${STUB_ACKNOWLEDGE:-0}" ;;
+  */messages/${OTHER}) printf '{"id":"${OTHER}","partnerId":"8","state":"failed"}' >"$out"; exit 0 ;;
+esac
 n=$(wc -l <"$CALLS")
 state=$(echo "$STUB_STATES" | tr ' ' '\\n' | sed -n "$((n - 1))p")
 [ -n "$state" ] || state=$(echo "$STUB_STATES" | tr ' ' '\\n' | tail -n 1)
-printf '{"id":"${ID}","state":"%s","error":{"code":"%s"}}' "$state" "\${STUB_CODE:-}" >"$out"
+printf '{"id":"${ID}","partnerId":"7","state":"%s","error":{"code":"%s"}}' "$state" "\${STUB_CODE:-}" >"$out"
 `,
 );
 chmodSync(join(bin, "curl"), 0o755);
@@ -117,7 +126,9 @@ describe("scripts/probe.sh", () => {
       /http:\/\/api\.invalid\/messages\?environment=test&partnerId=7&fileName=probe-\d{10}\.edi$/,
     );
     expect(run.calls[0]).toContain("Idempotency-Key: probe-");
-    expect(run.calls.slice(1).every((call) => call.endsWith(`/messages/${ID}`))).toBe(true);
+    expect(run.calls.slice(1, -1).every((call) => call.endsWith(`/messages/${ID}`))).toBe(true);
+    // Then the alerts of earlier probes that failed, if any.
+    expect(run.calls.at(-1)).toMatch(/\/environments\/test\/alerts\?limit=500$/);
     // The token is in a file of options, for every call, never on the command line.
     expect(run.calls.join("\n")).not.toContain(TOKEN);
     expect(run.configs.split("\n").filter(Boolean)).toEqual(
@@ -147,6 +158,52 @@ describe("scripts/probe.sh", () => {
     // The first run is the first one's, whatever comes after.
     expect(figures()).toContain(`libredi_probe_first_run_timestamp_seconds ${first}`);
     expect(figures()).not.toContain("libredi_probe_duration_seconds");
+  });
+
+  it("acknowledges the alerts of the probes that failed, and of nothing else (#668)", () => {
+    const incident = (char: string) => char.repeat(64);
+    const item = (char: string, fileName: string, more: object = {}) => ({
+      incident: incident(char),
+      kind: "failed",
+      messageId: ID,
+      fileName,
+      partner: "Probe",
+      state: "failed",
+      since: "2030-10-15T08:00:00.000Z",
+      error: { code: "X", message: 'a "quoted" {text}' },
+      acknowledged: null,
+      ...more,
+    });
+    const alerts = JSON.stringify({
+      items: [
+        item("a", "probe-1234567890.edi"),
+        item("b", "orders-2030.edi"),
+        item("c", "probe-1234567891.edi", { acknowledged: { at: "x", tokenId: "t", note: null } }),
+        item("d", "probe-1234567892.edi", { kind: "stuck", state: "mapped" }),
+        // One that failed after its probe had given up on it.
+        item("e", "probe-1234567893.edi"),
+        item("f", "probe-1234567894.edi", { messageId: OTHER }),
+      ],
+      truncated: false,
+    });
+    for (const states of ["parsed failed", "delivered"]) {
+      const run = probe(["--partner", "7"], { STUB_STATES: states, STUB_ALERTS: alerts });
+      expect(run.status).toBe(states === "delivered" ? 0 : 1);
+      const acknowledged = run.calls.filter((call) => call.endsWith("/acknowledge"));
+      expect(acknowledged.map((call) => /alerts\/([0-9a-f]{64})\//.exec(call)?.[1])).toEqual([
+        incident("a"),
+        incident("e"),
+      ]);
+      expect(acknowledged.every((call) => call.includes("/environments/test/alerts/"))).toBe(true);
+      expect(run.err).not.toContain("acknowledged");
+    }
+    // Refused, or the alerts cannot be read: said, and the result of the probe stands.
+    const refused = probe(["--partner", "7"], { STUB_ALERTS: alerts, STUB_ACKNOWLEDGE: "22" });
+    expect(refused.status).toBe(0);
+    expect(refused.err).toContain("could not be acknowledged");
+    const unread = probe(["--partner", "7"], { STUB_LIST: "22" });
+    expect(unread.status).toBe(0);
+    expect(unread.err).toContain("cannot read the alerts of test");
   });
 
   it("gives up when the message is still in a step after the time allowed", () => {

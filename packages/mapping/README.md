@@ -42,8 +42,9 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 
 | Limit | Default | What it bounds | Code |
 | --- | --- | --- | --- |
-| `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation, and at every call of a function | `TIMEOUT` |
+| `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation, and at every call of a function. In a pool, the time of a processor: see below | `TIMEOUT` |
 | `maxDepth` | 500 | Nested evaluations: about 100 levels of a recursive function | `TOO_DEEP` |
+| `maxAtOnce` | 100,000 | In an expression that writes no function, and so cannot recurse: the evaluations under way at once. JSONata starts the groups of `rows{key: value}` together, and this lets it group tens of thousands of rows; with a function in the expression, `maxDepth` counts them, and a few hundred groups are too many | `TOO_DEEP` |
 | `maxSequence` | 1,000,000 | The items of a list, ranges `[1..n]` included | `TOO_LONG` |
 | `maxPadLength` | 100,000 | The characters that `$pad` adds | `TOO_LONG` |
 | `maxPictureLength` | 1,000 | The picture of a date or of a number, which JSONata reads in quadratic time | `TOO_LONG` |
@@ -55,6 +56,7 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 | `maxExpressionLength` | 1,000 | One expression, in characters, as the [contract](../../contracts/mapping/mapping.schema.json) says | `TOO_LONG` |
 | `maxMappingLength` | 500,000 | All the expressions of a mapping together | `TOO_LONG` |
 | `memoryMb` (pool) | 128 MiB | The heap of a worker | `OUT_OF_MEMORY` |
+| `residentMb` (pool of processes, on Linux) | `memoryMb` + 160 MiB | The whole memory of a worker process, heap or not | `OUT_OF_MEMORY` |
 
 The last three of `limits` are checked before anything is parsed: the api compiles a mapping it is
 given in its own thread.
@@ -81,7 +83,7 @@ whole time.
 | | In the browser or in `compileMapping` | In a pool of threads | In a pool of processes |
 | --- | --- | --- | --- |
 | Time | Every step but one: a regular expression that backtracks (`/(a+)+$/`) never comes back | All: a worker that has not answered 100 ms (`graceMs`) after the limit is ended | The same |
-| Memory | Each value, through the sizes above, but not their sum: a list of 100,000 lists of 10,000 items fills the memory before its time is over | The heap of the thread; but running out of it can end the whole process, pool included | The heap of the process: ends that process alone |
+| Memory | Each value, through the sizes above, but not their sum: a list of 100,000 lists of 10,000 items fills the memory before its time is over | The heap of the thread; but running out of it can end the whole process, pool included | The heap of the process, and all it holds outside it: ends that process alone |
 | What an expression can reach | Its input and its lookup tables, by the rules of JSONata and of the compiler | The same, and no environment variable | The same, and what Node.js refuses the process: see below |
 
 - **The caller must use a pool for anything that is not a preview**, and processes for a mapping it
@@ -93,10 +95,27 @@ whole time.
 larger than what is left of it plus 16 MiB makes V8 abort the process, not just the thread. The
 limits above leave no known way for an expression to ask for so much at once, but ordinary growth
 can get there ([#233](https://github.com/imapanda/libredi/issues/233)). `isolation: "process"`
-closes the gap: each worker is a child process with its own `--max-old-space-size`. It costs memory:
-about 100 MiB of resident memory per process against about 55 MiB per thread once a worker has
-mapped a few hundred orders of 80 lines, and 0 to 13 % of the throughput (see [the
-translator](../../docs/translator.md#workers-in-processes)).
+closes the gap: each worker is a child process with its own `--max-old-space-size`. What lives
+outside the heap (the text that a built-in function encodes, the stack of a regular expression, the
+nesting of a JSON file) is bounded too: the pool looks at the resident memory of a worker every 25
+ms while it has a document, and stops it past `residentMb`; and the kernel, if the container runs
+out of memory first, stops a worker rather than the service. When a worker reaches a limit of memory
+after other documents, or ends by itself, its document may not be the cause: it runs again, once, in
+a new worker. It costs memory: about 100 MiB of resident memory per process against about 55 MiB per
+thread once a worker has mapped a few hundred orders of 80 lines, and 0 to 13 % of the throughput
+(see [the translator](../../docs/translator.md#workers-in-processes)).
+
+**The time is the processor's.** `TIMEOUT` is for good: its caller does not send the document again.
+So a worker, and the pool of processes that watches it from outside (on Linux), count what a
+processor spent on the document once its time on the clock is over: a machine with too much to do
+fails no document for being slow. One that has not had its time after `longestMs` (10 times
+`timeoutMs`) fails with `WORKER_FAILED`, to be sent again. In the browser, and in a pool of threads,
+the clock decides.
+
+**A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is
+JSON in UTF-8: the worker reads it and writes the output, within the limits, and the process of the
+pool holds bytes only. Use it for a file that comes from outside: eight megabytes of brackets are a
+gigabyte of lists once read.
 
 ### What an expression can reach
 
@@ -117,10 +136,11 @@ translator](../../docs/translator.md#workers-in-processes)).
 
 A worker starts when a document needs one, in a few tens of milliseconds; one that has not loaded
 its code after `startMs` (30 s) is given up and its document fails with `WORKER_FAILED`. The time of
-a document counts from the moment its worker has loaded. A worker that has had nothing to do for
-`idleMs` is stopped (30 s for processes, never for threads, 0 keeps them). A service bundled with
-esbuild gives the location of its bundled `worker-process.ts` as `processUrl`, or that of
-`worker.ts` as `workerUrl`. `heapUsed()` asks each worker for its heap.
+a document counts from the moment its worker has loaded. A worker that is stopped keeps its place in
+the pool until it has exited, so that there are never more than `size`, and `close()` waits for all.
+A worker that has had nothing to do for `idleMs` is stopped (30 s for processes, never for threads,
+0 keeps them). A service bundled with esbuild gives the location of its bundled `worker-process.ts`
+as `processUrl`, or that of `worker.ts` as `workerUrl`. `heapUsed()` asks each worker for its heap.
 
 ### What is refused before a run
 
@@ -205,6 +225,7 @@ the [EDIFACT benchmark](../edifact/README.md#benchmark).
 `pnpm --filter @libredi/mapping test` runs the equivalence tests above, each rule of the evaluation,
 and each limit, in the evaluator and in both kinds of pool: values that share their parts, a runaway
 recursion, a backtracking regular expression stopped by ending its worker while the next document
-goes on, a document that fails while another of its branches never ends, a worker over its heap.
-The functions the runner replaces are compared with those of JSONata on random values, and a worker
-process that tries the file system, another process, the network and the environment is refused each.
+goes on, a document that fails while another of its branches never ends, a worker over its heap. The
+functions the runner replaces are compared with those of JSONata on random values, and a worker
+process that tries the file system, another process, the network and the environment is refused
+each.

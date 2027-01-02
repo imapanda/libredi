@@ -17,29 +17,98 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter
 ```ts
 import { migrate } from "@libredi/db";
 
-const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
+const { applied } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
 ```
 
 - **Plain SQL files** in [`migrations/`](migrations), named `NNNN_name.sql` and applied in the
   order of their number. Plain SQL is what a reviewer, a DBA and a service written in another
   language (connectors, in Go) all read, and it uses everything PostgreSQL has.
-- **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops
-  there. (A statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, would
-  need a file marked as such; none needs it yet.)
+- **An upgrade is applied whole or not at all**: the migrations that are missing run in one
+  transaction, with their records. If the last one fails, if the runner is killed or PostgreSQL
+  restarts, the database is as it was, and the version that ran on it can start again. The error
+  says the migration, its line when PostgreSQL gives one, and the number the database is still at.
+  (So a statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, has no
+  place in a migration, nor has a `COMMIT`: the runner stops on it and says that the backup is
+  needed. And a table that one migration locks stays locked until the end of the upgrade.)
+- **The services are stopped**: when migrations are missing, the runner refuses to start while the
+  api, the worker or the connectors are connected (by their login roles). It is a guard, not a
+  proof: an api with nothing to do holds no connection, so whoever upgrades stops all three.
+  The code of one release is not made to run on the schema of another
+  ([what breaks](../../docs/upgrades.md#why-the-services-stop)).
+- **Another session in the way**, a lock or a service that is stopping: the upgrade is tried again
+  from its start, five times at most, with a longer pause each time.
+- **Large tables are not held for long by surprise**: from the times that the migrations give
+  ([the linter](#the-linter)) and the rows of the database, the runner estimates how long it will
+  hold the large tables. Over 60 seconds, it refuses to start and says how to accept it
+  (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS`, or `maxWaitSeconds`). `migrate --plan` says what would be
+  applied and the estimate, and changes nothing.
+- **The database is closed to the other roles of its server**: the runner checks it at each run
+  ([`src/access.ts`](src/access.ts)), since a dump does not hold that and a restored database is open
+  to every role. A role that the operator grants `CONNECT` by name keeps it.
+- **No long wait for a lock**: a migration waits 5 seconds at most for each lock it takes, since
+  every query of a table queues behind a migration that waits for it. The migration may set a limit
+  of its own (`SET LOCAL lock_timeout`).
 - **Several replicas at once**: the runner holds a PostgreSQL advisory lock while it works. The
   first replica applies what is missing; the others wait (at most 5 minutes by default), then find
   nothing left to do. Each migration is applied once, and the database never sees two runners.
 - **A migration never changes once applied**: the runner records the SHA-256 of each file
   (`libredi_migrations.applied`) and refuses to go on when an applied file has changed, or when a
   new file is numbered before one already applied. Fix forward, with a new file.
-- **Rolling upgrades**: versions in the database that this code does not have (a newer release
-  ran) are reported, not refused, so that an older replica still starts during an upgrade.
-  Migrations are therefore written expand then contract: add, deploy, then remove in a later
-  release.
+- **Not on the database of a newer release**: the runner refuses versions in the database that this
+  code does not have, so an older version is not started on a schema it was not made for.
 - **Who runs them**: a role that may create schemas and roles, the owner of the database (the
   `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). In Compose, the one-shot `migrate`
   service runs [`src/main.ts`](src/main.ts), bundled in the api's image as `dist/migrate.js`, before
   the services start.
+
+### The linter
+
+A migration that is instant on the empty database of a test can stop an installation of 2 million
+messages for minutes. [`src/lint`](src/lint) reads the migrations with PostgreSQL's own parser
+([libpg-query](https://github.com/constructive-io/libpg-query-node), a development dependency: the
+grammar of PostgreSQL 18 in WebAssembly) and refuses:
+
+| Rule | Refuses |
+| --- | --- |
+| `large-index` | An index built on a large table, whose writes wait meanwhile |
+| `table-rewrite` | A large table written again: a default that differs by row, a stored generated or numbered column, another type |
+| `one-step-constraint` | A constraint checked on every row of a large table under a strong lock, where `NOT VALID` then `VALIDATE` exists; a `NOT NULL` column without a value, on any table |
+| `large-data-change` | The rows of a large table read or changed in the migration's transaction |
+| `lock-timeout` | No limit to the wait for a lock, or one over 10 seconds |
+| `outside-transaction` | What cannot run in the migration's transaction (`CONCURRENTLY`, `VACUUM`) or ends it (`COMMIT`) |
+| `definer-search-path` | A `SECURITY DEFINER` function without a fixed `search_path` that ends with `pg_temp` |
+| `excess-grant` | More than a service's own work takes (`0032`): a table outside its schema, a function that only functions call, one of the worker's for another service, `ALL`, a role, a table to own, anything to `PUBLIC`, a new `SECURITY DEFINER` function left open to everyone |
+| `contract-step` | A table, column, function or schema dropped, renamed or emptied, or a right taken from a service, that the previous release may still use. It does not see what only narrows a table: a dropped index or constraint, a new check |
+| `unchecked-sql` | What the linter cannot judge: SQL built at run time, a function or procedure called, another `search_path`, and any statement it has no rule for |
+
+A large table is any table that was there before the migration, except those that
+[`src/lint/tables.ts`](src/lint/tables.ts) lists with what bounds them. The migrations of the first
+release (up to `0021`) only ever run on an empty database: the rules about size and about the
+previous release start after them.
+
+A statement that is safe all the same says why, in a comment above it that the reviewer reads with
+it. The reason goes on in the comment lines that follow; an allowance that allows nothing is
+refused too. About a large table, the reason gives the time it takes, measured on
+[a database of a year](#a-database-of-a-year) (100,000 rows at least), in this form:
+`<seconds> s on <rows> rows of <table>`.
+
+```sql
+-- lint: allow large-index: 6 s on 2,000,000 rows of api.messages, with the services stopped
+CREATE INDEX messages_by_name ON api.messages (file_name);
+```
+
+The migrations merged before the linter cannot change: their reasons are in
+[`src/lint/allowed.ts`](src/lint/allowed.ts). To check a migration before it has its number:
+
+```bash
+pnpm --filter @libredi/db lint:migrations path/to/add_index.sql
+```
+
+The linter reads the text; `src/lint/observe.test.ts` checks it against PostgreSQL. Every sample of
+a rule about size runs there: what the linter refuses must read or rewrite the large table, and the
+form it accepts must not. Each migration since the first release runs there too, and a large table
+that it rewrites, or reads in a sequential scan, without a finding fails the test, SQL built at run
+time included. (A table read whole through an index is not seen there.)
 
 ## Roles and schemas
 
@@ -519,9 +588,20 @@ skipped otherwise. `scripts/test-database.sh` starts one from the image of `infr
 pgmq), runs them, and removes it; the CI runs it when the database or the image changes. Each test
 works in a database of its own, copied from a template.
 
+- **An upgrade that is stopped** (`src/migrate-failures.test.ts`): a runner killed at its first
+  migration, in the middle and just before the end leaves a database of the first release as it
+  was, and the next run goes through, without waiting for the work of the one that is gone; the
+  same when PostgreSQL closes the connection, or when the last migration fails; a migration that
+  commits is not recorded; an upgrade that meets a lock is tried again; one that would hold a large
+  table for long is refused, and planned without a change.
 - **Migrations**: an empty database gets all of them, then a second run applies nothing; 8 runners
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
-  a changed or misnumbered migration is refused; versions from a newer release are reported.
+  a changed or misnumbered migration is refused, and so is the database of a newer release; a
+  migration that waits for a lock gives up and leaves nothing.
+- **The linter**: each rule refuses a sample and accepts its other form, the migrations of the
+  package have nothing unexplained, and PostgreSQL agrees on what reads or rewrites a large table
+  (above); no `SECURITY DEFINER` function is open to everyone or without its `search_path`, and
+  each queue has one service that reads it.
 - **Constraints and privileges**: one original per content and per interchange reference, with
   duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
   that claims another environment; a partner, its name and identifiers per environment, and an
@@ -559,9 +639,41 @@ works in a database of its own, copied from a template.
 - `api.worker_flow(flow, versions)` gives the worker, and only it, a flow as stored: its columns,
   its settings, the names of its endpoints, and its mapping versions in order, or those given
   (a replay's), in the order given (#452).
+- It also says whether another partner's files go where the flow's go
+  ([`0036`](migrations/0036_delivery_names.sql), #608): `destination_shared` for the interchanges of
+  an outbound flow, `acknowledgements_shared` for the CONTRLs of an inbound one. References are
+  numbered per partner, so the worker then adds the message id to the file names. Two counters whose
+  prefixes differ, neither starting with the other, never give the same reference, and share
+  nothing. A disabled flow counts: the files it sent may still be in the folder. A change of a
+  counter's prefix notifies the workers too; a number taken does not.
 - A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
+
+### Acknowledgements in any order ([`0037`](migrations/0037_acknowledgement_order.sql))
+
+- `api.worker_sent_interchanges(environment, partner, references)` gives the messages whose
+  interchange a CONTRL names, whatever their state, with the error code of a failed one (#607), and
+  locks them in the order of their ids. `api.worker_awaiting_acknowledgement_of` (0017), delivered
+  messages only, stays for the workers of the version before.
+- `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
+  `received` (#606), and locks the first of them until the transaction ends.
+
+### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
+
+- **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
+  asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).
+  `acknowledgement_awaited_since` is set while its message is `delivered`, by a trigger on
+  `transitions`, and its partial index holds only what is outstanding: counting it does not read
+  the history.
+- **`acknowledgements`**: one row for each CONTRL sent (`acknowledgement-sent`, on the message
+  received) or read (`acknowledgement-received`, on the message sent), with its outcome, its file (a
+  row of `message_files`, so that retention keeps it as long as that message and removes it then)
+  and, for one sent, what became of its delivery. An interchange received has one CONTRL at most: a
+  unique index refuses a second.
+- The worker writes through `api.worker_record_acknowledgements_sent`,
+  `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
+  the messages sent to the partner of the CONTRL only. The api reads the table.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 
