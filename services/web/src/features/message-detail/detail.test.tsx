@@ -1,3 +1,4 @@
+import type { Components } from "@libredi/contracts/api";
 import { ISSUE_CATALOGUE } from "@libredi/edifact";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { render, screen, within } from "@testing-library/react";
@@ -22,7 +23,10 @@ const audit = async () =>
 
 afterEach(() => vi.restoreAllMocks());
 
-async function open(direction: "inbound" | "outbound" = "inbound") {
+async function open(
+  direction: "inbound" | "outbound" = "inbound",
+  receipt: Components["schemas"]["MessageReceipt"] | null = null,
+) {
   const api = fakeApi();
   const id = api.addMessage({ fileName: "orders.edi", state: "failed", direction }, VALID);
   const tree = api.addFile('{"message":{"type":"ORDERS"},"BGM":{"documentNameCode":"220"}}');
@@ -94,6 +98,7 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
             fileName: "orders-1.csv",
             ...output,
             deliveredAt: "2030-10-15T08:00:04.000Z",
+            receipt,
           },
         ],
       },
@@ -267,6 +272,26 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it("shows the signed receipt of a partner under the delivery it proves", async () => {
+    const receipt = {
+      kind: "as2-mdn" as const,
+      messageId: "<0123456789abcdef0123456789abcdef@libredi>",
+      disposition: "automatic-action/MDN-sent-automatically; processed",
+      mic: "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=, sha-256",
+      at: "2030-10-15T08:00:04.000Z",
+    };
+    const { user } = await open("outbound", receipt);
+    await user.click(screen.getByRole("tab", { name: "Outputs" }));
+    const row = await screen.findByRole("row", { name: /orders-1\.csv/ });
+    const summary = within(row).getByText("The partner's signed receipt");
+    expect(summary.closest("details")?.open).toBe(false);
+    await user.click(summary);
+    for (const proof of [receipt.messageId, receipt.disposition, receipt.mic]) {
+      expect(within(row).getByText(proof)).toBeTruthy();
+    }
+    expect(await audit()).toEqual([]);
+  });
+
   it("explains a message whose processing stopped, and how to send it back", async () => {
     const api = fakeApi();
     const id = api.addMessage({ fileName: "stopped.edi", state: "failed" }, VALID);
@@ -290,6 +315,38 @@ describe("the detail page of a message", () => {
     expect(within(failure).queryByRole("button", { name: "See where in the file" })).toBeNull();
     expect(screen.getByRole("region", { name: "Replay" })).toBeTruthy();
     expect(await audit()).toEqual([]);
+  });
+
+  it("advises against the replay of a file whose interchanges were partly received, and asks to confirm it (#665)", async () => {
+    const api = fakeApi();
+    const error = {
+      code: "INTERCHANGE_RECEIVED_ALREADY",
+      message: "2 of the 3 interchanges of the file were received already.",
+    };
+    const id = api.addMessage({ fileName: "mixed.edi", state: "failed", error }, VALID);
+    api.histories.set(id, { error: { ...error, issues: [], issueCount: null } });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(
+      within(failure).getByText(/Do not replay it: .* Ask the partner for the new/),
+    ).toBeTruthy();
+    expect(within(failure).queryByText(/replay this message/)).toBeNull();
+
+    const replay = screen.getByRole("region", { name: "Replay" });
+    const button = within(replay).getByRole("button", { name: "Replay in test" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await user.click(
+      within(replay).getByLabelText(
+        "Some interchanges of this file were processed before: a replay delivers them again. I confirm the replay.",
+      ),
+    );
+    await user.click(button);
+    await within(replay).findByText(/Replayed as a new message:/);
+    expect(api.replays).toHaveLength(1);
   });
 
   it.each([
@@ -455,7 +512,7 @@ describe("the detail page of a message", () => {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
           mappings: [ref],
-          files: [{ fileName: "orders.csv", ...output, deliveredAt: null }],
+          files: [{ fileName: "orders.csv", ...output, deliveredAt: null, receipt: null }],
         },
       ],
     });
@@ -513,7 +570,12 @@ describe("what a partner sent, on the detail page", () => {
           // The versions of the output, as the api gives them since #492.
           mappings: [],
           files: [
-            { fileName: '<b onmouseover="alert(5)">out</b>.csv', ...output, deliveredAt: null },
+            {
+              fileName: '<b onmouseover="alert(5)">out</b>.csv',
+              ...output,
+              deliveredAt: null,
+              receipt: null,
+            },
           ],
         },
       ],

@@ -13,14 +13,19 @@
 # packages/contracts/src/compose-monitoring.test.ts checks the pins, the limits, the logs and that
 # every service Prometheus scrapes serves its metrics.
 
+# Internal and isolated, like the internal networks of compose.yaml: no route out, and no address of
+# the machine on them.
+x-internal: &internal
+  internal: true
+  driver_opts:
+    com.docker.network.bridge.gateway_mode_ipv4: isolated
+
 networks:
   # Prometheus, Alertmanager and node_exporter. No Internet access.
-  monitoring:
-    internal: true
-  # The MCP server, which is on `edge` only, and Prometheus, which must not join `edge` (it would
-  # reach the Internet). No Internet access.
-  metrics-mcp:
-    internal: true
+  monitoring: *internal
+  # The MCP server, which is on `app` only, and Prometheus, which does not join `app`: the proxies
+  # and the console would reach its API. No Internet access.
+  metrics-mcp: *internal
   # Alertmanager only, for the mail relay, the webhooks and the heartbeat.
   alerting:
 
@@ -71,9 +76,9 @@ services:
       - --storage.tsdb.retention.size=2GB
       # No admin API, no remote write, no reload over HTTP: it only scrapes and evaluates.
       - --web.listen-address=:9090
-    # The services on their internal networks: db (api, worker, connectors), work (translator),
-    # metrics-mcp (mcp). Never edge or egress, which reach the Internet.
-    networks: [monitoring, db, work, metrics-mcp]
+    # The services on their internal networks: data (api, worker, connectors), translate (translator),
+    # metrics-mcp (mcp). Never a network that reaches the Internet, nor app.
+    networks: [monitoring, data, translate, metrics-mcp]
     volumes:
       # Its configuration and rules: the shipped ones, or a copy of your own (docs/monitoring.md).
       - type: bind

@@ -7,6 +7,7 @@ import {
   buildInterchange,
   DocumentError,
   ISSUE_CATALOGUE,
+  ISSUE_CODES,
   type OverridesView,
   parseMessages,
   type RegistryView,
@@ -16,6 +17,7 @@ import {
   severityRules,
   validate,
 } from "./index.ts";
+import { severityMayChange } from "./issues.ts";
 import { type ExpectedInvalid, expectedOf, readSample, samples } from "./testing/corpus.ts";
 import { corpusRegistries } from "./testing/corpus-registry.ts";
 import { bytesOf, textOf } from "./testing/helpers.ts";
@@ -135,8 +137,10 @@ describe("a rule of a document changes what is valid", () => {
       directory: D96A,
       messages: { ORDERS: { nodes: { DTM: { status: "M" } } } },
     };
+    // A tag alone is every node of that tag, whatever its depth: the DTM of the line too.
     expect(rows(withoutDtm, needed)).toEqual([
       ["MISSING_MANDATORY_SEGMENT", "error", 4, "NAD", null, null],
+      ["MISSING_MANDATORY_SEGMENT", "error", 8, "UNS", null, null],
     ]);
 
     const twice = edit("QTY+21:10:PCE", "QTY+21:10:PCE'\nQTY+21:5:PCE");
@@ -545,11 +549,7 @@ describe("the files of contracts/overrides", () => {
     const schema = read("overrides/overrides.schema.json") as {
       properties: { severity: { propertyNames: { enum: string[] } } };
     };
-    const allowed = Object.entries(ISSUE_CATALOGUE)
-      .filter(([, info]) => info.layer !== "tokenizer")
-      .map(([code]) => code)
-      .filter((code) => code !== "MISSING_ENVELOPE_SEGMENT" && code !== "UNEXPECTED_SEGMENT")
-      .sort();
+    const allowed = ISSUE_CODES.filter(severityMayChange).sort();
     expect(schema.properties.severity.propertyNames.enum).toEqual(allowed);
     // The engine agrees with the schema about which ones count.
     const all = Object.fromEntries(

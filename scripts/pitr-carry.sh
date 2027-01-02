@@ -242,11 +242,11 @@ INSERT INTO replaced SELECT id FROM new;
 -- Those made since and revoked since: the api would take one that .env still names for a new one.
 INSERT INTO api.tokens SELECT l.* FROM tokens_later l WHERE l.revoked_at <= now() ON CONFLICT DO NOTHING;
 
--- What people did to Libredi since, and that is undone. Not what they did with messages, files and
--- alerts, which is kept: told to do it again, someone would send twice. Nor what was refused, or
--- changed nothing. A token is undone when it is not there any more.
+-- What people did to Libredi since, and that is undone. Not what they did with messages, files, dead
+-- letters and alerts, which is kept: told to do it again, someone would send twice. Nor what was
+-- refused, or changed nothing. A token is undone when it is not there any more.
 CREATE TEMPORARY TABLE undone ON COMMIT DROP AS
-  SELECT * FROM since s WHERE s.actor_kind <> 'service' AND s.action !~ '^(message|alert|mcp|sample)[.]'
+  SELECT * FROM since s WHERE s.actor_kind <> 'service' AND s.action !~ '^(message|dead-letters|alert|mcp|sample)[.]'
     AND s.action NOT IN ('token.revoke', 'endpoint.test', 'alert-settings.test', 'mapping.run', 'specification.read')
     AND coalesce(s.details ->> 'outcome', 'success') = 'success'
     AND NOT EXISTS (SELECT FROM api.tokens t WHERE

@@ -763,6 +763,8 @@ hold sent-before false
 audit message.bulk-replay messages m1
 audit alert.acknowledge alert a1
 audit mcp.call mcp search
+# As scripts/dead-letters.sh has it written.
+sql "SELECT api.record_letters('dead-letters.send', 'connectors_deliver', 2, 1, 2)" >/dev/null
 gateway "UPDATE users SET status = 0 WHERE username = 'sample-closed'"
 gateway "UPDATE users SET last_login = 1 WHERE username = 'sample-open'"
 gateway "DELETE FROM users WHERE username = 'sample-removed'"
@@ -816,7 +818,7 @@ ok "the configuration is what it was, and the report lists what was undone"
 [ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 't4' AND revoked_at <= now()")" = 1 ] || die "a token revoked at once since works until the day planned before"
 [ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 'a1b2c3d4e5f60718'")" = 1 ] || die "the connectors hold a token that the api does not know"
 [ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 't6' AND revoked_at <= now()")" = 1 ] || die "the bootstrap token of .env, used and revoked since, would be taken for a new one"
-! grep -q "message[.]bulk-replay\|alert[.]acknowledge\|mcp[.]call\|a1b2c3d4e5f60718\|a-fictitious-secret\|token t6\|flow[.]promote" "$work/report" || { cat "$work/report" >&2; die "the report says to do again what is kept"; }
+! grep -q "message[.]bulk-replay\|alert[.]acknowledge\|mcp[.]call\|dead-letters[.]\|a1b2c3d4e5f60718\|a-fictitious-secret\|token t6\|flow[.]promote" "$work/report" || { cat "$work/report" >&2; die "the report says to do again what is kept"; }
 grep -q "is under legal hold again" "$work/report" || { cat "$work/report" >&2; die "the report does not say that a hold is back"; }
 [ "$(grep "of the SFTP gateway" "$work/report" | sed 's/^ *the //; s/ of the SFTP gateway was / /; s/ since.*//' | tr '\n' ',')" = "administrator admin changed,user sample-closed changed,user sample-made made,user sample-removed removed," ] ||
   { cat "$work/report" >&2; die "the report does not name the users of the SFTP gateway that were changed"; }

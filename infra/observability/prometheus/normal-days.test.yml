@@ -14,7 +14,8 @@
 # - a burst: Monday at 08:00, a weekend of orders in one hour. The queue is 8 minutes late at its
 #   worst, 2 deadlocks are broken, 78 % of the connections are used and 3 GB are written;
 # - the backup of 02:30 each night, whose dump is not a transaction to worry about and whose volume
-#   fills and empties; a weekly check of a backup; a certificate that renews at 30 days.
+#   fills and empties; a weekly check of a backup; a certificate that renews at 30 days;
+# - the check of the archive of 03:30 each night, which finds files that nothing refers to.
 #
 # packages/contracts/src/alert-tests.test.ts checks that every metric an alert reads has a series here:
 # an alert whose metric is missing would be silent, and prove nothing.
@@ -79,6 +80,12 @@ tests:
         values: '0x194 1x284 1+40x239 _ 0+40x359 14400x2278 14400+300x59 32400+40x539 54000x359'
       - series: 'libredi_jobs_total{job="libredi", service="worker", instance="10.0.0.3:9464", queue="messages", type="message.map", outcome="retried"}'
         values: '0x190 1 2 2 3x525 _ 0x3598'
+      # Put back without an attempt spent: that same file, while nothing answered, and a few on Monday
+      # when the translator had all it could take. Its circuit opened then for two minutes.
+      - series: 'libredi_jobs_total{job="libredi", service="worker", instance="10.0.0.3:9464", queue="messages", type="message.map", outcome="deferred"}'
+        values: '0x190 1 2 2 3x525 _ 0x2279 2 5 5x1316'
+      - series: 'libredi_circuit_open{job="libredi", service="worker", instance="10.0.0.3:9464", dependency="translator"}'
+        values: '0x719 _ 0x2279 1x1 0x1316'
       - series: 'libredi_jobs_total{job="libredi", service="worker", instance="10.0.0.3:9464", queue="worker_schedules", type="alerts.sweep", outcome="succeeded"}'
         values: '0+2x719 _ 0+2x3598'
       # A delivery of Saturday at 01:00, tried for 40 minutes while the partner's server is down. The
@@ -175,8 +182,20 @@ tests:
         values: '0+0.0166x4319'
       - series: 'libredi_connector_mails_refused_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production", reason="result_fail"}'
         values: '0x4319'
+      # AS2: a certificate that ends in 45 days, and large files that take their turns on Monday.
+      - series: 'libredi_as2_certificate_days_left{job="libredi", service="connectors", instance="10.0.0.7:9464", as2_id="ACME", environment="production"}'
+        values: '45x719 _ 45x718 44x1439 43x1439'
+      - series: 'libredi_as2_endpoint_ready{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="acme-as2", environment="production"}'
+        values: '1x719 _ 1x3598'
+      - series: 'libredi_as2_oldest_file_age_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", direction="to_send"}'
+        values: '0x719 _ 0x2639 60+60x8 480-60x7 0x941'
+      - series: 'libredi_as2_oldest_file_age_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", direction="received"}'
+        values: '0x719 _ 0x3598'
       - series: 'libredi_connector_intake_refusals_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
         values: '0x4319'
+      # Refused the day before, while its token was renewed; the restart on Friday forgets it.
+      - series: 'libredi_connector_last_intake_refusal_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '-86400x719 _x3599'
       - series: 'libredi_sftp_gateway_unswept_users{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
         values: '0x4319'
       - series: 'libredi_sftp_gateway_swept_total{job="libredi", service="connectors", instance="10.0.0.7:9464", outcome="recorded"}'
@@ -221,6 +240,16 @@ tests:
         values: '-76200x169 10200x1439 96600x1439 183000x1269'
       - series: 'libredi_backup_last_verified_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
         values: '-507600x1739 104400x2579'
+      - series: 'libredi_archive_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true"}'
+        values: '-73800x209 12600x1439 99000x1439 185400x1229'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="missing"}'
+        values: '0x4319'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="damaged"}'
+        values: '0x4319'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="unreadable"}'
+        values: '0x4319'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="orphan"}'
+        values: '12x209 14x4109'
 
       # Point-in-time recovery: the log archived, checked and copied every minute, but for the minute of the
       # upgrade; a base backup after each backup.

@@ -82,6 +82,25 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# Nobody can claim its administrator's account (#611): no administrator exists in this run, the
+# state in which SFTPGo's web admin would offer its setup page, and every page of it answers 404.
+# Its health answers, so that the 404s are its own.
+gateway_status() {
+  docker compose exec -T sftp-gateway wget -S -O /dev/null "$@" 2>&1 |
+    sed -n 's|^ *HTTP/[0-9.]* \([0-9]*\).*|\1|p' | head -n 1
+}
+[ "$(docker compose exec -T postgres psql --username=libredi --dbname=sftpgo --tuples-only \
+  --no-align --command="select count(*) from admins")" = 0 ] ||
+  fail "the SFTP gateway has an administrator that this run did not create"
+[ "$(gateway_status http://127.0.0.1:8080/healthz)" = 200 ] || fail "the SFTP gateway's API does not answer"
+for page in /web/admin/setup /web/admin/login /web/admin /web/client/login /openapi/; do
+  [ "$(gateway_status "http://127.0.0.1:8080$page")" = 404 ] ||
+    fail "the SFTP gateway serves $page: it must not"
+done
+[ "$(gateway_status --post-data='username=smoke&password=smoke&confirm_password=smoke' \
+  http://127.0.0.1:8080/web/admin/setup)" = 404 ] ||
+  fail "the SFTP gateway takes a post of its setup page: it must not"
+
 # It takes keys only, and bans an address whose logins fail (#464): four unknown user names, and
 # its next connection is refused before any login. Nothing below connects to it over SFTP, which
 # the ban would stop.
@@ -151,20 +170,89 @@ code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 
   --header 'Host: attacker.example' "$base/api/healthz")
 [ "$code" = 421 ] || fail "the proxy answered a foreign Host header (HTTP $code), expected 421"
 
-# Who can reach whom, from inside the containers (the images have Node.js, not nc).
-can_connect() {
-  docker compose exec -T "$1" node -e "
-    const socket = require('node:net').connect($3, '$2');
-    socket.on('connect', () => process.exit(0));
-    socket.on('error', () => process.exit(1));
-    setTimeout(() => process.exit(1), 3000);
-  " >/dev/null 2>&1
+# Who can reach whom (#612), tried from the network of each container: a short-lived container of
+# the api's image shares it, since some images have neither a shell nor Node.js.
+container_of() { docker compose ps --quiet "$1" | head -n 1; }
+node_image=$(docker inspect --format '{{.Image}}' "$(container_of api)")
+# probe <service> <JavaScript>: the script exits with 0 for yes, 3 for no; anything else means that
+# it did not run.
+probe() {
+  probe_status=0
+  docker run --rm --network "container:$(container_of "$1")" --read-only --cap-drop ALL \
+    --entrypoint node "$node_image" -e "$2; setTimeout(() => process.exit(3), 3000);" \
+    >/dev/null 2>&1 </dev/null || probe_status=$?
+  case "$probe_status" in
+    0) return 0 ;;
+    3) return 1 ;;
+    *) fail "a probe from $1 did not run (exit $probe_status)" ;;
+  esac
 }
-can_connect worker postgres 5432 || fail "worker cannot reach postgres"
-can_connect worker translator 8080 || fail "worker cannot reach translator"
-can_connect api postgres 5432 || fail "api cannot reach postgres"
-! can_connect translator postgres 5432 || fail "translator can reach postgres: it must not"
-! can_connect mcp postgres 5432 || fail "mcp can reach postgres: it must not"
+can_connect() {
+  probe "$1" "require('node:net').connect($3, '$2').on('connect', () => process.exit(0)).on('error', () => process.exit(3))"
+}
+can_resolve() {
+  probe "$1" "require('node:dns').resolve4('$2', (error) => process.exit(error ? 3 : 0))"
+}
+while read -r from to port; do
+  can_connect "$from" "$to" "$port" || fail "$from cannot reach $to:$port"
+done <<'ROUTES'
+worker postgres 5432
+worker translator 8080
+api postgres 5432
+api connectors 8080
+mcp api 8080
+connectors api 8080
+connectors sftp-gateway 8080
+sftp-gateway postgres 5432
+sftp-gateway connectors 8080
+ROUTES
+while read -r from to port; do
+  # By address: a name the service cannot resolve would pass for a closed path.
+  for address in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+    "$(container_of "$to")"); do
+    ! can_connect "$from" "$address" "$port" || fail "$from can reach $to:$port: it must not"
+  done
+done <<'CLOSED'
+translator postgres 5432
+mcp postgres 5432
+web postgres 5432
+proxy postgres 5432
+sftp-gateway api 8080
+sftp-gateway mcp 8080
+sftp-gateway web 8080
+sftp-gateway proxy 80
+CLOSED
+
+# Only the connectors open connections to the Internet (and the proxy of the profile tls, for its
+# certificates, which this run does not start), and only they resolve outside names, which could
+# carry data out too. The address is looked up here, so that a name that does not resolve cannot
+# pass for a connection refused.
+outside="${SMOKE_OUTSIDE:-github.com}"
+outside_address=$(getent ahostsv4 "$outside" | awk 'NR == 1 { print $1 }')
+[ -n "$outside_address" ] || fail "cannot resolve $outside (SMOKE_OUTSIDE names another host)"
+can_connect connectors "$outside_address" 443 ||
+  fail "connectors cannot reach $outside ($outside_address:443): the checks below would prove nothing (SMOKE_OUTSIDE names another host)"
+can_resolve connectors "$outside" ||
+  fail "connectors cannot resolve $outside: the checks below would prove nothing (SMOKE_OUTSIDE names another host)"
+for service in $(docker compose ps --services | grep -vx connectors); do
+  ! can_connect "$service" "$outside_address" 443 ||
+    fail "$service can open a connection to the Internet: it must not"
+  ! can_resolve "$service" "$outside" || fail "$service can resolve outside names: it must not"
+done
+
+# The machine has no address on the internal networks: a process of it reaches PostgreSQL and the
+# api through Docker or the proxy only. (No answer at all: curl's 7 and 28.)
+for target in postgres:5432 api:8080; do
+  for address in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' \
+    "$(container_of "${target%:*}")"); do
+    reached=0
+    curl --silent --max-time 2 "http://$address:${target#*:}/" >/dev/null 2>&1 || reached=$?
+    case "$reached" in
+      7 | 28) ;;
+      *) fail "the machine reaches ${target%:*} at $address:${target#*:} (curl $reached): it must not" ;;
+    esac
+  done
+done
 
 queued=$(docker compose exec -T postgres psql --username=libredi --dbname=libredi \
   --set=ON_ERROR_STOP=1 --tuples-only --no-align --quiet <<'SQL'
@@ -228,14 +316,31 @@ scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   fail "scripts/verify-backup.sh failed"
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
+# What an upgrade to a newer version leaves in the database (docs/upgrades.md, "Rolling back").
+psql_smoke --command="create table api.smoke_newer (note text);
+  insert into libredi_migrations.applied (version, name, checksum, duration_ms) values (9999, 'smoke', 'smoke', 0);"
 # As docs/backup.md says: the services that write stop during a restore.
 docker compose stop api worker connectors sftp-gateway >/dev/null 2>&1
 scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
-  --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
+  --identity "$saved/key/identity.txt" --archive "$saved/archive" --keep-numbering --yes >/dev/null ||
   fail "scripts/restore.sh failed"
 [ "$(psql_smoke --command='select note from smoke_backup;')" = kept ] ||
   fail "the restored database lacks the row it was backed up with"
 [ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
 chmod -R u+w "$saved" && rm -r "$saved"
+[ "$(psql_smoke --command="select to_regclass('api.smoke_newer') is null
+    and not exists (select from libredi_migrations.applied where version = 9999)")" = t ] ||
+  fail "the restored database keeps what a newer version added"
+aside=$(psql_smoke --command="select datname from pg_database where datname ~ '^libredi_before_[0-9]{14}$'")
+[ -n "$aside" ] && [ "$(docker compose exec -T postgres psql --username=libredi --dbname="$aside" \
+  --tuples-only --no-align --command="select to_regclass('api.smoke_newer') is not null")" = t ] ||
+  fail "the database in use before the restore was not set aside whole"
+# The stack starts on the restored database: its migrations, login roles and rights are those of
+# before.
+docker compose up --detach --scale "worker=$workers" --wait --wait-timeout 180 ||
+  fail "the stack does not start on the restored database"
+code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+  --header "Authorization: Bearer $unknown_token" "$base/api/messages")
+[ "$code" = 401 ] || fail "the api answered $code on the restored database, expected 401"
 
 echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored"

@@ -8,7 +8,7 @@ import { S3 } from "@aws-sdk/client-s3";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { sha256Of } from "./archive.ts";
 import { archiveConformance } from "./conformance.ts";
-import { S3Archive } from "./s3.ts";
+import { S3Archive, type S3ArchiveOptions } from "./s3.ts";
 
 const endpoint = process.env["LIBREDI_TEST_S3_ENDPOINT"];
 const bucket = process.env["LIBREDI_TEST_S3_BUCKET"] ?? "libredi";
@@ -89,11 +89,16 @@ describe.skipIf(endpoint === undefined)("the S3 archive on a real server", () =>
 
   // 3 MiB: what is cut is the body, far from the headers, and not yet the end.
   const file = new Uint8Array(randomBytes(3 * 1024 * 1024));
-  const through = async (direction: "up" | "down", bytes: number, prefix: string) => {
+  const through = async (
+    direction: "up" | "down",
+    bytes: number,
+    prefix: string,
+    options: Partial<S3ArchiveOptions> = {},
+  ) => {
     const network = await cutNetwork(new URL(endpoint as string), direction, bytes);
     const near = connect(network.endpoint, 1);
     closing.push(network.close, () => near.destroy());
-    return { network, archive: new S3Archive(near, { bucket, prefix }) };
+    return { network, archive: new S3Archive(near, { bucket, prefix, backoffMs: 0, ...options }) };
   };
 
   it("shows nothing of an object whose upload was cut, whenever it was cut", async () => {
@@ -116,7 +121,7 @@ describe.skipIf(endpoint === undefined)("the S3 archive on a real server", () =>
     const prefix = `${randomUUID()}/`;
     await new S3Archive(client, { bucket, prefix }).put(file);
     for (const bytes of [2000, 1024 * 1024, file.length - 1]) {
-      const { network, archive } = await through("down", bytes, prefix);
+      const { network, archive } = await through("down", bytes, prefix, { attempts: 1 });
       let read = 0;
       const error = await (async () => {
         for await (const chunk of archive.read(sha256Of(file))) read += chunk.length;
@@ -125,6 +130,54 @@ describe.skipIf(endpoint === undefined)("the S3 archive on a real server", () =>
       expect(read).toBeLessThan(file.length);
       expect(network.cuts()).toBeGreaterThan(0);
     }
+  });
+
+  it("goes on with a download that is cut each time, from where it stopped", async () => {
+    const prefix = `${randomUUID()}/`;
+    await new S3Archive(client, { bucket, prefix }).put(file);
+    const MiB = 1024 * 1024;
+    const { network, archive } = await through("down", MiB, prefix, { partSize: MiB / 2 });
+    expect(sha256Of(await archive.get(sha256Of(file)))).toBe(sha256Of(file));
+    expect(network.cuts()).toBeGreaterThanOrEqual(3);
+  });
+
+  it("stores a large stream in parts, each checked by the server, and lists it", async () => {
+    // Parts of 5 MiB, the least S3 takes.
+    const prefix = `${randomUUID()}/a b+c/é%/`;
+    const archive = new S3Archive(client, { bucket, prefix, partSize: 5 * 1024 * 1024 });
+    const large = new Uint8Array(randomBytes(12 * 1024 * 1024 + 7));
+    async function* chunks() {
+      for (let at = 0; at < large.length; at += 300_000) yield large.subarray(at, at + 300_000);
+    }
+    const sha256 = sha256Of(large);
+    expect(await archive.put(chunks())).toEqual({ sha256, size: large.length, created: true });
+    expect(sha256Of(await archive.get(sha256))).toBe(sha256);
+    expect((await archive.put(chunks())).created).toBe(false);
+    await expect(archive.put(chunks(), { expectedSha256: "0".repeat(64) })).rejects.toMatchObject({
+      code: "HASH_MISMATCH",
+    });
+    const { Contents } = await client.listObjectsV2({ Bucket: bucket, Prefix: prefix });
+    expect(Contents?.map(({ Key }) => Key)).toEqual([archive.keyOf(sha256)]);
+    const { Uploads } = await client.listMultipartUploads({ Bucket: bucket, Prefix: prefix });
+    expect(Uploads ?? []).toEqual([]);
+  });
+
+  it("lists more objects than a page holds, from any point", async () => {
+    const archive = new S3Archive(client, { bucket, prefix: `${randomUUID()}/` });
+    const addresses: string[] = [];
+    for (let at = 0; at < 1_100; at += 50) {
+      const batch = Array.from({ length: 50 }, (_, i) => archive.put(Buffer.from(`${at + i}`)));
+      for (const { sha256 } of await Promise.all(batch)) addresses.push(sha256);
+    }
+    addresses.sort();
+    const listed = async (after?: string) => {
+      const found: string[] = [];
+      const options = after === undefined ? {} : { after };
+      for await (const { sha256 } of archive.list(options)) found.push(sha256);
+      return found;
+    };
+    expect(await listed()).toEqual(addresses);
+    expect(await listed(addresses[999])).toEqual(addresses.slice(1000));
   });
 
   it("does not take a bucket that is not there for a missing object", async () => {

@@ -9,7 +9,7 @@ the stack:
 | --- | --- |
 | `prometheus` | Scrapes the services and node_exporter every 30 s, evaluates the rules of [`alerts.yml`](../infra/observability/prometheus/alerts.yml), keeps 15 days of figures (2 GB at most) |
 | `alertmanager` | Sends what fires to you, by email and/or webhook, once per problem, again while it lasts (every 2 hours for a critical alert, every day for a warning), and when it is over; and the heartbeat, every minute, to a URL outside the machine |
-| `node-exporter` | Only its textfile collector: the figures that `check-storage.sh`, `check-postgres.sh`, `backup.sh` and `verify-backup.sh` write with `--metrics` |
+| `node-exporter` | Only its textfile collector: the figures that `check-storage.sh`, `check-postgres.sh`, `check-archive.sh`, `backup.sh` and `verify-backup.sh` write with `--metrics` |
 
 Nothing is published on the host, no account is needed anywhere, and the stack runs as before
 without the file. The metrics and rules are described in [health dashboards](health-dashboards.md),
@@ -44,10 +44,11 @@ and what to do for each alert in [operations](operations.md#dashboards-and-alert
    docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
    ```
 
-5. Point the cron jobs of [backup](backup.md#schedule) and of
+5. Point the cron jobs of [backup](backup.md#schedule), of the
+   [check of the archive](operations.md#the-check-of-the-archive) and of
    [`check-postgres.sh`](operations.md#postgresql) at `--metrics ./data/metrics` (or set
    `LIBREDI_METRICS_PATH` to the folder they already use). Until they run, the alerts on backups,
-   storage and PostgreSQL say that nothing measures them: that is on purpose.
+   storage, the archive and PostgreSQL say that nothing measures them: that is on purpose.
 6. [Test](#testing-the-receivers) the receivers and the heartbeat.
 
 The overlay sets `METRICS_PORT=9464` on the api, the worker, the translator, the MCP server and the
@@ -157,11 +158,14 @@ at night; the others the same day. The delay is the time from the failure to the
 | Messages received but not processed or delivered, every service up | `LibrediProbeFailing` (critical), with the [synthetic probe](#the-synthetic-probe) | 35 minutes |
 | A message stuck in a step, which the alert names | `LibrediMessagesStuck` | 1 hour |
 | A message that failed, a job given up on | `LibrediMessagesFailed`, `LibrediJobsDeadLettered`, `LibrediDeadLetters`, and the in-app alert of the message | 5 minutes |
+| The translator or the archive that cannot be used (stopped, hung, a full disk, a folder that is not mounted): the messages wait for it | `LibrediMessagesWaiting` (critical), `LibrediDependencyUnavailable` (critical) | 15 minutes, 6 minutes |
 | A queue that nobody drains, jobs that fail | `LibrediQueueStuck` (critical), `LibrediJobsFailing` | 15 minutes |
 | A partner unreachable: its files do not come in, or ours do not leave | `LibrediEndpointNotPolled`, `LibrediDeliveriesFailing` | 1 hour |
 | A partner at its quota | `LibrediEndpointNotPolled`: its files wait at their source | 1 hour |
 | A login, a host key or a certificate refused | `LibrediEndpointDisabled` (critical), `LibrediEndpointUntrusted` (critical) | 1 minute |
 | A certificate about to expire | `LibrediCertificateExpiring` | 10 days before |
+| An AS2 certificate about to end, ours or a partner's ([AS2](as2-gateway.md)) | `LibrediAs2CertificateExpiring`, `LibrediAs2CertificateEnding` (critical) | 30 days, 7 days before |
+| An AS2 partner with whom nothing can be exchanged, or files that stay between the connectors and the AS2 gateway | `LibrediAs2EndpointNotReady` (critical), `LibrediAs2FilesWaiting` (critical) | 5 minutes, 20 minutes |
 | Our SFTP gateway down, or some of its users out of the connectors' reach | `LibrediSftpGatewayFailing` (critical), `LibrediSftpGatewayUsersNotSwept` | 35 minutes, 1 hour |
 | A file that came in and did not become a message | `LibrediFilesSetAside`, `LibrediMailsRefused`; `LibrediEndpointFilesFailing`, `LibrediSftpGatewayFilesLeft` when it stays at its source | 1 minute; 3 hours, 1 day |
 | The api refuses the connectors (their token, or what `connectors.json` names), or a token is about to expire | `LibrediIntakeRefused` (critical), `LibrediApiTokenExpiring` | 10 minutes, 14 days before |
@@ -172,6 +176,8 @@ at night; the others the same day. The delay is the time from the failure to the
 | A disk or a volume that fills up, or runs out of files | `LibrediStorageFillsWithinThreeDays`, `LibrediStorageFilling`, `LibrediStorageAlmostFull` (critical), `LibrediStorageOutOfFiles`, `LibrediHostDiskFilling` | Before it is full |
 | A backup that did not run, or was never checked | `LibrediBackupMissing` (critical), `LibrediBackupNotVerified` | 27 hours after the last one, 8 days |
 | [Point-in-time recovery](point-in-time-recovery.md), where it is on: the log not archived, or given up; not copied off the machine; no base backup; the repository that fills up; still encrypted to the key of before; the check that no longer runs; no recovery rehearsed | `LibrediPitrLogNotArchived`, `LibrediPitrLogGivenUp` (critical); `LibrediPitrNotCopied`; `LibrediPitrBaseMissing`; `LibrediPitrRepositoryFilling`; `LibrediPitrKeysReplaced`; `LibrediPitrNotChecked`; `LibrediPitrNotRehearsed` | 10 minutes, 1 minute; 20 minutes; 27 hours after the last one; before it is full; 10 minutes; 15 minutes; 35 days |
+| A file of the archive lost or damaged | `LibrediArchiveNotSound` (critical) | The next check of its part: a month, with 30 parts |
+| The archive, or a part of it, not checked | `LibrediArchiveCheckStopped`, `LibrediArchiveNotChecked` | The night of the check, a week |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` | 20 minutes, 1 minute |
 | A check of the machine that no longer runs, rules that cannot be evaluated | `LibrediPostgresNotChecked`, `LibrediStorageNotChecked`, `LibrediHostMetricsDown`, `LibrediProbeNotRunning`, `LibrediRulesFailing` | 10 to 35 minutes |
 | A receiver of Alertmanager that cannot send | `LibrediAlertmanagerNotifyFailing` (critical), through the other receivers | 10 minutes |
@@ -188,8 +194,9 @@ minutes, a burst on Monday morning
 - A file whose name does not match the `pattern` of its endpoint, or a mail of a sender who is not
   allowed: left out as configured, and counted for the mails only
   (`libredi_connector_mails_refused_total`, reason `sender_not_allowed`).
-- A file that a server lists with another time or size at every poll: it looks as if it were still
-  being written.
+- A file that a server lists with another time or size at every poll looks as if it were still being
+  written, and is not taken. After an hour and ten polls, the connectors' log says so (`a file changes
+  at every poll`) and `libredi_connector_files_changing` counts it, but no alert reads that yet.
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The
@@ -214,11 +221,18 @@ answer of the relay or the webhook. Check also that your outside service sees th
 ## Looking at it
 
 Prometheus and Alertmanager publish no port. To see them in a browser, publish them on the
-machine's loopback in a `compose.override.yaml`, then reach them through an SSH tunnel:
+machine's loopback in a `compose.override.yaml`, then reach them through an SSH tunnel. Prometheus
+is on internal networks only, where Docker publishes no port, so it needs one more, with no way out
+([networks](operations.md#networks)):
 
 ```yaml
+networks:
+  look:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 services:
   prometheus:
+    networks: [look]
     ports: ["127.0.0.1:9090:9090"]
   alertmanager:
     ports: ["127.0.0.1:9093:9093"]
@@ -232,14 +246,15 @@ http://127.0.0.1:9090/api/v1/alerts`. Grafana is not part of the stack: import t
 
 ## Security and cost
 
-- Prometheus reaches the services on their internal networks only (`db`, `work`, and
+- Prometheus reaches the services on their internal networks only (`data`, `translate`, and
   `metrics-mcp`, which it shares with the MCP server alone), so it has no route to the Internet.
   It only scrapes: no admin API, no remote write, no port on the host. The translator, alone on
-  `work`, can reach Prometheus's API there, which holds figures and never a document value
+  `translate`, can reach Prometheus's API there, which holds figures and never a document value
   ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); it still cannot reach PostgreSQL.
-- The services serve their metrics on every network they are on, without a login: the proxy, the
-  console and the SFTP gateway, on `edge`, could read those of the api and the MCP server. They are
-  figures with bounded labels, never a partner, a message or a token.
+- The services serve their metrics on every network they are on, without a login: the proxies and
+  the console, on `app`, could read those of the api and the MCP server, and the SFTP gateway, on
+  `sftp`, those of the connectors. They are figures with bounded labels, never a partner, a message
+  or a token.
 - Alertmanager alone reaches the Internet, on a network of its own (`alerting`), for the relay, the
   webhooks and the heartbeat. It runs as `LIBREDI_UID`, so its secret files stay mode 600.
 - `config/alertmanager` holds those secrets: keep it with `.env`, as [backup](backup.md) says of

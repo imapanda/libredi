@@ -62,6 +62,13 @@ export function parseMapping(text: string): ParsedMapping {
       message: (error.message.split("\n")[0] ?? error.message).replace(/:$/, ""),
     };
   }
+  // An expression that starts with * or & without quotes is an alias or an anchor of YAML, which
+  // only reading the values refuses.
+  try {
+    document.toJS();
+  } catch (problem) {
+    return { ok: false, message: problem instanceof Error ? problem.message : String(problem) };
+  }
   return { ok: true, document };
 }
 

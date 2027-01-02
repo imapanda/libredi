@@ -246,12 +246,18 @@ of 4 KiB: computed, not measured). At 100,000 orders a day:
 
 An ext4 file system keeps one inode per 16 KiB by default, 13 million on 200 GiB: **the archive
 runs out of files in about a month while three quarters of its space is free.** For small orders,
-make the archive's file system with more inodes (`mkfs.ext4 -i 4096`), use XFS (which allocates
-them as it goes), or keep the archive in S3 (`@libredi/archive`). `scripts/check-storage.sh`
-measures both, and `LibrediStorageOutOfFiles` alerts at 80 % of the files
-([operations](operations.md#storage)). Larger orders (a typical one is about 10 KB) take more space
-and the same number of files. Nothing is purged yet
-([#456](https://github.com/imapanda/libredi/issues/456)).
+make the archive's file system with more inodes (`mkfs.ext4 -i 4096`), or use XFS (which allocates
+them as it goes). An archive in S3 would have no such limit: `@libredi/archive` has the driver, and
+no service can be configured with it yet. `scripts/check-storage.sh` measures both, and
+`LibrediStorageOutOfFiles` alerts at 80 % of the files ([operations](operations.md#storage)). Larger
+orders (a typical one is about 10 KB) take more space and the same number of files. Nothing is
+purged yet ([#456](https://github.com/imapanda/libredi/issues/456)).
+
+**What an object costs.** Two flushes to disk, its bytes then its name, which is what makes an
+acknowledged file survive a power cut; one more for the first object of each of the 65,536 folders
+after a service starts, and one in all for bytes that are already there. Objects stored at the same
+time share the commits of the file system's journal: a job that stores many of them goes faster by
+storing several at once than one after the other.
 
 ### Flows read from the database (2026-12-12)
 
@@ -394,6 +400,19 @@ What changed:
 - **`random_page_cost = 1.1` and `jit = off`** for PostgreSQL: with the default of 4, made for disks
   with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
   0.2 to 0.4 second at each run.
+
+**Alerts** (migration 0051), on 473,000 messages, of which 15,700 in the nine days that alerts look
+back. Each minute and for each environment, the worker looks for what needs a person:
+
+| A sweep of production | Pages before | Pages after |
+| --- | --- | --- |
+| 313 messages to tell of | 30,512 | 3,476 |
+| 36 of them, without the failures | not measured | 595 |
+| the console's list, while 65,000 messages wait for an acknowledgement | 655,079 | 54,926 |
+
+Before, it read every message of these days, and the last move of each one sent: it cost more the more
+traffic, whatever was wrong. Now it starts from the rows that wait: the failed messages, those in
+progress, and the acknowledgements awaited. The list of alerts of the console asks the same function.
 
 **Retention** (migration 0041), on 473,000 messages of the same year, half of them past a
 retention of six months, invoices kept longer:

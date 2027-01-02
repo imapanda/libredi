@@ -319,8 +319,10 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   job in the same transaction, as at intake. The audit log keeps who asked and why. Only the api
   may replay, and a message may be replayed again.
 - A replay has the bytes of its original, so duplicate detection on content leaves replays out;
-  the inbound interchanges of a replay carry the partner's references again, so they are marked
-  (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
+  the inbound interchanges of a replay carry the partner's references again, so a trigger marks
+  them (`interchanges.replay`) and leaves them out of the reference key, when another message of
+  the file holds them or the replay repeats a duplicate. Otherwise the replay claims them
+  ([`0049`](migrations/0049_replays_claim.sql)).
   An outbound replay numbers its interchanges anew and stays under that key.
 
 ### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
@@ -361,6 +363,12 @@ Every call takes the connection it is given: the one of the job's or the request
   a retry of an MCP client) gives back the message it made, even at the same moment; a key used for
   another message is refused (`unique_violation`). The key is kept as the new message's
   `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
+
+- Since [`0045`](migrations/0045_replay_what_is_stuck.sql), it also replays two kinds of message that
+  nothing could (#680): one that had no flow, with the flow given (`p_flow_id`, one of its partner,
+  environment and direction), or none for an acknowledgement that could not be read; and a duplicate
+  whose bytes are not those of its original, as when a partner's control references start again,
+  once the caller says that its orders are new (`p_new_orders`).
 
 ### Documents of a message ([`0015`](migrations/0015_message_documents.sql))
 
@@ -424,14 +432,23 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 
 ### What a partner sent ([`0027`](migrations/0027_partner_count.sql))
 
-The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
-minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
-a message (`clock_timestamp()` by default, the time of the insert): the count reads it, not
-`received_at`, which a connector gives for the files it archived, on the partial index
+The api's intake counts the inbound files of a partner since midnight (UTC; until `0054`, below) and
+in the last minute, for every file it records (#398). `api.messages.recorded_at` is when the
+database recorded a message (`clock_timestamp()` by default, the time of the insert): the count
+reads it, not `received_at`, which a connector gives for the files it archived, on the partial index
 `messages_partner_recorded` (environment, partner, `recorded_at`; inbound, replays left out). The
 messages recorded before the migration have no `recorded_at`: they are not in the index, and not
 counted, on the day of the upgrade only. The index is built in the migration's transaction, under
 its lock of the table: the api waits meanwhile.
+
+Since [`0054`](migrations/0054_partner_days.sql) (#853), that index counts the last minute only.
+What a partner sent since midnight is in its row of `api.partner_days` (the day, the files, the
+bytes of the originals), which a trigger on `api.messages` keeps as they are recorded: the intake
+reads one row where it read every message of the day, twice for each file. The row is that of the
+last day (UTC, by the database's clock) the partner sent something, so the table has one for each
+partner at most. It counts from the migration on: on the day of the upgrade, not what was sent
+before. Loading many messages of one partner by hand updates its row for each: commit every thousand
+or so.
 
 ### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
 
@@ -471,6 +488,15 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
 
+### The messages that alert ([`0051`](migrations/0051_alerts_at_volume.sql))
+
+`api.alert_messages` gives the messages of an environment that need a person: failed, in a step for
+too long, or sent and not acknowledged. It is the one definition for the worker's sweep
+(`api.worker_alert_messages`, which adds the reference) and for the console's list (#698), and it
+starts from what waits, never from all the messages of the period: the index of the failed ones,
+`api.messages_in_progress`, and `api.interchanges.acknowledgement_awaited_since`, which a trigger sets
+when a message is delivered and clears when it moves on. With a limit, it gives the oldest of each kind.
+
 ### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
 
 - `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
@@ -494,8 +520,11 @@ validated it, in the transaction of the step.
   whose unique index of 0008 makes one original of each key, and gives back those an original
   holds already, with the original's message. It claims all or none: a file that also repeats an
   interchange, or holds one twice, claims nothing, so that its new interchanges stay free. Two
-  copies claimed at the same moment wait for each other on the index. A replay claims nothing
-  new (0008 marks its interchanges).
+  copies claimed at the same moment wait for each other on the index. A replay claims what no
+  message of its file holds ([`0049`](migrations/0049_replays_claim.sql)): after an original refused
+  before its claim, it claims as an original does, and is a duplicate of a copy that came first.
+  Otherwise its interchanges are marked as a replay's (0008), outside the index: it processes again,
+  on purpose, those its file holds, or those of a duplicate that somebody found to be new.
 - `api.worker_mark_duplicate(message, component, original)` moves a received message to
   `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
   audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).
@@ -564,6 +593,76 @@ that no code uses fails it, so a later migration adds its own line there.
   one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
   since its snapshot fails its commit, as it failed the send before.
 
+### The state of a queue ([`0046`](migrations/0046_queue_state.sql))
+
+`api.queue_state(queue, cap, group)` says how many jobs of a queue are ready, and how long the one
+ready the longest has waited, for the whole queue or one group of it (#811). The services read it
+through `queueState` of `packages/queue`: the gauges of the worker and of the connectors, and a
+producer that must slow down. It runs with the rights of its owner, so that a service that may only
+send to a queue learns how long it is: numbers, never a job nor whose they are. It counts up to its
+cap, and never reads the table whole, whatever the statistics say. The connectors, which have no
+access to `api`, call `connectors.queue_state(queue, cap)`.
+
+### Dead letters by the thousand ([`0052`](migrations/0052_dead_letters.sql))
+
+Functions for the operator, which `scripts/dead-letters.sh` runs as the owner; no service may call
+them. `api.letter_fate(queue, job, reason)` decides in one place what may be done with a letter, from
+what became of its message. `api.dead_letters` counts them by fate, group and kind of error,
+`api.redrive_letters` sends back those that wait, and `api.purge_letters` removes the old ones that
+nobody needs. Each call is one transaction of 10,000 letters at most, and says where the next one
+goes on, with an entry in the audit log. None sends back the job of a message delivered or replayed
+since, nor, unless the letter is named, a mail that may have arrived or an alert; nor removes, unless
+it is named, the letter of a job still to be done. A delivery is judged by its own file: one of no
+output of the message is a CONTRL, which waits whatever became of the message it answers. Of a file
+replayed more than once, only the delivery of the newest message waits.
+
+### The certificates of the AS2 gateway ([`0053`](migrations/0053_as2.sql))
+
+`api.as2_certificates` holds the certificates of each AS2 identifier of each environment, ours with
+their private key, sealed ([contracts/secrets](../../contracts/secrets/README.md)). Two at most for
+an identifier: the current one, and the one that comes or goes during a rotation. Two exclusion
+constraints, checked at the end of each statement, say so whatever the code does.
+
+- The api adds a certificate through `api.add_as2_certificate`, exchanges the two through
+  `api.promote_as2_certificate`, and removes one through `api.delete_as2_certificate`, one at a
+  time for an identifier; it cannot read a sealed key.
+- The connectors read what the gateway needs through the functions of schema `connectors`.
+  `as2_revision()`, a digest of what they are given, tells them whether anything changed, so that
+  they read the rest only then.
+- `as2_endpoints_one_pair`: two endpoints in use never have the same pair of identifiers, either way
+  round, in one environment or in two, as a message names nothing else.
+- `api.output_files.receipt` keeps what a partner answered to a file, written by the worker through
+  `api.worker_record_receipt`. Its constraint is `NOT VALID`: the rows before it have no receipt,
+  and the migration does not read the table.
+
+### Files that nothing ever referred to ([`0055`](migrations/0055_archive_orphans.sql))
+
+Retention removes a file of the archive once its row leaves `api.archive_objects` (0021); a file
+that never had a row (refused by the intake after the connectors stored it, left by a job that rolled
+back, the text of an alert) stayed for good (#826). At each sweep, the worker lists the next part of
+the archive and gives `api.worker_archive_orphans(environment, files, stored, apply)` what it finds:
+it answers the files last stored over 30 days ago that nothing knows and, with `apply`, plans their
+removal in `worker.archive_removals`, with an entry in the audit log (`retention.orphans`). From
+there they go as any other: an hour later, asked about once more.
+
+- **A database that was restored has forgotten the files received since its backup**, which look the
+  same and are the only trace of what was lost. `api.worker_archive_watch(parts)` notes each sweep in
+  `worker.archive_watch`, and gives the part to look at (and where to go on in it, when
+  `api.worker_archive_watch_stopped` noted that the sweep before had no time for the whole). When the
+  last sweep is over 90 minutes old (the worker was stopped, or the database comes from a backup),
+  or was noted on another server or timeline or in another table (a recovery, a dump restored), the
+  time between the two goes to `worker.archive_blind_times`, and no file stored then is ever removed
+  here. Nor is any stored before the first sweep.
+- **The archive has to be this database's alone.** `api.worker_installation()` is a random id, drawn
+  by the migration, that the worker leaves in the archive (the folder `databases`). While there are
+  two, no worker removes a file from it: each would take those that only the other knows.
+- **A delivery refers to its file too**: the text of an alert has no row. Files named by a job of
+  `connectors_deliver` or by a letter of its dead-letter queue (`api.files_to_deliver()`) are not
+  orphans, and `api.worker_archive_removals_due` keeps one that a delivery names again. It gives the
+  time of each plan too: the worker drops the plan of a file that was stored again since, which a
+  restored database may have from its backup without what came after.
+- When a file was last stored is the worker's word, from the archive: the database does not know.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -627,8 +726,8 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
   flows and mappings, and the messages received over 365 days up to now (`--days`, `--partners`,
   `--until`), with their moves, interchanges, documents, outputs and when each was delivered, the
   rows of the archive (no file is written), the alerts sent and acknowledged, dead letters, and
-  the audit log. What no service writes stays empty: `api.deliveries`, `api.message_files` and the
-  interchange of a document.
+  the audit log. Left empty: `api.deliveries`, `api.message_files` with the acknowledgements
+  (`api.acknowledgements`), and the interchange of a document.
 - The proportions are those of a busy installation: office days, with a batch at night; the first
   partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half
   of the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a
@@ -691,8 +790,9 @@ works in a database of its own, copied from a template.
 - **Replay**: outputs numbered and linked, a delivery retried with its key, a replay as a new
   message linked to its original with the versions chosen and its audit entry, the original
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
-  still in progress refused, the worker refused, a second replay, and the interchanges of an
-  inbound replay outside the reference key while an outbound one stays under it; the late
+  still in progress refused, the worker refused, a second replay, and the interchanges of the
+  replay of an original that holds them outside the reference key, while those of an outbound one
+  stay under it (the worker's tests have the replays that claim); the late
   delivery of a failed message, with its entry in the audit log; a replay asked twice with its
   key, also at the same moment, and the key refused for another message; a CONTRL acknowledged.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
@@ -741,6 +841,22 @@ works in a database of its own, copied from a template.
 - The worker writes through `api.worker_record_acknowledgements_sent`,
   `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
   the messages sent to the partner of the CONTRL only. The api reads the table.
+
+### Sending an acknowledgement again ([`0048`](migrations/0048_resend_acknowledgement.sql))
+
+`api.resend_acknowledgement(environment, message, sha256)`, for the api only, puts the job of a CONTRL
+whose delivery was given up back from `connectors_deliver_dlq` into `connectors_deliver`, as it was:
+the partner gets the same file, under the same name and reference. The CONTRL is then on its way
+again. In one transaction, with its row locked: of two calls at the same moment, one sends it.
+
+### The flow that reads a file ([`0050`](migrations/0050_flow_of_the_message.sql))
+
+- `api.worker_route_message(message, type, version, association code)` gives a received inbound
+  message the flow that reads what its file holds, and returns it (#679): an enabled flow of its
+  partner, for the files of its endpoint or of any, of that type and version, and of several the one
+  of the association assigned code. The intake, which does not read the files, gave it the first flow
+  of its endpoint. When no flow reads it, the message keeps the one it has. The worker calls it once
+  it has read the UNH of the first message, in the transaction of the step.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

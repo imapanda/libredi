@@ -79,6 +79,30 @@ export async function unlessAborted<T>(
 }
 
 /**
+ * Does `work` with a signal that is aborted after `ms` or with `signal`, and lets go of the time
+ * limit once the work is over. `AbortSignal.timeout` would hold what listens to it until the time has
+ * passed, however short the work: with a limit of two minutes, all that a busy worker did in them.
+ */
+export async function withinTime<T>(
+  ms: number,
+  signal: AbortSignal | undefined,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const limit = new AbortController();
+  const timer = setTimeout(
+    () => limit.abort(new DOMException("The time limit has passed", "TimeoutError")),
+    ms,
+  );
+  try {
+    return await work(
+      signal === undefined ? limit.signal : AbortSignal.any([limit.signal, signal]),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Places shared by work that different jobs do at once: each waits for one, in the order they came,
  * until its `signal` is aborted. It bounds together what {@link advance} bounds for each.
  */

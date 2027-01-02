@@ -53,9 +53,11 @@ flowchart LR
 - **Local links**: [lychee](https://github.com/lycheeverse/lychee) checks relative links and
   anchors, configured in `lychee.toml`.
 - **Derived data**: `scripts/check-derived-data.sh` fails when Git tracks a UN/EDIFACT directory
-  file or a registry built from one ([ADR 7](adr/0007-standards-licensing.md)). Unlike the jobs that
-  wait for **Changes**, it runs on every pull request, because such a file can be committed
-  anywhere in the tree.
+  file or a registry built from one ([ADR 7](adr/0007-standards-licensing.md)), and
+  `scripts/check-real-data.mjs` when it tracks a file of a shadow pilot or an interchange whose
+  parties are not fictitious ([pilot runbook](pilot-runbook.md#real-data-stays-off-github)). Unlike
+  the jobs that wait for **Changes**, it runs on every pull request, because such a file can be
+  committed anywhere in the tree.
 - **actionlint**: [actionlint](https://github.com/rhysd/actionlint) checks workflow syntax,
   expressions and shell scripts.
 - **zizmor**: [zizmor](https://github.com/zizmorcore/zizmor) audits workflow security.
@@ -81,10 +83,14 @@ flowchart LR
   (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
   typecheck and tests of the shared packages, including the checks of the files in
   `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
-  `samples/`. It also runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read
-  them, to check how the containers run and that pages such as the runbook, the
-  [permissions](permissions.md) and the limits of the [threat model](threat-model.md) say what the
-  code does.
+  `samples/`. Among them, 400 seeds of the
+  [simulation](../packages/simulation/README.md) of the message pipeline, always the same ones,
+  so that a pull request fails for its own change only. Other seeds are for a longer run, by hand
+  (`node packages/simulation/src/main.ts --from 1000000 --runs 1000000 --seconds 3600`); a nightly
+  one would start from the number of its run, file what it finds, and is not enabled. It also
+  runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read them, to check
+  how the containers run and that pages such as the runbook, the [permissions](permissions.md)
+  and the limits of the [threat model](threat-model.md) say what the code does.
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
@@ -139,6 +145,10 @@ request.
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
+
+- **An assistant** (its own job and stack, every night and by hand): `e2e/assistant.sh` puts a partner
+  in place through the tools of the MCP server alone, from its specification to orders in the ERP's
+  folder ([remote MCP server](mcp-remote.md)).
 
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see

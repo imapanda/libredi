@@ -1,12 +1,17 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  createBrowserHistory,
+  createMemoryHistory,
+  RouterContextProvider,
+} from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App.tsx";
 import { I18nProvider } from "../../i18n/i18n.tsx";
+import { createAppRouter } from "../../router.tsx";
 import { fakeApi } from "../../test-api.ts";
 import { MappingEditorPage } from "./MappingEditorPage.tsx";
 import { mappingsFr } from "./messages.fr.ts";
@@ -33,7 +38,9 @@ function renderPage(store: MappingStore = fakeStore().store, language: "en" | "f
   const user = userEvent.setup();
   render(
     <I18nProvider language={language}>
-      <MappingEditorPage store={store} runner={{ run: runInPlace, close: () => {} }} />
+      <RouterContextProvider router={createAppRouter(createMemoryHistory())}>
+        <MappingEditorPage store={store} runner={{ run: runInPlace, close: () => {} }} />
+      </RouterContextProvider>
     </I18nProvider>,
   );
   return user;
@@ -55,7 +62,7 @@ describe("the mapping editor", () => {
     expect(screen.getByText("The mapping follows the contract.")).toBeTruthy();
     expect(
       screen.getByText(
-        "Order to ERP order lines (CSV), version 3: 11 fields, 0 with low confidence.",
+        "Order to ERP order lines (CSV), version 3. Fields: 11. With low confidence: 0.",
       ),
     ).toBeTruthy();
     const table = screen.getByRole("table", { name: "Fields" });
@@ -87,7 +94,7 @@ describe("the mapping editor", () => {
     const row = within(diff).getByText("rows[0].unit").closest("tr");
     expect(row?.className).toContain("confidence-low");
     expect(within(row as HTMLElement).getByText("low confidence")).toBeTruthy();
-    expect(screen.getByText(/11 fields, 1 with low confidence\./)).toBeTruthy();
+    expect(screen.getByText(/Fields: 11\. With low confidence: 1\./)).toBeTruthy();
     expect(screen.getByText("Changed since it was opened")).toBeTruthy();
   });
 
@@ -114,7 +121,8 @@ describe("the mapping editor", () => {
     const expression = screen.getByLabelText("JSONata expression");
     await user.clear(expression);
     await user.type(expression, "$now()");
-    expect(screen.getByText(/now/, { selector: ".field-error" })).toBeTruthy();
+    // What the editor says: the preview may have refused it too by then.
+    expect(screen.getByText(/now/, { selector: '.field-error[role="status"]' })).toBeTruthy();
     expect(expression.getAttribute("aria-invalid")).toBe("true");
   });
 
@@ -210,6 +218,134 @@ describe("the route", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Mappings" })).toBeTruthy();
     expect(screen.getByText("No mapping is open.")).toBeTruthy();
   });
+});
+
+describe("unsaved changes (#591)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const QUESTION =
+    "The mapping has changes that were not downloaded. Leave them? They will be lost.";
+  const expressionOf = () =>
+    screen.getByRole("textbox", { name: "JSONata expression" }) as HTMLTextAreaElement;
+
+  async function change(user: ReturnType<typeof userEvent.setup>) {
+    await openExample(user);
+    await user.click(screen.getByRole("button", { name: "Edit rows.unit" }));
+    await user.clear(expressionOf());
+    await user.type(expressionOf(), "quantity.value");
+  }
+
+  it("are kept unless the person agrees, when another mapping is opened", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    const { store } = fakeStore({ name: "other.mapping.yaml", text: example });
+    const user = renderPage(store);
+    await change(user);
+    // Nothing is asked for a file that is not opened: nothing is lost.
+    expect(confirm).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Open the example" }));
+    expect(confirm.mock.calls).toEqual([[QUESTION]]);
+    expect(expressionOf().value).toBe("quantity.value");
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    expect(expressionOf().value).toBe("quantity.value");
+
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    expect(await screen.findByText("File: other.mapping.yaml")).toBeTruthy();
+    expect(screen.queryByText("Changed since it was opened")).toBeNull();
+  });
+
+  it("include the text of a fixture that is not JSON yet, which no other change puts back", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    const { store, saved } = fakeStore({ name: "other.mapping.yaml", text: example });
+    const user = renderPage(store);
+    await openExample(user);
+    const expected = () => screen.getByLabelText("Expected output (JSON)") as HTMLTextAreaElement;
+    const before = expected().value;
+    await user.type(expected(), "{{");
+    expect(expected().value).toBe(`${before}{`);
+    expect(screen.getByText("Changed since it was opened")).toBeTruthy();
+
+    // A change of an expression redraws the fixture, and the text stays.
+    await user.click(screen.getByRole("button", { name: "Edit rows.unit" }));
+    await user.type(expressionOf(), " ");
+    expect(expected().value).toBe(`${before}{`);
+    // The file downloaded has the last JSON that was whole: what was typed since is asked about.
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(screen.getByText("Changed since it was opened")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Open the example" }));
+    expect(confirm.mock.calls).toEqual([[QUESTION]]);
+
+    // Once it is JSON again, it is as the file has it: nothing is left to lose.
+    await user.type(expected(), "{Backspace}");
+    expect(expected().value).toBe(before);
+    confirm.mockReturnValue(true);
+    await user.type(expected(), "{{");
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    expect(await screen.findByText("File: other.mapping.yaml")).toBeTruthy();
+    expect(expected().value).toBe(before);
+  });
+
+  it("are asked about no more once downloaded, unless changed again meanwhile", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    const { store, saved } = fakeStore();
+    let finish: () => void = () => {};
+    store.save = (file) => {
+      saved.push(file);
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    };
+    const user = renderPage(store);
+    await change(user);
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    await user.type(expressionOf(), " ");
+    finish();
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    expect(screen.getByText("Changed since it was opened")).toBeTruthy();
+    finish();
+    await waitFor(() => expect(screen.queryByText("Changed since it was opened")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Open the example" }));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("are asked about before another page, the sign-out and the end of the tab", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    globalThis.history.replaceState(null, "", "/mappings");
+    const history = createBrowserHistory();
+    const api = fakeApi();
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("button", { name: "Open the example" });
+    const closing = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      globalThis.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(closing()).toBe(false);
+    await change(user);
+    expect(closing()).toBe(true);
+
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    await user.click(within(nav).getByRole("link", { name: "Messages" }));
+    await waitFor(() => expect(confirm.mock.calls).toEqual([[QUESTION]]));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(expressionOf().value).toBe("quantity.value");
+
+    confirm.mockReturnValue(true);
+    await user.click(within(nav).getByRole("link", { name: "Messages" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Messages" })).toBeTruthy();
+    expect(closing()).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Sign in" })).toBeTruthy();
+    expect(confirm).toHaveBeenCalledTimes(3);
+    history.destroy();
+  }, 10_000);
 });
 
 describe("the completion of input paths", () => {

@@ -19,9 +19,12 @@
 # packages/contracts/src/compose-shadow.test.ts checks this file.
 
 networks:
-  # The connectors' way out to the partners, in compose.yaml: here, it leads nowhere.
+  # The connectors' way out to the partners, in compose.yaml: here, it leads nowhere, the machine's
+  # own services included.
   egress:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
 
 services:
   connectors:

@@ -11,7 +11,9 @@
 # imported through the api with their mappings (#478), so a replay without versions runs those
 # of its flow; and a message that stopped: a replay of the delivered ORDERS (so that it may have
 # the same file) with a job the worker cannot read, which it gives up at once: the message fails
-# with PROCESSING_STOPPED (#439), and the console offers to send it back.
+# with PROCESSING_STOPPED (#439), and the console offers to send it back. The connectors get the key
+# of the partners' SFTP users, in the one folder a connection test may read (e2e/connectors.json):
+# the specs create an endpoint that reaches the SFTP gateway with it, and test it (#587).
 # Then it runs the specs in the official Playwright image, whose browsers are those of the
 # @playwright/test version of the catalog (keep them equal), on the network of the stack, as the
 # caller, with the repository read-only (the CLI of the console's own node_modules: `npx` would
@@ -26,6 +28,10 @@ echo "The console in a browser (E2E_CONSOLE)..."
 export LIBREDI_HOSTS="proxy localhost 127.0.0.1"
 export LIBREDI_PORT
 LIBREDI_PORT=$(free_port)
+# A browser run by a program is faster than the people the limit of the proxy is set for
+# (100 requests in 5 s from one address): three specs in five seconds, each signing in, meet it.
+# scripts/check-proxy.sh checks the limit.
+export LIBREDI_PROXY_RATE_EVENTS=1000
 compose build --quiet web mcp proxy
 compose up --detach --wait proxy
 
@@ -54,6 +60,9 @@ done
   { echo "The message failed, but not with PROCESSING_STOPPED" >&2; query "SELECT state, error FROM api.messages"; exit 1; }
 echo "It failed with PROCESSING_STOPPED."
 
+as_root sh -c 'mkdir -p /w/partner/keys && cp /w/partner.key /w/partner/keys/globex.key &&
+  chown -R "$0" /w/partner/keys' "$LIBREDI_UID:$LIBREDI_GID"
+
 # The traces of a failed spec hold the admin token (the sign-in is recorded): they stay in the
 # run's folder, readable by this user only (mktemp -d), and go when it is removed.
 mkdir -m 700 "$work/playwright"
@@ -62,13 +71,13 @@ started=$(date +%s)
 # The token from this shell's environment, not the command line, where `ps` and `docker inspect`
 # would show it.
 export LIBREDI_E2E_TOKEN="$LIBREDI_ADMIN_TOKEN"
-if docker run --rm --network "${project}_edge" --user "$(id -u):$(id -g)" \
+if docker run --rm --network "${project}_edge-http" --user "$(id -u):$(id -g)" \
   --volume "$repo:/work:ro" --volume "$work/playwright:/results" --workdir /work \
   --env HOME=/tmp --env CONSOLE_URL=http://proxy --env LIBREDI_E2E_TOKEN \
   --env PLAYWRIGHT_OUTPUT=/results/traces --env CI=1 \
   "$playwright_image" node services/web/node_modules/@playwright/test/cli.js test \
   -c services/web/playwright.config.ts; then
-  echo "OK: the console in a real browser: detail, send back, bulk replay, dashboard, axe ($(($(date +%s) - started)) s)."
+  echo "OK: the console in a real browser: detail, send back, bulk replay, endpoints, dashboard, axe ($(($(date +%s) - started)) s)."
 else
   echo "The specs of the console failed; with E2E_KEEP=1, their traces stay in $work/playwright" >&2
   exit 1

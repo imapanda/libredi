@@ -75,7 +75,9 @@ The script also checks **who made** what it runs, and installs nothing when a ch
 - each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
   version. The tag of an image can move; its digest cannot: the script writes the digests it checked
   to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
-  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first.
+  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first. Nor
+  export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
+  `docker compose` that you type takes them before those of `.env`.
 
 It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
 pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
@@ -136,7 +138,10 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--email <address>` | The address Let's Encrypt writes to before a certificate expires |
 | `--sftp` | Also starts the SFTP gateway for partners |
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
+| `--project <name>` | The name of its Compose project, for a second installation on the same machine: `libredi` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
+| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
+| `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
 | `--skip-signatures` | Installs without checking the [signatures](#signatures), when you checked them yourself |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
@@ -228,7 +233,9 @@ logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-flo
 partners the fingerprint of its host key, which they pin:
 `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
-**2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
+**2. Its administrator.** The gateway has none until this step, and nobody else can create it: its
+web admin, whose setup page would, is off ([the administrator](sftp-gateway.md#the-administrator)).
+SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and for
 `scripts/sftp-gateway.sh` in step 4). Add a password to `.env`, and replace the `services: {}` of
 `compose.override.yaml` (the file of your changes, which upgrades keep) with the block below, then
@@ -597,7 +604,8 @@ start:
    version needs. The old version keeps running.
 2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
    on the database of the running stack, reading only. When one lists something, it stops there,
-   with what to fix, and the old version keeps running: fix it, then run the same command again.
+   with what to fix, and the old version keeps running: fix it, then run the same command again
+   (`--accept-checks` goes on when all of it is past and cannot be fixed).
 3. **Its images**: their [signatures](#signatures) checked, then pulled, while the old version runs.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
@@ -612,14 +620,14 @@ start:
    the jobs that waited in the queues go on.
 
 An older release than the one installed is refused: its images would run on a database that the
-newer one migrated forward. Going back is a restore of the backup of the older version
-([upgrades](upgrades.md)), then `--allow-downgrade`.
+newer one migrated forward. Going back is a restore of the backup of the older version, which sets
+the newer database aside, then `--allow-downgrade`
+([rolling back](upgrades.md#rolling-back)).
 
 If the backup fails, the services that were stopped start again and nothing is migrated: fix the
 cause and run the same command again. A run stopped after the backup takes up where it was, without
-backing up twice. To go back to the earlier version, restore that backup into a fresh database of
-the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
-the new version has run for a while.
+backing up twice. Keep the backup until the new version has run for a while: it is the way back to
+the earlier one ([rolling back](upgrades.md#rolling-back)).
 
 ## Everyday commands
 
@@ -658,19 +666,21 @@ What runs, and how it is protected:
   processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
   65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
   capability either ([operations](operations.md#how-the-containers-run)). Only the
-  connectors reach the Internet; the translator cannot reach the database. The `api` and the
-  `connectors` share the internal `db` network, and every call between them carries the shared
+  connectors, and the `tls` proxy for its certificates, open connections to the Internet
+  ([networks](operations.md#networks)); the translator cannot reach the database. The `api` and the
+  `connectors` share the internal `data` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
 - **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in
   with a role of its own.
 
 **One installation per machine**, as it comes: `compose.yaml` names its Compose project
 `libredi`, so a second installation in another folder would take over the first one's containers
-and volumes. To run two (a test one beside production, say), give the second its own project
-name and ports in its `.env` before its first start: `COMPOSE_PROJECT_NAME=libredi-test`, and
-another `LIBREDI_PORT` (and `LIBREDI_SFTP_PORT` with `--sftp`; only one of them can answer on 80
-and 443 with `--domain`). The scripts run `docker compose` in their folder, so they follow its
-`.env`, `COMPOSE_PROJECT_NAME` included.
+and volumes, and the script refuses it. To run two (a test one beside production, say), install the
+second with a project name and a port of its own: `--dir ~/libredi-test --project libredi-test
+--port 8081`. For an SFTP gateway of its own, set another `LIBREDI_SFTP_PORT` in its `.env` after that,
+then run the script again with `--sftp`; only one of them can answer on 80 and 443 with `--domain`.
+`.env` keeps the name (`COMPOSE_PROJECT_NAME`), which the scripts follow, since they run
+`docker compose` in their folder. It cannot change afterwards: the volumes, and so the data, go by it.
 
 To run it from a clone instead, for development: `scripts/init-env.sh`, then
 `docker compose up --build --wait` ([development](development.md)); or

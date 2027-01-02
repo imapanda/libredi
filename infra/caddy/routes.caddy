@@ -33,6 +33,28 @@
 	}
 }
 
+# The AS2 gateway (as2.caddy, added by compose.as2.yaml): `import as2 <name> <port>`. A message is not
+# sent to another replica once one has begun to read it, and its answer, the receipt, may take minutes.
+# The rest is as above, for the same reasons: one that does not take the connection is passed over, and
+# none is left out because partners gave up.
+(as2) {
+	reverse_proxy {
+		dynamic a {
+			name {args[0]}
+			port {args[1]}
+			refresh 5s
+		}
+		lb_policy round_robin
+		lb_try_duration 3s
+		lb_try_interval 250ms
+		header_up X-Forwarded-For {client_ip}
+		transport http {
+			dial_timeout 500ms
+			keepalive off
+		}
+	}
+}
+
 # Headers of every answer, the proxy's own errors included.
 (security-headers) {
 	header {
@@ -116,6 +138,9 @@
 			}
 			import upstream mcp
 		}
+
+		# A line of its own for an overlay of Compose: compose.as2.yaml sets it to the import of as2.caddy.
+		{$LIBREDI_PROXY_EXTRA_ROUTES}
 
 		# worker, translator and connectors are internal: they are not routed.
 		# Everything else is the console, whose own server answers unknown paths with its page and
