@@ -23,6 +23,7 @@
     "@libredi/archive": "workspace:*",
     "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
+    "@libredi/einvoice": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/lifecycle": "workspace:*",
     "@libredi/mapping": "workspace:*",

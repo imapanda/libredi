@@ -34,6 +34,9 @@ function planted(
     is.test(text) ? instead(() => usual(tx, text, values), tx, values) : usual(tx, text, values);
 }
 
+/** A worker takes jobs: the claim of @libredi/queue. */
+const TAKEN = /UPDATE pgmq\."q_messages" AS job/;
+
 const nothing = { rows: [{ id: "0" }], rowCount: 1 };
 
 /** A translator that keeps the output of a mapping, and forgets that it has an input. */
@@ -61,11 +64,9 @@ const BUGS: Record<Invariant, Bug> = {
   "no-orphan": {
     bug: "a job is deleted when it is read, so that a worker that dies loses it",
     plant: (world) =>
-      planted(world, /FROM pgmq\.read/, async (usual, tx, [queue]) => {
+      planted(world, TAKEN, async (usual, tx) => {
         const result = await usual();
-        if (queue === "messages") {
-          for (const row of result.rows) tx.remove(jobsOf("messages"), String(row["msg_id"]));
-        }
+        for (const row of result.rows) tx.remove(jobsOf("messages"), String(row["msg_id"]));
         return result;
       }),
   },
@@ -181,9 +182,8 @@ const BUGS: Record<Invariant, Bug> = {
   "no-dead-letter": {
     bug: "a job read once counts as read ten times, and is given up at its first retry",
     plant: (world) =>
-      planted(world, /FROM pgmq\.read/, async (usual, tx, [queue]) => {
+      planted(world, TAKEN, async (usual, tx) => {
         const result = await usual();
-        if (queue !== "messages") return result;
         for (const row of result.rows) {
           const of = jobsOf("messages");
           const job = tx.get(of, String(row["msg_id"])) as JobRow;
