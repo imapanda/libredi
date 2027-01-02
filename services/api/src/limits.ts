@@ -2,10 +2,17 @@
 import type {} from "@fastify/rate-limit";
 import { holdPlace, type Refusal, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { fromInside } from "./messages/routes.ts";
 import { sendProblem } from "./problem.ts";
 
 declare module "fastify" {
+  interface FastifyRequest {
+    /** The requests a minute of a service of the deployment, on its route; 0 for anyone else. */
+    servicePerMinute: number;
+  }
   interface FastifyContextConfig {
+    /** The route of a service of the deployment (registerServiceLimit). */
+    service?: boolean;
     /**
      * Most milliseconds the route may take to answer once the request is received (body
      * included), instead of the api's default (`ApiLimits.routeTimeoutMs`). Past it the caller
@@ -32,6 +39,12 @@ export interface ApiLimits {
   readonly requestsPerMinute: number;
   /** Requests of one token per minute, whichever addresses they come from. */
   readonly requestsPerMinutePerToken: number;
+  /**
+   * Requests a minute of a service of the deployment to its route (`config.service`), by its
+   * address and by its token: the files of all the partners. What one partner may send is counted
+   * apart, in the database.
+   */
+  readonly serviceRequestsPerMinute: number;
   /** Receiving the headers of a request. */
   readonly headersTimeoutMs: number;
   /** Receiving the whole request, body included. */
@@ -57,6 +70,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   bodyBytes: 1024 * 1024,
   requestsPerMinute: 1200,
   requestsPerMinutePerToken: 1200,
+  serviceRequestsPerMinute: 12_000,
   headersTimeoutMs: 10_000,
   requestTimeoutMs: 30_000,
   keepAliveTimeoutMs: 5_000,
@@ -85,6 +99,7 @@ export function idleInTransactionTimeoutMs(limits: ApiLimits): number {
 export const LIMIT_VARIABLES = {
   LIBREDI_API_REQUESTS_PER_MINUTE: "requestsPerMinute",
   LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: "requestsPerMinutePerToken",
+  LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE: "serviceRequestsPerMinute",
   LIBREDI_API_HEADERS_TIMEOUT_MS: "headersTimeoutMs",
   LIBREDI_API_REQUEST_TIMEOUT_MS: "requestTimeoutMs",
   LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: "keepAliveTimeoutMs",
@@ -186,9 +201,22 @@ export class NoPlace extends Error {
  * Runs `read`, which reads the body of a request in a handler (`config.readsBody`): the request has
  * no place meanwhile, and one again after, or a {@link NoPlace} is thrown.
  */
-export async function whileReading<T>(request: FastifyRequest, read: () => Promise<T>): Promise<T> {
+export function whileReading<T>(request: FastifyRequest, read: () => Promise<T>): Promise<T> {
   if (!request.raw.complete) yieldPlace(request.raw);
-  const result = await read();
+  return thenWithPlace(request, read);
+}
+
+/**
+ * Runs `wait`, which waits for other requests to end (the files of the same partner, before this
+ * one): without a place either, or the requests that wait would keep out the ones that need not.
+ */
+export function whileWaiting<T>(request: FastifyRequest, wait: () => Promise<T>): Promise<T> {
+  yieldPlace(request.raw, "service");
+  return thenWithPlace(request, wait);
+}
+
+async function thenWithPlace<T>(request: FastifyRequest, wait: () => Promise<T>): Promise<T> {
+  const result = await wait();
   const refusal = await retakePlace(request.raw);
   // For a client that has left, nobody reads the answer: what it says does not matter.
   if (refusal !== undefined) throw new NoPlace(refusal === "left" ? "closing" : refusal);
@@ -247,14 +275,29 @@ function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): voi
 }
 
 /**
+ * A service of the deployment speaks for every partner, with one address and one token: the limits
+ * of one client would be those of all the partners together, and one that sends many files would
+ * leave none to the others. On its route (`config.service`), from the private network, it has a
+ * limit of its own, which the limits by address and by token read. Registered before them.
+ */
+export function registerServiceLimit(scope: FastifyInstance, perMinute: number): void {
+  scope.decorateRequest("servicePerMinute", 0);
+  scope.addHook("onRequest", async (request) => {
+    if (request.routeOptions.config.service === true && fromInside(request)) {
+      request.servicePerMinute = perMinute;
+    }
+  });
+}
+
+/**
  * Limits the requests of each token, whichever addresses they come from, so that a token used
  * from many places cannot flood the api. Keyed on the token the authentication found, never on a
  * header: a made-up token is refused before it can count. Registered after the authentication.
  */
-export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number): void {
+export function registerTokenRateLimit(scope: FastifyInstance, client: number): void {
   // A limiter of its own: the plugin's hooks run one limiter per request, the per-address one.
   const limit = scope.createRateLimit({
-    max: perMinute,
+    max: (request) => request.servicePerMinute || client,
     timeWindow: 60_000,
     keyGenerator: (request) => `token:${request.token?.id ?? ""}`,
   });
@@ -262,6 +305,7 @@ export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number
     if (request.token === null) return;
     const result = await limit(request);
     if (result.isAllowed || !result.isExceeded) return;
+    const perMinute = request.servicePerMinute || client;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
       code: "RATE_LIMITED",

@@ -16,9 +16,12 @@
 # packages/contracts/src/compose-as2.test.ts checks what is said here.
 
 networks:
-  # The proxies, the gateway and the connectors. No Internet access.
+  # The proxies, the gateway and the connectors. Internal and isolated, like the internal networks of
+  # compose.yaml: no route out, and no address of the machine on it.
   as2:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
 
 volumes:
   # What the connectors write for the gateway: who the partners are, and our private keys. In memory,

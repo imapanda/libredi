@@ -233,7 +233,9 @@ logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-flo
 partners the fingerprint of its host key, which they pin:
 `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
-**2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
+**2. Its administrator.** The gateway has none until this step, and nobody else can create it: its
+web admin, whose setup page would, is off ([the administrator](sftp-gateway.md#the-administrator)).
+SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and for
 `scripts/sftp-gateway.sh` in step 4). Add a password to `.env`, and replace the `services: {}` of
 `compose.override.yaml` (the file of your changes, which upgrades keep) with the block below, then
@@ -664,8 +666,9 @@ What runs, and how it is protected:
   processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
   65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
   capability either ([operations](operations.md#how-the-containers-run)). Only the
-  connectors reach the Internet; the translator cannot reach the database. The `api` and the
-  `connectors` share the internal `db` network, and every call between them carries the shared
+  connectors, and the `tls` proxy for its certificates, open connections to the Internet
+  ([networks](operations.md#networks)); the translator cannot reach the database. The `api` and the
+  `connectors` share the internal `data` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
 - **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in
   with a role of its own.

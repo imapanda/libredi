@@ -295,6 +295,27 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
 
+### The networks and the SFTP gateway's web admin
+
+Also since 1.0.0-rc.1, two changes of `compose.yaml` may ask something of an installation:
+
+- **Networks** (#612): the networks of `compose.yaml` are new ones, with new names, which
+  `docker compose up` creates while it replaces the containers. Look at your `compose.override.yaml`
+  before the upgrade:
+  - one that names `edge`, `db` or `work` stops every `docker compose` command, since they are gone:
+    `app` is where the proxies, the api, the MCP server and the console meet, `data` where
+    PostgreSQL is, `translate` the translator's;
+  - one that publishes a port of the api, the MCP server or the console, or sends them to a host
+    outside, must give them a network that can, and so must a service of your own that was on `edge`
+    to reach the Internet (a tunnel, for example): [networks](operations.md#networks) has the
+    examples.
+
+  The old networks (`libredi_edge`, `libredi_db`, `libredi_work`) stay, with nothing on them:
+  `docker network rm` removes them once the new version runs.
+- **SFTPGo's web admin is off** (#611). In 1.0.0-rc.1, the port that the install guide publishes for
+  the REST API served it too. The API stays ([the administrator](sftp-gateway.md#the-administrator));
+  check that every administrator of the gateway is yours.
+
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,
@@ -616,6 +637,19 @@ LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
 The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
 `acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
 the `flows` folder of the configuration.
+
+### Room for the workers in PostgreSQL (#776)
+
+A worker replica now stops at its start, with `PostgreSQL has no room for this replica`, when its
+connections (12 by default) would leave fewer than 30 to the other services; it only warned before.
+An installation that runs more workers than that, and worked because the api had not needed all its
+connections yet, sees the last replicas start again in a loop. Before the upgrade, count them with
+the table of [Scaling](scaling.md#the-connections-of-postgresql): with the default
+`LIBREDI_POSTGRES_MAX_CONNECTIONS` (200) up to 13 workers fit, and with 100, 5. Raise it in `.env`,
+or run fewer.
+
+The connectors poll 32 partners' servers and mailboxes at once at most, per replica; before, all
+those due were polled together. `polling.concurrency` in `connectors.json` changes it.
 
 ### Numbers read from EDIFACT (#534)
 

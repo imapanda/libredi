@@ -44,8 +44,10 @@ in `LIBREDI_HOSTS` (default `localhost 127.0.0.1`) and replies 421 to any other 
 so a web page cannot reach it through DNS rebinding.
 
 Compose networks enforce the architecture: the `translator` shares a network with the `worker`
-only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
-access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
+only, so it cannot reach PostgreSQL; only `connectors` can open connections to the Internet, and
+`proxy-tls` for its certificates ([networks](operations.md#networks)).
+`packages/contracts/src/compose-networks.test.ts` has the table of who is on what, and
+`scripts/smoke-compose.sh` tries the connections.
 
 The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMPOSE_PROFILES=tls`) adds
 a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes
@@ -97,8 +99,8 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `dead-letters.sh`, `check-go-live.sh`, `check-shadow.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-archive.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`, `test-restore.sh`, `restart-drill.sh`, `test-as2.sh`. |
-| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), the first production setup, scenario by scenario (`pilot.sh`, `connectors.pilot.json`: two partners with an SFTP and an FTP server of their own; `edi.mjs` and `orders.mjs` make their files), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). `restart-drill.mts` is the restart drill, without Compose. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `check-shadow.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `restart-drill.sh`, `overload-drill.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`, `dead-letters.sh`, `check-archive.sh`, `test-restore.sh`, `test-as2.sh`. |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), the first production setup, scenario by scenario (`pilot.sh`, `connectors.pilot.json`: two partners with an SFTP and an FTP server of their own; `edi.mjs` and `orders.mjs` make their files), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). `restart-drill.mts` and `overload-drill.mts` are the drills of `scripts/`, without Compose, on `drill.mts`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -181,8 +183,9 @@ is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures
 process of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB, started when a mapping
 needs it), so a mapping that loops or fills its heap fails its fixture and the api keeps answering.
 Either way, the fixtures of a mapping have a minute together: those left after it fail.
-`compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the `work` network and
-share an archive volume with the translator. All of it is in memory until the M3 schema lands.
+`compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the `translate`
+network and share an archive volume with the translator. All of it is in memory until the M3 schema
+lands.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -301,6 +304,7 @@ against the partner's identifiers. So (#480):
 | `scripts/probe.sh` | The synthetic probe: a fictitious order through the intake, the worker, the translator and the connectors of an installation, in the test environment, followed until it is delivered; for cron and node_exporter ([monitoring](monitoring.md#the-synthetic-probe)). |
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, and the example configuration of Alertmanager with `amtool`, which it downloads at pinned versions; nothing is started ([Health dashboards](health-dashboards.md), [monitoring](monitoring.md)). |
 | `scripts/restart-drill.sh` | The restart drill: two replicas of the api and two of the worker, on a real PostgreSQL (needs `docker`), restarted one after the other while files come in; fails if a file is lost, recorded or mapped twice, or its delivery asked twice, or if a service does not stop by itself ([stopping and starting](operations.md#stopping-and-starting)). |
+| `scripts/overload-drill.sh` | The overload drill: one replica of the api on a real PostgreSQL (needs `docker`), given the files of ten times as many senders as it has places for, with an operator and a probe beside them, then twenty files of 40 MiB at once. Fails if a file is lost, if one that was refused was recorded, if the console or the probe is refused, or if the api goes past the memory of its container ([when more comes than a replica can handle](operations.md#when-more-comes-than-a-replica-can-handle)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 | `scripts/test-connectors-resilience.sh` | Cut and slow the network in front of a real SFTP server (OpenSSH behind Toxiproxy, in containers), and check that the connectors end their polls and pushes in time, stop on a changed host key and take a folder of 10,000 files in bounded polls (needs `docker`): see [When a partner's server misbehaves](connectors.md#when-a-partners-server-misbehaves). |

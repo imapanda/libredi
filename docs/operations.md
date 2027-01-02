@@ -168,6 +168,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1.5 MiB (a sample of 1 MiB as base64), the console 64 KiB |
 | `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included. The address is the one the proxy or the MCP server forwards (`X-Forwarded-For`), believed only from them: `LIBREDI_TRUSTED_FORWARDERS` of the api, `proxy,proxy-tls,mcp` in `compose.yaml` |
 | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
+| `LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE` | `12000` | In place of the two above, the files the connectors hand over (`POST /messages/archived`, from the private network): those of every partner together, with one token |
 | `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
@@ -228,6 +229,61 @@ Exceptions, each with its reason in the test: the one-shot `migrate` has no heal
 by the releases before: running it as a user means giving the volume to that user first, an upgrade
 step of its own.
 
+## Networks
+
+Each service of `compose.yaml` is on the networks it needs, and two of them only can open a
+connection to the Internet: the connectors, and the proxy of the `tls` profile.
+
+| Network | On it | Out to the Internet |
+| --- | --- | --- |
+| `edge-http` | `proxy`, for its port on `127.0.0.1` | No |
+| `edge-tls` | `proxy-tls`, for the ports 80 and 443 | Yes, for the certificates of Let's Encrypt |
+| `edge-sftp` | `sftp-gateway`, for its port | No |
+| `egress` | `connectors`: partners' servers, mail relays, webhooks, the alerts | Yes, checked ([connectors](connectors.md)) |
+| `app` | `proxy`, `proxy-tls`, `api`, `mcp`, `web` | Internal |
+| `data` | `postgres`, `migrate`, `api`, `worker`, `connectors` | Internal |
+| `sftp` | `sftp-gateway`, `postgres`, `connectors` | Internal |
+| `translate` | `worker`, `translator` | Internal |
+
+[`compose.monitoring.yaml`](monitoring.md) adds `monitoring` and `metrics-mcp`, internal, and
+`alerting`, from which Alertmanager alone goes out. [`compose.as2.yaml`](as2-gateway.md) adds `as2`,
+internal: the AS2 gateway, the proxies and the connectors. With `compose.shadow.yaml`
+([pilot](pilot.md)), `egress` is internal too.
+
+- **Internal** networks have no route out, resolve no outside name, and the machine has no address on
+  them (Docker's `isolated` gateway mode): their containers reach no service of the machine, and a
+  process of the machine reaches PostgreSQL through `docker compose exec` only. Docker publishes no
+  port on them, and says nothing of a `ports:` that it ignores.
+- **`edge-http` and `edge-sftp`** publish a port, so they are not internal, but they do not
+  masquerade the addresses of their containers: a connection opened from one leaves the machine with
+  a private source address, and no answer comes back from the Internet. That holds on a cloud
+  network and on a machine with a public address; behind a router that rewrites any source address
+  (the NAT of some hypervisors), add a rule that drops what those networks open (Docker's
+  `DOCKER-USER` chain). Their services resolve no outside name (`dns: 127.0.0.1`). They do reach the
+  services that the machine listens with on all its addresses (its SSH port, say).
+- **To give a service another way**, add a network in `compose.override.yaml`. A port of the
+  api for a tool on the machine, and a collector of traces outside it:
+
+  ```yaml
+  networks:
+    api-port:
+      driver_opts:
+        com.docker.network.bridge.enable_ip_masquerade: "false"   # no way out
+    traces: {}                                                    # reaches the Internet
+  services:
+    api:
+      networks: [api-port]
+      dns: 127.0.0.1                                              # no outside name either
+      ports: ["127.0.0.1:8081:8080"]
+    worker:
+      networks: [traces]
+      environment:
+        OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
+  ```
+
+`packages/contracts/src/compose-networks.test.ts` fails in CI for a network or a service that is not
+in its table, and `scripts/smoke-compose.sh` tries the connections, allowed and refused.
+
 ## What a partner may send
 
 On `main` since #398. Every file of a partner (its SFTP account, a server or a mailbox polled for
@@ -273,8 +329,10 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
   waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
-  While it waits it holds a connection to the database: a replica receives 4 files at once through
-  `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
+  In one replica of the api the files of a partner wait without a connection to the database
+  ([fairness](scaling.md#one-partner-does-not-hold-back-the-others)); a replica receives 4 files at
+  once through `POST /messages`, 2 of them from one token, and the connectors' files as many as they
+  send. A
   file already in the archive is checked against its size and its partner's limits before the
   archive is read. Limits of one partner other than the default wait for a column of their own.
 - **To be told when a limit is reached**: with `METRICS_PORT` on the api, the counter
@@ -345,7 +403,9 @@ from the SFTP gateway.
   again at the next poll or after `Retry-After`.
 - **A place stands for work, not for a client.** While a client sends its body, or reads an answer
   that is ready, its request has no place: clients on a slow line, or that are slow on purpose, do
-  not stop the others. The files of `POST /messages` go to the archive as they come, never whole in
+  not stop the others. A file that waits for another of its partner, as one at a time is recorded
+  ([the limits of the api's intake](scaling.md)), has none either: the places are for the files that
+  can be recorded now. The files of `POST /messages` go to the archive as they come, never whole in
   memory, and have a limit of their own: 4 received at once by a replica, 2 from a token. And a place
   is held until the work ends, not until the client leaves: clients that give up and try again do not
   pile up queries in PostgreSQL.
@@ -364,6 +424,9 @@ from the SFTP gateway.
   with PostgreSQL idle, give the api more connections (`LIBREDI_API_DATABASE_CONNECTIONS`, within
   [their budget](#connections)), and the intake follows, or add a replica. More places than the
   machine can serve make every request slower, and none more served.
+- **Try it**: `scripts/overload-drill.sh`, from a clone of the repository, gives an api ten times the
+  files it has places for, on a PostgreSQL of its own, and counts: none lost, none recorded that was
+  refused, the console still answered, and the memory within that of the container.
 - **What it does not do**: share the places of a kind between tokens. A token that asks for a lot of
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).
@@ -1343,8 +1406,9 @@ each new session (`53300`, #557).
 | `migrate` | 1, at each start, then it exits | |
 
 So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5, under 100 of the
-197. The worker says at start how many it takes, and warns when fewer are free
-(`PostgreSQL has fewer connections free than this replica takes`). Who holds them now:
+197 ([how many replicas fit](scaling.md#the-connections-of-postgresql)). The worker says at start
+how many it takes. When there is no room for them, it stops with `PostgreSQL has no room for this
+replica`, rather than take those of the other services: it leaves them 30. Who holds them now:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"

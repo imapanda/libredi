@@ -220,11 +220,18 @@ answer of the relay or the webhook. Check also that your outside service sees th
 ## Looking at it
 
 Prometheus and Alertmanager publish no port. To see them in a browser, publish them on the
-machine's loopback in a `compose.override.yaml`, then reach them through an SSH tunnel:
+machine's loopback in a `compose.override.yaml`, then reach them through an SSH tunnel. Prometheus
+is on internal networks only, where Docker publishes no port, so it needs one more, with no way out
+([networks](operations.md#networks)):
 
 ```yaml
+networks:
+  look:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 services:
   prometheus:
+    networks: [look]
     ports: ["127.0.0.1:9090:9090"]
   alertmanager:
     ports: ["127.0.0.1:9093:9093"]
@@ -238,14 +245,15 @@ http://127.0.0.1:9090/api/v1/alerts`. Grafana is not part of the stack: import t
 
 ## Security and cost
 
-- Prometheus reaches the services on their internal networks only (`db`, `work`, and
+- Prometheus reaches the services on their internal networks only (`data`, `translate`, and
   `metrics-mcp`, which it shares with the MCP server alone), so it has no route to the Internet.
   It only scrapes: no admin API, no remote write, no port on the host. The translator, alone on
-  `work`, can reach Prometheus's API there, which holds figures and never a document value
+  `translate`, can reach Prometheus's API there, which holds figures and never a document value
   ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); it still cannot reach PostgreSQL.
-- The services serve their metrics on every network they are on, without a login: the proxy, the
-  console and the SFTP gateway, on `edge`, could read those of the api and the MCP server. They are
-  figures with bounded labels, never a partner, a message or a token.
+- The services serve their metrics on every network they are on, without a login: the proxies and
+  the console, on `app`, could read those of the api and the MCP server, and the SFTP gateway, on
+  `sftp`, those of the connectors. They are figures with bounded labels, never a partner, a message
+  or a token.
 - Alertmanager alone reaches the Internet, on a network of its own (`alerting`), for the relay, the
   webhooks and the heartbeat. It runs as `LIBREDI_UID`, so its secret files stay mode 600.
 - `config/alertmanager` holds those secrets: keep it with `.env`, as [backup](backup.md) says of

@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows, TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
-import { DEFAULT_LIMITS, whileReading } from "../limits.ts";
+import { DEFAULT_LIMITS, whileReading, whileWaiting } from "../limits.ts";
 import { Places } from "../places.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -514,6 +514,7 @@ export function registerMessageRoutes(
             bytes: body,
             size: announced === undefined ? undefined : Number(announced),
             whileReading: (read) => whileReading(request, read),
+            whileWaiting: (wait) => whileWaiting(request, wait),
           }),
         );
         const result = await uploads.during(request, receiving);
@@ -538,7 +539,7 @@ export function registerMessageRoutes(
   app.withTypeProvider<ZodTypeProvider>().post(
     "/messages/archived",
     {
-      config: { access: "operator" },
+      config: { access: "operator", service: true },
       schema: { body: ArchivedFile, response: { 200: Message, 201: Message } },
     },
     async (request, reply) => {
@@ -568,6 +569,7 @@ export function registerMessageRoutes(
           partnerId: file.partnerId,
           fileName: file.remoteName,
           traceparent: traceparentOf(request.traceContext),
+          whileWaiting: (wait) => whileWaiting(request, wait),
         }),
       );
       if (result === undefined) return reply;

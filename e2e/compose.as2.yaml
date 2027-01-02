@@ -4,8 +4,15 @@
 # tools/as2-partner, on the networks a partner is on: the one the proxy listens on, and the one the
 # connectors reach the outside by. Nothing in it is on the network of the gateway. Fictitious data
 # and certificates of the run only.
+networks:
+  # For the port of the api: its own networks are internal, and publish none. The partner is not on it.
+  e2e-api:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
 services:
   api:
+    networks: [e2e-api]
     ports:
       - "127.0.0.1:${E2E_API_PORT:?}:8080"
 
@@ -18,7 +25,7 @@ services:
   partner:
     image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
     user: "${LIBREDI_UID:?}:${LIBREDI_GID:?}"
-    networks: [edge, egress]
+    networks: [edge-http, egress]
     command: >-
       /station/as2-partner -self ACME -cert /station/acme.pem -key /station/acme.key
       -partner LIBREDI,http://proxy/as2,/station/libredi.pem,http://proxy/as2/receipts

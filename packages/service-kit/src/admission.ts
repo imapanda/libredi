@@ -12,7 +12,8 @@ import { type PlaceLimits, Places, type Refusal } from "./places.ts";
  * its request, or read its answer, as slowly as it likes: if it held a place meanwhile, a few slow
  * ones would stop all the others. So a place is taken when there is something to do, and given back
  * while the client sends its body (yieldPlace) and once the answer is handed over. The slow clients
- * are counted apart: past `slowClients`, the slowest is cut off.
+ * are counted apart: past `slowClients`, the slowest is cut off. A request that waits for another one
+ * to end gives its place back too, and its client, which is not what it waits for, is not counted.
  */
 
 export interface RequestClass extends PlaceLimits {
@@ -173,7 +174,7 @@ class ClientsAtTheirPace {
 /** A request that was given a place. */
 interface Visit {
   hold(work: Promise<unknown>): void;
-  yield(): void;
+  yield(waitsFor: "client" | "service"): void;
   retake(): Promise<Refusal | "left" | undefined>;
 }
 
@@ -195,9 +196,16 @@ export function holdPlace<T>(request: IncomingMessage, work: T): T {
  * Gives the place of a request back while the service only waits for its client: for the rest of a
  * body, or to read the answer. Call it once what must be known before reading a body is known (the
  * caller's token), and {@link retakePlace} before going on with the work.
+ *
+ * `"service"` is for a request that waits for others of the service to end, whose client has nothing
+ * to do meanwhile: it is not one of the slow clients, which are cut off past their number. Whoever
+ * makes it wait bounds how many wait, and for how long.
  */
-export function yieldPlace(request: IncomingMessage): void {
-  visits.get(request)?.yield();
+export function yieldPlace(
+  request: IncomingMessage,
+  waitsFor: "client" | "service" = "client",
+): void {
+  visits.get(request)?.yield(waitsFor);
 }
 
 /**
@@ -443,11 +451,14 @@ export function limitRequests<Class extends string>(
         };
         work.then(release, release);
       },
-      yield() {
-        if (!hasPlace || closed) return;
+      yield(waitsFor) {
+        // From a client that has left, nothing more comes: what it sent is worked on with its place.
+        // But a request that waits for others waits without one, its client there or not.
+        if (!hasPlace || (closed && waitsFor === "client")) return;
         hasPlace = false;
-        clients.add(request);
+        if (waitsFor === "client") clients.add(request);
         place.leave();
+        settle();
       },
       retake() {
         clients.delete(request);
