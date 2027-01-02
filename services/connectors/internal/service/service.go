@@ -77,7 +77,8 @@ type Service struct {
 	foreignWait  time.Duration
 	foreignDelay time.Duration
 	// shadow is the folder every delivery goes to in shadow mode (shadow.go); empty when it is off.
-	shadow string
+	shadow    string
+	elsewhere elsewhere // the environments other deployments serve
 
 	checker     *certcheck.Checker // nil without endpoints to check
 	perEndpoint int                // deliveries to one endpoint at once, per replica
@@ -371,6 +372,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
+		s.elsewhere.from = time.Now()
+		if leases, ok := leaser.(*lease.Postgres); ok {
+			there := &lease.Presence{Leases: leases}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				started := time.Now()
+				s.lookElsewhere(ctx, there, func() bool {
+					return s.consumer.Taking(takingWithin) || time.Since(started) < takingWithin
+				})
+			})
+		}
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -496,7 +507,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
@@ -843,16 +854,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
-		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here once no deployment took it for foreignWait, or at once when the
-		// queue gives no time of sending.
+		// counted; it fails here once no deployment that takes them was there for foreignWait (#872),
+		// or at once when the queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
 			giveBackDelay(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
-		for _, other := range []string{"test", "production"} {
+		for _, other := range environments {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
