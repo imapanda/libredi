@@ -449,6 +449,8 @@ jobs:
               - '.env.example'
               - 'compose.yaml'
               - 'contracts/**'
+              # The image of mcp holds it.
+              - 'docs/mapping-reference.md'
               - 'infra/**'
               - 'packages/**'
               - 'scripts/**'
