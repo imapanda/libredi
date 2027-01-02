@@ -19,7 +19,9 @@ import (
 // webhooks and alerts alike, so the connectors are the one place that enforces it:
 //
 //   - a destination, whatever its kind, is the folder <dir>/<environment>/<endpoint> and nothing
-//     else: its server, mailbox, URL or drop folder is never used, its secrets are never read;
+//     else: its server, mailbox, URL or drop folder is never used, its secrets are never read
+//     (addShadowEndpoint), and every delivery is written there where all of them pass (handle),
+//     whatever registered its destination;
 //   - no partner's server and no mailbox is polled, since taking a file there would take it from
 //     the provider: files come in by a folder, or by the SFTP gateway, as copies;
 //   - no certificate nor host key is checked, and a connection test reaches nothing;
