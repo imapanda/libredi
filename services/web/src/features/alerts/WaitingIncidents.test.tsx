@@ -131,7 +131,7 @@ describe("what waits for a person", () => {
       { environment: "test", incident: failed.incident, body: { note: "On it" } },
     ]);
     const row = screen.getByRole("link", { name: "orders-1.edi" }).closest("tr") as HTMLElement;
-    expect(await within(row).findByText(/Acknowledged by 0+1 on /)).toBeTruthy();
+    expect(await within(row).findByText(/Acknowledged by someone on /)).toBeTruthy();
     expect(within(row).queryByRole("button")).toBeNull();
     // The other incident is still open, and can be acknowledged without a note.
     await user.click(screen.getByRole("button", { name: "Acknowledge orders-2.edi" }));

@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { READ_AGAIN_MS } from "./recovery.ts";
+import { forgetOrders } from "./replay-keys.ts";
 import { readSetting, writeSetting } from "./storage.ts";
 
 export type ApiToken = Components["schemas"]["ApiToken"];
@@ -120,11 +121,28 @@ export function SessionProvider({
   );
 
   const signOut = useCallback(() => {
-    writeSetting(TOKEN_KEY, undefined, "session");
-    writeSetting(TOKEN_KEY, undefined, "local");
+    // A tab with a token of its own leaves the one of the device to the tabs that have it.
+    const own = readSetting(TOKEN_KEY, "session") !== undefined;
+    writeSetting(TOKEN_KEY, undefined, own ? "session" : "local");
+    forgetOrders();
     setToken(undefined);
     setMe(undefined);
     setUnreachable(false);
+  }, []);
+
+  // Signing out forgets the token of the device: the other tabs that had it from there are signed
+  // out too. Not by a sign-in, which writes another token at once, nor a tab that has its own.
+  useEffect(() => {
+    const forgotten = (event: StorageEvent) => {
+      if (event.key !== TOKEN_KEY || event.newValue !== null) return;
+      if (readSetting(TOKEN_KEY, "local") !== undefined) return;
+      if (readSetting(TOKEN_KEY, "session") !== undefined) return;
+      setToken(undefined);
+      setMe(undefined);
+      setUnreachable(false);
+    };
+    globalThis.addEventListener("storage", forgotten);
+    return () => globalThis.removeEventListener("storage", forgotten);
   }, []);
 
   const expire = useCallback(() => {
@@ -173,9 +191,9 @@ export function SessionProvider({
         ...(fetch === undefined ? {} : { fetch }),
       });
       const record = await probe.getCurrentToken();
-      signOut();
       if (remember) {
         const saved: RememberedToken = { token: candidate, expiresAt: rememberUntil(record) };
+        writeSetting(TOKEN_KEY, undefined, "session");
         writeSetting(TOKEN_KEY, JSON.stringify(saved), "local");
       } else {
         writeSetting(TOKEN_KEY, candidate, "session");
@@ -184,7 +202,7 @@ export function SessionProvider({
       setMe(record);
       setEnded(undefined);
     },
-    [baseUrl, fetch, signOut],
+    [baseUrl, fetch],
   );
 
   const status: SessionStatus =

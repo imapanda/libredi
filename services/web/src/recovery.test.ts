@@ -7,11 +7,14 @@ const answered = (status: number, retryAfterSeconds?: number) =>
 
 describe("readAgainAfter", () => {
   it("reads again when the api could not answer, as late as it asks, five minutes at most", () => {
-    expect(readAgainAfter(answered(0))).toBe(READ_AGAIN_MS);
-    expect(readAgainAfter(answered(503))).toBe(READ_AGAIN_MS);
-    expect(readAgainAfter(answered(503, 7))).toBe(READ_AGAIN_MS);
-    expect(readAgainAfter(answered(429, 40))).toBe(40_000);
-    expect(readAgainAfter(answered(429, 86_400))).toBe(300_000);
+    expect(readAgainAfter(answered(0), 1)).toBe(READ_AGAIN_MS);
+    expect(readAgainAfter(answered(503), 1)).toBe(READ_AGAIN_MS);
+    expect(readAgainAfter(answered(503, 7), 1)).toBe(READ_AGAIN_MS);
+    expect(readAgainAfter(answered(429, 40), 1)).toBe(40_000);
+    expect(readAgainAfter(answered(429, 86_400), 1)).toBe(300_000);
+    // Each console a little later than another, and always as much.
+    expect(readAgainAfter(answered(429, 40), 1.5)).toBe(60_000);
+    expect(readAgainAfter(answered(503))).toBe(readAgainAfter(answered(503)));
   });
 
   it("does not ask again what was refused, nor when nothing failed", () => {
