@@ -17,7 +17,7 @@ describe("storageFault", () => {
   });
 
   it("reads the archive's own word for it, and the system's under it", () => {
-    const error = new ArchiveError("UNAVAILABLE" as "NOT_FOUND", "the archive could not write");
+    const error = new ArchiveError("UNAVAILABLE", "the archive could not write");
     expect(storageFault(error)).toBe("UNAVAILABLE");
     expect(storageFault(Object.assign(error, { cause: errno("ENOSPC") }))).toBe("ENOSPC");
     // A network share, which the archive itself tells from a connection.

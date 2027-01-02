@@ -95,6 +95,9 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	}
 
 	src, err := p.Archive.Get(ctx, ref)
+	if errors.Is(err, archive.ErrUnavailable) {
+		return 0, false, err // the archive's disk or volume, which may come back: tried again
+	}
 	if err != nil {
 		return 0, false, retry.Permanent(err)
 	}
@@ -111,6 +114,9 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 		}
 	}()
 	size, err := send(w, src)
+	if errors.Is(err, archive.ErrCorrupted) {
+		err = retry.Permanent(err) // reading it again would not change it
+	}
 	if err != nil {
 		return 0, false, fmt.Errorf("write %s: %w", temp, err)
 	}

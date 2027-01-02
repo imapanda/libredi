@@ -441,7 +441,8 @@ describe("the translator fails", () => {
       {
         registry: new Registry(),
         onChange: (state) => states.push(state),
-        place: { all: 20, first: 2 }, // so short that some find no place at all
+        // A second of it lasts a millisecond here.
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms / 1000)),
       },
     );
     // Twelve consumers, three times what it holds, on messages ten minutes old. A job put back waits

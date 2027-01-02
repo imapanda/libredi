@@ -185,6 +185,8 @@ export interface Archive {
   get(sha256: string): Promise<Uint8Array>;
   /** Whether the archive holds the object, without reading it; optional. */
   has?(sha256: string): Promise<boolean>;
+  /** The size of the object in bytes, without reading it, undefined without it; optional. */
+  size?(sha256: string): Promise<number | undefined>;
 }
 
 /** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */
@@ -218,7 +220,7 @@ export class ArchiveNotShared extends UnavailableError {
  * reference of the output. Throws MappingFailed when the mapping fails on the document,
  * MappingInputUnreadable when it cannot read it, and an UnavailableError of @libredi/queue when it
  * does not answer or cannot work now: the job then waits for it. Any other error is retried.
- * `signal` ends the call when the job must stop.
+ * `signal` ends the call, and any wait for a translator that is busy.
  */
 export interface Translator {
   runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
