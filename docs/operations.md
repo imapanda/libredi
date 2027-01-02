@@ -455,9 +455,9 @@ once, and sends an alert of kind `test` through the connectors, like any alert.
   is going to take it: a new request replaces it, and the worker drops it rather than send a test
   nobody is waiting for.
 
-The certificate and host key alerts of the connectors (#329) are in their logs and their
-gauge `libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not in
-these emails yet.
+The certificate and host key alerts of the connectors (#329) are in their logs and in the gauge
+`libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not
+in these emails yet.
 
 ## A queue that does not drain
 

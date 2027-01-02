@@ -205,8 +205,8 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: the TLS certificate of an endpoint expires within 10 days. Most renew by themselves
   well before: this one did not. Once expired, every transfer with it is refused.
-- **Confirm**: `libredi_connector_certificate_expiry_timestamp_seconds`, or `openssl s_client -connect <host>:<port>
-  </dev/null | openssl x509 -noout -enddate`.
+- **Confirm**: `libredi_connector_certificate_expiry_timestamp_seconds`, or `openssl s_client
+  -connect <host>:<port> </dev/null | openssl x509 -noout -enddate`.
 - **Do**: tell the partner, with the date; renew yours when the server is your own
   ([a certificate or a host key](operations.md#a-certificate-or-a-host-key)).
 - **Resolved when**: the server presents a certificate valid for longer (checked every 12 hours, and
