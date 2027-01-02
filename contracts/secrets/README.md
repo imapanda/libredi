@@ -78,6 +78,11 @@ one row per endpoint and field, with the context `endpoint:<environment>:<endpoi
 such as `endpoint:test:12:password`; the environment is the key of the endpoint's environment.
 A field is 1 to 32 characters: a lower case letter, then letters, digits and `-`.
 
+The private keys of the AS2 gateway (#169) are in `api.as2_certificates`, one for each certificate
+of ours, with the context `as2-certificate:<environment>:<fingerprint>:privateKey`; the fingerprint
+is the SHA-256 of the certificate, in hexadecimal. A key moved to another certificate does not
+open. The same three do the same things with them.
+
 | Who | Does | Through |
 | --- | --- | --- |
 | api | Seals what an admin enters, to the public key; knows which fields are set, the key id and the date | `api.put_endpoint_secret`; `SELECT` of every column but `sealed` |

@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
 import { ArchiveError } from "@libredi/archive";
+import {
+  CANONICAL_INVALID,
+  canonicalProblemText,
+  outputProblem,
+} from "@libredi/contracts/canonical-check";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
 import { type CompiledMapping, compileMapping, type Mapping, MappingError } from "@libredi/mapping";
@@ -8,6 +13,7 @@ import {
   type AcknowledgementResult,
   type AcknowledgementSent,
   type Archive,
+  type DeliveryReceipt,
   type DocumentRecord,
   type EarlierReading,
   type Flow,
@@ -195,6 +201,15 @@ export class MemoryMessageStore implements MessageStore {
     );
     this.messages.set(id, { ...message, outputs });
     return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
+  }
+
+  async recordReceipt(_client: unknown, id: string, sha256: string, receipt: DeliveryReceipt) {
+    const message = this.messages.get(id);
+    if (message?.outputs === undefined) return;
+    const outputs = message.outputs.map((file) =>
+      file.sha256 === sha256 && file.receipt === undefined ? { ...file, receipt } : file,
+    );
+    this.messages.set(id, { ...message, outputs });
   }
 
   /** Whether the interchange of an outbound message asked for a CONTRL, by message. */
@@ -400,8 +415,9 @@ export class MemoryReferences implements References {
 }
 
 /**
- * The translator in the process, for the tests: the same evaluator the service runs, on the same
- * archive, and without its limits. A worker without the service uses `ProcessTranslator`.
+ * The translator in the process, for the tests: the same evaluator and the same check of a canonical
+ * output as the service runs, on the same archive, and without its limits. A worker without the
+ * service uses `ProcessTranslator`.
  */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
@@ -423,6 +439,14 @@ export class LocalTranslator implements Translator {
         this.#compiled.set(mapping, compiled);
       }
       const output = await compiled.run(input);
+      const invalid = outputProblem(mapping, output);
+      if (invalid !== null) {
+        throw new MappingFailed(
+          CANONICAL_INVALID,
+          invalid.path || null,
+          canonicalProblemText(invalid),
+        );
+      }
       return await this.#archive.put(new TextEncoder().encode(JSON.stringify(output)));
     } catch (error) {
       if (error instanceof MappingError)

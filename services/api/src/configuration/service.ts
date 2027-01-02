@@ -4,6 +4,7 @@ import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint, KnownPartner } from "../messages/ports.ts";
+import { as2EndpointProblem } from "./as2-settings.ts";
 import { MappingChecker } from "./document-checker.ts";
 import {
   type FixtureResult,
@@ -47,7 +48,7 @@ export class ConfigurationError extends Error {
   readonly expose = true;
   /** For programs, when they tell this refusal from the others of its status. */
   readonly problemCode: string | undefined;
-  constructor(statusCode: 400 | 404 | 409 | 503, message: string, problemCode?: string) {
+  constructor(statusCode: 400 | 404 | 409 | 501 | 503, message: string, problemCode?: string) {
     super(message);
     this.statusCode = statusCode;
     this.problemCode = problemCode;
@@ -120,6 +121,16 @@ export class PromotionRefused extends Error {
     this.report = report;
   }
 }
+
+/** The same whatever the environment of the other endpoint: an admin of one does not learn of the other. */
+const AS2_PAIR_TAKEN =
+  "Another endpoint in use has the same two AS2 identifiers: a message would be taken by either. Use an identifier of ours of its own for each environment.";
+
+/** The two identifiers, whichever is ours: an endpoint receives from the one and to the other too. */
+const as2Pair = (settings: Readonly<Record<string, unknown>>) =>
+  JSON.stringify([settings["as2From"], settings["as2To"]].sort());
+const samePair = (...of: Readonly<Record<string, unknown>>[]) =>
+  new Set(of.map(as2Pair)).size === 1;
 
 /** An identifier of a partner, as it is read: `gln 14:9520000000011`. */
 const identifierText = ({ scheme, qualifier, value }: PartnerIdentifier): string =>
@@ -733,6 +744,15 @@ export class ConfigurationService {
         throw new ConfigurationError(400, `There is no partner ${partnerId} in ${key}.`);
       }
       await this.#checkEndpointName(key, input.name, undefined);
+      await this.#checkAs2Endpoint({
+        id: undefined,
+        environment,
+        kind: input.kind,
+        name: input.name,
+        partnerId,
+        settings: input.settings ?? {},
+        enabled: input.enabled ?? true,
+      });
       const now = this.#now();
       const endpoint: Endpoint = {
         id: await this.#repository.nextId(),
@@ -789,9 +809,55 @@ export class ConfigurationService {
       const { partnerId } = input;
       if (partnerId !== undefined) await this.#checkEndpointPartner(endpoint, partnerId, used);
       const updated = merge(endpoint, { ...input, settings, updatedAt: this.#now() });
+      const written =
+        updated.name !== endpoint.name ||
+        canonicalJson(updated.settings) !== canonicalJson(endpoint.settings);
+      if (written || updated.enabled) await this.#checkAs2Endpoint(updated);
       await this.#repository.saveEndpoint(updated);
       return updated;
     });
+  }
+
+  /**
+   * An `as2` endpoint has settings the gateway can use, and a pair of identifiers of its own: a
+   * message names its sender and its receiver, and nothing else, so two endpoints with one pair
+   * would take each other's messages, in one environment or in two. The database refuses the pair
+   * as well (as2_endpoints_one_pair), for two requests at the same moment.
+   */
+  async #checkAs2Endpoint(endpoint: {
+    readonly id: string | undefined;
+    readonly environment: string;
+    readonly kind: EndpointKind;
+    readonly name: string;
+    readonly partnerId: string | null;
+    readonly settings: Readonly<Record<string, unknown>>;
+    readonly enabled: boolean;
+  }) {
+    if (endpoint.kind !== "as2") return;
+    const problem = as2EndpointProblem(endpoint);
+    if (problem !== undefined) throw new ConfigurationError(400, problem);
+    if (!endpoint.enabled) return;
+    for (const { key } of this.environments()) {
+      const others = (await this.#repository.listEndpoints(key)).filter(
+        (other) => other.kind === "as2" && other.enabled && other.id !== endpoint.id,
+      );
+      if (others.some((other) => samePair(other.settings, endpoint.settings))) {
+        throw new ConfigurationError(409, AS2_PAIR_TAKEN);
+      }
+      // The certificates are those of an identifier: whoever has one of them is that partner.
+      const taken = others.some(
+        (other) =>
+          other.environment === endpoint.environment &&
+          other.partnerId !== endpoint.partnerId &&
+          other.settings["as2To"] === endpoint.settings["as2To"],
+      );
+      if (taken) {
+        throw new ConfigurationError(
+          409,
+          "An endpoint of another partner has this AS2 identifier (as2To): an identifier belongs to one partner.",
+        );
+      }
+    }
   }
 
   /**
@@ -906,8 +972,9 @@ export class ConfigurationService {
     }
     const found = await this.getVersion(mappingId, version);
     if (this.#fixtures.runInput === undefined) {
+      // Not a 503: it would be the same each time it is asked.
       throw new ConfigurationError(
-        503,
+        501,
         "This api runs mappings in the translator (TRANSLATOR_URL), which does not run a single input yet: try the mapping with the local `libredi` CLI, or without TRANSLATOR_URL.",
       );
     }

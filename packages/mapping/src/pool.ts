@@ -153,6 +153,8 @@ export interface MappingPool {
    * The worker reads the one and writes the other, within the limits of the document, so that the
    * process of the pool never holds more of a document than its bytes, whatever they say: a few
    * megabytes of brackets are gigabytes of lists. Bytes that are not JSON fail with `INVALID_INPUT`.
+   * An output that is not the canonical document that `flow` says the mapping gives fails with
+   * `CANONICAL_INVALID` (#638): what this returns is stored, and the next mapping reads it.
    * `onStart` is called when a worker takes the document: what it waited is not what it cost.
    */
   runJson(mapping: MappingSource, input: Uint8Array, onStart?: () => void): Promise<Uint8Array>;
@@ -287,22 +289,33 @@ function realPath(path: string): string {
 }
 
 /**
+ * What a worker process reads from the sources: this package, JSONata, and the check of a canonical
+ * document with the two helpers of Ajv that its generated validators call (#638).
+ */
+function sourcesOfWorker(): string[] {
+  // Not by its name alone: a bundle may declare `createRequire` in its banner, as the api's.
+  const from = (file: string | URL) => nodeModule.createRequire(file);
+  const here = from(import.meta.url);
+  const check = realpathSync(here.resolve("@libredi/contracts/canonical-check"));
+  return [
+    fileURLToPath(new URL("..", import.meta.url)),
+    dirname(realpathSync(here.resolve("jsonata/package.json"))),
+    dirname(dirname(check)),
+    ...["ajv", "ajv-formats"].map((name) =>
+      dirname(realpathSync(from(check).resolve(`${name}/package.json`))),
+    ),
+  ];
+}
+
+/**
  * The options of Node.js that take from a worker process what no mapping needs, so that an
  * expression that got out of JSONata would still find nothing to reach: no file but its own code, no
  * process, no thread, no native addon, no text run as code, and no network (from Node.js 25).
  */
 function confinement(processUrl: URL | undefined): string[] {
-  // A bundle is one file. From the sources, the worker reads this package and JSONata.
+  // A bundle is one file.
   const readable =
-    processUrl === undefined
-      ? [
-          fileURLToPath(new URL("..", import.meta.url)),
-          // Not by its name alone: a bundle may declare `createRequire` in its banner, as the api's.
-          dirname(
-            realpathSync(nodeModule.createRequire(import.meta.url).resolve("jsonata/package.json")),
-          ),
-        ]
-      : [realPath(fileURLToPath(processUrl))];
+    processUrl === undefined ? sourcesOfWorker() : [realPath(fileURLToPath(processUrl))];
   return [
     "--permission",
     ...readable.map((path) => `--allow-fs-read=${path}`),

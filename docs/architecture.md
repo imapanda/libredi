@@ -60,7 +60,7 @@ Business rules live in the worker and in the mappings.
 | `translator` | Runs mappings: `POST /v1/mappings/run` takes the input by archive reference and returns the output by reference, in a pool of sandboxed workers. | REST interface (#254), the mapping pool (#236, #330), workers in child processes (#247, #381) |
 | `connectors` | Every transport Libredi starts or polls: push to and poll remote SFTP/FTP servers, local drop folders, IMAP and SMTP, webhooks; the hook of the SFTP gateway; deliveries from the `connectors_deliver` queue. | SFTP and FTP under leases (#239), mail with DKIM or DMARC (#267, #308), the shared archive (#310), the SFTP gateway hook and its sweeper (#292, #446), the delivery queue (#300), alerts (#360), certificate and host key alerts (#329), the connection test of an endpoint (#349), sealed secrets (#475), jobs checked against their schemas (#473) |
 | `sftp-gateway` | SFTPGo, for partners and the ERP to drop and pick up files; an upload calls the hook of `connectors`. | In Compose with its own database (#289), partners kept apart (#450) |
-| `as2-gateway` | AS2 send and receive, signatures, encryption, MDN. | Not in v1.0: OpenAS2 is the chosen gateway (ADR 13, #394), with an AS2 test partner (#342); it comes with milestone 8 |
+| `as2-gateway` | AS2 send and receive, signatures, encryption, MDN. | OpenAS2 in an image of our own (ADR 13), behind the `as2` profile, off by default: planned for v1.1. It has no database and no way out: the connectors give it its partners and its files through two folders, and carry what it sends ([AS2](as2-gateway.md)) |
 | `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307; the detail of a message (#431), replay (#370), audit log (#344), alert settings (#336), the connection test (#357), completion in the mapping editor (#337), differences before promotion (#333) |
 | `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223, #343); the service, with tools for what an operator reads everywhere and does in test, over Streamable HTTP behind an API token (#334, #366, #372), every call in the audit log (#345) |
 | `postgres` | State, configuration, queues (pgmq). | The M3 schema (#237, #318) with login roles per service (#430), the outbox (#251), pgmq, watched (#443) |
@@ -151,8 +151,8 @@ recorded once per idempotency key and per content, and a duplicate recorded but 
 
 ## An outbound message
 
-The ERP writes a despatch file; the partner receives a DESADV (#316, #319; AS2 waits for
-milestone 8).
+The ERP writes a despatch file; the partner receives a DESADV (#316, #319), over SFTP or, once
+it is switched on, over AS2 (#168).
 
 ```mermaid
 sequenceDiagram
@@ -215,8 +215,9 @@ sequenceDiagram
    fenced by their attempt. What a replica still keeps in memory, and what that means for a limit,
    is listed in [Scaling](scaling.md#what-each-replica-keeps).
 3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263).
-4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
-   then exits (#284, in `@libredi/queue`); an abandoned lease expires.
+4. **Graceful shutdown.** On `SIGTERM` a replica is no longer ready, takes no more work, finishes
+   its requests and its jobs or hands them back, then exits
+   ([stopping and starting](operations.md#stopping-and-starting)); an abandoned lease expires.
 5. **Health and readiness endpoints** on every service.
 6. **Configuration by environment variables**, the same image for test and production.
 

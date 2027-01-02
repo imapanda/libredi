@@ -63,7 +63,7 @@ const USER: KnownSetting = { name: "user", type: "text" };
 const PASSWORD: KnownSetting = { name: "password", type: "secret" };
 const DIR: KnownSetting = { name: "dir", type: "text" };
 const CA_FILE: KnownSetting = { name: "caFile", type: "text" };
-/** Read by the api, for every kind: the size a file received through the endpoint may have. */
+/** Read by the api: the size a file received through the endpoint may have. */
 const MAX_FILE_BYTES: KnownSetting = { name: "maxFileBytes", type: "number" };
 
 /** What each kind takes, as the contract of the connectors lists it. */
@@ -90,7 +90,9 @@ export const KNOWN_SETTINGS: Readonly<Record<EndpointKind, readonly KnownSetting
     DIR,
     MAX_FILE_BYTES,
   ],
-  as2: [MAX_FILE_BYTES],
+  // All of them are in the others (docs/as2-gateway.md). The size of a file is the gateway's to judge,
+  // the same for every partner, as it answers for what it takes: the api refuses it here.
+  as2: [],
   "http-webhook": [
     { name: "url", type: "text" },
     { name: "secret", type: "secret" },

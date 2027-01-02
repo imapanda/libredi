@@ -320,11 +320,12 @@ export interface MessageRepository {
    */
   resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome>;
   /**
-   * What a partner sent in an environment (#398): its inbound messages received since `day`,
-   * duplicates included, the bytes of the originals among them, and its messages since `recent`.
-   * Replays are a person's doing, not the partner's, and are left out. On PostgreSQL, "since" is
-   * by the time the database recorded a message, whatever time its caller gave (#479); the
-   * repository in memory counts by `receivedAt`, which the intake gives.
+   * What a partner sent in an environment (#398): its inbound messages received since `day`, the
+   * start of today (UTC), duplicates included, the bytes of the originals among them, and its
+   * messages since `recent`, a moment ago. Replays are a person's doing, not the partner's, and are
+   * left out. On PostgreSQL, "since" is by the time the database recorded a message, whatever time
+   * its caller gave (#479), and today is the day of its clock; the repository in memory counts by
+   * `receivedAt`, which the intake gives.
    */
   partnerUsage(
     environment: string,
@@ -421,7 +422,18 @@ export interface StoredOutput {
     readonly sha256: string;
     readonly size: number;
     readonly deliveredAt: Date | null;
+    /** What an AS2 partner answered, which proves that it has the file. */
+    readonly receipt?: MessageReceipt | null;
   }[];
+}
+
+/** The receipt of a delivery, as the connectors report it (contracts/jobs/transport-result). */
+export interface MessageReceipt {
+  readonly kind: "as2-mdn";
+  readonly messageId: string;
+  readonly disposition: string;
+  readonly mic: string;
+  readonly at: string;
 }
 
 /** An acknowledgement (CONTRL) of a message, as the worker records it (migration 0038). */

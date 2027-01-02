@@ -6,10 +6,10 @@ description: >-
   its T rows) and builds the canonical invoice. Amounts and VAT are copied as the ERP computed
   them: nothing is computed or added up here, so the totals the retailer receives are the ERP's.
   An invoice without its T rows (its VAT per rate) is refused. A credit note's amounts are
-  positive in this file, as in the canonical invoice: its kind says which way they go. VAT rates
-  are read by their value: 20, 20,0 and 20,00 are the same rate. Not mapped, because
-  this ERP does not export them: the names and addresses of the parties, a delivery date per line
-  and the payment terms. The mirror of invoic-to-csv/invoice-to-erp.mapping.yaml, for the
+  positive in this file, as in the canonical invoice, which refuses a negative total: its kind says
+  which way they go. VAT rates are read by their value: 20, 20,0 and 20,00 are the same rate. Not
+  mapped, because this ERP does not export them: the names and addresses of the parties, a delivery
+  date per line and the payment terms. The mirror of invoic-to-csv/invoice-to-erp.mapping.yaml, for the
   supplier's side.
 version: 1
 flow:

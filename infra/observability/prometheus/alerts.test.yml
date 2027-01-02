@@ -747,6 +747,82 @@ tests:
         alertname: LibrediEndpointUntrusted
         exp_alerts: []
 
+  - name: an AS2 certificate warns 30 days before its end, and is critical in its last week (#169)
+    interval: 1m
+    input_series:
+      # Two replicas of the connectors say the same; the 31st day, the 30th, the 29th, the 7th, the 6th, the one after.
+      - series: 'libredi_as2_certificate_days_left{as2_id="ACME",environment="production",instance="a"}'
+        values: '31x60 30x60 29x60 7x60 6x60 -1x60'
+      - series: 'libredi_as2_certificate_days_left{as2_id="ACME",environment="production",instance="b"}'
+        values: '31x60 30x60 29x60 7x60 6x60 -1x60'
+      - series: 'libredi_as2_certificate_days_left{as2_id="LIBREDI",environment="production"}'
+        values: '80x365'
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: LibrediAs2CertificateExpiring
+        exp_alerts: []
+      - eval_time: 170m
+        alertname: LibrediAs2CertificateExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning, as2_id: ACME, environment: production }
+            exp_annotations:
+              summary: "The AS2 certificate of ACME (production) ends in 29 days"
+              description: "Agree on the next one with the partner, add it, then make it the current one: messages go on in between. See docs/as2-gateway.md#changing-a-certificate."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2certificateexpiring"
+      - eval_time: 170m
+        alertname: LibrediAs2CertificateEnding
+        exp_alerts: []
+      # The 7th day is still a warning.
+      - eval_time: 230m
+        alertname: LibrediAs2CertificateEnding
+        exp_alerts: []
+      - eval_time: 350m
+        alertname: LibrediAs2CertificateExpiring
+        exp_alerts: []
+      - eval_time: 350m
+        alertname: LibrediAs2CertificateEnding
+        exp_alerts:
+          - exp_labels: { severity: critical, as2_id: ACME, environment: production }
+            exp_annotations:
+              summary: "The AS2 certificate of ACME (production) has -1 days left"
+              description: "Once it has ended, messages in both directions are refused. See docs/as2-gateway.md#changing-a-certificate."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2certificateending"
+
+  - name: an AS2 endpoint that cannot exchange, and files the gateway or the connectors do not take
+    interval: 1m
+    input_series:
+      - series: 'libredi_as2_endpoint_ready{endpoint="acme-as2",environment="production"}'
+        values: '1 1 0x12'
+      - series: 'libredi_as2_endpoint_ready{endpoint="other-as2",environment="production"}'
+        values: '1x14'
+      - series: 'libredi_as2_oldest_file_age_seconds{direction="to_send"}'
+        values: '0+120x14'
+      - series: 'libredi_as2_oldest_file_age_seconds{direction="received"}'
+        values: '3x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediAs2EndpointNotReady
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LibrediAs2EndpointNotReady
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: acme-as2, environment: production }
+            exp_annotations:
+              summary: "The AS2 endpoint acme-as2 of production can neither send nor receive"
+              description: "A certificate is missing or has ended, or its settings cannot be used: the connectors' log says which (an AS2 endpoint cannot exchange)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2endpointnotready"
+      - eval_time: 12m
+        alertname: LibrediAs2FilesWaiting
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LibrediAs2FilesWaiting
+        exp_alerts:
+          - exp_labels: { severity: critical, direction: to_send }
+            exp_annotations:
+              summary: "Files of the AS2 gateway (to_send) have waited 28m 0s"
+              description: "to_send: the gateway does not take them, look at its health. received: the connectors cannot record them, look at their log and at the api."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2fileswaiting"
+
   - name: connections past 80 % warn, past 95 % are critical (#557)
     interval: 1m
     input_series:
