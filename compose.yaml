@@ -236,7 +236,8 @@ services:
   translator:
     <<: *service
     user: *archive-user
-    # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
+    # 192 MiB for the service and 288 for each worker at its limit, one per CPU: the pool has fewer
+    # workers when the memory is less (docs/translator.md, "Capacity and overload").
     mem_limit: 768m
     memswap_limit: 768m
     cpus: 2
