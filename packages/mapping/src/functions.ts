@@ -292,6 +292,13 @@ export function linearDistinct(scaleOf: (focus: Focus) => Scale) {
   };
 }
 
+/** `$merge()` as JSONata gives it, weighed as it is built. */
+export function weighedMerge(scaleOf: (focus: Focus) => Scale) {
+  return function (this: Focus, objects: Record<string, unknown>[] | undefined): unknown {
+    return objects === undefined ? undefined : scaleOf(this).merge(objects);
+  };
+}
+
 /**
  * `$spread()` as JSONata gives it, in one pass: the built-in one copies the whole result for each
  * item of a list.

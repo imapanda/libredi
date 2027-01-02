@@ -13,6 +13,7 @@ import {
 import { createMappingPool } from "@libredi/mapping/pool";
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
+import { describeError, type Lines, lineLabel, linesOf, pointer } from "./mapping-lines.ts";
 import { plain, reason } from "./plain.ts";
 
 const TEST_USAGE = `Usage: libredi test <mapping> [options]
@@ -62,15 +63,17 @@ function shown(value: unknown): string {
   return text.length > MAX_VALUE ? `${text.slice(0, MAX_VALUE - 3)}...` : text;
 }
 
-function describe(difference: Difference): string {
-  const where = difference.path === "" ? "the document" : difference.path;
+function describe(difference: Difference, lines?: Lines): string {
+  const path = difference.path === "" ? "the document" : difference.path;
+  const line = difference.kind === "missing" ? undefined : lines?.(difference.path);
+  const where = line === undefined ? "" : ` (line ${line})`;
   switch (difference.kind) {
     case "changed":
-      return `${where}: expected ${shown(difference.expected)}, got ${shown(difference.actual)}`;
+      return `${path}: expected ${shown(difference.expected)}, got ${shown(difference.actual)}${where}`;
     case "missing":
-      return `${where}: missing, expected ${shown(difference.expected)}`;
+      return `${path}: missing, expected ${shown(difference.expected)}`;
     case "unexpected":
-      return `${where}: not expected, got ${shown(difference.actual)}`;
+      return `${path}: not expected, got ${shown(difference.actual)}${where}`;
   }
 }
 
@@ -97,10 +100,12 @@ function parseArguments(argv: readonly string[]): { file: string; timeoutMs: num
  * Runs the fixtures of a mapping in the sandbox, and says for each whether it gives what it
  * expects. Shared by `libredi test` and `libredi recheck`. `invalid` counts those that give what
  * they expect and fail all the same, because the fixture itself is not one a real message can give.
+ * With the lines of a mapping file, each failure names that of the field.
  */
 export async function runFixtures(
   mapping: MappingDocument,
   timeoutMs: number,
+  fieldLines?: Lines,
 ): Promise<{ lines: string[]; passed: number; invalid: number; total: number }> {
   const pool = createMappingPool({
     size: Math.max(1, Math.min(4, mapping.fixtures.length)),
@@ -122,10 +127,10 @@ export async function runFixtures(
   for (const outcome of outcomes) {
     const details: string[] = [];
     if ("error" in outcome) {
-      const { code, field, message } = outcome.error;
-      details.push(`${code}${field === null ? "" : ` in ${field}`}: ${message}`);
+      details.push(...describeError(outcome.error, fieldLines));
     } else {
-      details.push(...outcome.differences.slice(0, MAX_DIFFERENCES).map(describe));
+      const shownFirst = outcome.differences.slice(0, MAX_DIFFERENCES);
+      details.push(...shownFirst.map((difference) => describe(difference, fieldLines)));
       const more = outcome.differences.length - MAX_DIFFERENCES;
       if (more > 0) details.push(`... and ${more} more`);
     }
@@ -168,21 +173,30 @@ export async function testMapping(argv: readonly string[], context: CliContext):
 
   const file = basename(options.file);
   let mapping: MappingDocument;
+  let fieldLines: Lines | undefined;
   try {
     const text = await readFile(resolve(context.cwd ?? process.cwd(), options.file), "utf8");
     mapping = await readMapping(text);
+    fieldLines = linesOf(text);
     // Refuses a bad expression or $eval before any fixture runs.
     compileMapping(mapping);
   } catch (error) {
-    const detail =
+    const details =
       error instanceof MappingError && error.field !== null
-        ? `${error.field}: ${error.message}`
-        : reason(error);
-    stderr(`libredi: ${plain(file)}: ${plain(detail)}\n`);
+        ? [
+            `${error.field}: ${error.message}`,
+            ...pointer(error, lineLabel(error.field, fieldLines)).map((line) => `  ${line}`),
+          ]
+        : [reason(error)];
+    stderr(`libredi: ${plain(file)}: ${details.map(plain).join("\n")}\n`);
     return EXIT.unreadable;
   }
 
-  const { lines: results, passed, total } = await runFixtures(mapping, options.timeoutMs);
+  const {
+    lines: results,
+    passed,
+    total,
+  } = await runFixtures(mapping, options.timeoutMs, fieldLines);
   const lines = [`${file}: ${mapping.name}, version ${mapping.version}`, ...results];
   const low = lowConfidence(mapping.fields);
   if (low.length > 0) {
