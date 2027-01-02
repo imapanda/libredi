@@ -313,7 +313,8 @@ describe("the rules between the fields of an invoice", () => {
     // Within what a thousand roundings could make, and made by none.
     for (const [tax, gross] of [
       ["68.00", "398.00"],
-      ["66.06", "396.06"],
+      ["67.00", "397.00"],
+      ["65.00", "395.00"],
       ["71.00", "401.00"],
     ] as const) {
       expect(taxOf(tax, gross), tax).toMatchObject({ rule: "taxAmount" });
@@ -350,8 +351,103 @@ describe("the rules between the fields of an invoice", () => {
     };
     expect(check(document)).toMatchObject({
       rule: "taxAmount",
-      message: "it is 0.01, and exempt of 100.00 is 0.00",
+      message: "it is 0.01, and nothing is due in the category exempt",
     });
+  });
+
+  it("taxes the standard category only, whatever rate the others write (audit)", () => {
+    const { adjustments: _, ...bare } = invoice;
+    const of = (tax: Json, taxAmount: string, grossTotal: string) =>
+      check({
+        ...bare,
+        lines: [{ ...(invoice["lines"] as Json[])[0], lineAmount: "100.00", tax }],
+        taxSubtotals: [{ ...tax, taxableAmount: "100.00", taxAmount }],
+        totals: { netTotal: "100.00", taxTotal: taxAmount, grossTotal, payableAmount: grossTotal },
+      });
+    // The rate the goods would have had, written for information.
+    expect(of({ category: "reverseCharge", rate: "20" }, "0.00", "100.00")).toBeNull();
+    expect(of({ category: "exempt", rate: "20" }, "20.00", "120.00")).toMatchObject({
+      path: "taxSubtotals[0].taxAmount",
+      message: "it is 20.00, and nothing is due in the category exempt",
+    });
+  });
+
+  it("asks no entry for a rate whose amounts make nothing (audit)", () => {
+    const lines = invoice["lines"] as Json[];
+    const at = (lineAmount: string, tax: Json) => ({ ...lines[0], lineAmount, tax });
+    const ten = { category: "standard", rate: "10" };
+    for (const more of [
+      [at("0.00", { category: "zero" })],
+      [at("0.00", ten)],
+      [at("12.00", ten), at("-12.00", ten)],
+    ]) {
+      expect(check({ ...invoice, lines: [...lines, ...more] })).toBeNull();
+    }
+  });
+
+  it("takes a tax rounded for each delivery note, or computed on prices with tax (audit)", () => {
+    // Numbers that look random and are the same at each run.
+    let seed = 7;
+    const next = (most: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % most;
+    };
+    const cents = (units: number) => (units / 100).toFixed(2);
+    for (const notes of [50, 100, 200]) {
+      for (let run = 0; run < 100; run++) {
+        const amounts: number[] = [];
+        let tax = 0;
+        for (let note = 0; note < notes; note++) {
+          const lines = Array.from({ length: 3 }, () => 100 + next(20_000));
+          amounts.push(...lines);
+          tax += Math.round(lines.reduce((sum, line) => sum + line, 0) * 0.055);
+        }
+        const net = amounts.reduce((sum, amount) => sum + amount, 0);
+        const document = ofLines(
+          amounts.map(cents),
+          cents(net),
+          cents(tax),
+          cents(net + tax),
+          "5.5",
+        );
+        expect(check(document), `${notes} delivery notes`).toBeNull();
+      }
+      for (let run = 0; run < 100; run++) {
+        // The price with its tax is the one agreed: the net is what is left of it.
+        const gross = Array.from({ length: notes / 2 }, () => 100 + next(20_000));
+        const nets = gross.map((amount) => Math.round(amount / 1.2));
+        const [total, net] = [gross, nets].map((all) => all.reduce((sum, one) => sum + one, 0)) as [
+          number,
+          number,
+        ];
+        const document = ofLines(nets.map(cents), cents(net), cents(total - net), cents(total));
+        expect(check(document), `${notes / 2} prices with tax`).toBeNull();
+      }
+    }
+  });
+
+  it("holds a net total to less than 1.00, however many lines are finer than a cent (audit)", () => {
+    const lines = Array.from({ length: 1000 }, () => "1.001");
+    const of = (net: string, tax: string, gross: string) => check(ofLines(lines, net, tax, gross));
+    expect(of("1001.00", "200.20", "1201.20")).toBeNull();
+    expect(of("1001.99", "200.40", "1202.39")).toBeNull();
+    expect(of("1002.00", "200.40", "1202.40")).toMatchObject({ rule: "netTotal" });
+    expect(of("1006.00", "201.20", "1207.20")).toMatchObject({ rule: "netTotal" });
+  });
+
+  it("rounds to the unit where invoices have no hundredths, whatever the standard says (audit)", () => {
+    // 5 % of 1013 is 50.65.
+    for (const currency of ["TWD", "HUF"]) {
+      expect(check(ofLines(["1013"], "1013", "51", "1064", "5", currency))).toBeNull();
+      expect(check(ofLines(["1013"], "1013", "53", "1066", "5", currency))).toMatchObject({
+        rule: "taxAmount",
+      });
+      // With hundredths in its totals, it is a currency like the others.
+      expect(check(ofLines(["10.13"], "10.13", "0.51", "10.64", "5", currency))).toBeNull();
+      expect(check(ofLines(["10.13"], "10.13", "0.53", "10.66", "5", currency))).toMatchObject({
+        rule: "taxAmount",
+      });
+    }
   });
 
   it("takes an entry of nothing for a rate that no line has, and refuses one of something", () => {
@@ -390,7 +486,7 @@ describe("the rules between the fields of an invoice", () => {
   });
 
   it.each([200, 1000, 10_000])(
-    "holds the tax of %i lines to five cents when a charge does not say its rate (gate)",
+    "holds the tax of %i lines to less than 1.00 when a charge does not say its rate (gate, audit)",
     (n) => {
       // Lines of 100.00 at 20 %, and a charge of 10.00 that is in the base and gives no tax.
       const net = n * 100 + 10;
@@ -401,9 +497,9 @@ describe("the rules between the fields of an invoice", () => {
         return check({ ...document, adjustments: [{ kind: "charge", amount: "10.00" }] });
       };
       expect(of(0)).toBeNull();
-      expect(of(5)).toBeNull();
-      expect(of(6)).toMatchObject({ path: "taxSubtotals[0].taxAmount", rule: "taxAmount" });
-      expect(of(-6)).toMatchObject({ rule: "taxAmount" });
+      expect(of(99)).toBeNull();
+      expect(of(100)).toMatchObject({ path: "taxSubtotals[0].taxAmount", rule: "taxAmount" });
+      expect(of(-100)).toMatchObject({ rule: "taxAmount" });
     },
   );
 
@@ -441,10 +537,13 @@ describe("the rules between the fields of an invoice", () => {
       fc.property(canonicalDocuments("invoice"), fc.nat(), (document, which) => {
         const subtotals = document["taxSubtotals"] as Record<string, string>[];
         const at = which % subtotals.length;
-        // Six cents more: past the five that a few roundings make, and no sum of rounded taxes.
+        // 1.00 more, or 100 francs: past what any number of roundings may make.
+        const more = document["currency"] === "XPF" ? 100n : 1n;
         const changed = subtotals.map((subtotal, i) => {
           if (i !== at) return subtotal;
-          const taxAmount = moved(subtotal["taxAmount"] as string, 6n);
+          const before = subtotal["taxAmount"] as string;
+          const decimals = before.length - before.indexOf(".") - 1;
+          const taxAmount = moved(before, more * 10n ** BigInt(decimals));
           return { ...subtotal, taxAmount };
         });
         expect(check({ ...document, taxSubtotals: changed })).toMatchObject({

@@ -191,16 +191,23 @@ describe("invoic-to-csv", () => {
     expect(file).toMatch(/^.*H;INV;INV-2030-0001;.*;129,60;15,48;145,08;/);
   });
 
-  it("refuses totals that forget the discount", async () => {
-    const [alc] = discount as [Change];
+  it("refuses totals that forget the discount, or that do not count it", async () => {
+    const [alc, [from]] = discount as [Change, Change];
     await expect(invoice(alc)).rejects.toThrow(
       /INV-2030-0001 has a discount or a charge, and no net total that counts it \(MOA 125\)/,
+    );
+    await expect(invoice(alc, [from, `MOA+125:144.00'\n${from}`])).rejects.toThrow(
+      /CANONICAL_INVALID in totals\.netTotal: it is 144\.00, and the lines, less the discounts, plus the charges, make 129\.60/,
     );
   });
 
   it("gives what was paid in advance its row, and what is left to pay", async () => {
     const prepaid: Change = ["MOA+9:162.36'", "MOA+113:50.00'\nMOA+9:112.36'"];
     expect(await invoice(prepaid)).toBe(`${await invoice()}P;50,00;112,36\r\n`);
+    // Without it, the amount due explains nothing.
+    await expect(invoice(["MOA+9:162.36'", "MOA+9:112.36'"])).rejects.toThrow(
+      /CANONICAL_INVALID in totals\.payableAmount: it is 112\.36/,
+    );
   });
 
   it("refuses a discount in another currency", async () => {
@@ -209,6 +216,17 @@ describe("invoic-to-csv", () => {
     await expect(invoice(dollars, ...others)).rejects.toThrow(
       /the amount 14\.40 is in USD, and the invoice in EUR/,
     );
+  });
+
+  it("refuses totals that count a tax other than the VAT", async () => {
+    await expect(
+      invoice(
+        ["MOA+176:18.36'", "MOA+176:19.08'"],
+        ["MOA+77:162.36'", "MOA+77:163.08'"],
+        ["MOA+9:162.36'", "MOA+9:163.08'"],
+        ["MOA+124:14.40'", "MOA+124:14.40'\nTAX+7+ENV+++:::1+S'\nMOA+125:72.00'\nMOA+124:0.72'"],
+      ),
+    ).rejects.toThrow(/CANONICAL_INVALID in totals\.taxTotal: it is 19\.08/);
   });
 
   it("reads the VAT of a line that has another tax before it", async () => {
@@ -248,6 +266,57 @@ describe("invoic-to-csv", () => {
     ],
   ])("refuses %s", async (_, change, says) => {
     await expect(invoice(change)).rejects.toThrow(says);
+  });
+});
+
+describe("invoic-to-einvoice", () => {
+  // It reads the same message as invoic-to-csv, whose cases are above.
+  it("reads what an INVOIC says of its amounts as invoic-to-csv does (#692)", async () => {
+    const fieldsOf = async (name: string) => {
+      const [partner] = (await loadFlow(`${folder}${name}/flow.yaml`)).mappings;
+      const fields = partner?.fields as unknown as Record<string, { fields?: object }>;
+      const line = fields["lines"]?.fields as Record<string, unknown>;
+      return {
+        ...Object.fromEntries(
+          ["documentNumber", "currency", "adjustments", "taxSubtotals", "totals"].map((field) => [
+            field,
+            fields[field],
+          ]),
+        ),
+        ...Object.fromEntries(
+          ["quantity", "unitPrice", "lineAmount", "tax"].map((field) => [field, line[field]]),
+        ),
+      };
+    };
+    const read = await fieldsOf("invoic-to-csv");
+    expect(Object.values(read)).not.toContain(undefined);
+    expect(await fieldsOf("invoic-to-einvoice")).toEqual(read);
+  });
+
+  it("writes the discount of an invoice, and the price for a hundred", async () => {
+    const xml = await inbound(
+      "invoic-to-einvoice",
+      "cn-2030-0201",
+      ["LIN+1++", "ALC+A++++:::LOYALTY'\nMOA+204:4.00'\nTAX+7+VAT+++:::20+S'\nLIN+1++"],
+      ["MOA+176:4.80'", "MOA+125:20.00'\nMOA+176:4.00'"],
+      ["MOA+77:28.80'", "MOA+77:24.00'"],
+      ["MOA+9:28.80'", "MOA+9:24.00'"],
+      ["MOA+125:24.00'\nMOA+124:4.80'", "MOA+125:20.00'\nMOA+124:4.00'"],
+      ["PRI+AAA:12.00'", "PRI+AAA:1200.00:::100:PCE'"],
+    );
+    expect(xml).toContain("<cbc:AllowanceChargeReason>LOYALTY</cbc:AllowanceChargeReason>");
+    expect(xml).toMatch(/<cbc:BaseQuantity[^>]*>100<\/cbc:BaseQuantity>/);
+    expect(xml).toMatch(/<cbc:TaxExclusiveAmount[^>]*>20\.00<\/cbc:TaxExclusiveAmount>/);
+  });
+});
+
+describe("csv-to-invoic", () => {
+  const invoices = (...changes: Change[]) => outbound("csv-to-invoic", "inv-2030-0101", ...changes);
+
+  it("refuses a credit note with a negative total, which its kind would take off twice", async () => {
+    await expect(invoices(["EUR;24,00;4,80;28,80;", "EUR;-24,00;-4,80;-28,80;"])).rejects.toThrow(
+      /\(document 2\): CANONICAL_INVALID in totals\.grossTotal: it is -28\.80, and the amounts of a credit note are positive/,
+    );
   });
 });
 

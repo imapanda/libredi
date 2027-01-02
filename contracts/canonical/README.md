@@ -96,8 +96,8 @@ the place, and the name of the rule. Amounts are added exactly, never as binary 
 | Invoice | `netTotal` | The lines, less the discounts, plus the charges, make `totals.netTotal` |
 | Invoice | `oneSubtotalPerRate` | `taxSubtotals` has one entry per category and rate (`5.5` and `5.50` are one) |
 | Invoice | `taxableAmount` | The lines and the adjustments of a rate make the `taxableAmount` of its entry |
-| Invoice | `subtotalOfEachRate` | Every rate of a line or of an adjustment has its entry |
-| Invoice | `taxAmount` | The `taxAmount` of an entry is its base times its rate, give or take its rounding (below); at a rate of zero, nothing |
+| Invoice | `subtotalOfEachRate` | Every rate of a line or of an adjustment has its entry, unless its amounts make nothing (free goods, a line taken back) |
+| Invoice | `taxAmount` | The `taxAmount` of an entry is its base times its rate, give or take its rounding (below). Nothing is due in a category other than `standard`, even when a rate is written for information |
 | Invoice | `taxTotal` | The taxes of the entries make `totals.taxTotal` |
 | Invoice | `grossTotal` | `netTotal` and `taxTotal` make `grossTotal` |
 | Invoice | `payableAmount` | `grossTotal`, less `prepaidAmount`, plus `roundingAmount`, makes `payableAmount` |
@@ -105,19 +105,27 @@ the place, and the name of the rule. Amounts are added exactly, never as binary 
 | Despatch advice | `packedLine` | The packages hold lines that the document has |
 
 - **Rounding of amounts.** Amounts of two decimals are added exactly. A finer one (a line of `12.345`)
-  may have been rounded before it was added: half a cent for each, and for the total.
-- **Rounding of taxes.** Half a cent for each amount of the rate and for the total, five cents at
-  most. Or exactly the tax of each line, rounded to the nearest cent or cut, then added: a thousand
-  lines of 0.33 at 20 % make 70.00 or 60.00 that way, and 66.00 at once. All three are taken, and
-  68.00 is not.
+  may have been rounded before it was added: half a cent for each, and for the total, always less
+  than 1.00 in all.
+- **Rounding of taxes.** Half a cent for each amount of the rate and for the total, always less than
+  1.00 in all, as the official rules of EN 16931 allow (BR-CO-17): a supplier may round the tax of
+  each delivery note of a month, or start from prices with tax. Or exactly the tax of each line,
+  rounded to the nearest cent or cut, then added: a thousand lines of 0.33 at 20 % make 70.00 or
+  60.00 that way, and 66.00 at once. All three are taken, and 68.00 is not. An invoice of three
+  lines is held to two cents.
 - **Currencies.** The cent is a cent, unless the currency has another smallest unit and the totals
   use it: the thousandth of a Tunisian dinar whose totals have thousandths, the franc of a CFP franc
   whose totals have no decimals. An ERP that keeps two decimals for its dinars rounds to the cent.
+  The Taiwan dollar, the forint, the rupiah and the Colombian peso are as the franc: invoices there
+  have no hundredths, though the standard gives them some.
   The currency decides, not the amounts alone: 100.00 euros is as exact as 100.01.
 - **A rate that is not given.** When an adjustment has no `tax`, or a `standard` tax no `rate`, the
   base of each rate is not known: `taxableAmount` and `subtotalOfEachRate` are not checked. The
-  others are, `taxAmount` within the same five cents: what the lines of a rate leave of its base
-  counts as one amount more.
+  others are, `taxAmount` with the same rounding: what the lines of a rate leave of its base counts
+  as one amount more.
+- **One document stops its file.** A file of twenty invoices of which one does not add up fails
+  whole, and the error names the first. Ask the partner for a corrected file under a new
+  interchange reference: the same one again is a duplicate.
 - **What is not checked**: that a line's amount is its quantity times its price (prices are often
   rounded), and that line numbers differ in a document without packages.
 
@@ -128,6 +136,9 @@ schemas of a version live in `contracts/canonical/v<N>/` and their `$id` contain
 
 - **Within a version**, only compatible changes: add a document type, an optional property or a
   definition, or relax a constraint.
+- **A rule between fields** may be added within a version when a document that breaks it is wrong,
+  and not only unusual. The [upgrade notes](../../docs/upgrades.md) then say so, and
+  `libredi recheck` finds who would meet it.
 - **A new major version** is needed to remove or rename a property, make one required, tighten
   a constraint or add a value to an enumeration. It is published in `v2/` next to `v1/`, which
   stays until no mapping targets it.

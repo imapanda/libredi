@@ -69,6 +69,13 @@ function written(value: Exact): string {
   return `${value.units < 0n ? "-" : ""}${whole}.${fraction}`;
 }
 
+/**
+ * Most halves of a unit that a total or a tax may differ by, whatever the number of amounts that
+ * were rounded: 199 half cents are just under 1.00, what the official rules of EN 16931 allow a tax
+ * (BR-CO-17). A supplier that rounds the tax of each delivery note of a month needs it.
+ */
+const MOST_HALVES = 199;
+
 /** `halves` times half the smallest unit of a currency of `decimals` decimals. */
 const halfUnits = (halves: number, decimals: number): Exact => ({
   units: 5n * BigInt(halves) * (decimals === 0 ? 10n : 1n),
@@ -78,7 +85,7 @@ const halfUnits = (halves: number, decimals: number): Exact => ({
 /**
  * Amounts added up, with how far from the sum a total may be. Amounts of the decimals of their
  * currency are added exactly. Each finer one (a line of 12.3456) may have been rounded before its
- * sender added it, and so may the total: half a unit each.
+ * sender added it, and so may the total: half a unit each, {@link MOST_HALVES} in all.
  */
 class Sum {
   #total = ZERO;
@@ -97,10 +104,14 @@ class Sum {
 
   /** What `given` says instead of the sum, or null when it agrees. */
   refuses(given: string): string | null {
-    const margin = this.#finer === 0 ? ZERO : halfUnits(this.#finer + 1, this.#decimals);
+    const halves = Math.min(this.#finer + 1, MOST_HALVES);
+    const margin = this.#finer === 0 ? ZERO : halfUnits(halves, this.#decimals);
     return over(size(plus(exact(given), this.#total, -1n)), margin) ? written(this.#total) : null;
   }
 }
+
+/** Currencies with hundredths in the standard, and none on the invoices of their country. */
+const WHOLE_BY_USE: ReadonlySet<string> = new Set(["COP", "HUF", "IDR", "TWD"]);
 
 /** The decimals of the last currency asked for: a worker sees the same one again and again. */
 let lastCurrency = { code: "EUR", decimals: CENTS };
@@ -116,7 +127,8 @@ function decimalsOf(invoice: Invoice): number {
   if (lastCurrency.code !== currency) {
     const format = new Intl.NumberFormat("en", { style: "currency", currency });
     const { maximumFractionDigits = CENTS } = format.resolvedOptions();
-    lastCurrency = { code: currency, decimals: maximumFractionDigits };
+    const decimals = WHOLE_BY_USE.has(currency) ? 0 : maximumFractionDigits;
+    lastCurrency = { code: currency, decimals };
   }
   const { decimals } = lastCurrency;
   if (decimals === CENTS) return CENTS;
@@ -130,19 +142,20 @@ function decimalsOf(invoice: Invoice): number {
 }
 
 /**
- * A tax category and its rate, as two documents that mean the same write them: 5.50 is 5.5, and a
- * category without tax has the rate 0 whether it is written or not. Null for a standard rate that
- * is not given: nothing says which one it is.
+ * A tax category and its rate, as two documents that mean the same write them: 5.50 is 5.5. Only
+ * the standard category has a rate: with the others, one that is written says what the goods would
+ * have been taxed, and nothing is due. Null for a standard rate that is not given: nothing says
+ * which one it is.
  */
-function rateOf(tax: Tax): string | null {
-  if (tax.rate === undefined)
-    return tax.category === "standard" ? null : `${tax.category} 0/${CENTS}`;
-  const { units, scale } = exact(tax.rate);
-  return `${tax.category} ${units}/${scale}`;
+function rateOf({ category, rate }: Tax): string | null {
+  if (category !== "standard") return category;
+  if (rate === undefined) return null;
+  const { units, scale } = exact(rate);
+  return `${category} ${units}/${scale}`;
 }
 
-const shownTax = (tax: Tax): string =>
-  tax.rate === undefined ? tax.category : `${tax.category} at ${tax.rate} %`;
+const shownTax = ({ category, rate }: Tax): string =>
+  rate === undefined || category !== "standard" ? category : `${category} at ${rate} %`;
 
 /** What an invoice taxes at one rate: the lines and adjustments of that rate. */
 interface Taxed {
@@ -177,14 +190,12 @@ function taxedOneByOne(amounts: readonly Exact[], percent: Exact, decimals: numb
   return [exactly(rounded), exactly(truncated)];
 }
 
-/** Most halves of a unit that a tax may differ by, when its amounts do not explain more. */
-const MOST_HALVES = 10;
-
 /**
  * What the tax of a rate should be, when the one given is not it; null when it agrees. A sender
- * computes it on the base and rounds it once, or for some parts of the invoice: half a unit for each
- * amount and for the total, five units at most. Or it rounds the tax of every amount and adds
- * them, which ten thousand lines of 0.33 take further: then it is that sum, which is computed.
+ * computes it on the base and rounds it once, or for some parts of the invoice, such as its delivery
+ * notes: half a unit for each amount and for the total, {@link MOST_HALVES} at most. Or it rounds the
+ * tax of every amount and adds them, which ten thousand lines of 0.33 take further: then it is that
+ * sum, which is computed.
  * What the amounts of the rate leave of its base, when some amount of the invoice does not say its
  * rate, counts as one more amount: it widens nothing.
  */
@@ -193,7 +204,7 @@ function refusedTax(
   amounts: readonly Exact[],
   decimals: number,
 ): string | null {
-  const percent = exact(subtotal.rate ?? "0");
+  const percent = subtotal.category === "standard" ? exact(subtotal.rate ?? "0") : ZERO;
   const given = exact(subtotal.taxAmount);
   const base = exact(subtotal.taxableAmount);
   const due = taxOn(base, percent);
@@ -304,13 +315,17 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
       return {
         path: `${at}.taxAmount`,
         rule: "taxAmount",
-        message: `it is ${subtotal.taxAmount}, and ${shownTax(subtotal)} of ${subtotal.taxableAmount} is ${due}`,
+        message:
+          subtotal.category === "standard"
+            ? `it is ${subtotal.taxAmount}, and ${shownTax(subtotal)} of ${subtotal.taxableAmount} is ${due}`
+            : `it is ${subtotal.taxAmount}, and nothing is due in the category ${subtotal.category}`,
       };
     }
   }
   if (attributed) {
-    for (const [rate, { path, tax }] of taxed) {
-      if (rates.has(rate)) continue;
+    for (const [rate, { path, tax, sum }] of taxed) {
+      // Nothing is taxed at a rate whose amounts make nothing: free goods, or a line taken back.
+      if (rates.has(rate) || sum.refuses("0") === null) continue;
       return {
         path,
         rule: "subtotalOfEachRate",
