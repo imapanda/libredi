@@ -28,7 +28,9 @@ export function diffJson(expected: unknown, actual: unknown, path = ""): Differe
       if (!Object.hasOwn(actual, key)) {
         differences.push({ path: at, kind: "missing", expected: expected[key] });
       } else {
-        differences.push(...diffJson(expected[key], actual[key], at));
+        // One at a time: as the arguments of one call, a long list of them would not fit the stack.
+        for (const difference of diffJson(expected[key], actual[key], at))
+          differences.push(difference);
       }
     }
     for (const key of Object.keys(actual)) {
@@ -46,7 +48,9 @@ export function diffJson(expected: unknown, actual: unknown, path = ""): Differe
         differences.push({ path: at, kind: "missing", expected: expected[i] });
       else if (i >= expected.length)
         differences.push({ path: at, kind: "unexpected", actual: actual[i] });
-      else differences.push(...diffJson(expected[i], actual[i], at));
+      else {
+        for (const difference of diffJson(expected[i], actual[i], at)) differences.push(difference);
+      }
     }
     return differences;
   }
