@@ -1,0 +1,22 @@
+{
+  "sample": "missing-envelope-segment-ge.x12",
+  "kind": "invalid",
+  "description": "The group has no GE.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "MISSING_ENVELOPE_SEGMENT",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 10,
+        "tag": "IEA",
+        "element": null,
+        "component": null
+      },
+      "expected": "GE",
+      "found": "IEA"
+    }
+  ]
+}

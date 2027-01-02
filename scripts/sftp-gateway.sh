@@ -1,0 +1,283 @@
+#!/bin/sh
+# Sets up the SFTP gateway (SFTPGo) for Libredi through its REST API (docs/install.md, "First partner
+# over SFTP"; docs/sftp-gateway.md). Each command can be run again: it updates what is there.
+#
+#   scripts/sftp-gateway.sh rules [--hook <URL>]
+#       The event rules of infra/sftpgo/upload-rule.json, which hand each file uploaded into an in/
+#       folder to the connectors, with the password of config/secrets/sftpgo-hook-password. --hook is
+#       the connectors' hook as the gateway reaches it, when it is not Compose's.
+#   scripts/sftp-gateway.sh sweeper [--new-key]
+#       The account of the connectors' sweeper, libredi-sweeper, which sends again the files whose
+#       call failed: it reaches the in/ folders only, with an API key only. Its key goes to
+#       config/secrets/sftpgo-api-key, unless the file holds a key of the account already. Another
+#       key is made when the file holds none, or one that is not the account's, and with --new-key: the
+#       key that was there, and every other key of the account, are then deleted from the gateway.
+#   scripts/sftp-gateway.sh user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>]
+#       [--disable | --enable]
+#       The user of a partner, or of the ERP: it logs in with the public keys of the file (one a
+#       line), from the addresses given, with at most n sessions at once (2); it puts files in in/ and
+#       renames them there, overwrites none, and takes files from out/. A user that exists keeps what
+#       is not given. Disabled, or given other keys, its open sessions are closed. While the sweeper has
+#       no account in connectors.json, it acts as the user, which keeps what that takes.
+#
+# Run it on the machine of the installation, with the gateway's REST API on 127.0.0.1:8090 (or at
+# SFTPGO_API) and the password of its administrator (admin, or SFTPGO_ADMIN) in SFTPGO_ADMIN_PASSWORD,
+# of .env or the environment. Needs curl and jq, and docker compose for `user` (the user's folders).
+# It prints no secret.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+usage() {
+  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] | sweeper [--new-key] | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>] [--disable | --enable]" >&2
+  exit 2
+}
+fail() { echo "sftp-gateway: $*" >&2; exit 1; }
+[ $# -gt 0 ] || usage
+command=$1
+shift
+for tool in curl jq; do command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"; done
+
+# A setting: the environment's, or the last line of .env that sets it, without quotes, a comment or a
+# carriage return.
+setting() {
+  printenv "$1" 2>/dev/null && return
+  sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d '\r' |
+    sed -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
+}
+config=$(setting LIBREDI_CONFIG_PATH)
+config=${config:-./config}
+secrets=$config/secrets
+new_key=$secrets/.sftpgo-api-key.new
+api=${SFTPGO_API:-http://127.0.0.1:8090/api/v2}
+case "$api" in
+  https://* | http://127.0.0.1[:/]* | http://localhost[:/]* | "http://[::1]"[:/]*) ;;
+  *) fail "$api: the administrator's password goes over https, or to this machine only" ;;
+esac
+account=libredi-sweeper
+home=/srv/sftpgo
+
+work=$(mktemp -d)
+trap 'rm -rf "$work" "$new_key"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
+umask 077
+
+# The administrator's token, from its password: neither is on a command line.
+login() {
+  password=$(setting SFTPGO_ADMIN_PASSWORD)
+  [ -n "$password" ] || fail "no SFTPGO_ADMIN_PASSWORD in .env: open the gateway's administration first (docs/install.md#first-partner-over-sftp, step 2)"
+  printf 'user = "%s:%s"\n' "${SFTPGO_ADMIN:-admin}" "$(printf '%s' "$password" | sed 's/[\\"]/\\&/g')" |
+    curl --silent --show-error --fail --max-time 30 --config - --output "$work/token" "$api/token" ||
+    fail "the gateway does not answer at $api, or refuses its administrator"
+  printf 'Authorization: Bearer %s\n' "$(jq -r .access_token "$work/token")" >"$work/auth"
+  rm -f "$work/token"
+}
+# One call, its body on standard input (none for GET and DELETE): the answer goes to $work/answer and
+# its status to $status.
+request() {
+  method=$1 route=$2
+  set -- --silent --show-error --max-time 30 --request "$method" --header "@$work/auth" \
+    --output "$work/answer" --write-out '%{http_code}'
+  case "$method" in
+    GET | DELETE) ;;
+    *) set -- "$@" --header 'Content-Type: application/json' --data-binary @- ;;
+  esac
+  status=$(curl "$@" "$api/$route") || fail "the gateway does not answer at $api"
+}
+# The same, for a call that must succeed: $3 says what it does.
+must() {
+  request "$1" "$2"
+  case "$status" in
+    2*) ;;
+    *) fail "cannot $3: HTTP $status, $(jq -r '[.message, .error] | map(select(. != null and . != "")) | join(": ")' "$work/answer" 2>/dev/null || true)" ;;
+  esac
+}
+exists() {
+  request GET "$1"
+  case "$status" in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) fail "cannot read $1: HTTP $status" ;;
+  esac
+}
+# Creates or replaces the object of $work/body, by its name, in the collection $1; $3 is the query of
+# a replacement.
+put() {
+  collection=$1 name=$2
+  if exists "$collection/$name"; then
+    must PUT "$collection/$name${3:-}" "update $name" <"$work/body"
+  else
+    must POST "$collection" "create $name" <"$work/body"
+  fi
+}
+
+rules() {
+  hook=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --hook) [ $# -ge 2 ] || usage; hook=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  file=infra/sftpgo/upload-rule.json
+  [ -s "$secrets/sftpgo-hook-password" ] || fail "no $secrets/sftpgo-hook-password: make it first (docs/install.md#first-partner-over-sftp, step 4)"
+  login
+  # The actions first: a rule names its actions.
+  for kind in event_actions event_rules; do
+    jq -r --arg kind "$kind" '.[$kind][].name' "$file" >"$work/names"
+    while IFS= read -r name; do
+      jq --arg kind "$kind" --arg name "$name" --arg hook "$hook" --rawfile password "$secrets/sftpgo-hook-password" '
+        .[$kind][] | select(.name == $name)
+        | if .type == 1 then .options.http_config.password.payload = ($password | rtrimstr("\n"))
+            | if $hook != "" then .options.http_config.endpoint = $hook else . end
+          else . end' "$file" >"$work/body"
+      put "$(printf '%s' "$kind" | tr -d _)" "$name"
+    done <"$work/names"
+  done
+  rm -f "$work/body"
+  echo "The rules $(jq -r '[.event_rules[].name] | join(" and ")' "$file") are set."
+}
+
+# Leaves the sweeper the key $1 only: the key $2, which was in the file, goes, with the others of the
+# account and those of the earlier guide, which could act as any user that let them.
+delete_keys_but() {
+  must GET "apikeys?limit=500" "list the keys"
+  jq -r --arg new "$1" --arg old "$2" --arg user "$account" \
+    '.[] | select(.id != $new and (.id == $old or .user == $user or (.name == "libredi-sweep" and (.user // "") == ""))) | .id' \
+    "$work/answer" >"$work/keys"
+  while IFS= read -r id; do
+    must DELETE "apikeys/$id" "delete the key $id"
+    echo "The key $id, which the sweeper no longer needs, is deleted from the gateway."
+  done <"$work/keys"
+}
+
+sweeper() {
+  another=""
+  case "$#:${1:-}" in
+    0:) ;;
+    1:--new-key) another=yes ;;
+    *) usage ;;
+  esac
+  [ -d "$secrets" ] || fail "no folder $secrets"
+  login
+  # The addresses it may come from, when an operator has set them.
+  : >"$work/account"
+  ! exists "users/$account" || jq -c '.filters.allowed_ip // []' "$work/answer" >"$work/account"
+  jq -n --arg name "$account" --arg home "$home" --slurpfile addresses "$work/account" '{
+    username: $name, status: 1, home_dir: $home,
+    description: "The sweeper of the Libredi connectors: sends again the files whose hook call failed",
+    permissions: {"/": ["list"], "/*/in": ["list", "download", "rename_files", "create_dirs"]},
+    filters: {
+      allow_api_key_auth: true,
+      denied_protocols: ["SSH", "FTP", "DAV"],
+      web_client: ["shares-disabled", "password-change-disabled", "password-reset-disabled", "mfa-disabled",
+        "api-key-auth-change-disabled", "info-change-disabled", "publickey-change-disabled"]
+    }}
+    | if ($addresses[0] // []) == [] then . else .filters.allowed_ip = $addresses[0] end' >"$work/body"
+  put users "$account"
+  # A key is "<id>.<secret>": the id says whose it is.
+  key=$secrets/sftpgo-api-key
+  old=""
+  if [ -s "$key" ]; then
+    old=$(cut -d. -f1 "$key")
+    case "$old" in *[!A-Za-z0-9]*) old="" ;; esac
+  fi
+  if [ -z "$another" ] && [ -n "$old" ] && exists "apikeys/$old" &&
+    [ "$(jq -r '.user // ""' "$work/answer")" = "$account" ]; then
+    delete_keys_but "$old" ""
+    echo "The account $account is set; its key $key stays."
+    return
+  fi
+  jq -n --arg user "$account" '{name: "libredi-sweep", scope: 2, user: $user}' >"$work/body"
+  must POST apikeys "make the key of $account" <"$work/body"
+  jq -j .key "$work/answer" >"$new_key"
+  rm -f "$work/answer"
+  new=$(cut -d. -f1 "$new_key")
+  [ -n "$new" ] || fail "the gateway gave no key"
+  mv "$new_key" "$key"
+  delete_keys_but "$new" "$old"
+  echo "The account $account is set, its key in $key: name the account in sftpGateway.sweep.account of connectors.json, then restart the connectors."
+}
+
+user() {
+  [ $# -gt 0 ] || usage
+  name=$1
+  shift
+  case "$name" in
+    "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) fail "a user's name has letters, digits, dots, dashes and underscores only, and starts with a letter or a digit" ;;
+    "$account") fail "$account is the sweeper's account" ;;
+  esac
+  keys="" sessions="" state=""
+  : >"$work/addresses"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --disable) state=0; shift; continue ;;
+      --enable) state=1; shift; continue ;;
+    esac
+    [ $# -ge 2 ] || usage
+    case "$1" in
+      --key) keys=$2 ;;
+      --address) printf '%s\n' "$2" >>"$work/addresses" ;;
+      --sessions) sessions=$2 ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  case "$sessions" in *[!0-9]* | 0*) fail "--sessions is a number, 1 or more" ;; esac
+  if [ -n "$keys" ]; then
+    grep -v '^[[:space:]]*$' "$keys" >"$work/keys" 2>/dev/null || fail "no public key in $keys"
+    ! grep -q 'PRIVATE KEY' "$work/keys" || fail "$keys is a private key: give the public one (.pub)"
+  else
+    : >"$work/keys"
+  fi
+  login
+  if exists "users/$name"; then
+    done_="updated"
+    jq 'del(.password)' "$work/answer" >"$work/user"
+  else
+    [ -s "$work/keys" ] || fail "no user $name yet: --key gives its public key"
+    done_="created"
+    jq -n --arg name "$name" --arg home "$home/$name" '{username: $name, status: 1, home_dir: $home, max_sessions: 2}' >"$work/user"
+  fi
+  # A sweeper without an account, as that of an installation of 1.0.0-rc.1, acts as the user: refused,
+  # it would not send its files again, and would get the connectors banned (#646).
+  acts=$(jq -r '.sftpGateway.sweep // empty | if (.account // "") == "" then "yes" else empty end' \
+    "$config/connectors/connectors.json" 2>/dev/null || true)
+  # Keys only, and no API key: the sweeper has its own account. No overwrite: a file waiting in in/ is
+  # never replaced (#661). No folder of its own in in/, where nothing would look; and the folders of
+  # the rules (in/.processed, in/.waiting, in/.rejected) to read only.
+  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" --arg acts "$acts" '
+    def lines: split("\n") | map(select(. != ""));
+    .permissions = {"/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"], "/out": ["list", "download"]}
+    | .filters = (.filters // {}) + {allow_api_key_auth: false,
+        denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"]}
+    | if $acts == "" then . else
+        .permissions["/in"] += ["download", "create_dirs"] | .filters.allow_api_key_auth = true
+        | .filters.denied_login_methods -= ["password"] end
+    | if ($keys | lines) != [] then .public_keys = ($keys | lines) else . end
+    | if ($addresses | lines) != [] then .filters.allowed_ip = ($addresses | lines) else . end
+    | if $state != "" then .status = ($state | tonumber) else . end
+    | if $sessions != "" then .max_sessions = ($sessions | tonumber)
+      elif (.max_sessions // 0) == 0 then .max_sessions = 2 else . end' "$work/user" >"$work/body"
+  directory=$(jq -r .home_dir "$work/body")
+  [ "$directory" = "$home/$name" ] || fail "the home folder of $name is $directory: the sweeper looks at $home/$name (docs/sftp-gateway.md#the-sweepers-account)"
+  closing=""
+  if [ "$state" = 0 ] || [ -n "$keys" ]; then closing="?disconnect=1"; fi
+  put users "$name" "$closing"
+  # Its folders, which the user may not make: with the right to list / only, it cannot.
+  # shellcheck disable=SC2086 # a command and its arguments
+  ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
+    "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
+    fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
+  echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end)"' "$work/body")."
+  [ -z "$acts" ] ||
+    echo "Without sftpGateway.sweep.account in connectors.json, the sweeper still acts as $name, which keeps what that takes: give the sweeper its account (docs/sftp-gateway.md#the-sweepers-account), then run this again."
+}
+
+case "$command" in
+  rules | sweeper | user) "$command" "$@" ;;
+  *) usage ;;
+esac
