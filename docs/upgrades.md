@@ -103,20 +103,6 @@ path of your installation.
 Since 1.0.0-rc.1, these changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
-- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
-  (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
-  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
-  you upgrade: one without it stays off after the start, with `endpoint disabled` and
-  `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
-  ([connectors](connectors.md#files-in)). Check too that the server removes the
-  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
-  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
-  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
-  counts the refused ones by reason, and the same page says what each reason asks for.
-- **Senders** (migrations 0019 and 0034, #641): the `senders` check
-  ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
-  worker of the new version would refuse, now including an identifier that one sender could
-  carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
 - **Stored secrets** (migration 0022, #790): a password or key that an admin stored with 1.0.0-rc.1
   does not open with the new version, and the connectors stop at their start when their
   configuration names it. The `secrets` check
@@ -135,6 +121,24 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **The configuration of the connectors**: no check reads it before the upgrade. The new version
   refuses `deliver.concurrency` over 16, which 1.0.0-rc.1 took, and stops at its start: lower it
   first.
+- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
+  (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
+  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
+  you upgrade: one without it stays off after the start, with `endpoint disabled` and
+  `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
+  ([connectors](connectors.md#files-in)). Check too that the server removes the
+  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
+  counts the refused ones by reason, and the same page says what each reason asks for.
+- **Senders** (migrations 0019 and 0034, #641): the `senders` check
+  ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
+  worker of the new version would refuse, now including an identifier that one sender could
+  carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Two deployments of the connectors on one database** (#872), one per environment: each tells the
+  others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
+  nothing: upgrade both together, or the jobs of the other environment go on failing after
+  `deliver.foreignWait`.
 - **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit
   log while the services are stopped, about a minute for two million messages; over five minutes,
   `migrate` asks you to accept the time first ([what the start does](#what-the-start-does)). It
