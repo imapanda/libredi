@@ -41,6 +41,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
       "The file holds too many interchanges to answer (CONTRL): ask the partner to split it",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
+    MESSAGE_NOT_READ: "The message has what its directory gives no place to",
     CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
     CONTRL_MIXED: "The file mixes acknowledgements (CONTRL) and other messages",
   },

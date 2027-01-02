@@ -225,6 +225,82 @@ describe("the CONTRL the worker sends back", () => {
     },
   );
 
+  it("checks a partner's file, and answers it, with the rules of the partner (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const numbered = (number: string, reference: string) => {
+      const changed = text
+        .replace(/(BGM\+[^+]*\+)[^+']+/, (_all, head: string) => `${head}${number}`)
+        .replaceAll("IC000112", reference);
+      expect(changed).toContain(number);
+      return new TextEncoder().encode(changed);
+    };
+    const rules = (maxLength: number): Partial<InboundFlow> => ({
+      overrides: [{ directory, dataElements: { "1004": { maxLength } } }],
+    });
+    const long = "P".repeat(36);
+    const ends: (string | undefined)[] = [];
+    for (const [number, reference, overrides] of [
+      // Longer than the directory allows, then as long as the partner is allowed.
+      [long, "IC1", {}],
+      [long, "IC2", rules(40)],
+      // As the directory allows, and longer than the partner says it writes.
+      ["PO-12345", "IC3", rules(6)],
+    ] as const) {
+      const id = await receive(numbered(number, reference), true, "01B", "production", overrides);
+      // What the check says: the mapping, written for another directory, comes after it.
+      const moves = store.transitions.get(id) ?? [];
+      const valid = moves.some((move) => move.to === "validated");
+      ends.push(valid ? "validated" : moves.at(-1)?.error?.code);
+    }
+    expect(ends).toEqual(["VALUE_TOO_LONG", "validated", "VALUE_TOO_LONG"]);
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.outcome])).toEqual([
+      ["IC1", "rejected"],
+      ["IC2", "accepted"],
+      ["IC3", "rejected"],
+    ]);
+  });
+
+  it("reads all that a partner's rules let it send, or fails the file at once (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const bgm = /BGM\+[^']*'\s*/.exec(text)?.[0] as string;
+    const second = bgm.replace(/(BGM\+[^+]*\+)[^+']+/, "$1SECOND");
+    const twice = text
+      .replace(bgm, `${bgm}${second}`)
+      .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`);
+    const received = (reference: string, overrides: NonNullable<InboundFlow["overrides"]>) =>
+      receive(
+        new TextEncoder().encode(twice.replaceAll("IC000112", reference)),
+        true,
+        "01B",
+        "production",
+        { overrides },
+      );
+    // A rule that lets it come twice: both are in the tree the mappings read.
+    const listed = await received("IC1", [
+      { directory, messages: { ORDERS: { nodes: { BGM: { maxOccurs: 2 } } } } },
+    ]);
+    const sha256 = store.documents.get(listed)?.[0]?.edifact as string;
+    const tree = JSON.parse(new TextDecoder().decode(await archive.get(sha256)));
+    expect(JSON.stringify(tree.BGM)).toContain("SECOND");
+    expect(tree.BGM).toHaveLength(2);
+    // One that only hides the error: the tree has room for one, and the other would be lost.
+    const hidden = await received("IC2", [
+      { directory, severity: { TOO_MANY_REPETITIONS: "off" } },
+    ]);
+    const last = store.transitions.get(hidden)?.at(-1);
+    expect([last?.from, last?.to, last?.error?.code]).toEqual([
+      "parsed",
+      "failed",
+      "MESSAGE_NOT_READ",
+    ]);
+    expect(last?.error?.message).toContain("maxOccurs");
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => a.outcome)).toEqual(["accepted", "rejected"]);
+  });
+
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
     const damaged = new TextDecoder()
       .decode(await read(ASKS))

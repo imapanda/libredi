@@ -500,6 +500,25 @@ What to do: In *Partners*, find the partners with an identifier of that value: g
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
 
+### `MESSAGE_NOT_READ`
+
+**A message has what the directory gives no place to.** Severity: error.
+
+The flow has partner rules (`settings.overrides`) that make the file valid, and a message of it
+holds a segment, an element or a component that the tree of the directory has no place for. The
+mapping would not see it, so the worker fails the file instead of losing it, and its CONTRL rejects
+it. It happens when a rule turns off an error such as `TOO_MANY_REPETITIONS`,
+`UNKNOWN_SEGMENT` or `UNEXPECTED_ELEMENT`.
+
+Message: The file is valid with the partner's rules, but a message of it has what the directory
+gives no place to: BGM: segment 3 (BGM) comes again, and the document has room for one: a partner
+that sends several needs a rule that lets them come (maxOccurs). Change the rules of the flow
+(settings.overrides) to allow it, rather than to hide the error.
+
+What to do: When the partner means to send it, allow it: `maxOccurs` for a segment, a group or an
+element that comes several times. The mapping then reads a list. What the directory does not know
+cannot be read: ask the partner to leave it out.
+
 ### `CONTRL_MIXED`
 
 **The file holds acknowledgements (CONTRL) and other messages.** Severity: error.
