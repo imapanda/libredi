@@ -527,6 +527,45 @@ export function describeConfigurationService(
       expect(promoted.settings).toEqual({ parties });
     });
 
+    it("refuses an e-invoice format the worker could not write with, and says where", async () => {
+      const service = await makeService();
+      const { flow, mapping: orders } = await testFlow(service);
+      const mapping = await service.createMapping({ name: "invoices in" });
+      await service.createVersion(mapping.id, {
+        ...mappingDocument(),
+        flow: {
+          direction: "inbound",
+          message: { syntax: "edifact", type: "INVOIC", version: "D.96A" },
+          canonical: { documentType: "invoice", schemaVersion: 1 },
+        },
+      });
+      const invoices = [{ mappingId: mapping.id, version: 1 }];
+      const format = { formatVersion: 1, format: "einvoice", syntax: "ubl" };
+      const save = (mappings: readonly { mappingId: string; version: number }[], f: unknown) =>
+        service.updateFlow("test", flow.id, { mappings, settings: { format: f } });
+      await expect(save(invoices, format)).resolves.toMatchObject({ settings: { format } });
+      await expect(
+        save(invoices, { ...format, data: { parties: [{ gln: "952" }] } }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringMatching(
+          /^settings\.format is not a valid e-invoice format: \/data\/parties\/0\/gln /,
+        ),
+      });
+      // It writes the canonical invoice itself: nothing between the two, and nothing else.
+      const order = { mappingId: orders.id, version: 1 };
+      for (const chain of [[order], [...invoices, order]]) {
+        await expect(save(chain, format)).rejects.toMatchObject({
+          statusCode: 400,
+          message: expect.stringContaining("has one mapping"),
+        });
+      }
+      // The formats of ERP files are the worker's to check, as before.
+      await expect(save([order], { format: "csv" })).resolves.toMatchObject({
+        settings: { format: { format: "csv" } },
+      });
+    });
+
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {
       const service = await makeService();
       const { flow, productionEndpoint } = await testFlow(service);
