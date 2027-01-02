@@ -698,8 +698,10 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 ```
 
 The CONTRL of a message received is delivered the same way, whatever the state of its message, which
-does not wait for it: always send its letter again, rather than replay the message (a replay
-answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
+does not wait for it: never replay the message for it, since a replay answers the partner nothing
+more (#606). The api sends its letter again
+(`POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, #684): no SQL is
+needed. The name of its file ends in `.contrl.edi`.
 
 What a delivery sent twice does depends on the endpoint:
 
@@ -714,12 +716,22 @@ What a delivery sent twice does depends on the endpoint:
   send the letter again only if it did not come. If it came, there is nothing to send: the message
   stays `failed`.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder. Partners that
-share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
-one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
-flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
-message.
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
+after their control reference) means that something else writes those names in that folder.
+Partners that share one endpoint do not: the worker adds the message id to their names. Two
+endpoints that reach one folder do, and the worker cannot tell: set `fileNames` to `per-message` in
+the settings of their flows, beside the endpoint of `acknowledgements` for the CONTRLs
+([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Then, for the file
+refused:
+
+- **an interchange**: its message is `failed`; replay it, and it leaves under a new reference;
+- **a CONTRL**: its message is the order it answers, which the ERP has. **Do not replay it: the ERP
+  would receive the order again.** Send the letter of the CONTRL again under a name that is free,
+  as the owner, in one transaction (here `12-again.contrl.edi`, for the letter 42):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+```
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
@@ -831,11 +843,18 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   asks you to say that you looked at its orders (`newOrders` in the api, which refuses one whose
   bytes are those of its original). Tell the partner that they are processed, since its CONTRL said
   duplicate (26) and a replay does not answer again, and ask it to number its interchanges on from
-  where it was. A replay claims nothing: replay each such message once.
-- **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
-  has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
-  later message of the partner with the same interchange. A replay of a duplicate claims nothing
-  either: a later copy from the partner is a duplicate of the first original, still.
+  where it was. The replay of a duplicate claims nothing: replay each such message once. A later
+  copy from the partner is a duplicate of the first original, still.
+- **A replay of a file that failed its checks** claims its interchanges, which the file itself did
+  not do. If the partner also sent it again, corrected, **under the same control reference**, the
+  worker processes the one it reads first, and the other is its `duplicate`: one order for the ERP.
+  Under another reference, as when its system exports the file again, nothing links the two: **the
+  ERP receives the order twice**. So look for the partner's copy before you replay: if there is one,
+  it also holds the correction, and there is nothing to replay. Once a replay is processed, tell the
+  partner not to send the file again: a copy would be answered as a duplicate (26), or be a second
+  order.
+- **A replay of a file that was processed**, by itself or by another replay, claims nothing and is
+  processed again, as asked: the ERP receives its orders each time.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
   only a file that reached that endpoint can claim that partner's references, and no other partner
