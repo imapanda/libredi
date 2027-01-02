@@ -24,6 +24,7 @@ import {
   jobsOf,
   messages,
   outputs,
+  partnerDays,
   partners,
   throttles,
   transitions,
@@ -590,6 +591,7 @@ const tablesOf = (database: Database): string[] => {
         }),
       ),
     ),
+    ...lines(all(partnerDays).map(({ partnerId, files }) => ["day", partnerId, files])),
     ...lines([...database.committed(counters)].map(([key, c]) => ["counter", key, c.next])),
     ...lines(
       all(jobsOf(MESSAGES_QUEUE)).map((j) => [
@@ -612,6 +614,7 @@ const TABLES: readonly string[] = [
       encode(canonical_sha256, 'hex') FROM api.documents`,
   `SELECT 'file', o.message_id, f.file_name, encode(f.sha256, 'hex'), f.delivered_at IS NOT NULL,
       f.receipt ->> 'messageId' FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
+  "SELECT 'day', partner_id, files FROM api.partner_days",
   `SELECT 'counter', e.key || ' ' || c.partner_id || ' ' || c.kind, c.next_value
       FROM api.reference_counters c JOIN api.environments e ON e.id = c.environment_id`,
   "SELECT 'job', read_ct, message->>'messageId', headers->>'x-pgmq-group' FROM pgmq.q_messages",
@@ -715,7 +718,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the model of PostgreSQL, beside Postg
     async () => {
       for (let seed = FROM; seed < FROM + STORIES; seed++) {
         await owner.query(
-          `TRUNCATE api.messages, api.transitions, api.interchanges, api.outputs, api.documents,
+          `TRUNCATE api.messages, api.partner_days, api.transitions, api.interchanges, api.outputs, api.documents,
             api.archive_objects, api.audit_log, pgmq.q_messages CASCADE`,
         );
         await owner.query("UPDATE api.reference_counters SET next_value = 1");
