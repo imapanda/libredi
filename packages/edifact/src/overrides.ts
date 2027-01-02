@@ -1,5 +1,5 @@
 import type { IssueCode, Severity } from "./issues.ts";
-import { ISSUE_CATALOGUE, isIssueCode } from "./issues.ts";
+import { isIssueCode, severityMayChange } from "./issues.ts";
 import type {
   CodeListView,
   DataElementView,
@@ -330,23 +330,9 @@ export function readingRegistry(
 }
 
 /**
- * The codes of a file of which a part would be read by no one, and no one told: a segment of its
- * envelope is missing, as when the file was cut between two segments; or a segment stands outside
- * any message, as the whole of an order does when its UNH is missing.
- */
-const NOT_READ: ReadonlySet<IssueCode> = new Set([
-  "MISSING_ENVELOPE_SEGMENT",
-  "UNEXPECTED_SEGMENT",
-]);
-
-/** Whether a partner's rule may change the severity of a code: not of a file that is not read whole. */
-const canChangeSeverity = (code: IssueCode): boolean =>
-  ISSUE_CATALOGUE[code].layer !== "tokenizer" && !NOT_READ.has(code);
-
-/**
  * The severities of the documents, in order, the last winning. A code the catalogue does not know,
- * and one of a file that cannot be read whole ({@link canChangeSeverity}), is left out: a
- * partner's rule cannot make a broken file acceptable.
+ * and one of a file that cannot be read whole ({@link severityMayChange}), is left out: a partner's
+ * rule cannot make a broken file acceptable.
  */
 export function severityRules(
   overrides: readonly OverridesView[],
@@ -354,7 +340,7 @@ export function severityRules(
   const rules = new Map<IssueCode, SeverityRule>();
   for (const document of overrides) {
     for (const [code, rule] of Object.entries(document.severity ?? {})) {
-      if (isIssueCode(code) && canChangeSeverity(code)) {
+      if (isIssueCode(code) && severityMayChange(code)) {
         rules.set(code, rule);
       }
     }

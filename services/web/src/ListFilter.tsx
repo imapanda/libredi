@@ -64,7 +64,7 @@ export function useListFilter<T>(
     lines,
     countId,
     filter: (count > FILTERED_FROM || asked !== "") && (
-      <search className="filters">
+      <search className="list-filter">
         <label htmlFor={`${id}-filter`}>{t("list.filter")}</label>
         <input
           id={`${id}-filter`}

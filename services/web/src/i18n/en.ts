@@ -158,6 +158,34 @@ export const en = {
   "partners.scheme.edifact": "EDIFACT identifier",
   "partners.scheme.x12": "X12 identifier",
   "partners.scheme.other": "Other",
+
+  "numbering.title": "Numbers of the interchanges to “{name}”",
+  "numbering.hint":
+    "Each interchange to this partner, acknowledgements included, has the number after the last one. If another EDI provider sent it some before, go on from the provider’s numbers, written the same way: a partner refuses a number it has received already, or takes the interchange for a duplicate and drops it. These numbers are saved on their own, apart from the rest of the partner.",
+  "numbering.loading": "Loading the numbers…",
+  "numbering.error": "The numbers could not be loaded.",
+  "numbering.state.unset":
+    "Nobody has set these numbers, and no interchange was sent: the first one will be number 1.",
+  "numbering.state.set":
+    "An administrator set these numbers, and no interchange was sent since: they can still be changed.",
+  "numbering.state.used": "Interchanges were sent: the next number can only go forward.",
+  "numbering.next": "Next number",
+  "numbering.nextHint":
+    "The last number that the partner received, plus 1. 1 when it never received any.",
+  "numbering.prefix": "Prefix",
+  "numbering.prefixHint": "Capital letters and digits before the number, such as IC.",
+  "numbering.width": "Digits",
+  "numbering.widthHint": "Zeros are added before the number to make that many; 0 adds none.",
+  "numbering.preview": "The next interchange will have the reference",
+  "numbering.problem.prefix": "The prefix has capital letters and digits only, 8 at most.",
+  "numbering.problem.number": "Give the next number, 1 or more.",
+  "numbering.problem.digits":
+    "The next number has more digits than that, so no interchange could be sent: give it more digits.",
+  "numbering.problem.length":
+    "A reference has 14 characters at most, its prefix included: shorten the prefix or give fewer digits.",
+  "numbering.save": "Save the numbers",
+  "numbering.saved": "The numbers are saved.",
+  "numbering.saveError": "The numbers could not be saved.",
   "endpoints.title": "Endpoints",
   "endpoints.new": "New endpoint",
   "endpoints.loading": "Loading endpoints…",
@@ -197,8 +225,6 @@ export const en = {
   "flows.direction.inbound": "Inbound",
   "flows.direction.outbound": "Outbound",
   "flows.mappingStep": "{name}, version {version}",
-  "flows.validation.strict": "Strict validation",
-  "flows.validation.lenient": "Lenient validation",
   "flows.acknowledgement.none": "no acknowledgement",
   "flows.acknowledgement.contrl": "CONTRL acknowledgement",
   "flows.column.status": "Status",
@@ -209,13 +235,15 @@ export const en = {
   "flows.enable": "Enable",
   "flows.enableLabel": "Enable the flow “{name}”",
   "flows.disableConfirm":
-    "Disable the flow “{name}” in test? The files received until it is enabled again fail, and cannot be replayed afterwards.",
+    "Disable the flow “{name}” in test? The files received until it is enabled again fail: replay them once it is.",
   "flows.isEnabled": "The flow “{name}” is enabled.",
   "flows.isDisabled": "The flow “{name}” is disabled.",
   "flows.statusError": "The flow could not be changed.",
   "flows.promote": "Promote to production",
   "flows.promoteLabel": "Promote the flow “{name}” to production",
   "flows.promoted": "Promoted: production now uses this flow.",
+  "flows.promotedDisabled":
+    "Promoted, disabled: in production, the files of this message fail until it is enabled in test and promoted again: replay them then.",
   "flows.promoteError": "The flow could not be promoted.",
   "flows.refused": "Promotion refused, nothing was changed:",
   "flows.fixtureFailed": "Mapping “{mapping}”: the fixture “{fixture}” fails.",
@@ -230,7 +258,6 @@ export const en = {
     "In capitals, such as ORDERS or RECADV: the list suggests the types of the reference flows.",
   "flows.field.messageVersion": "Message version",
   "flows.field.associationCode": "Association code (optional)",
-  "flows.field.validation": "Validation",
   "flows.field.acknowledgement": "Acknowledgement",
   "flows.field.source": "Source endpoint",
   "flows.field.destination": "Destination endpoint",
@@ -253,6 +280,10 @@ export const en = {
     "This message was delivered: its file will be delivered again. I confirm the replay.",
   "replay.redeliverPart":
     "Some interchanges of this file were processed before: a replay delivers them again. I confirm the replay.",
+  "replay.newOrders":
+    "Its interchanges carry references received before. I looked at its orders: they are new, and will be delivered.",
+  "replay.flow": "Several flows could handle this message. Which one?",
+  "replay.chooseFlow": "Choose a flow",
   "replay.redeliverFile":
     "Its file was delivered, whole or in part, or is on its way: it will be delivered again. I confirm the replay.",
   "replay.versions": "Mapping versions",
@@ -292,6 +323,10 @@ export const en = {
   "promotion.newInProduction": "This flow is not in production yet: the promotion creates it.",
   "promotion.partnerCopied":
     "Production has no partner named “{name}” yet: the promotion copies it there, with its identifiers.",
+  "promotion.numbersUnset":
+    "In production, the interchanges to “{name}” start at number 1, acknowledgements included. If another EDI provider sent it some before, set the next number first, on the Partners page of production (if the partner is missing there, create it with the same name and the same identifiers): a promoted flow runs at once.",
+  "promotion.numbersError":
+    "The numbers of the partner’s interchanges in production could not be read: see the Partners page of production before you promote.",
   "promotion.noChange": "Production already has this flow as it is in test.",
   "promotion.changes": "Differences with production: {count}.",
   "promotion.diffCaption": "Differences between test and production",
@@ -299,16 +334,22 @@ export const en = {
   "promotion.column.production": "Production now",
   "promotion.column.test": "After the promotion",
   "promotion.column.change": "Change",
+  "promotion.show": "Show",
   "promotion.absent": "(not in production)",
   "promotion.changed": "Changes",
   "promotion.same": "Same",
   "promotion.gateHint":
     "The promotion runs the fixtures of every mapping first: it is refused, and nothing changes, if one fails or a field has low confidence.",
   "promotion.confirm": "Promote “{name}” to production? Its mapping versions are then frozen.",
+  "promotion.confirmDisabled":
+    "“{name}” is disabled in test: promoted, it is disabled in production too, where the files of this message then fail. Promote it all the same?",
+  "promotion.disabled":
+    "This flow is disabled in test, and so would it be in production: enable it first, unless production must stop taking this message.",
+  "promotion.unknown":
+    "The outcome of the promotion is not known: no answer came in time. The comparison above is read again: it says whether production has this flow.",
   "promotion.field.name": "Name",
   "promotion.field.source": "Source endpoint",
   "promotion.field.destination": "Destination endpoint",
-  "promotion.field.validation": "Validation",
   "promotion.field.acknowledgement": "Acknowledgement",
   "promotion.field.enabled": "Enabled",
   "promotion.field.mappings": "Mappings",
@@ -323,6 +364,8 @@ export const en = {
   "promotion.versionError":
     "A version of this mapping could not be loaded: what changes cannot be shown, and the flow cannot be promoted.",
   "promotion.partsOf": "Tables, fixtures and the rest of the mapping “{name}”",
+  "promotion.partsAll": "All {count} changes are shown.",
+  "promotion.partsShowAll": "Show all {count} changes",
   "promotion.partsMore": "The first {shown} changes are shown, of {count}.",
   "promotion.column.part": "Part",
   "promotion.part.lookup": "Lookup table",
@@ -345,7 +388,7 @@ export const en = {
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
-  "promotion.checkWarnings": "Once promoted, the flow will not receive its files:",
+  "promotion.checkWarnings": "To check before you promote:",
   "promotion.checkFailed": "The promotion would be refused:",
   "promotion.checkAgain": "Check again",
   "tokens.title": "API tokens",
@@ -520,6 +563,7 @@ export const en = {
   "audit.action.token.rotate": "API token rotated",
   "audit.action.partner.create": "Partner created",
   "audit.action.partner.update": "Partner changed",
+  "audit.action.partner.numbering": "Interchange numbers of a partner set",
   "audit.action.endpoint.create": "Endpoint created",
   "audit.action.endpoint.update": "Endpoint changed",
   "audit.action.endpoint.test": "Endpoint connection tested",
@@ -536,6 +580,7 @@ export const en = {
   "audit.action.alert-settings.test": "Test alert sent",
   "audit.action.mcp.call": "Call through the MCP server",
   "audit.action.message.replay": "Message replayed",
+  "audit.action.message.resend-acknowledgement": "Acknowledgement sent again",
   "audit.action.message.refused": "File refused: partner limit",
   "audit.action.message.receive": "File received",
   "audit.action.message.bulk-replay": "Messages replayed together",
@@ -602,6 +647,10 @@ export const en = {
   "tokens.create.environments": "Environments",
   "tokens.create.environmentsHint":
     "What the token may act on. Test only is the safe choice; production is needed to promote a flow. You can only give environments your own token has.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "For an AI assistant",
+  "tokens.create.assistantHint":
+    "Whatever its role, it changes nothing in production, promotes nothing, and manages no token and no secret. This cannot be changed afterwards.",
   "tokens.create.noEnvironment": "Choose at least one environment.",
   "nav.samples": "Validate a sample",
   "samples.title": "Validate a sample",
@@ -672,6 +721,7 @@ export const en = {
   "firstRun.hide": "Hide this guide",
   "firstRun.loading": "Loading the guide…",
   "firstRun.error": "The guide could not be loaded.",
+  "firstRun.steps": "The five steps",
   "firstRun.allDone": "Every step is done. You can hide this guide.",
   "firstRun.later": "After the previous step.",
   "firstRun.status.done": "Done",

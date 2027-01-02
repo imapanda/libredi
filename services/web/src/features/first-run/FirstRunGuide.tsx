@@ -160,6 +160,15 @@ function GuideBody({
     if (current >= 0) headings.current[current]?.focus();
     else headingRef.current?.focus();
   }, [current, loading, headingRef]);
+  // The steps fold once the last is done, however late that is known: what had the focus in them is
+  // gone, and the browser gave it to the document.
+  const before = useRef(current);
+  useEffect(() => {
+    if (before.current >= 0 && current === -1 && document.activeElement === document.body) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+    before.current = current;
+  }, [current, headingRef]);
   const progressed = () => {
     const from = current;
     focusFrom.current = from;
@@ -215,63 +224,74 @@ function GuideBody({
     );
   };
 
+  const steps = (
+    <ol className="plain">
+      {item(
+        0,
+        "firstRun.partner.title",
+        <PartnerStep
+          state={stateOf(0)}
+          production={production}
+          count={testPartners.length}
+          onProgress={progressed}
+        />,
+      )}
+      {item(1, "firstRun.endpoint.title", <EndpointStep state={stateOf(1)} />)}
+      {item(
+        2,
+        "firstRun.flow.title",
+        <FlowStep
+          state={stateOf(2)}
+          partners={testPartners}
+          endpoints={endpoints.data?.items ?? []}
+          flowCount={testFlows.length}
+          onProgress={progressed}
+        />,
+      )}
+      {item(
+        3,
+        "firstRun.message.title",
+        <MessageStep
+          state={stateOf(3)}
+          flow={target}
+          example={targetExample}
+          partner={testPartners.find((partner) => partner.id === target?.partnerId)}
+          endpoints={testEndpoints}
+          firstMessageId={
+            recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
+            last?.id ??
+            recent[0]?.duplicateOf ??
+            undefined
+          }
+          lastFailed={last?.state === "failed" ? last.id : undefined}
+          onProgress={progressed}
+        />,
+      )}
+      {item(4, "firstRun.promotion.title", <PromotionStep state={stateOf(4)} flow={target} />)}
+    </ol>
+  );
   return (
     <section aria-labelledby={titleId}>
       <h2 id={titleId} ref={headingRef} tabIndex={-1}>
         {t("firstRun.title")}
       </h2>
-      <p>{t("firstRun.intro")}</p>
+      {current !== -1 && <p>{t("firstRun.intro")}</p>}
       {loading && !failed && <p role="status">{t("firstRun.loading")}</p>}
       {failed !== undefined && <ProblemMessage error={failed.error} message="firstRun.error" />}
-      {!loading && failed === undefined && (
-        <ol className="plain">
-          {item(
-            0,
-            "firstRun.partner.title",
-            <PartnerStep
-              state={stateOf(0)}
-              production={production}
-              count={testPartners.length}
-              onProgress={progressed}
-            />,
-          )}
-          {item(1, "firstRun.endpoint.title", <EndpointStep state={stateOf(1)} />)}
-          {item(
-            2,
-            "firstRun.flow.title",
-            <FlowStep
-              state={stateOf(2)}
-              partners={testPartners}
-              endpoints={endpoints.data?.items ?? []}
-              flowCount={testFlows.length}
-              onProgress={progressed}
-            />,
-          )}
-          {item(
-            3,
-            "firstRun.message.title",
-            <MessageStep
-              state={stateOf(3)}
-              flow={target}
-              example={targetExample}
-              partner={testPartners.find((partner) => partner.id === target?.partnerId)}
-              endpoints={testEndpoints}
-              firstMessageId={
-                recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
-                last?.id ??
-                recent[0]?.duplicateOf ??
-                undefined
-              }
-              lastFailed={last?.state === "failed" ? last.id : undefined}
-              onProgress={progressed}
-            />,
-          )}
-          {item(4, "firstRun.promotion.title", <PromotionStep state={stateOf(4)} flow={target} />)}
-        </ol>
-      )}
       {current === -1 && !loading && <p role="status">{t("firstRun.allDone")}</p>}
+      {!loading &&
+        failed === undefined &&
+        (current === -1 ? (
+          // Out of the way of what is below it: the steps are there for whoever wants them again.
+          <details>
+            <summary>{t("firstRun.steps")}</summary>
+            {steps}
+          </details>
+        ) : (
+          steps
+        ))}
       <p>
-        <button type="button" onClick={onHide}>
+        <button type="button" className="secondary" onClick={onHide}>
           {t("firstRun.hide")}
         </button>
       </p>

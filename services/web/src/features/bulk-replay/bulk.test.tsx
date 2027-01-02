@@ -81,7 +81,7 @@ describe("replaying several messages from the list", () => {
     expect(api.bulkReplays).toEqual([
       {
         environment: "test",
-        key: expect.stringMatching(/^bulk-[0-9a-f-]{36}$/),
+        key: expect.stringMatching(/^replay-[0-9a-f-]{36}$/),
         body: {
           deliverAgain: [delivered],
           messageIds: [delivered, failed],

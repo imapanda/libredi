@@ -26,19 +26,14 @@ export function sameMessage(
 }
 
 export type DiffField =
-  | "name"
-  | "source"
-  | "destination"
-  | "validation"
-  | "acknowledgement"
-  | "enabled"
-  | "mappings"
-  | "settings";
+  "name" | "source" | "destination" | "acknowledgement" | "enabled" | "mappings" | "settings";
 
 export interface DiffRow {
   readonly field: DiffField;
-  /** What production will have after the promotion. */
-  readonly test: string;
+  /** Which of the settings, such as `format.files[0].name`; absent for a field as a whole. */
+  readonly path?: string;
+  /** What production will have after the promotion; undefined for a setting it loses. */
+  readonly test: string | undefined;
   /** What production has now; undefined when the flow is not in production yet. */
   readonly production: string | undefined;
   readonly changed: boolean;
@@ -54,10 +49,51 @@ export interface CompareContext {
   readonly no: string;
 }
 
+/** A key in a path: in quotes when it is no plain name, so that two keys never make one path. */
+const member = (path: string, key: string): string =>
+  /^[A-Za-z_$][\w$-]*$/.test(key)
+    ? path === ""
+      ? key
+      : `${path}.${key}`
+    : `${path}[${JSON.stringify(key)}]`;
+
+/** What stands for an item of a list in a path: its name when it has one of its own, or its place. */
+const itemOf = (name: string | undefined, index: number): string =>
+  name === undefined
+    ? String(index)
+    : `name=${/^[\w .-]+$/.test(name) ? name : JSON.stringify(name)}`;
+
+/** The names of the items of a list, when each has its own: the columns, records and files of a format. */
+function namesOf(items: readonly unknown[]): readonly string[] | undefined {
+  const names = items.flatMap((item) =>
+    isRecord(item) && typeof item["name"] === "string" ? [item["name"]] : [],
+  );
+  const own = names.length === items.length && new Set(names).size === names.length;
+  return own && names.length > 0 ? names : undefined;
+}
+
+/**
+ * Every value of the settings of a flow, by its path: `format.files[name=orders.csv].encoding`. An
+ * item that has a name goes by it, and the order of the names is a value too: one column put first
+ * is then one change and its own, and not a change of every column after it.
+ */
+function leaves(value: unknown, path = "", into = new Map<string, unknown>()) {
+  const names = Array.isArray(value) ? namesOf(value) : undefined;
+  const entries: [string, unknown][] = Array.isArray(value)
+    ? value.map((item, index) => [`${path}[${itemOf(names?.[index], index)}]`, item])
+    : isRecord(value)
+      ? Object.entries(value).map(([key, item]) => [member(path, key), item])
+      : [];
+  if (names !== undefined) into.set(`${path}[]`, names);
+  if (entries.length === 0) into.set(path, value);
+  for (const [name, item] of entries) leaves(item, name, into);
+  return into;
+}
+
 /**
  * The difference between a test flow and the production flow it will replace, field by field.
  * Endpoints are compared by name, as the promotion finds them in production; mappings by name
- * and version.
+ * and version; settings one by one, since those of a flow hold the whole format of a file.
  */
 export function compareFlows(
   test: Flow,
@@ -80,7 +116,6 @@ export function compareFlows(
     name: flow.name,
     source: endpoint(endpoints, flow.sourceEndpointId),
     destination: endpoint(endpoints, flow.destinationEndpointId),
-    validation: flow.validation,
     acknowledgement: flow.acknowledgement,
     enabled: flow.enabled ? context.yes : context.no,
     mappings: chain(flow),
@@ -89,12 +124,26 @@ export function compareFlows(
   const after = describe(test, context.testEndpoints);
   const before =
     production === undefined ? undefined : describe(production, context.productionEndpoints);
-  return (Object.keys(after) as DiffField[]).map((field) => ({
-    field,
-    test: after[field],
-    production: before?.[field],
-    changed: before === undefined || before[field] !== after[field],
-  }));
+  return (Object.keys(after) as DiffField[]).flatMap((field): DiffRow[] => {
+    const changed = before === undefined || before[field] !== after[field];
+    if (field === "settings" && changed && production !== undefined) {
+      const changes = compareNamed("other", leaves(production.settings), leaves(test.settings));
+      // The long one last: what is about the envelope or the parties is not under a whole format.
+      const inFormat = ({ name }: PartChange) => /^format\b/.test(name);
+      const ordered = [...changes.filter((c) => !inFormat(c)), ...changes.filter(inFormat)];
+      // Whatever the paths say, a difference is never passed over: the whole settings otherwise.
+      if (ordered.length > 0) {
+        return ordered.map(({ name, before: old, after: next }) => ({
+          field,
+          path: name,
+          test: next,
+          production: old,
+          changed,
+        }));
+      }
+    }
+    return [{ field, test: after[field], production: before?.[field], changed }];
+  });
 }
 
 /** A field of a mapping document (contracts/mapping), as far as a review needs it. */
@@ -189,7 +238,25 @@ export interface PartChange {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const written = (value: unknown) => (typeof value === "string" ? value : canonical(value));
+
+/**
+ * A value as it is read: a text as it is, but in quotes when it would read as something else, such as
+ * the text "3" and the number 3, or as nothing, such as a tab.
+ */
+function written(value: unknown): string {
+  if (typeof value !== "string") return canonical(value);
+  const seen = value !== "" && value === value.trim() && !/\p{Cc}/u.test(value);
+  return seen && !isJson(value) ? value : JSON.stringify(value);
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** What differs between two sets of named values: in the order of the second, then what it lost. */
 function compareNamed(

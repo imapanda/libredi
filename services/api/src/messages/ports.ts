@@ -16,9 +16,12 @@ export function sha256Of(bytes: Uint8Array): Sha256 {
 }
 
 export interface IntakeArchive {
-  /** Stores the bytes under their SHA-256; storing the same bytes again changes nothing. */
+  /**
+   * Stores the bytes under their SHA-256, part by part as they come; storing the same bytes again
+   * changes nothing, and a content that fails on the way leaves nothing.
+   */
   put(
-    content: Uint8Array,
+    content: Uint8Array | AsyncIterable<Uint8Array>,
     options?: { expectedSha256?: Sha256 },
   ): Promise<{ sha256: Sha256; size: number; created: boolean }>;
   /**
@@ -33,14 +36,21 @@ export interface IntakeArchive {
 export class MemoryIntakeArchive implements IntakeArchive {
   readonly objects = new Map<Sha256, Uint8Array>();
 
-  async put(content: Uint8Array, options: { expectedSha256?: Sha256 } = {}) {
-    const sha256 = sha256Of(content);
+  async put(
+    content: Uint8Array | AsyncIterable<Uint8Array>,
+    options: { expectedSha256?: Sha256 } = {},
+  ) {
+    const parts: Uint8Array[] = [];
+    if (content instanceof Uint8Array) parts.push(content);
+    else for await (const part of content) parts.push(part);
+    const bytes = new Uint8Array(Buffer.concat(parts));
+    const sha256 = sha256Of(bytes);
     if (options.expectedSha256 !== undefined && options.expectedSha256 !== sha256) {
       throw new Error(`the bytes hash to ${sha256}, not ${options.expectedSha256}`);
     }
     const created = !this.objects.has(sha256);
-    if (created) this.objects.set(sha256, new Uint8Array(content));
-    return { sha256, size: content.byteLength, created };
+    if (created) this.objects.set(sha256, bytes);
+    return { sha256, size: bytes.byteLength, created };
   }
 
   async stat(sha256: Sha256): Promise<{ size: number } | undefined> {
@@ -169,14 +179,16 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
           this.#ports.messages.findByIdempotencyKey(environment, key),
         list: (filter) => this.#ports.messages.list(filter),
         history: (id) => this.#ports.messages.history(id),
+        resendAcknowledgement: (environment, id, sha256) =>
+          this.#ports.messages.resendAcknowledgement(environment, id, sha256),
         flowOf: (id) => this.#ports.messages.flowOf(id),
         counts: (environment, since) => this.#ports.messages.counts(environment, since),
         partnerUsage: (environment, partnerId, day, recent) =>
           this.#ports.messages.partnerUsage(environment, partnerId, day, recent),
       },
       queue: {
-        send: async (queue, job) => {
-          await this.#ports.queue.send(queue, job);
+        send: async (queue, job, group) => {
+          await this.#ports.queue.send(queue, job, group);
           const sent = (this.#ports.queue as Partial<MemoryProcessingQueue>).sent;
           if (sent !== undefined) queued.push(sent.length - 1);
         },
@@ -204,14 +216,30 @@ export const MESSAGES_QUEUE = "messages";
  * triggers it); in memory, they are kept for the tests and a service without a database.
  */
 export interface ProcessingQueue {
-  send(queue: string, job: JobEnvelope): Promise<void>;
+  /** `group`: whose job it is (processingGroup); the groups of a queue are served in turn. */
+  send(queue: string, job: JobEnvelope, group?: string): Promise<void>;
 }
+
+/**
+ * The group of a message's job (#811): its partner, as the worker names it for the steps that
+ * follow, or its endpoint for a file of the ERP, whose partner is not known yet. One partner's
+ * 100,000 files then take turns with the others' instead of going first.
+ */
+export const processingGroup = (message: {
+  readonly environment: string;
+  readonly partnerId: string | null;
+  readonly endpointId: string | null;
+}): string =>
+  `${message.environment}/${message.partnerId ?? (message.endpointId === null ? "" : `endpoint/${message.endpointId}`)}`;
 
 export class MemoryProcessingQueue implements ProcessingQueue {
   readonly sent: { queue: string; job: JobEnvelope }[] = [];
+  /** The group of each job sent, in the same order. */
+  readonly groups: (string | undefined)[] = [];
 
-  async send(queue: string, job: JobEnvelope): Promise<void> {
+  async send(queue: string, job: JobEnvelope, group?: string): Promise<void> {
     this.sent.push({ queue, job });
+    this.groups.push(group);
   }
 }
 

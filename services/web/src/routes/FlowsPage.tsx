@@ -169,50 +169,49 @@ export function FlowsPage() {
                       ))}
                     </ol>
                   </td>
-                  <td>
-                    {t(`flows.validation.${flow.validation}`)},{" "}
-                    {t(`flows.acknowledgement.${flow.acknowledgement}`)}
-                  </td>
+                  <td>{t(`flows.acknowledgement.${flow.acknowledgement}`)}</td>
                   <td>
                     {t(flow.enabled ? "flows.enabled" : "flows.disabled")}
                     <FlowNeeds needs={needsOf(flow, (of) => endpointNames.get(of))} />
                   </td>
                   {editable && (
                     <td>
-                      <button
-                        type="button"
-                        id={`${id}-${flow.id}`}
-                        aria-label={ft("flowForm.edit", { name: flow.name })}
-                        // A form being filled is not thrown away by a click in the list.
-                        disabled={editing !== undefined}
-                        onClick={() => {
-                          setSaved(undefined);
-                          setEditing(flow);
-                        }}
-                      >
-                        {ft("flowForm.change")}
-                      </button>{" "}
-                      <BusyButton
-                        busy={toggle.isPending}
-                        aria-label={t(flow.enabled ? "flows.disableLabel" : "flows.enableLabel", {
-                          name: flow.name,
-                        })}
-                        onClick={() => {
-                          const question = t("flows.disableConfirm", { name: flow.name });
-                          if (flow.enabled && !globalThis.confirm(question)) return;
-                          setSaved(undefined);
-                          toggle.mutate(flow);
-                        }}
-                      >
-                        {t(flow.enabled ? "flows.disable" : "flows.enable")}
-                      </BusyButton>{" "}
-                      <Link
-                        to="/flows/$id/promotion"
-                        params={{ id: flow.id }}
-                        aria-label={t("flows.reviewLabel", { name: flow.name })}
-                      >
-                        {t("flows.review")}
-                      </Link>
+                      <div className="cell-actions">
+                        <button
+                          type="button"
+                          id={`${id}-${flow.id}`}
+                          aria-label={ft("flowForm.edit", { name: flow.name })}
+                          // A form being filled is not thrown away by a click in the list.
+                          disabled={editing !== undefined}
+                          onClick={() => {
+                            setSaved(undefined);
+                            setEditing(flow);
+                          }}
+                        >
+                          {ft("flowForm.change")}
+                        </button>{" "}
+                        <BusyButton
+                          busy={toggle.isPending}
+                          aria-label={t(flow.enabled ? "flows.disableLabel" : "flows.enableLabel", {
+                            name: flow.name,
+                          })}
+                          onClick={() => {
+                            const question = t("flows.disableConfirm", { name: flow.name });
+                            if (flow.enabled && !globalThis.confirm(question)) return;
+                            setSaved(undefined);
+                            toggle.mutate(flow);
+                          }}
+                        >
+                          {t(flow.enabled ? "flows.disable" : "flows.enable")}
+                        </BusyButton>{" "}
+                        <Link
+                          to="/flows/$id/promotion"
+                          params={{ id: flow.id }}
+                          aria-label={t("flows.reviewLabel", { name: flow.name })}
+                        >
+                          {t("flows.review")}
+                        </Link>
+                      </div>
                     </td>
                   )}
                 </tr>

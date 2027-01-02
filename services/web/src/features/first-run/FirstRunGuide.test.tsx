@@ -511,6 +511,11 @@ describe("the first-run guide", () => {
       ),
     ).toBeTruthy();
     expect(await screen.findByText("Every step is done. You can hide this guide.")).toBeTruthy();
+    // The steps are folded: what waits for a person is not under five of them.
+    expect(screen.getByText("The five steps").closest("details")?.open).toBe(false);
+    const order = screen.getByRole("heading", { name: "What waits for a person" });
+    const guide = screen.getByRole("heading", { name: "Get started" });
+    expect(order.compareDocumentPosition(guide)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(document.querySelector('[aria-current="step"]')).toBeNull();
   });
 

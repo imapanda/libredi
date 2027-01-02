@@ -253,6 +253,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         mappings: [],
       }),
     };
+    /** Where a page starts: after this id and name, which are of no row (configuration/pages.ts). */
+    const aPage = Buffer.from(JSON.stringify(["1", "A"])).toString("base64url");
     /** A token of its own for each request that ends one. */
     const aToken = () => create("/tokens", { name: "victim", role: "viewer" });
     const content = bytes("UNA:+.? 'UNB+UNOC:3+A+B+261211:2300+1'");
@@ -265,6 +267,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       [message, { code: "INVALID", message: "The file is not valid." }],
     );
     const [failed] = (await api.call("GET", `${t}/alerts`)).body.items;
+    // An acknowledgement (CONTRL) it sent: each request to send it again finds it given up.
+    const contrl = sha256(bytes("UNB+UNOC:3+B+A+261211:2301+13'"));
+    await api.owner.query(
+      `WITH object AS (
+        INSERT INTO api.archive_objects (sha256, size) VALUES (decode($2, 'hex'), 30)
+        RETURNING sha256
+      ), file AS (
+        INSERT INTO api.message_files (message_id, role, sha256, file_name)
+        SELECT $1::uuid, 'acknowledgement-sent', sha256, '13.contrl.edi' FROM object
+        RETURNING message_id, role, sha256
+      )
+      INSERT INTO api.acknowledgements
+        (message_id, role, sha256, position, interchange_reference, outcome, control_reference)
+      SELECT message_id, role, sha256, 1, '1', 'accepted', '13' FROM file`,
+      [message, contrl],
+    );
+    const givenUp = async () => {
+      await api.owner.query(
+        "UPDATE api.acknowledgements SET failed_at = now(), error = $2 WHERE message_id = $1",
+        [message, { code: "REFUSED", message: "The server refused the file." }],
+      );
+      await api.owner.query("SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb)", [
+        {
+          message: {
+            type: "transport.deliver",
+            messageId: message,
+            payload: { archiveSha256: contrl },
+          },
+        },
+      ]);
+    };
     const aSpecification = () =>
       create(`${t}/specifications`, {
         name: unique("guide"),
@@ -301,7 +334,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         body: { graceHours: 1, expiresInDays: 30 },
       }),
       listEnvironments: () => ({}),
-      listPartners: () => ({ parameters: { environment } }),
+      listPartners: () => ({
+        parameters: { environment, name: "Sample Retail", limit: "10", cursor: aPage },
+      }),
+      getPartner: () => ({ parameters: { environment, id: partner } }),
       createPartner: () => ({
         parameters: { environment },
         body: {
@@ -317,7 +353,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000011" }],
         },
       }),
-      listEndpoints: () => ({ parameters: { environment } }),
+      getPartnerNumbering: () => ({ parameters: { environment, id: changed.partner } }),
+      setPartnerNumbering: () => ({
+        parameters: { environment, id: changed.partner },
+        body: { prefix: "IC", width: 6, next: 901 },
+      }),
+      listEndpoints: () => ({
+        parameters: { environment, name: "drop", partnerId: partner, limit: "10", cursor: aPage },
+      }),
+      getEndpoint: () => ({ parameters: { environment, id: endpoint } }),
       createEndpoint: () => ({
         parameters: { environment },
         body: {
@@ -375,13 +419,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
         body: { input: { documentNumber: "PO-1", lines: [{ quantity: 1 }] } },
       }),
-      listMappings: () => ({}),
+      listMappings: () => ({ parameters: { name: "orders", limit: "10", cursor: aPage } }),
+      getMapping: () => ({ parameters: { id: mapping } }),
       createMapping: () => ({ body: { name: unique("mapping") } }),
       listMappingVersions: () => ({ parameters: { id: mapping, limit: "10", cursor: "5" } }),
       createMappingVersion: () => ({ parameters: { id: mapping }, body: { document: MAPPING } }),
       getMappingVersion: () => ({ parameters: { id: mapping, version: "1" } }),
-      listFlows: () => ({ parameters: { environment } }),
-      createFlow: () => ({
+      listFlows: () => ({
+        parameters: {
+          environment,
+          name: "Orders",
+          partnerId: partner,
+          endpointId: endpoint,
+          limit: "10",
+          cursor: aPage,
+        },
+      }),
+      getFlow: () => ({ parameters: { environment, id: flow } }),
+      createFlow: async () => ({
         parameters: { environment },
         body: {
           partnerId: partner,
@@ -391,7 +446,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           messageType: "DESADV",
           messageVersion: unique("V"),
           associationCode: "EAN008",
-          sourceEndpointId: endpoint,
+          // An outbound flow has its source endpoint alone.
+          sourceEndpointId: await create(`${t}/endpoints`, {
+            name: unique("erp"),
+            kind: "local-folder",
+          }),
           destinationEndpointId: endpoint,
           validation: "strict",
           acknowledgement: "none",
@@ -409,7 +468,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           name: "Changed",
           sourceEndpointId: endpoint,
           destinationEndpointId: null,
-          validation: "lenient",
+          validation: "strict",
           acknowledgement: "contrl",
           settings: { acknowledgements: { endpoint: "drop" } },
           enabled: true,
@@ -435,6 +494,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           deliverAgain: true,
         },
       }),
+      resendAcknowledgement: async () => {
+        await givenUp();
+        return { parameters: { environment, id: message, sha256: contrl } };
+      },
       replayMessages: () => ({
         parameters: { environment, "Idempotency-Key": unique("bulk").replace(" ", "-") },
         body: {

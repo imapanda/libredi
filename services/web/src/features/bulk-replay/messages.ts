@@ -22,6 +22,7 @@ export const bulkEn = {
   "bulk.clear": "Clear the selection",
   "bulk.confirmTitle": "Confirm the replay in {environment}",
   "bulk.confirmCount": "Messages to replay: {count}.",
+  "bulk.confirmNames": "The files",
   "bulk.confirmText":
     "With version {version} of the mapping “{mapping}”. Each becomes a new message, linked to its original; the action and each replay go to the audit log.",
   "bulk.confirmFlow":

@@ -172,46 +172,58 @@ export function MessagesPage() {
       <PageHeading title="messages.title" />
       <form onSubmit={submit} aria-labelledby={`${id}-filters`} className="filters">
         <h2 id={`${id}-filters`}>{t("messages.filters")}</h2>
-        <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
-        <select
-          {...field("environment")}
-          onChange={(event) => {
-            const environment = event.target.value as EnvironmentKey;
-            // A partner of one environment does not exist in the other.
-            setDraft((current) => ({ ...current, environment, partner: "" }));
-          }}
-        >
-          {environments.map((key) => (
-            <option key={key} value={key}>
-              {t(`environment.${key}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-state`}>{t("messages.state")}</label>
-        <select {...field("state")}>
-          <option value="">{t("messages.state.any")}</option>
-          {MESSAGE_STATES.map((state) => (
-            <option key={state} value={state}>
-              {t(`state.${state}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-partner`}>{t("messages.partner")}</label>
-        <select {...field("partner")}>
-          <option value="">{t("messages.partner.any")}</option>
-          {offered.data?.items.map((partner) => (
-            <option key={partner.id} value={partner.id}>
-              {partner.name}
-            </option>
-          ))}
-        </select>
+        <div className="field">
+          <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
+          <select
+            {...field("environment")}
+            onChange={(event) => {
+              const environment = event.target.value as EnvironmentKey;
+              // A partner of one environment does not exist in the other.
+              setDraft((current) => ({ ...current, environment, partner: "" }));
+            }}
+          >
+            {environments.map((key) => (
+              <option key={key} value={key}>
+                {t(`environment.${key}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-state`}>{t("messages.state")}</label>
+          <select {...field("state")}>
+            <option value="">{t("messages.state.any")}</option>
+            {MESSAGE_STATES.map((state) => (
+              <option key={state} value={state}>
+                {t(`state.${state}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-partner`}>{t("messages.partner")}</label>
+          <select {...field("partner")}>
+            <option value="">{t("messages.partner.any")}</option>
+            {offered.data?.items.map((partner) => (
+              <option key={partner.id} value={partner.id}>
+                {partner.name}
+              </option>
+            ))}
+          </select>
+        </div>
         {offered.isError && <ProblemMessage error={offered.error} message="partners.error" />}
-        <label htmlFor={`${id}-from`}>{t("messages.from")}</label>
-        <input type="date" {...field("from")} />
-        <label htmlFor={`${id}-to`}>{t("messages.to")}</label>
-        <input type="date" {...field("to")} />
-        <label htmlFor={`${id}-q`}>{t("messages.search")}</label>
-        <input type="search" {...field("q")} maxLength={200} />
+        <div className="field">
+          <label htmlFor={`${id}-from`}>{t("messages.from")}</label>
+          <input type="date" {...field("from")} />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-to`}>{t("messages.to")}</label>
+          <input type="date" {...field("to")} />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-q`}>{t("messages.search")}</label>
+          <input type="search" {...field("q")} maxLength={200} />
+        </div>
         <button type="submit">{t("messages.apply")}</button>
       </form>
 
@@ -314,9 +326,10 @@ export function MessagesPage() {
             </BusyButton>
           )}
           {replays && replayable.length > 0 && (
-            // A panel per environment: what was reviewed in one is never sent to another.
+            // A panel per list: what was reviewed in one is never sent from another, where its
+            // messages are not shown.
             <BulkReplayPanel
-              key={filters.environment}
+              key={JSON.stringify(filters)}
               environment={filters.environment}
               selected={selected}
               capped={capped}

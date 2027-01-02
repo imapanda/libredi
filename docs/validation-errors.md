@@ -58,7 +58,8 @@ character set, a file that is cut off, a message too large to check.
 **The UNA service string is not valid.** Severity: error.
 
 The UNA string, which declares the six service characters, uses a character that is not
-punctuation, a decimal mark that is neither . nor ,, or the same character twice.
+punctuation, a decimal mark that is neither . nor ,, or the same character twice. A space is read
+as no release character, or no repetition separator, in the position of these two.
 
 Message: The UNA service string is not valid: the component separator and the element separator
 are both ':'.
@@ -66,6 +67,17 @@ are both ':'.
 What to do: Write UNA followed by six different punctuation marks: component separator, element
 separator, decimal mark (. or ,), release character, repetition separator (a space before syntax
 version 4) and segment terminator. The usual string is UNA:+.? '.
+
+#### `NO_INTERCHANGE`
+
+**The file holds no interchange.** Severity: error.
+
+The file is empty, or has nothing but line breaks and spaces.
+
+Message: The file holds no interchange: it is empty, or blank.
+
+What to do: Check that the file was written and received whole: an empty file is often one that
+was picked up before its sender had finished it.
 
 #### `UNEXPECTED_END_OF_FILE`
 
@@ -85,7 +97,8 @@ every segment ends with its terminator.
 **A segment does not start with a valid tag.** Severity: error.
 
 A segment does not begin with three capital letters or digits followed by the element separator or
-the terminator.
+the terminator. Line breaks, spaces and tabs between segments are read over. When the file starts
+as UTF-16 or EBCDIC text does, the message says so.
 
 Message: Segment 4 does not start with a valid tag: a tag is three capital letters or digits
 followed by the element separator "+" or the segment terminator "'", but found "a".
@@ -99,7 +112,8 @@ before this point.
 **A character is not allowed in the character set.** Severity: error.
 
 A value holds a byte that the character set named in UNB does not allow, such as a lowercase
-letter in UNOA, a control character, or a broken UTF-8 sequence in UNOW.
+letter in UNOA, a control character (a line break inside a segment is one), or a broken UTF-8
+sequence in UNOW.
 
 Message: Invalid character in UNOA: "p" is not a character of UNOA.
 
@@ -111,14 +125,59 @@ character.
 
 **The character set is not supported.** Severity: error.
 
-The syntax identifier in UNB is not one of the character sets that are read: UNOA, UNOB, UNOC or
-UNOW. Values are then read as ISO 8859-1 and not checked.
+The syntax identifier in UNB is not one of the character sets that are read: UNOA and UNOB
+(ASCII), UNOC to UNOL (the parts of ISO 8859) or UNOW (UTF-8). Or UNB names, in the fourth
+component of its first element, another encoding than the one of the set. Values are then read as
+ISO 8859-1 and not checked.
 
-Message: The character set "UNOZ" is not supported (UNOA, UNOB, UNOC and UNOW are); values are
-read as ISO 8859-1 and not checked.
+Message: The character set "UNOZ" is not supported (UNOA to UNOL, and UNOW are); values are read
+as ISO 8859-1 and not checked.
 
-What to do: Declare UNOA, UNOB, UNOC or UNOW in the first component of the first element of UNB,
-and write the file in that set.
+What to do: Declare one of UNOA to UNOL, or UNOW, in the first component of the first element of
+UNB, and write the file in that set.
+
+#### `WRONG_ENCODING`
+
+**The file is in UTF-8, and UNB says otherwise.** Severity: error.
+
+The interchange comes after the byte order mark of UTF-8, UNB names a part of ISO 8859 (UNOC to
+UNOL), and a value has a letter outside ASCII, which the two read differently. Reported once per
+interchange, at the first value.
+
+Message: The byte order mark before the interchange says that it is in UTF-8, and UNB names UNOC:
+"Ã©" here would be "é".
+
+What to do: Ask the sender to name UNOW, which is UTF-8, or to write the file in the character set
+that UNB names, without a byte order mark.
+
+#### `SUSPECT_ENCODING`
+
+**The file is probably in UTF-8, and UNB says otherwise.** Severity: warning.
+
+UNB names UNOC, UNOK or UNOL, where a byte is a letter, and the accents of a value are the pairs
+of bytes of UTF-8. The values are read in the set that UNB names, as the syntax requires, so each
+of these letters comes out as two characters. Reported once per interchange, at the first value.
+It is a guess: text of the letters U+00A0 to U+00FF is recognised, and other files in UTF-8 may
+not be.
+
+Message: UNB names UNOC, but the values are probably in UTF-8: "Ã©" here would be "é".
+
+What to do: Ask the sender to write the file in the character set that UNB names, or to name UNOW,
+which is UTF-8.
+
+#### `UNNEEDED_RELEASE_CHARACTER`
+
+**A release character stands before a character that needs none.** Severity: warning.
+
+The release character makes the next character part of the text, and is left out of the value.
+Before a character that is not a service character, of this file or of the usual ones, it has no
+use: the sender may have meant it as text, a question mark most often. Reported once per value.
+
+Message: The release character "?" stands before "N", which needs none, and is left out of the
+value.
+
+What to do: If the character belongs to the text, the sender must write it twice ("??" for a
+question mark). If it does not, nothing is missing.
 
 #### `MESSAGE_TOO_LARGE`
 
@@ -190,21 +249,22 @@ UNH and UNT around a message. Checked without a registry.
 
 **The syntax version is not supported.** Severity: error.
 
-The second component of the first element of UNB is not 3 or 4, the ISO 9735 syntax versions that
-are read. An empty version is a missing mandatory element instead.
+The second component of the first element of UNB is not one of the ISO 9735 syntax versions, 1 to
+4. Versions 1 and 2 are read as version 3. An empty version is a missing mandatory element
+instead.
 
 Message: UNB declares syntax version 9, which is not supported.
 
-What to do: Use syntax version 3 or 4, as the second component of the first element of UNB (for
-example UNOC:3).
+What to do: Use syntax version 3 or 4 (1 and 2 are read too), as the second component of the first
+element of UNB (for example UNOC:3).
 
 #### `MISSING_ENVELOPE_SEGMENT`
 
 **An envelope segment is missing.** Severity: error.
 
 A message has no UNT, a group no UNE, an interchange no UNZ, or the messages are not preceded by a
-UNB. The position is the segment found where the missing one belongs, or the one after the last
-when the file ends.
+UNB, or a UNA string is not followed by one. The position is the segment found where the missing
+one belongs, or the one after the last when the file ends.
 
 Message: The UNT segment is missing.
 
@@ -232,6 +292,18 @@ The position is its UNE.
 Message: The group holds no message.
 
 What to do: Send a group only with the messages it carries, or leave the group out.
+
+#### `GROUPS_AND_MESSAGES_MIXED`
+
+**An interchange has messages both in groups and in none.** Severity: error.
+
+An interchange has at least one group (UNG to UNE) and at least one message outside any group. ISO
+9735 allows one or the other: UNZ counts the groups when there are some, so no count would show
+that a message outside them was lost. Reported once per interchange, where the second kind begins.
+
+Message: The interchange has groups, and messages that are in none.
+
+What to do: Put every message in a group, or none.
 
 #### `UNEXPECTED_SEGMENT`
 
@@ -309,6 +381,19 @@ Message: UNZ closes interchange IC999999, but UNB opened interchange IC000001.
 
 What to do: Write the interchange control reference of UNB (its fifth element) as the second
 element of UNZ.
+
+#### `INVALID_DATE_TIME`
+
+**The date or the time of preparation is not one.** Severity: warning.
+
+The date of preparation in UNB or UNG is not a day of the calendar written YYMMDD (CCYYMMDD in
+syntax version 4), or the time is not HHMM. Nothing of the messages depends on it, so the file is
+read.
+
+Message: The UNB segment has 20301015 for the date of preparation, which is not YYMMDD.
+
+What to do: Write the date as YYMMDD before syntax version 4 and as CCYYMMDD in it, and the time
+as HHMM.
 
 ### Message structure
 
@@ -401,13 +486,15 @@ cannot be left out.
 **A value is not of the right type.** Severity: error.
 
 A value does not match the data type of its element: letters where digits are expected, or digits
-where letters are expected. The counts of UNT, UNE and UNZ are checked without a registry: for
-them the issue has the layer `envelope`.
+where letters are expected. The envelope segments are checked without a registry, and for them the
+issue has the layer `envelope`: an error for the counts of UNT, UNE and UNZ, a warning for the
+flags and dates of UNB and UNG, which change nothing of the messages.
 
 Message: The LIN segment has ONE for line number (1082), but the value must be a number.
 
-What to do: Check the value against the type of the element: numeric elements hold digits (and a
-minus sign and the decimal mark of the UNA string), alphabetic elements hold letters.
+What to do: Check the value against the type of the element: numeric elements hold digits, with a
+minus sign in front and one decimal mark (the one of the UNA string; before syntax version 4
+without a UNA string, and in version 4, a point or a comma), alphabetic elements hold letters.
 
 #### `UNEXPECTED_ELEMENT`
 
@@ -442,7 +529,7 @@ of an earlier version.
 Message: The FTX segment repeats an element, which syntax version 3 does not allow.
 
 What to do: Use syntax version 4 in UNB, or declare no repetition separator in the UNA string (a
-space in its seventh position) and send the values in separate segments.
+space just before the segment terminator) and send the values in separate segments.
 
 #### `ELEMENT_REPEATED_TOO_OFTEN`
 
@@ -454,17 +541,34 @@ Message: The FTX segment repeats an element 4 times, and the definition allows a
 
 What to do: Remove the extra repetitions.
 
+#### `AMBIGUOUS_NUMBER`
+
+**A number could be two.** Severity: error.
+
+A number has a point or a comma that the UNA string does not declare, after one to three digits
+and before three: 1,500 is one and a half, or fifteen hundred for a sender that separates
+thousands, which ISO 9735 forbids. It is not guessed.
+
+Message: The QTY segment has 1,500 for quantity (6060), whose mark could be that of the decimals
+or a separator of thousands.
+
+What to do: Ask the sender never to separate thousands, and to declare the mark it writes before
+the decimals in its UNA string.
+
 #### `VALUE_TOO_LONG`
 
 **A value is longer than its element allows.** Severity: error.
 
-A value has more characters than the maximum length of its data element.
+A value has more characters than the maximum length of its data element. In the envelope segments,
+which are checked without a registry, it is an error for a value that names the interchange, a
+party, a group, the message or its type, which no partner rule changes, and a warning for the
+others.
 
 Message: The BGM segment has 36 characters in document identifier (1004), where the element allows
 35 characters at most.
 
-What to do: Shorten the value to the length of the data element, or send it in a longer element if
-the message has one.
+What to do: Shorten the value to the length of the data element. In a message, a longer element
+may take it; a reference or an identifier of the envelope has to be a shorter one.
 
 #### `VALUE_TOO_SHORT`
 
@@ -508,7 +612,8 @@ its identification and qualifier) must be one of that partner's identifiers, in 
 the message. An identifier recorded without a qualifier takes any. The worker refuses the file when
 an interchange's sender is not one of them, when the partner has no identifiers, and when the file
 came from no partner. It sends no acknowledgement (CONTRL) for the file, and the audit log records
-the refusal (`message.sender-refused`).
+the refusal (`message.sender-refused`). An interchange that names no sender is refused too, even
+where the partner's rules let it through.
 
 Message: The sender of interchange 2 of the file (UNB) is not one of the identifiers of the partner
 it came from: the file is not processed, and gets no acknowledgement.
@@ -536,6 +641,36 @@ identifiers of its own, each with its qualifier where two partners share a value
 What to do: In *Partners*, find the partners with an identifier of that value: give each the
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
+
+### `TEST_IN_PRODUCTION`
+
+**The partner marked the interchange as a test, and sent it to production.** Severity: error.
+
+The test indicator (UNB 0035, 1 to 5 or T) says that an interchange is a test. Its orders are not
+real, so production does not process the file: nothing goes to the ERP, and its CONTRL rejects it.
+A file is processed whole or not at all, so a test among real interchanges stops them too. The test
+environment takes every file, marked or not.
+
+Message: Interchange 1 of the file is marked as a test (UNB 0035), and this is production: the file
+is not processed. Ask the partner to send its tests to the test environment. If it leaves the
+indicator on by mistake, ask it to send the file again without it, or set acceptTests in the
+settings of the flow and replay the message. Not both: a new copy under another control reference
+is a second order.
+
+What to do: Ask the partner whether it is a test. If it is, nothing else is needed, but to send the
+next ones to the test environment. If the partner leaves the indicator on, which happens after a
+go-live, ask for it to be taken off, and for the file again: its CONTRL already asked for that.
+Meanwhile, `acceptTests: true` in the settings of the flow takes its files as real ones: set it in
+test, and promote the flow. Before you replay the message, look for a new copy of it. One with the
+same control reference is a duplicate of the replay, or the replay a duplicate of it. One with
+another reference is a second order: nothing links the two, and the ERP would receive both.
+
+**A CONTRL marked as a test** fails the same way in production, and changes nothing. Production
+sends no test, so it answers an interchange of the test environment, whose control reference one of
+production can have too. Ask the partner to send the CONTRLs of its tests to the test environment.
+For a partner that marks all it sends, `acceptTests: true` in the settings of the flow that sends
+to it takes them; then replay the CONTRL. One that the partner does not mark is applied as any
+other: nothing says that it answers a test.
 
 ### `MESSAGE_NOT_READ`
 
@@ -668,3 +803,64 @@ the partner to send its new interchanges again, in a file of their own.
 What to do: Ask the partner to send the new interchanges of the file again, in a file of their
 own. If the original was replayed or must be processed again, replay the original rather than the
 copy.
+
+## Errors of a mapping
+
+A mapping that fails gives no output: nothing partial is kept. Its error says which field it was
+computing, what the expression read there, what that gave, and what to change. `libredi test`, the
+preview of the console and the message itself show the same text:
+
+```text
+EXPRESSION_FAILED in lines[1].quantity: $number() cannot read a number: QTY[0].e1.c2 gives
+"12,50". Turn the decimal comma into a point: $number($replace(QTY[0].e1.c2, ",", ".")). (item 2
+of SG25)
+  line 57: $number(QTY[0].e1.c2)
+                  ^
+```
+
+| Part | Field of the error | Example |
+| --- | --- | --- |
+| What failed | `code`, and `reason` when it is an expression | `EXPRESSION_FAILED`, `NOT_A_NUMBER` |
+| For which field of the output | `field` | `lines[1].quantity`, whose item is the second that `forEach` selects |
+| In which expression, and where | `expression`, `position`: the characters up to the end of the call or the operator that failed | `$number(QTY[0].e1.c2)`, `8` |
+| What was read | `reads`: the part of the expression, as it is written | `QTY[0].e1.c2` |
+| What it gave | `found`: 32 characters of it at most ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) | `"12,50"` |
+| Which limit was reached | `limit` | `maxSequence` |
+
+The codes and the reasons are stable; the messages may be improved without notice.
+
+### The codes
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `INVALID_EXPRESSION` | An expression is not valid JSONata. It is refused before any document is read | Correct it at the position given |
+| `UNAVAILABLE_FUNCTION` | An expression reads `$now`, `$millis`, `$random`, `$shuffle` or `$eval` | Take the value from the message, such as `interchange.date`, or from a lookup table |
+| `EXPRESSION_FAILED` | An expression is valid, and fails on this document | See the reason below |
+| `TOO_DEEP` | A function calls itself too many times, or a value nests too deeply (`limit` says which) | Look for a recursion that does not end |
+| `TOO_LONG` | A list, a text, a value, the output or the mapping itself is larger than its limit | Look for a range or a loop that grows with the message: the limits are far above what a message needs |
+| `TIMEOUT` | The document took longer than the time limit | Look for a list read again for each item of another one, or for a regular expression with a repetition inside another, such as `(a+)+` |
+| `OUT_OF_MEMORY` | The document needed more memory than the limit | The same |
+| `INVALID_MAPPING` | The mapping is not shaped as [its contract](../contracts/mapping/README.md) says | Check the file against its schema: the field is named |
+| `INVALID_INPUT` | The input is not JSON data | A fault of the program that calls the runner |
+| `WORKER_FAILED`, `BUSY` | The worker stopped, or too many documents wait | Not a fault of the mapping: try again, then see the logs of the translator |
+
+### The reasons of an expression
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `SYNTAX` | The expression cannot be parsed | The message names what is missing, and what stands before it |
+| `UNKNOWN_FUNCTION` | What is called does not exist, or is a value | Write its name as the [reference](mapping-reference.md#jsonata-cheat-sheet) does, with its `$` |
+| `WRONG_ARGUMENT` | A function is given another kind of value than it takes: most often a list, because the segment repeats | Pick one item (`QTY[0]`), or call the function on each (`QTY.$f($)`) |
+| `NOT_A_NUMBER` | `$number()` or an operator is given something else than a number: a text, an empty element, a decimal comma | Convert the text, or guard the field for the messages without a value |
+| `NOT_COMPARABLE` | `<`, `>` or `^(...)` is given a number and a text | Convert one of them |
+| `NOT_A_DATE` | The date does not exist, such as a 13th month, or is not written as the picture says | Check the picture, then the date the partner sent |
+| `WRONG_PICTURE` | The picture of a date or of a number is not valid | Correct it: `[Y0001]-[M01]-[D01]`, `#,##0.00` |
+| `NOT_ONE_RESULT` | `$single()` finds no result, or several | Narrow its condition, or take the first with `[0]` |
+| `WRONG_KEY` | The name of a property of an object is not a text, or is there twice | Put names in quotes: `{"name": value}` |
+| `NOT_DATA` | The field gives a function, or a number that JSON cannot hold | Call the function: `$string(x)`, not `$string` |
+| `RAISED` | The mapping itself refused the document, with `$error()` or `$assert()` | The message is the one its author wrote, 300 characters at most: what it quotes of the document is their choice |
+| `OTHER` | Another error of JSONata, in its own words | |
+
+A field that is **missing** is not an error: the property is left out of the output, and the
+canonical document or the partner's message is then checked against its schema. To fail there and
+then, with the words of your choice, write `value ?? $error("why")`.

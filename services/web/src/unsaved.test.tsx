@@ -159,15 +159,15 @@ describe("a record that someone else changes while its form is open (#687)", () 
     await user.click(await screen.findByRole("button", { name: "Change the flow “orders”" }));
     // Something the form does not show, and which a save of its settings must not lose.
     const settings = { ...FLOW.settings, parties: { test: [] } };
-    theyChange(api.config.flows[0], { validation: "lenient", settings });
+    theyChange(api.config.flows[0], { destinationEndpointId: null, settings });
     await user.selectOptions(screen.getByLabelText("Source endpoint"), "retailer-sftp");
     await user.click(save());
-    expect(await screen.findByText(/^Not saved yet.*\(Validation\)/)).toBeTruthy();
-    expect(shownIn("Validation")).toBe("lenient");
+    expect(await screen.findByText(/^Not saved yet.*\(Destination endpoint\)/)).toBeTruthy();
+    expect(shownIn("Destination endpoint")).toBe("");
     await user.click(save());
     expect(await screen.findByText("“orders” is saved.")).toBeTruthy();
     expect(api.config.flows[0]).toMatchObject({
-      validation: "lenient",
+      destinationEndpointId: null,
       sourceEndpointId: "12",
       settings,
     });

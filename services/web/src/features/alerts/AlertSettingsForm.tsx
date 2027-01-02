@@ -300,6 +300,7 @@ export function AlertSettingsForm({
           <button
             ref={addEmail}
             type="button"
+            className="secondary"
             disabled={channels.length >= 10}
             onClick={() => {
               setChannels((current) => [...current, { type: "email", to: "", endpoint: "" }]);
@@ -310,6 +311,7 @@ export function AlertSettingsForm({
           </button>
           <button
             type="button"
+            className="secondary"
             disabled={channels.length >= 10}
             onClick={() => {
               setChannels((current) => [...current, { type: "webhook", url: "", endpoint: "" }]);

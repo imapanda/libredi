@@ -15,6 +15,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { useFormGuard } from "../unsaved.ts";
+import { PartnerNumbering } from "./PartnerNumbering.tsx";
 
 type Partner = Components["schemas"]["Partner"];
 type Identifier = Components["schemas"]["PartnerIdentifier"];
@@ -96,6 +97,14 @@ export function PartnersPage() {
             // A line the filter no longer shows has no button: then what it found.
             focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`, countId);
           }}
+        />
+      )}
+      {admin && editing !== undefined && editing !== "new" && (
+        // A key of its own: with that of the form beside it, React keeps one of the two on the page.
+        <PartnerNumbering
+          key={`numbers-${editing.id}`}
+          environment={environment}
+          partner={editing}
         />
       )}
       {saved !== undefined && (
@@ -329,6 +338,7 @@ function PartnerForm({
         ))}
         <button
           type="button"
+          className="secondary"
           id={`${id}-add`}
           onClick={() =>
             setIdentifiers((current) => [...current, { scheme: "gln", qualifier: "14", value: "" }])
@@ -365,7 +375,7 @@ function PartnerForm({
           {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
         {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
-        <BusyButton busy={save.isPending} onClick={onCancel}>
+        <BusyButton className="secondary" busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
         </BusyButton>
       </div>

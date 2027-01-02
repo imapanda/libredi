@@ -72,9 +72,10 @@ messages in the list, from the start of the first day counted. It refreshes ever
 
 ### The getting-started guide
 
-An administrator whose token has the test environment sees a guide above the service status, until
-it is hidden. Five steps take an empty installation to production, one at a time: the next one is
-marked as the current step, and the later ones say they come after the previous step.
+An administrator whose token has the test environment sees a guide below what waits for a person,
+until it is hidden. Five steps take an empty installation to production, one at a time: the next one
+is marked as the current step, and the later ones say they come after the previous step. Once every
+step is done, they are folded.
 
 1. **A partner**: a name and one identifier in test; with a token that has production, *Also create
    the partner in production* adds its own identifier there, because partners are per environment.
@@ -150,14 +151,15 @@ Everyone sees it.
   - **Choice**: the versions each message's flow runs now (the default), or one mapping version
     for all; and a reason. When a delivered message is
     selected, a box confirms that its files will be delivered again.
-  - **Confirmation**: *Review the replay* sends nothing. It shows where and how many, with the
-    mapping and version; only *Replay now* sends.
+  - **Confirmation**: *Review the replay* sends nothing. It shows where, how many and which files,
+    with the mapping and version; only *Replay now* sends. Another list, or another filter, closes
+    it.
   - **Outcome**: each message is replayed as a new message linked to its original, or refused
     with the reason of the api (a message that moved on meanwhile, a draft in production). The
     others go on. The page lists each outcome, with a link to each new message.
   - **Retries**: the action has its own key, so sending it again gives back the replays it made
     instead of making new ones. When no answer comes, the page says that the outcome is not
-    known: the same order, sent again, keeps its key.
+    known: the same order, sent again, keeps its key, also after a look at other pages.
   - **Audit log**: each replay, and the action with its messages and replays
     (*Messages replayed together*).
   - **Api**: `POST /environments/{environment}/messages/replays`, 30 actions a minute per token
@@ -183,15 +185,16 @@ Everyone sees it; a token sees only the messages of its environments (#122).
   sender (`SENDER_NOT_PARTNER`) also shows the sender its interchanges name (UNB, with its
   qualifier), read from the file in the browser, to add to the partner's identifiers if it is
   theirs.
-- **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
-  from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
-  (the default, #439) or a mapping version chosen. A message whose processing stopped
-  (`PROCESSING_STOPPED`: the worker gave up after its retries) says so, and is sent back this way
-  once the cause is fixed. Operators replay
-  in test; in production, admins of production, with promoted versions only. Replaying a
-  delivered message, or one whose replay went through, delivers its file again, which the panel asks
-  to confirm and the api requires (`deliverAgain`). The original keeps
-  its state and history, and the replay is in the audit log.
+- **Replay** (#370): a failed, delivered or acknowledged message, or a duplicate whose orders you
+  looked at and found new, is replayed as a new message from the same file, linked to it, with a
+  reason, and with the mapping versions its flow runs now (the default, #439) or a mapping version
+  chosen. A message that had no flow runs the one that handles it now; when several could, the
+  panel asks which one (#680). A message whose processing stopped (`PROCESSING_STOPPED`: the
+  worker gave up after its retries) says so, and is sent back this way once the cause is fixed.
+  Operators replay in test; in production, admins of production, with promoted versions only.
+  Replaying a delivered message, or one whose replay went through, delivers its file again, which
+  the panel asks to confirm and the api requires (`deliverAgain`). The original keeps its state and
+  history, and the replay is in the audit log.
 
 Four tabs follow; the arrow keys, Home and End move between them.
 
@@ -241,7 +244,8 @@ administrator creates and changes them there.
 Each environment has its own partners, because their identifiers decide which partner a file
 comes from: an administrator of test never sees nor changes the partners of production. The same
 partner in test and production is two partners with the same name. A partner reaches production
-with the promotion of its first flow, which copies it there with its identifiers.
+with the promotion of its first flow, which copies it there with its identifiers, unless production
+has a partner of this name: that one is used, and not changed.
 
 - *New partner*: a name, then *Add an identifier* for each one. A GLN has 13 digits, a SIRET 14:
   the form says so before saving. Give every identifier the partner sends under, with its
@@ -256,6 +260,36 @@ with the promotion of its first flow, which copies it there with its identifiers
   `sftpGateway.partners`).
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
+
+### Numbers of the interchanges
+
+Each interchange to a partner, acknowledgements (CONTRL) included, has a control reference (UNB
+0020): the number after the last one, for this partner and this environment. Nobody has to set it:
+the first one is number 1.
+
+**Set it when another EDI provider sent this partner interchanges before**: the partner has those
+numbers already, and refuses a number a second time, or takes the interchange for a duplicate and
+drops it without a word. *Change*, on the row of the partner, shows *Numbers of the interchanges*
+(administrators):
+
+1. Find the last reference that the partner received: in the provider's last interchange (the
+   fifth value of `UNB`, and the last one of `UNZ`), or ask the partner.
+2. Write it the same way, with the number after it: for `IC004711`, *Prefix* `IC`, *Digits* `6`,
+   *Next number* `4712`. The page shows the reference of the next interchange. Leave a margin when
+   the provider may still send some (`5000`), unless the partner checks that no number is missing.
+3. Save **before the first interchange leaves**. In production, that is before the promotion of the
+   partner's first flow, which runs at once: with a token of production, create the partner there
+   first, with the same name **and the same identifiers** as in test. The promotion finds it by its
+   name and leaves it as it is. The page of the promotion says so while nobody set the numbers.
+
+Until an interchange is numbered, the numbers can be changed in any way. After that, they only go
+forward, and the prefix and the digits may still change (never back to a prefix used before, whose
+numbers the partner may have). When the next number no longer fits its
+digits, nothing leaves for this partner until it has more: the page shows no reference, and
+[`scripts/check-go-live.sh`](go-live-checklist.md#6-partners-flows-and-tokens) says so.
+
+Test has numbers of its own. A partner that receives both test and production interchanges in one
+place may mistake one for the other: give test another prefix, such as `T`.
 
 ## Endpoints
 
@@ -291,15 +325,15 @@ Everyone sees them; an administrator creates them.
 
 ## Flows
 
-A flow is a partner, a direction and a message (type and version), with its validation, its
+A flow is a partner, a direction and a message (type and version), with its
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
 - Each flow says what its message is in words next to its code: `RECADV`, a receiving advice.
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
   such as `ORDERS`; the form suggests those of the reference flows) and its directory (`D.96A`),
-  validation strict or lenient, the acknowledgement (none or CONTRL, with the endpoint the CONTRLs
-  go to) and the source and destination endpoints.
+  the acknowledgement (none or CONTRL, with the endpoint the CONTRLs go to) and the source and
+  destination endpoints.
   Then what the worker runs (#734):
   - **the chain of mappings**, each at a version, in the order they run: one for a file of a
     partner, two for a file of the ERP;
@@ -312,11 +346,13 @@ version. Everyone sees them; an administrator creates them, **in test only**.
   (`FLOW_NOT_CONFIGURED`). An outbound flow needs its source endpoint too: a file of the ERP finds
   its flow by the endpoint it comes through.
 - *Disable* stops a flow of test, after a question: the files received until it is enabled again
-  are recorded without a flow and fail, and cannot be replayed afterwards (#680). The list shows
-  which flows are disabled.
-- **In production, flows are never edited**: they arrive by promotion from test. To stop what a
-  partner sends there, disable its endpoint (*Change*, on the Endpoints page): the files that come
-  through it wait where they are, and come in once it is enabled again
+  are recorded without a flow and fail. Replay them once it is enabled. The list shows which flows
+  are disabled.
+- **In production, flows are not edited**: they arrive by promotion from test. An administrator of
+  production can stop one at once, and start it again, with the api
+  (`PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`, #782). To stop all
+  that a partner sends through an endpoint, disable the endpoint instead (*Change*, on the Endpoints
+  page): its files wait where they are, and come in once it is enabled again
   ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
 
 ### Promotion to production
@@ -324,15 +360,19 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 *Review and promote*, on a flow of test, opens its promotion page (administrators):
 
 1. **The differences with production**, field by field: the endpoints, the rules, the mappings
-   and their versions, then what changes in each mapping: its fields, with their confidence
-   and their order (the one of the output), each entry of its lookup tables, its fixtures, its
-   notes and the rest. A flow not yet in
-   production is created by the promotion. A version that cannot be loaded is said, and the
+   and their versions, each setting that changes by its path
+   (`format.files[name=orders.csv].encoding`), then what changes in each mapping: its fields, with
+   their confidence and their order (the one of the output), each entry of its lookup tables, its
+   fixtures, its notes and the rest. Of a long list, the first 200 are shown, and a button shows
+   them all. A flow not yet
+   in production is created by the promotion. A version that cannot be loaded is said, and the
    flow cannot be promoted then.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
    *Check again* after a fix.
 3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions
-   are frozen. If a check fails, the promotion is refused and nothing changes: the page says which
+   are frozen. A flow that is disabled in test is disabled in production too, which the page says
+   before and after. When no answer comes, the comparison is read again: it says what production
+   has. If a check fails, the promotion is refused and nothing changes: the page says which
    fixture fails or which field to review.
 
 ## Mappings
@@ -373,6 +413,10 @@ expiry dates, and whether they are revoked.
 - **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
   empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
   it*. Only a hash of it is kept.
+- **For an AI assistant**: tick the box. Whatever its role, such a token changes nothing in
+  production, promotes nothing, and manages no token and no secret; its calls are in the audit log
+  ([remote MCP server](mcp-remote.md)). It is an assistant's for good: a token made without the box
+  is replaced by another, then revoked.
 - **Replace** a token before it expires, or to change a secret: a new one is made with the same
   name, role and environments, for as many days, and shown once. The old one works for 24 hours
   more, the time to give the new one to its user, and is then refused

@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
-import { randomId } from "../../random-id.ts";
+import { keyOf, settled } from "../../replay-keys.ts";
 import { isUnknownOutcome } from "../../retry.ts";
 import { VersionChoice, type VersionMode, WOULD_DELIVER_AGAIN } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
@@ -18,12 +18,16 @@ type Message = Components["schemas"]["Message"];
 /** Messages one replay takes at most, as the api has it (BULK_REPLAY_LIMIT). */
 export const BULK_LIMIT = 100;
 
+/** The names of the files to confirm are folded beyond this many. */
+const NAMES_SHOWN = 10;
+
 /**
  * A replay being confirmed, frozen when it was reviewed: what the confirmation shows is what is
  * sent, whatever changes on the page meanwhile.
  */
 interface Review {
-  readonly key: string;
+  /** What is asked, whose key stays while its outcome is not known. */
+  readonly order: string;
   readonly environment: string;
   /** Undefined: each message runs the versions its flow runs now (#439). */
   readonly mapping:
@@ -79,8 +83,6 @@ export function BulkReplayPanel({
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [review, setReview] = useState<Review | undefined>();
-  /** The last action reviewed, until the api says what became of it. */
-  const unsettled = useRef<{ readonly order: string; readonly key: string } | undefined>(undefined);
   // Delivered already, by the message or by the one that replayed it. The api knows more, such as a
   // replay made since: the messages it refused for that are asked about when selected again.
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set());
@@ -102,7 +104,7 @@ export function BulkReplayPanel({
       api.replayMessages(
         {
           params: { environment: order.environment },
-          headers: { "Idempotency-Key": order.key },
+          headers: { "Idempotency-Key": keyOf(order.order) },
           body: {
             // Never empty: a review needs a selection.
             messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
@@ -115,7 +117,9 @@ export function BulkReplayPanel({
         },
         SLOW_CALL,
       ),
-    onSuccess: (result) => {
+    onSuccess: (result, order) => {
+      // Here and not in the call below, which a panel that is gone no longer hears.
+      settled(order.order);
       const again = result.items.filter((item) => item.code === WOULD_DELIVER_AGAIN);
       setRefused((before) => new Set([...before, ...again.map((item) => item.messageId)]));
       // Not waited for: the outcome is known, and is shown before a slow list is read again.
@@ -125,7 +129,6 @@ export function BulkReplayPanel({
 
   // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
   const done = (_result: unknown, order: Review) => {
-    unsettled.current = undefined;
     setReview(undefined);
     setConfirmed(false);
     setFocus("outcome");
@@ -167,11 +170,8 @@ export function BulkReplayPanel({
               mode === "flow" ? null : [mappingId, Number(version)],
               selected.map((message) => message.id).sort(),
             ]);
-            if (unsettled.current?.order !== order) {
-              unsettled.current = { order, key: `bulk-${randomId()}` };
-            }
             setReview({
-              key: unsettled.current.key,
+              order,
               environment,
               mapping:
                 mode === "flow"
@@ -233,7 +233,7 @@ export function BulkReplayPanel({
             >
               {bt("bulk.review", { count: selected.length })}
             </button>{" "}
-            <BusyButton busy={selected.length === 0} onClick={onClear}>
+            <BusyButton className="secondary" busy={selected.length === 0} onClick={onClear}>
               {bt("bulk.clear")}
             </BusyButton>
           </p>
@@ -244,6 +244,14 @@ export function BulkReplayPanel({
             {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
           </h3>
           <p>{bt("bulk.confirmCount", { count: review.messages.length })}</p>
+          <details open={review.messages.length <= NAMES_SHOWN}>
+            <summary>{bt("bulk.confirmNames")}</summary>
+            <ul className="plain">
+              {review.messages.map(({ id: of, name }) => (
+                <li key={of}>{name}</li>
+              ))}
+            </ul>
+          </details>
           <p>{bt(review.deliverAgain.length > 0 ? "bulk.confirmAgain" : "bulk.confirmOnce")}</p>
           <p>
             {review.mapping === undefined

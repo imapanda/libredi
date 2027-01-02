@@ -1,5 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { canonical } from "./changes.ts";
 import {
   compareFlows,
   compareMappingFields,
@@ -66,10 +68,7 @@ describe("compareFlows", () => {
     const changed = compareFlows(test, production, context)
       .filter((row) => row.changed)
       .map((row) => [row.field, row.production, row.test]);
-    expect(changed).toEqual([
-      ["validation", "strict", "lenient"],
-      ["mappings", "orders in v2", "orders in v3"],
-    ]);
+    expect(changed).toEqual([["mappings", "orders in v2", "orders in v3"]]);
   });
 
   it("does not see a change in settings written in another key order", () => {
@@ -79,6 +78,75 @@ describe("compareFlows", () => {
       context,
     );
     expect(rows.find((row) => row.field === "settings")?.changed).toBe(false);
+  });
+
+  const changesOf = (production: object, test: object) =>
+    compareFlows(
+      flow({ settings: test as Flow["settings"] }),
+      flow({ settings: production as Flow["settings"] }),
+      context,
+    ).flatMap(({ field, path, production: before, test: after, changed }) =>
+      field === "settings" && changed ? [[path, before, after]] : [],
+    );
+
+  it("names each setting that changes, rather than the whole format twice", () => {
+    const settings = (encoding: string, more = {}) => ({
+      format: { format: "csv", files: [{ name: "orders.csv", encoding }], ...more },
+    });
+    expect(
+      changesOf(
+        { ...settings("utf-8"), fileNames: "as-configured" },
+        settings("latin1", { separator: ";" }),
+      ),
+      // What is not in the format, which may be long, comes first.
+    ).toEqual([
+      ["fileNames", "as-configured", undefined],
+      ["format.files[name=orders.csv].encoding", "utf-8", "latin1"],
+      ["format.separator", undefined, ";"],
+    ]);
+  });
+
+  it("takes a column by its name: one put first is one change, and its order another", () => {
+    const columns = Array.from({ length: 80 }, (_, i) => ({ name: `C${i}`, field: `f${i}` }));
+    const format = (list: object[]) => ({ format: { columns: list } });
+    const names = columns.map(({ name }) => name);
+    expect(changesOf(format(columns), format([{ name: "NEW", field: "n" }, ...columns]))).toEqual([
+      ["format.columns[]", JSON.stringify(names), JSON.stringify(["NEW", ...names])],
+      ["format.columns[name=NEW].name", undefined, "NEW"],
+      ["format.columns[name=NEW].field", undefined, "n"],
+    ]);
+    // Names that are given twice say nothing: then it is the place.
+    const filler = { name: "FILLER", width: 1 };
+    expect(changesOf(format([filler, filler]), format([filler, { ...filler, width: 2 }]))).toEqual([
+      ["format.columns[1].width", "1", "2"],
+    ]);
+  });
+
+  it("never passes over a difference, nor shows two values that differ as the same", () => {
+    expect(changesOf({ a: { b: 1 } }, { "a.b": 1 })).toEqual([
+      ['["a.b"]', undefined, "1"],
+      ["a.b", "1", undefined],
+    ]);
+    expect(changesOf({ a: [{ name: "x" }] }, { a: { "name=x": { name: "x" } } })).not.toEqual([]);
+    expect(changesOf({ a: "3", b: ",", c: null }, { a: 3, b: "\t", c: "null" })).toEqual([
+      ["a", '"3"', "3"],
+      ["b", ",", '"\\t"'],
+      ["c", "null", '"null"'],
+    ]);
+    expect(changesOf({ date: "" }, { date: "2030-10-15" })).toEqual([["date", '""', "2030-10-15"]]);
+  });
+
+  it("finds every difference of any two settings", () => {
+    const settings = fc.dictionary(
+      fc.constantFrom("a", "b", "a.b", "name", "[0]", "name=x"),
+      fc.jsonValue({ maxDepth: 3 }),
+    );
+    fc.assert(
+      fc.property(settings, settings, (one, two) => {
+        const same = canonical(one) === canonical(two);
+        expect(changesOf(one, two).length === 0).toBe(same);
+      }),
+    );
   });
 });
 

@@ -105,7 +105,9 @@ describe("the mapping editor", () => {
     const expression = screen.getByLabelText("JSONata expression");
     await user.type(expression, " +");
     expect(expression.getAttribute("aria-invalid")).toBe("true");
-    const message = screen.getByText("Line 1, column 14: Unexpected end of expression (S0207)");
+    const message = screen.getByText(
+      'Line 1, column 14: The expression ends where a value is expected, after "product.gtin +".',
+    );
     expect(expression.getAttribute("aria-describedby")?.split(" ")).toContain(message.id);
     expect(document.querySelector("mark.expression-error")).toBeTruthy();
     // The translator refuses the same expression: so does the preview.
@@ -119,7 +121,8 @@ describe("the mapping editor", () => {
     const expression = screen.getByLabelText("JSONata expression");
     await user.clear(expression);
     await user.type(expression, "$now()");
-    expect(screen.getByText(/now/, { selector: ".field-error" })).toBeTruthy();
+    // What the editor says: the preview may have refused it too by then.
+    expect(screen.getByText(/now/, { selector: '.field-error[role="status"]' })).toBeTruthy();
     expect(expression.getAttribute("aria-invalid")).toBe("true");
   });
 

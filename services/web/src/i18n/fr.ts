@@ -161,6 +161,37 @@ export const fr: Messages = {
   "partners.scheme.edifact": "Identifiant EDIFACT",
   "partners.scheme.x12": "Identifiant X12",
   "partners.scheme.other": "Autre",
+
+  "numbering.title": "Numéros des interchanges vers «\u00A0{name}\u00A0»",
+  "numbering.hint":
+    "Chaque interchange vers ce partenaire, accusés de réception compris, porte le numéro qui suit le précédent. Si un autre prestataire EDI lui en a déjà envoyé, reprenez la suite de ses numéros, écrits de la même façon\u00A0: un partenaire refuse un numéro déjà reçu, ou prend l’interchange pour un doublon et l’écarte. Ces numéros s’enregistrent à part du reste du partenaire.",
+  "numbering.loading": "Chargement des numéros…",
+  "numbering.error": "Les numéros n’ont pas pu être chargés.",
+  "numbering.state.unset":
+    "Personne n’a réglé ces numéros et aucun interchange n’est parti\u00A0: le premier portera le numéro 1.",
+  "numbering.state.set":
+    "Un administrateur a réglé ces numéros et aucun interchange n’est parti depuis\u00A0: ils peuvent encore changer.",
+  "numbering.state.used":
+    "Des interchanges sont partis\u00A0: le prochain numéro ne peut qu’avancer.",
+  "numbering.next": "Prochain numéro",
+  "numbering.nextHint":
+    "Le dernier numéro reçu par le partenaire, plus 1. 1 s’il n’en a jamais reçu.",
+  "numbering.prefix": "Préfixe",
+  "numbering.prefixHint": "Majuscules et chiffres placés avant le numéro, comme IC.",
+  "numbering.width": "Chiffres",
+  "numbering.widthHint":
+    "Des zéros complètent le numéro jusqu’à ce nombre de chiffres\u00A0; 0 n’en ajoute aucun.",
+  "numbering.preview": "Le prochain interchange portera la référence",
+  "numbering.problem.prefix":
+    "Le préfixe ne contient que des majuscules et des chiffres, 8 au plus.",
+  "numbering.problem.number": "Donnez le prochain numéro, 1 ou plus.",
+  "numbering.problem.digits":
+    "Le prochain numéro compte plus de chiffres que cela, et aucun interchange ne pourrait partir\u00A0: donnez plus de chiffres.",
+  "numbering.problem.length":
+    "Une référence compte 14 caractères au plus, préfixe compris\u00A0: raccourcissez le préfixe ou donnez moins de chiffres.",
+  "numbering.save": "Enregistrer les numéros",
+  "numbering.saved": "Les numéros sont enregistrés.",
+  "numbering.saveError": "Les numéros n’ont pas pu être enregistrés.",
   "endpoints.title": "Points d’échange",
   "endpoints.new": "Nouveau point d’échange",
   "endpoints.loading": "Chargement des points d’échange…",
@@ -201,8 +232,6 @@ export const fr: Messages = {
   "flows.direction.inbound": "Entrant",
   "flows.direction.outbound": "Sortant",
   "flows.mappingStep": "{name}, version {version}",
-  "flows.validation.strict": "Validation stricte",
-  "flows.validation.lenient": "Validation souple",
   "flows.acknowledgement.none": "sans accusé de réception",
   "flows.acknowledgement.contrl": "accusé de réception CONTRL",
   "flows.column.status": "État",
@@ -213,13 +242,15 @@ export const fr: Messages = {
   "flows.enable": "Activer",
   "flows.enableLabel": "Activer le flux «\u00A0{name}\u00A0»",
   "flows.disableConfirm":
-    "Désactiver le flux «\u00A0{name}\u00A0» en test\u00A0? Les fichiers reçus jusqu’à ce qu’il soit activé à nouveau échouent, et ne peuvent pas être rejoués ensuite.",
+    "Désactiver le flux «\u00A0{name}\u00A0» en test\u00A0? Les fichiers reçus jusqu’à ce qu’il soit activé à nouveau échouent\u00A0: rejouez-les une fois qu’il l’est.",
   "flows.isEnabled": "Le flux «\u00A0{name}\u00A0» est activé.",
   "flows.isDisabled": "Le flux «\u00A0{name}\u00A0» est désactivé.",
   "flows.statusError": "Le flux n’a pas pu être modifié.",
   "flows.promote": "Promouvoir en production",
   "flows.promoteLabel": "Promouvoir le flux «\u00A0{name}\u00A0» en production",
   "flows.promoted": "Promu\u00A0: la production utilise maintenant ce flux.",
+  "flows.promotedDisabled":
+    "Promu, désactivé\u00A0: en production, les fichiers de ce message échouent tant qu’il n’est pas activé en test, puis promu à nouveau\u00A0: rejouez-les alors.",
   "flows.promoteError": "Le flux n’a pas pu être promu.",
   "flows.refused": "Promotion refusée, rien n’a été modifié\u00A0:",
   "flows.fixtureFailed":
@@ -236,7 +267,6 @@ export const fr: Messages = {
     "En majuscules, par exemple ORDERS ou RECADV : la liste propose les types des flux de référence.",
   "flows.field.messageVersion": "Version du message",
   "flows.field.associationCode": "Code d’association (facultatif)",
-  "flows.field.validation": "Validation",
   "flows.field.acknowledgement": "Accusé de réception",
   "flows.field.source": "Point d’échange source",
   "flows.field.destination": "Point d’échange de destination",
@@ -259,6 +289,10 @@ export const fr: Messages = {
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
   "replay.redeliverPart":
     "Des interchanges de ce fichier ont déjà été traités\u00A0: un rejeu les livre une seconde fois. Je confirme le rejeu.",
+  "replay.newOrders":
+    "Ses interchanges portent des références déjà reçues. J’ai regardé ses commandes\u00A0: elles sont nouvelles, et seront livrées.",
+  "replay.flow": "Plusieurs flux pourraient traiter ce message. Lequel\u00A0?",
+  "replay.chooseFlow": "Choisir un flux",
   "replay.redeliverFile":
     "Son fichier a été livré, en tout ou en partie, ou va l’être\u00A0: il sera livré à nouveau. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
@@ -299,6 +333,10 @@ export const fr: Messages = {
     "Ce flux n’est pas encore en production\u00A0: la promotion le crée.",
   "promotion.partnerCopied":
     "La production n’a pas encore de partenaire nommé «\u00A0{name}\u00A0»\u00A0: la promotion l’y copie, avec ses identifiants.",
+  "promotion.numbersUnset":
+    "En production, les interchanges vers «\u00A0{name}\u00A0» commencent au numéro 1, accusés de réception compris. Si un autre prestataire EDI lui en a déjà envoyé, réglez d’abord le prochain numéro, sur la page Partenaires de la production (si le partenaire n’y est pas, créez-le avec le même nom et les mêmes identifiants)\u00A0: un flux promu tourne aussitôt.",
+  "promotion.numbersError":
+    "Les numéros des interchanges vers le partenaire en production n’ont pas pu être lus\u00A0: voyez la page Partenaires de la production avant de promouvoir.",
   "promotion.noChange": "La production a déjà ce flux tel qu’il est en test.",
   "promotion.changes": "Différences avec la production\u00A0: {count}.",
   "promotion.diffCaption": "Différences entre le test et la production",
@@ -306,6 +344,7 @@ export const fr: Messages = {
   "promotion.column.production": "Production actuelle",
   "promotion.column.test": "Après la promotion",
   "promotion.column.change": "Changement",
+  "promotion.show": "Afficher",
   "promotion.absent": "(absent de la production)",
   "promotion.changed": "Change",
   "promotion.same": "Identique",
@@ -313,10 +352,15 @@ export const fr: Messages = {
     "La promotion exécute d’abord les jeux d’essai de chaque mapping\u00A0: elle est refusée, sans rien modifier, si l’un échoue ou si un champ est de faible confiance.",
   "promotion.confirm":
     "Promouvoir «\u00A0{name}\u00A0» en production\u00A0? Ses versions de mapping sont alors figées.",
+  "promotion.confirmDisabled":
+    "«\u00A0{name}\u00A0» est désactivé en test\u00A0: promu, il l’est aussi en production, où les fichiers de ce message échouent alors. Le promouvoir quand même\u00A0?",
+  "promotion.disabled":
+    "Ce flux est désactivé en test, et le serait aussi en production\u00A0: activez-le d’abord, sauf si la production ne doit plus prendre ce message.",
+  "promotion.unknown":
+    "Le résultat de la promotion n’est pas connu\u00A0: aucune réponse n’est arrivée à temps. La comparaison ci-dessus est relue\u00A0: elle dit si la production a ce flux.",
   "promotion.field.name": "Nom",
   "promotion.field.source": "Point d’échange source",
   "promotion.field.destination": "Point d’échange de destination",
-  "promotion.field.validation": "Validation",
   "promotion.field.acknowledgement": "Accusé de réception",
   "promotion.field.enabled": "Activé",
   "promotion.field.mappings": "Mappings",
@@ -331,6 +375,8 @@ export const fr: Messages = {
   "promotion.versionError":
     "Une version de ce mapping n’a pas pu être chargée\u00A0: ce qui change ne peut pas être montré, et le flux ne peut pas être promu.",
   "promotion.partsOf": "Tables, jeux d’essai et reste du mapping «\u00A0{name}\u00A0»",
+  "promotion.partsAll": "Les {count} changements sont tous affichés.",
+  "promotion.partsShowAll": "Afficher les {count} changements",
   "promotion.partsMore": "Les {shown} premiers changements sont affichés, sur {count}.",
   "promotion.column.part": "Partie",
   "promotion.part.lookup": "Table de correspondance",
@@ -354,7 +400,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
-  "promotion.checkWarnings": "Une fois promu, le flux ne recevra pas ses fichiers\u00A0:",
+  "promotion.checkWarnings": "À vérifier avant de promouvoir\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",
@@ -535,6 +581,7 @@ export const fr: Messages = {
   "audit.action.token.rotate": "Jeton d’API remplacé",
   "audit.action.partner.create": "Création de partenaire",
   "audit.action.partner.update": "Modification de partenaire",
+  "audit.action.partner.numbering": "Numérotation des interchanges d’un partenaire",
   "audit.action.endpoint.create": "Création de point d’échange",
   "audit.action.endpoint.update": "Modification de point d’échange",
   "audit.action.endpoint.test": "Test de connexion d’un point d’échange",
@@ -551,6 +598,7 @@ export const fr: Messages = {
   "audit.action.alert-settings.test": "Envoi d’une alerte de test",
   "audit.action.mcp.call": "Appel par le serveur MCP",
   "audit.action.message.replay": "Message rejoué",
+  "audit.action.message.resend-acknowledgement": "Accusé de réception renvoyé",
   "audit.action.message.refused": "Fichier refusé : limite du partenaire",
   "audit.action.message.receive": "Fichier reçu",
   "audit.action.message.bulk-replay": "Messages rejoués ensemble",
@@ -618,6 +666,10 @@ export const fr: Messages = {
   "tokens.create.environments": "Environnements",
   "tokens.create.environmentsHint":
     "Ce sur quoi le jeton peut agir. Le test seul est le choix prudent\u00A0; la production est nécessaire pour promouvoir un flux. Vous ne pouvez donner que les environnements de votre propre jeton.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "Pour un assistant IA",
+  "tokens.create.assistantHint":
+    "Quel que soit son rôle, il ne change rien en production, ne promeut rien et ne gère ni jeton ni secret. Cela ne se change plus ensuite.",
   "tokens.create.noEnvironment": "Choisissez au moins un environnement.",
   "nav.samples": "Valider un échantillon",
   "samples.title": "Valider un échantillon",
@@ -690,6 +742,7 @@ export const fr: Messages = {
   "firstRun.hide": "Masquer ce guide",
   "firstRun.loading": "Chargement du guide…",
   "firstRun.error": "Le guide n’a pas pu être chargé.",
+  "firstRun.steps": "Les cinq étapes",
   "firstRun.allDone": "Toutes les étapes sont faites. Vous pouvez masquer ce guide.",
   "firstRun.later": "Après l’étape précédente.",
   "firstRun.status.done": "Fait",

@@ -139,6 +139,139 @@ describe("a replay whose answer is lost (#686)", () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
+  it("in bulk: the same order keeps its key after a look at another list, where it is not sent", async () => {
+    let cut = true;
+    const { api, user } = await open(
+      "/messages?state=failed",
+      (given) => {
+        given.addMessage({ fileName: "a.edi", state: "failed" });
+        given.addMessage({ fileName: "b.edi", state: "delivered" });
+      },
+      { answer: (call) => (cut && call.startsWith("POST") ? lost() : undefined) },
+    );
+    const show = async (state: string, file: string) => {
+      await user.selectOptions(screen.getByLabelText("State"), state);
+      await user.click(screen.getByRole("button", { name: "Show" }));
+      await user.click(await screen.findByRole("checkbox", { name: `Select ${file}` }));
+    };
+    await user.click(await screen.findByRole("checkbox", { name: "Select a.edi" }));
+    await user.click(screen.getByRole("button", { name: /^Review the replay/ }));
+    // What would be sent is named.
+    const files = screen.getByText("The files").closest("details") as HTMLElement;
+    expect(
+      within(files)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["a.edi"]);
+    await user.click(screen.getByRole("button", { name: /^Replay now/ }));
+    expect(await screen.findByText(/^The outcome is not known/)).toBeTruthy();
+
+    await show("Delivered", "b.edi");
+    // The confirmation of the other list is gone with it.
+    expect(screen.queryByRole("button", { name: /^Replay now/ })).toBeNull();
+    await show("Failed", "a.edi");
+    cut = false;
+    await user.click(screen.getByRole("button", { name: /^Review the replay/ }));
+    await user.click(screen.getByRole("button", { name: /^Replay now/ }));
+    await screen.findByText(/^Replayed: /);
+    expect(api.bulkReplays).toHaveLength(2);
+    expect(api.bulkReplays[1]?.key).toBe(api.bulkReplays[0]?.key);
+  }, 20_000);
+
+  it("of one message: the same order keeps its key after a look at the list, until it is known", async () => {
+    let cut = true;
+    const { api, user } = await open(
+      "/messages",
+      (given) => {
+        given.addMessage({ fileName: "a.edi", state: "failed" });
+      },
+      { answer: (call) => (cut && call.startsWith("POST") ? lost() : undefined) },
+    );
+    for (const _time of [1, 2, 3]) {
+      // The first one, under its replays, which have its name.
+      const links = await screen.findAllByRole("link", { name: "a.edi" });
+      await user.click(links.at(-1) as HTMLElement);
+      await user.click(await screen.findByRole("button", { name: "Replay in test" }));
+      if (cut) await screen.findByText(/^The outcome is not known/);
+      else await screen.findAllByText(/^Replayed as a new message:/);
+      // The third time, someone wants it once more.
+      cut = false;
+      await user.click(screen.getByRole("link", { name: "Messages" }));
+    }
+    const keys = api.replays.map(({ key }) => key);
+    expect(keys).toHaveLength(3);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  }, 20_000);
+
+  it("is forgotten once the api answered, also when nobody was there to read it", async () => {
+    let answer: () => void = () => {};
+    const { api, user } = await open("/messages?state=failed", (given) => {
+      given.addMessage({ fileName: "a.edi", state: "failed" });
+      const { fetch } = given;
+      given.fetch = (async (input: string, init?: RequestInit) => {
+        const done = await fetch(input, init);
+        if (init?.method === "POST") {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return done;
+      }) as typeof given.fetch;
+    });
+    const replay = async () => {
+      await user.click(await screen.findByRole("checkbox", { name: "Select a.edi" }));
+      await user.click(screen.getByRole("button", { name: /^Review the replay/ }));
+      await user.click(screen.getByRole("button", { name: /^Replay now/ }));
+    };
+    const show = async (state: string) => {
+      await user.selectOptions(screen.getByLabelText("State"), state);
+      await user.click(screen.getByRole("button", { name: "Show" }));
+    };
+    await replay();
+    await waitFor(() => expect(api.bulkReplays).toHaveLength(1));
+    await show("Delivered");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Replay now/ })).toBeNull());
+    answer();
+    await show("Failed");
+    await replay();
+    await waitFor(() => expect(api.bulkReplays).toHaveLength(2));
+    // Asked on purpose, after an answer: another replay.
+    expect(api.bulkReplays[1]?.key).not.toBe(api.bulkReplays[0]?.key);
+    answer();
+  }, 20_000);
+
+  it("is that of the click, when another version is chosen meanwhile", async () => {
+    let answer: () => void = () => {};
+    const { api, user } = await open("/messages", (given) => {
+      given.addMessage({ fileName: "a.edi", state: "failed" });
+      const { fetch } = given;
+      given.fetch = (async (input: string, init?: RequestInit) => {
+        const done = await fetch(input, init);
+        if (init?.method === "POST") {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return done;
+      }) as typeof given.fetch;
+    });
+    const openFirst = async () =>
+      user.click((await screen.findAllByRole("link", { name: "a.edi" })).at(-1) as HTMLElement);
+    await openFirst();
+    await user.click(await screen.findByRole("button", { name: "Replay in test" }));
+    await waitFor(() => expect(api.replays).toHaveLength(1));
+    await user.click(screen.getByLabelText("A version I choose"));
+    answer();
+    await screen.findAllByText(/^Replayed as a new message:/);
+    await user.click(screen.getByRole("link", { name: "Messages" }));
+    await openFirst();
+    await user.click(await screen.findByRole("button", { name: "Replay in test" }));
+    await waitFor(() => expect(api.replays).toHaveLength(2));
+    expect(api.replays[1]?.key).not.toBe(api.replays[0]?.key);
+    answer();
+  }, 20_000);
+
   it("of one message: another version is another replay, and the same one is not made twice", async () => {
     let cut = true;
     const { api, user } = await open(
@@ -163,6 +296,101 @@ describe("a replay whose answer is lost (#686)", () => {
     const keys = api.replays.map(({ key }) => key);
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
+  });
+});
+
+describe("the promotion of a flow", () => {
+  const promotable = (enabled: boolean) => (api: Api) => {
+    api.config.partners.push({
+      id: "1",
+      environment: "test",
+      name: "Retailer",
+      active: true,
+      identifiers: [],
+      ...stamp,
+    });
+    api.config.flows.push({
+      id: "10",
+      environment: "test",
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound",
+      syntax: "edifact",
+      messageType: "ORDERS",
+      messageVersion: "D.96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      validation: "strict",
+      acknowledgement: "none",
+      settings: {},
+      enabled,
+      mappings: [],
+      ...stamp,
+    });
+  };
+  const partnerOf = (api: Api) => {
+    const [partner] = api.config.partners;
+    if (partner === undefined) throw new Error("no partner");
+    return partner;
+  };
+  const promote = async (user: ReturnType<typeof userEvent.setup>) => {
+    await screen.findByText(/^Every fixture passes/);
+    await user.click(screen.getByRole("button", { name: "Promote to production" }));
+  };
+
+  it("says before and after that a disabled flow is disabled in production", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    const { user } = await open("/flows/10/promotion", promotable(false));
+    expect(await screen.findByText(/^This flow is disabled in test/)).toBeTruthy();
+    await promote(user);
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/it is disabled in production too/);
+    expect(await screen.findByText(/^Promoted, disabled: /)).toBeTruthy();
+  });
+
+  it("lets whoever signs see every setting that changes, however many", async () => {
+    const settings = (width: number) => ({
+      format: Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`f${i}`, width])),
+    });
+    const { user } = await open("/flows/10/promotion", (api) => {
+      promotable(true)(api);
+      const flow = api.config.flows[0];
+      if (flow === undefined) throw new Error("no flow");
+      flow.settings = settings(2);
+      api.config.partners.push({ ...partnerOf(api), id: "2", environment: "production" });
+      api.config.flows.push({
+        ...flow,
+        id: "20",
+        partnerId: "2",
+        environment: "production",
+        settings: settings(1),
+      });
+    });
+    const table = await screen.findByRole("table", {
+      name: "Differences between test and production",
+    });
+    const rows = () => within(table).getAllByRole("rowheader").length;
+    expect(rows()).toBe(200);
+    await user.click(screen.getByRole("button", { name: "Show all 256 changes" }));
+    expect(rows()).toBe(256);
+    expect(document.activeElement?.textContent).toBe("All 256 changes are shown.");
+  });
+
+  it("whose answer is lost is not said to have failed, and production is read again", async () => {
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    const { user } = await open("/flows/10/promotion", promotable(true), {
+      answer: (call) =>
+        call.startsWith("POST") && call.endsWith("/promotion")
+          ? new TypeError("Failed to fetch")
+          : undefined,
+    });
+    expect(screen.queryByText(/^This flow is disabled in test/)).toBeNull();
+    await promote(user);
+    expect(await screen.findByText(/^The outcome of the promotion is not known/)).toBeTruthy();
+    // The api had done it: the page now compares with what production has.
+    expect(
+      await screen.findByText("Production already has this flow as it is in test."),
+    ).toBeTruthy();
   });
 });
 

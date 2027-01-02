@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { PGlite } from "@electric-sql/pglite";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { loadEInvoiceFormat } from "@libredi/einvoice";
 import { loadCsvFormat } from "@libredi/erp-formats";
 import { MAPPING_ENGINE, type Mapping } from "@libredi/mapping";
 import {
@@ -177,6 +178,31 @@ describe("the pipeline of the worker", () => {
     expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
+  it("names whose job each one is: the partner's in its own queue, the endpoint's in the connectors' (#811)", async () => {
+    await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const groupsOf = async (queue: string) =>
+      (
+        await db.query<{ name: string }>(
+          `SELECT headers->>'x-pgmq-group' AS name FROM pgmq.q_${queue}`,
+        )
+      ).rows.map((row) => row.name);
+    const handler = createPipeline({
+      store,
+      archive,
+      translator: new LocalTranslator(archive),
+      flows: new MemoryFlows([flow]),
+      chainSteps: false,
+    });
+    const groups: string[][] = [];
+    for (let step = 0; step < 3; step++) {
+      await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler);
+      groups.push(await groupsOf(MESSAGES_QUEUE));
+    }
+    // message.map, then message.render, then nothing: the delivery is in the other queue.
+    expect(groups).toEqual([[`test/${DISTRIBUTOR}`], [`test/${DISTRIBUTOR}`], []]);
+    expect(await groupsOf(DELIVER_QUEUE)).toEqual([`test/${flow.endpoint}`]);
+  });
+
   it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
     const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.
@@ -307,7 +333,7 @@ describe("the pipeline of the worker", () => {
     expect(store.transitions.get(id)).toHaveLength(3);
   });
 
-  it("quotes what it does not expect of a file in a few characters, and records no reference the database refuses", async () => {
+  it("quotes what it does not expect of a file in a few characters, and refuses a reference the database has no place for", async () => {
     const PO = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
     const text = (await read(PO)).toString("latin1");
     const reference = "1".repeat(15);
@@ -315,21 +341,22 @@ describe("the pipeline of the worker", () => {
       .replace("UNH+1+", `UNH+${reference}+`)
       .replace(/(UNT\+\d+\+)1'/, `$1${reference}'`);
     expect(renamed.split(reference)).toHaveLength(3);
-    const long = await receiveBytes(new TextEncoder().encode(renamed));
-    const typed = await receiveBytes(
-      new TextEncoder().encode(
-        text
-          .replace("ORDERS:D:96A:UN", `${"X".repeat(20_000)}:D:96A:UN`)
-          .replaceAll("IC000101", "IC000102"),
-      ),
-    );
+    const receiveText = (file: string) => receiveBytes(new TextEncoder().encode(file));
+    const long = await receiveText(renamed);
+    const ofType = (type: string, unb: string) =>
+      receiveText(text.replace("ORDERS:D:96A:UN", `${type}:D:96A:UN`).replaceAll("IC000101", unb));
+    const typed = await ofType("XXXXXX", "IC000102");
+    const typedLong = await ofType("X".repeat(20_000), "IC000103");
     await work();
-    // Longer than an..14: its document is recorded, without it.
-    const [document, ...more] = store.documents.get(long) ?? [];
-    expect(more).toEqual([]);
-    expect(document).toMatchObject({ messageType: "ORDERS", edifact: expect.any(String) });
-    expect(document?.reference).toBeUndefined();
-    expect(store.messages.get(long)?.state).toBe("mapped");
+    // Longer than an..14, or than the six letters of a type: an error of the envelope.
+    for (const id of [long, typedLong]) {
+      const [only, ...more] = store.transitions.get(id) ?? [];
+      expect(more).toEqual([]);
+      expect(only).toMatchObject({ from: "received", to: "failed" });
+      expect(only?.error?.code).toBe("VALUE_TOO_LONG");
+      expect(only?.error?.message.length).toBeLessThan(200);
+      expect(store.documents.get(id)).toBeUndefined();
+    }
     const error = store.transitions.get(typed)?.at(-1)?.error;
     expect(error?.code).toBe("UNEXPECTED_MESSAGE");
     expect(error?.message).toMatch(/; the flow reads ORDERS D\.96A \(UN\)\.$/);
@@ -448,6 +475,137 @@ describe("the pipeline of the worker", () => {
     expect(await deliveries()).toEqual([]);
     const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
     expect(letters.rows).toEqual([]);
+  });
+
+  describe("electronic invoices", () => {
+    const folder = "examples/flows/invoic-to-einvoice/";
+    /** The reference flow, with other data in its format when a test gives some. */
+    async function invoiceFlow(data?: Record<string, unknown>): Promise<InboundFlow> {
+      const format = await yaml(`${folder}einvoice.yaml`);
+      return {
+        direction: "inbound",
+        id: "invoic-to-einvoice",
+        message: { type: "INVOIC", version: "D", release: "96A", agency: "UN" },
+        registries: corpusRegistries,
+        mappings: [
+          (await yaml(
+            `${folder}customer-invoic.mapping.yaml`,
+          )) as unknown as InboundFlow["mappings"][number],
+        ],
+        format: loadEInvoiceFormat(data === undefined ? format : { ...format, data }),
+        outputName: "invoice.xml",
+        endpoint: "platform-drop",
+      };
+    }
+    beforeEach(() => {
+      // The supplier of the invoices: the company's own system sends them.
+      store.identifiers.set(DISTRIBUTOR, [{ qualifier: "14", value: "9520000000035" }]);
+    });
+
+    it("writes an INVOIC as the UBL invoice of its flow, and gives it to the connectors", async () => {
+      flow = await invoiceFlow();
+      const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
+      await work();
+      expect((await store.get(db, id))?.state).toBe("mapped");
+      const [delivery, ...others] = await deliveries();
+      expect(others).toEqual([]);
+      expect(delivery).toMatchObject({
+        type: "transport.deliver",
+        payload: {
+          endpoint: "platform-drop",
+          fileName: `invoice-${id}.xml`,
+          contentType: "application/xml",
+        },
+      });
+      const sent = await archive.get(delivery?.payload["archiveSha256"] as string);
+      expect(new TextDecoder().decode(sent)).toBe(
+        new TextDecoder().decode(await read(`${folder}fixtures/inv-2030-0201.xml`)),
+      );
+    });
+
+    /** The invoice and the credit note of the reference flow, in one interchange. */
+    async function twoInvoices(change = (text: string) => text): Promise<Uint8Array> {
+      const text = async (name: string) =>
+        new TextDecoder("latin1").decode(await read(`${folder}fixtures/${name}.edi`));
+      const message = (file: string) => file.slice(file.indexOf("UNH+"), file.indexOf("UNZ+"));
+      const invoice = await text("inv-2030-0201");
+      const note = change(message(await text("cn-2030-0201")))
+        .replace("UNH+1+", "UNH+2+")
+        .replace(/(UNT\+\d+\+)1'/, "$12'");
+      const end = invoice.indexOf("UNZ+");
+      const trailer = invoice.slice(end).replace("UNZ+1+", "UNZ+2+");
+      return new TextEncoder().encode(invoice.slice(0, end) + note + trailer);
+    }
+
+    it("writes one file per invoice, each archived before the next invoice is read", async () => {
+      flow = await invoiceFlow();
+      const id = await receiveBytes(await twoInvoices());
+      const events: string[] = [];
+      const { put, get } = archive;
+      archive.put = async (bytes) => {
+        const text = new TextDecoder().decode(bytes.subarray(0, 200));
+        if (text.startsWith("<?xml"))
+          events.push(text.includes("<CreditNote") ? "note" : "invoice");
+        return put.call(archive, bytes);
+      };
+      archive.get = async (sha256) => {
+        const bytes = await get.call(archive, sha256);
+        if (events.length > 0) events.push("read");
+        return bytes;
+      };
+      await work();
+      expect(events.slice(0, 3)).toEqual(["invoice", "read", "note"]);
+      expect((await deliveries()).map((delivery) => delivery.payload["fileName"])).toEqual([
+        `invoice-1-${id}.xml`,
+        `invoice-2-${id}.xml`,
+      ]);
+    });
+
+    it("sends none of them when one cannot be written, and says which", async () => {
+      flow = await invoiceFlow();
+      const id = await receiveBytes(
+        await twoInvoices((note) => note.replace("MOA+176:4.80'", "MOA+176:4.00'")),
+      );
+      await work();
+      expect(await deliveries()).toEqual([]);
+      // Nor is the first one left in the archive, where no row would name it for its removal.
+      const texts = [...archive.objects.values()].map((file) => new TextDecoder().decode(file));
+      expect(texts.filter((text) => text.startsWith("<?xml"))).toEqual([]);
+      const last = store.transitions.get(id)?.at(-1);
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 2 });
+      expect(last?.error?.message).toContain(
+        "TOTALS_MISMATCH at documents[1].totals.taxTotal: the sum of the tax subtotals is 4.80, not the 4.00 given (BR-CO-14)",
+      );
+      expect((await store.get(db, id))?.outputs).toBeUndefined();
+    });
+
+    it("sends nothing when a datum the checks ask for is missing, and lists those by code and place", async () => {
+      flow = await invoiceFlow({ deliveredToBuyer: true });
+      const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
+      const outcomes = await work();
+      expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+      const last = store.transitions.get(id)?.at(-1);
+      expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 9 });
+      const message = last?.error?.message ?? "";
+      expect(message).toMatch(
+        /^The electronic invoice is not written and nothing is sent\. 9 problems: /,
+      );
+      for (const problem of [
+        "MISSING_NAME at parties.supplier.name",
+        "MISSING_COUNTRY at parties.buyer.address.country",
+        "MISSING_SIREN at parties.supplier.identifiers",
+        "MISSING_ADDRESS at parties.buyer.address",
+        "MISSING_OPERATION_CATEGORY at operationCategory",
+        "MISSING_DELIVERY_ADDRESS at parties.shipTo.address",
+      ]) {
+        expect(message).toContain(problem);
+      }
+      expect(message.length).toBeLessThanOrEqual(2000);
+      expect(await deliveries()).toEqual([]);
+      const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+      expect(letters.rows).toEqual([]);
+    });
   });
 
   it("retries when the translator does not answer, and goes on once it does", async () => {
@@ -608,6 +766,69 @@ describe("the pipeline of the worker", () => {
         "parsed>validated",
         "validated>mapped",
       ]);
+      expect(await deliveries()).toHaveLength(1);
+    });
+
+    it("undoes a step whose next one fails, then cannot be sent: no message is left without a job", async () => {
+      // The moves as the database keeps them: undone with the savepoint of their step.
+      await db.query("CREATE TABLE moves (id serial, message text, state text)");
+      const record = store.record.bind(store);
+      store.record = async (client, id, transition) => {
+        const sql = client as SqlClient;
+        const { rows } = await sql.query<{ state: string }>(
+          "SELECT state FROM moves WHERE message = $1 ORDER BY id DESC LIMIT 1",
+          [id],
+        );
+        // What the memory store holds is not undone: put back to what the database says.
+        const message = store.messages.get(id);
+        const state = (rows[0]?.state ?? "received") as "received";
+        if (message !== undefined) store.messages.set(id, { ...message, state });
+        if (!(await record(client, id, transition))) return false;
+        await sql.query("INSERT INTO moves (message, state) VALUES ($1, $2)", [id, transition.to]);
+        return true;
+      };
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+
+      // The render step fails when it reads its flow, then PostgreSQL refuses its job, once each.
+      let reads = 0;
+      const flows: Flows = {
+        get: async () => {
+          if (++reads === 3) throw new Error("the flow cannot be read");
+          return flow;
+        },
+      };
+      let refused = false;
+      const client: SqlClient = {
+        query: (text, values) => {
+          if (!refused && text.includes("pgmq.send") && String(values?.[1]).includes("render")) {
+            refused = true;
+            return db.query("SELECT 1/0") as never;
+          }
+          return db.query(text, values) as never;
+        },
+      };
+      const handler = createPipeline({
+        store,
+        archive,
+        translator: new LocalTranslator(archive),
+        flows,
+      });
+      await processJobs(client, pipelineJobs, MESSAGES_QUEUE, handler);
+      expect(refused).toBe(true);
+
+      // The map step is undone with the step it led to, and its job is the one that is sent.
+      const moves = await db.query<{ state: string }>("SELECT state FROM moves ORDER BY id");
+      expect(moves.rows.map((row) => row.state)).toEqual(["parsed", "validated"]);
+      const jobs = await db.query<{ type: string }>(
+        `SELECT message->>'type' AS type FROM pgmq.q_${MESSAGES_QUEUE}`,
+      );
+      expect(jobs.rows).toEqual([{ type: "message.map" }]);
+
+      // And it goes on from there, to one delivery.
+      const message = store.messages.get(id);
+      if (message !== undefined) store.messages.set(id, { ...message, state: "validated" });
+      await work(undefined, undefined, true);
+      expect(store.messages.get(id)?.state).toBe("mapped");
       expect(await deliveries()).toHaveLength(1);
     });
 
@@ -821,17 +1042,32 @@ describe("an interchange received again (#556)", () => {
     expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
   });
 
-  it("claims nothing for a sender matched only by an identifier recorded without a qualifier", async () => {
-    // The partner's identifier takes any qualifier: its files pass the sender check, but their
-    // references are not claimed, so that they cannot take those of a qualified identifier.
+  it("is a duplicate whatever the qualifier the partner's identifier is recorded with (#847)", async () => {
+    // Recorded without one, it takes any: no other partner can own the sender (SENDER_AMBIGUOUS).
     store.identifiers.set(DISTRIBUTOR, [{ qualifier: "", value: "9520000000011" }]);
     const original = await text();
     const first = await receiveBytes(bytes(original));
     const again = await receiveBytes(bytes(original.replace("301015:0830", "301015:0835")));
     await work(undefined, undefined, true);
     expect(states(first)).toEqual(["parsed", "validated", "mapped"]);
-    expect(states(again)).toEqual(["parsed", "validated", "mapped"]);
-    expect(store.interchanges.size).toBe(0);
+    expect(states(again)).toEqual(["duplicate"]);
+    expect((await toErp()).map((job) => job.messageId)).toEqual([first]);
+  });
+
+  it("is refused, and claimed by nothing, when its reference is longer than the syntax allows (#693)", async () => {
+    const original = await text();
+    const long = "IC0001010000001";
+    const numbered = (time: string) =>
+      bytes(original.replaceAll("IC000101", long).replace("301015:0830", `301015:${time}`));
+    const ids = [await receiveBytes(numbered("0830")), await receiveBytes(numbered("0835"))];
+    await work(undefined, undefined, true);
+    for (const id of ids) {
+      expect(store.transitions.get(id)?.map((t) => [t.to, t.error?.code])).toEqual([
+        ["failed", "VALUE_TOO_LONG"],
+      ]);
+    }
+    expect([...store.interchanges.keys()]).toEqual([]);
+    expect(await toErp()).toEqual([]);
   });
 
   it("fails a file that holds the same interchange twice, and claims neither", async () => {

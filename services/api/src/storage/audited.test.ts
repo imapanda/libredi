@@ -115,6 +115,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
           [
             "partners",
             "partner_identifiers",
+            "reference_counters",
             "endpoints",
             "endpoint_secrets",
             "mappings",
@@ -141,6 +142,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
       const changes: [string, string, object?][] = [
         ["POST", `${t}/partners`, { name: "Unrecorded" }],
         ["PATCH", `${t}/partners/${ids.partner}`, { active: false }],
+        ["PUT", `${t}/partners/${ids.partner}/numbering`, { prefix: "IC", width: 6, next: 901 }],
         ["POST", `${t}/endpoints`, { name: "unrecorded", kind: "local-folder" }],
         ["PATCH", `${t}/endpoints/${ids.endpoint}`, { enabled: false }],
         ["PUT", `${t}/endpoints/${ids.endpoint}/secrets/password`, { value: "Other" }],
@@ -230,6 +232,47 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
       outcome: "refused",
       details: { refusal: "PROMOTION_CHANGED" },
     });
+  });
+
+  it("that stops a flow of production is not undone by a promotion made at the same moment (#782)", async () => {
+    const promote = async (digest: string) =>
+      api.call("POST", `${t}/flows/${ids.flow}/promotion`, { reviewed: digest });
+    const production = (await promote(await reviewed())).body.flow.id;
+    const digest = await reviewed();
+    const stop = await api.owner.connect();
+    try {
+      // The stop is made, and not committed yet, when the promotion reads production.
+      await stop.query("BEGIN");
+      await stop.query("UPDATE api.flows SET enabled = false WHERE id = $1", [production]);
+      const promotion = promote(digest);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await stop.query("COMMIT");
+      expect(await promotion).toMatchObject({ status: 409, body: { code: "PROMOTION_CHANGED" } });
+    } finally {
+      stop.release();
+    }
+    const { rows } = await api.owner.query("SELECT enabled FROM api.flows WHERE id = $1", [
+      production,
+    ]);
+    expect(rows).toEqual([{ enabled: false }]);
+    // Reviewed again, it starts it: the report named the flow as it was.
+    expect((await promote(await reviewed())).body.flow).toMatchObject({ enabled: true });
+  });
+
+  it("that the database refuses says why, with what there is", async () => {
+    const numbering = `${t}/partners/${ids.partner}/numbering`;
+    const set = (body: object) => api.call("PUT", numbering, body);
+    // The reason is read after the refusal, in the transaction of the change and of its entry.
+    expect(await set({ prefix: "IC", width: 6 })).toMatchObject({
+      status: 400,
+      body: { detail: expect.stringContaining("Give the next number") },
+    });
+    expect((await set({ prefix: "IC", width: 6, next: 471 })).status).toBe(200);
+    expect(await set({ prefix: "", width: 2 })).toMatchObject({
+      status: 400,
+      body: { detail: expect.stringContaining("The number 471 does not fit") },
+    });
+    expect((await api.call("GET", numbering)).body).toMatchObject({ prefix: "IC", next: 471 });
   });
 
   it("made at the same moment as another of the same thing keeps both", async () => {

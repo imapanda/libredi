@@ -125,6 +125,7 @@ function Chain({
       })}
       <button
         type="button"
+        className="secondary"
         id={`${id}-add`}
         disabled={steps.length >= MOST_MAPPINGS}
         onClick={() => {
@@ -259,8 +260,6 @@ export function FlowForm({
     switch (field) {
       case "name":
         return t("flows.column.name");
-      case "validation":
-        return t("flows.field.validation");
       case "acknowledgement":
         return t("flows.field.acknowledgement");
       case "acknowledgementEndpoint":
@@ -279,8 +278,6 @@ export function FlowForm({
   };
   const textOf = (field: keyof FlowDraft, now: FlowDraft): string => {
     switch (field) {
-      case "validation":
-        return t(`flows.validation.${now.validation}`);
       case "acknowledgement":
         return t(`flows.acknowledgement.${now.acknowledgement}`);
       case "sourceEndpointId":
@@ -393,11 +390,6 @@ export function FlowForm({
           <input {...field("associationCode")} maxLength={35} />
         </>
       )}
-      <label htmlFor={`${id}-validation`}>{t("flows.field.validation")}</label>
-      <select {...field("validation")}>
-        <option value="strict">{t("flows.validation.strict")}</option>
-        <option value="lenient">{t("flows.validation.lenient")}</option>
-      </select>
       <label htmlFor={`${id}-acknowledgement`}>{t("flows.field.acknowledgement")}</label>
       <select {...field("acknowledgement")}>
         <option value="none">{t("flows.acknowledgement.none")}</option>
@@ -530,7 +522,7 @@ export function FlowForm({
           {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
         {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
-        <BusyButton busy={save.isPending} onClick={onCancel}>
+        <BusyButton className="secondary" busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
         </BusyButton>
       </div>

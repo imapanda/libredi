@@ -62,6 +62,10 @@ async function setup() {
   await messages.insert(message({ id: PRODUCTION, environment: "production" }));
   await messages.insert(message({ id: RECEIVED, state: "received" }));
   await messages.insert(message({ id: ACKNOWLEDGED, state: "acknowledged" }));
+  // The flow that intake or the worker gave each.
+  for (const id of [FAILED, DELIVERED, PRODUCTION, RECEIVED, ACKNOWLEDGED]) {
+    messages.setFlow(id, "1");
+  }
   const queue = new MemoryProcessingQueue();
   configuration = new ConfigurationService();
   const mapping = await configuration.createMapping({ name: "orders" });
@@ -163,7 +167,7 @@ describe("replaying a message", () => {
     const received = await replay("test", RECEIVED, chosen);
     expect(received.statusCode).toBe(409);
     expect(received.json().detail).toMatch(
-      /failed, delivered or acknowledged; this one is received/,
+      /failed, delivered, acknowledged or found a duplicate; this one is received/,
     );
     const unknown = await replay("test", FAILED, { mappings: [{ mappingId, version: 9 }] });
     expect(unknown.statusCode).toBe(422);
@@ -179,6 +183,7 @@ describe("replaying a message", () => {
         error: { code: "INTERCHANGE_RECEIVED_ALREADY", message: "Some were." },
       }),
     );
+    messages.setFlow(PARTLY, "1");
     const refused = async (id: string, why: RegExp) => {
       const answer = await replay("test", id, chosen);
       expect(answer.statusCode, id).toBe(409);
@@ -192,6 +197,7 @@ describe("replaying a message", () => {
     // One of its files reached its endpoint, and the other failed the message.
     const IN_PART = "01900000-0000-7000-8000-000000000007";
     await messages.insert(message({ id: IN_PART }));
+    messages.setFlow(IN_PART, "1");
     const file = { fileName: "a.csv", sha256: "b".repeat(64), size: 1 };
     messages.recordHistory(IN_PART, {
       outputs: [
@@ -211,7 +217,8 @@ describe("replaying a message", () => {
       ["UNCONFIRMED", /did not say whether it kept it: it may have arrived\./],
     ] as const) {
       const id = `01900000-0000-7000-8000-${code.length.toString().padStart(12, "0")}`;
-      await messages.insert(message({ id, error: { code, message: "x" } }));
+      await messages.insert(message({ id, direction: "outbound", error: { code, message: "x" } }));
+      messages.setFlow(id, "1");
       await refused(id, why);
     }
     await refused(PARTLY, /received already, in another message or twice/);
@@ -309,6 +316,7 @@ describe("the replay rules of the intake", () => {
   it("replays in production with promoted versions, and record the replay and its job together", async () => {
     const messages = new MemoryMessageRepository();
     await messages.insert(message({ id: PRODUCTION, environment: "production" }));
+    messages.setFlow(PRODUCTION, "1");
     const queue = new MemoryProcessingQueue();
     const intake = new IntakeService({ messages, queue });
     const version = { mappingId: "m1", version: 2, status: "promoted" as const };
@@ -316,6 +324,7 @@ describe("the replay rules of the intake", () => {
       isProduction: () => true,
       version: async () => version,
       flowMappings: async () => undefined,
+      flowsFor: async () => [],
     };
     const request = {
       environment: "production",

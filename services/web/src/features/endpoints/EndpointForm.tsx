@@ -575,6 +575,7 @@ export function EndpointForm({
         <button
           id={`${id}-add`}
           type="button"
+          className="secondary"
           onClick={() => {
             setDraft((current) => ({ ...current, others: [...current.others, emptyRow()] }));
             setAdded((count) => count + 1);
@@ -621,7 +622,7 @@ export function EndpointForm({
           {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
         {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
-        <BusyButton busy={save.isPending} onClick={onCancel}>
+        <BusyButton className="secondary" busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
         </BusyButton>
       </div>

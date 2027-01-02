@@ -78,7 +78,7 @@ function Saved({ settings, savedAt }: { settings: Settings; savedAt: string }) {
   return (
     <>
       <p>{t("alerts.saved.at", { date: savedAt })}</p>
-      <dl>
+      <dl className="details">
         <dt>{t("alerts.saved.failed")}</dt>
         <dd>{settings.failed ? t("alerts.saved.yes") : t("alerts.saved.no")}</dd>
         <dt>{t("alerts.saved.stuck")}</dt>

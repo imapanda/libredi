@@ -199,6 +199,7 @@ func (c *Client) Record(ctx context.Context, f File) (Recorded, error) {
 }
 
 func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
+	f.RemoteName = storedName(f.RemoteName)
 	switch {
 	case f.Size == 0:
 		return Recorded{}, ErrEmptyFile
@@ -225,13 +226,20 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		var problem struct{ Code string }
 		_ = json.Unmarshal(answer, &problem) // an answer that is no problem document has no code
-		return Recorded{}, &StatusError{StatusCode: resp.StatusCode, Problem: problem.Code, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
+		return Recorded{}, &StatusError{StatusCode: resp.StatusCode, Problem: problem.Code, RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
 	}
 	var m api.Message
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {
 		return Recorded{}, ErrNoMessageID
 	}
 	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK}, nil
+}
+
+// storedName is a name as the api keeps it. An old FTP server sends bytes that are not UTF-8, which
+// JSON does not take, and PostgreSQL keeps no zero byte: the api would answer 500 for that file for
+// ever, as if it were down.
+func storedName(name string) string {
+	return strings.ReplaceAll(string([]rune(name)), "\x00", "\ufffd")
 }
 
 // utf16Length is the length of a text as the api counts it, in UTF-16 units.
@@ -248,12 +256,13 @@ func utf16Length(s string) int {
 const findLimit = 100
 
 // Find returns the id of the newest message the api received for the same file, by its remote
-// name and its content, at or after since; "" when there is none. A message made by a replay is
-// not the file received. Its errors are those of Record.
+// name and its content, at or after since, but those that not names; "" when there is none. A message
+// made by a replay is not the file received. Its errors are those of Record.
 //
 // It is GET /messages, written by hand: the generated client has no operation with query
 // parameters (tools/codegen/oapi-codegen.yaml).
-func (c *Client) Find(ctx context.Context, f File, since time.Time) (string, error) {
+func (c *Client) Find(ctx context.Context, f File, since time.Time, not func(id string) bool) (string, error) {
+	f.RemoteName = storedName(f.RemoteName)
 	environment := f.Environment
 	if environment == "" {
 		environment = c.environment
@@ -280,7 +289,7 @@ func (c *Client) Find(ctx context.Context, f File, since time.Time) (string, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
+		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
 	}
 	var page api.MessageList
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
@@ -288,7 +297,7 @@ func (c *Client) Find(ctx context.Context, f File, since time.Time) (string, err
 	}
 	for _, m := range page.Items {
 		if m.FileName != nil && *m.FileName == f.RemoteName && m.FileSha256 == string(f.Ref) &&
-			m.ReplayOf == nil && !m.ReceivedAt.Before(since) {
+			m.ReplayOf == nil && !m.ReceivedAt.Before(since) && !not(m.Id) {
 			return m.Id, nil
 		}
 	}
@@ -319,30 +328,4 @@ func (b boundedAnswers) Do(req *http.Request) (*http.Response, error) {
 		io.Closer
 	}{io.LimitReader(resp.Body, maxAnswer), resp.Body}
 	return resp, nil
-}
-
-// maxRetryAfter bounds a wait the api asks for: a day, as its daily quotas end at midnight.
-const maxRetryAfter = 24 * time.Hour
-
-// retryAfter reads a Retry-After header: seconds, or an HTTP date. Zero when absent or not one.
-func retryAfter(v string, now time.Time) time.Duration {
-	if v == "" {
-		return 0
-	}
-	s, err := strconv.ParseInt(v, 10, 64)
-	switch {
-	case err == nil && s <= 0:
-		return 0
-	case err == nil:
-		return min(time.Duration(min(s, int64(maxRetryAfter/time.Second)))*time.Second, maxRetryAfter)
-	case errors.Is(err, strconv.ErrRange):
-		if strings.HasPrefix(v, "-") {
-			return 0
-		}
-		return maxRetryAfter // more seconds than an int64 holds: the longest wait
-	}
-	if at, err := http.ParseTime(v); err == nil && at.After(now) {
-		return min(at.Sub(now), maxRetryAfter)
-	}
-	return 0
 }

@@ -64,7 +64,6 @@ describe("a flow and its form (#734)", () => {
       expect(settings(draft, before)).toEqual(before);
       expect(flowFields(draft)).toEqual({
         name: flow.name,
-        validation: flow.validation,
         acknowledgement: flow.acknowledgement,
         sourceEndpointId: "2",
         destinationEndpointId: "3",
@@ -124,6 +123,19 @@ describe("a flow and its form (#734)", () => {
     expect(settings(draft)).toEqual({ acknowledgements: { endpoint: "partner-in" } });
     expect(settings({ ...draft, acknowledgement: "none" })).toEqual({});
     expect(settings({ ...draft, direction: "outbound" })).toEqual({});
+  });
+
+  it("keeps what nothing reads now, when it is not what was changed", () => {
+    const flow = {
+      ...imported(0),
+      settings: {
+        ...imported(0).settings,
+        acknowledgements: { endpoint: "partner-in" },
+        envelope: { syntax: { identifier: "UNOC", version: 3 } },
+      } as Flow["settings"],
+    };
+    const renamed = { ...flowDraft(flow), name: "renamed" };
+    expect(settings(renamed, flow.settings)).toEqual(flow.settings);
   });
 
   it("refuses an ERP format that is no document, or of no format Libredi has", () => {

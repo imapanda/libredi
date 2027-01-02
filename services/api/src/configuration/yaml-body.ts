@@ -8,6 +8,7 @@ import {
   visit,
   type YAMLError,
 } from "yaml";
+import { MAPPING_VERSION_BYTES } from "../limits.ts";
 
 /*
  * A mapping version sent as the mapping file itself, in YAML (application/yaml): what a person has
@@ -22,9 +23,6 @@ class YamlBodyError extends Error {
 
 /** Most aliases a document may use: enough for a mapping, too few to blow it up in memory. */
 const MOST_ALIASES = 100;
-
-/** Values a document may hold whatever its length. */
-const ALWAYS_READ = 100_000;
 
 /** Whether a value holds more than `most` values, counted until then, each alias as its copy. */
 function largerThan(value: unknown, most: number): boolean {
@@ -126,14 +124,18 @@ export function yamlBody(text: string): unknown {
     // Too many aliases, or a document too deep to read.
     throw new YamlBodyError("The body is not a YAML document the api reads (too many aliases).");
   }
-  // A hundred aliases of one large list make a value that takes minutes to walk: no larger than
-  // what the same text could say without them.
-  if (largerThan(value, Math.max(text.length, ALWAYS_READ))) {
+  // An alias is written out in JSON, which is how the version is stored and read.
+  // Counted first: a hundred aliases of one large list would take minutes to write, and each value
+  // takes two bytes at least.
+  const json = largerThan(value, MAPPING_VERSION_BYTES / 2)
+    ? undefined
+    : (JSON.stringify(value) ?? "null");
+  if (json === undefined || Buffer.byteLength(json) > MAPPING_VERSION_BYTES) {
     throw new YamlBodyError(
-      "The body is not a YAML document the api reads (its aliases make it too large).",
+      "The body is more than 5 MiB once its aliases are written out, the most that a mapping takes as JSON.",
     );
   }
-  if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value) ?? "null"))) {
+  if (!isDeepStrictEqual(value, JSON.parse(json))) {
     throw new YamlBodyError(
       "The body holds values that JSON cannot (a tag such as !!binary or !!set, .inf or .nan): send the mapping as plain YAML.",
     );

@@ -66,6 +66,25 @@ func TestSendToReceiverWithRetry(t *testing.T) {
 	}
 }
 
+// A receiver that says when to come back is not called again before: the job waits that long.
+func TestSendKeepsTheWaitTheReceiverAsksFor(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	_, err := newSender(t, srv).Send(t.Context(), "msg-1", "application/xml", []byte("<order/>"))
+	var status StatusError
+	if wait, _ := retry.AfterOf(err); wait != 10*time.Minute || !errors.As(err, &status) || retry.IsPermanent(err) {
+		t.Errorf("got %v, a wait of %v", err, wait)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d calls, want one", n)
+	}
+}
+
 func TestSendDoesNotRetryClientErrorsOrFollowRedirects(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusFound} {
 		var calls atomic.Int32

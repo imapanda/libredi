@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
 import { VALID } from "./features/errors/fixtures.ts";
 import { LANGUAGES } from "./i18n/i18n.tsx";
+import { USED } from "./PageHeading.tsx";
 import { fakeApi } from "./test-api.ts";
 
 /*
@@ -64,6 +65,22 @@ describe("the focus after a navigation", () => {
     await screen.findByRole("heading", { level: 1, name: t["nav.dashboard"] });
     await user.click(screen.getByRole("link", { name }));
     const heading = await screen.findByRole("heading", { level: 1, name });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+});
+
+describe("the focus when the browser loads a page", () => {
+  it("stays at the top, where the skip link is, until someone uses the page", async () => {
+    const api = fakeApi();
+    sessionStorage.setItem("libredi.token", api.add("reader", "viewer"));
+    document.documentElement.removeAttribute(USED);
+    const history = createMemoryHistory({ initialEntries: ["/partners"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    await screen.findByRole("heading", { level: 1, name: "Partners" });
+    expect(document.activeElement).toBe(document.body);
+
+    await userEvent.setup().click(screen.getByRole("link", { name: "Messages" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Messages" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 });
