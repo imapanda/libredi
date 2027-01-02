@@ -178,7 +178,14 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
   };
-  const pipeline = createPipeline({ store, archive, translator, flows, references });
+  const pipeline = createPipeline({
+    store,
+    archive,
+    translator,
+    flows,
+    references,
+    mappingsAtOnce: config.concurrency,
+  });
   const configuration = new ConfigurationListener(
     connect,
     (cause) => {

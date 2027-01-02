@@ -187,7 +187,7 @@ func (m *Memory) Stats(_ context.Context, queue string) (Stats, error) {
 			continue
 		}
 		s.Depth++
-		if age := int64(now.Sub(e.enqueued).Seconds()); age > s.OldestAgeSeconds {
+		if age := int64(now.Sub(e.visibleAt).Seconds()); age > s.OldestAgeSeconds {
 			s.OldestAgeSeconds = age
 		}
 	}
