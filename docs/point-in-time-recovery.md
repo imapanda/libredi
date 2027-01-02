@@ -332,9 +332,9 @@ the SFTP gateway's host keys and the older files come from the last [backup](bac
      --signer ~/backup-signing.key.pub --identity /dev/shm/libredi-backup.key --yes
    ```
 
-If the files cannot be put back in the archive (a full disk, its rights), the database is recovered all
-the same and the script says so: see to it, then run `scripts/pitr-restore.sh --only-archive --archive
-./data/archive` with the same keys.
+If the files cannot be put back in the archive (a full disk, its rights), the database is recovered
+all the same and the script says so: see to it, then run `scripts/pitr-restore.sh --only-archive
+--archive ./data/archive` with the same keys.
 
 Two minutes of traffic are missing at most: 100 is far above what one partner is sent in that time.
 Keep `pitr-bucket.env` with `.env`, off the machine.
@@ -359,6 +359,15 @@ the 2 processors of the stack: take them as what to expect at worst, and time yo
 | Finding the new files of an archive of 524,288 files | 0.1 s: only its 65,536 folders are looked at, however many files they hold (1 s if each file were) |
 | The recovery of that database: 976 MB unpacked and checked, 420 MB of log replayed | 52 s |
 | Carrying over what came after: 100,000 messages received since and 50,000 that had gone on, in a database of 400,000 | 75 s, every one there |
+
+And the drill, `e2e/pitr-drill.sh`, on a whole installation, on 2 January 2027: an order arrives every
+second, cron runs every minute, and the machine is lost at any moment.
+
+| What | Figure |
+| --- | --- |
+| A flow deleted by mistake, and back, the services up | 33 s; 3 orders and 3 despatches over the recovery, each delivered once |
+| The machine lost: how far before the loss the recovery ends | 66 s: 87 orders recovered of the 145 that had arrived, each with its file and delivered once |
+| From an empty folder on the new machine to the services up | 85 s: install 20 (images already built), nightly backup 15, fetch 1, recovery 26, start 19 |
 
 So count about a minute for 1 GB of database and 500 MB of log, and another for every 100,000 messages
 to carry over. The people take longer than it does.
