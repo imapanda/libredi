@@ -98,7 +98,12 @@ export function registerMessageTools(tools: Toolbox): void {
       environment,
       state: z.enum(states).optional().describe("Only messages in this state."),
       partnerId: itemId("Only messages of this partner (its id, from list_partners).").optional(),
-      text: z.string().min(1).max(200).optional().describe("Found in the file name or the id."),
+      text: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Found in the file name, or the start of an id (8 characters or more)."),
       receivedFrom: time("Received at or after this time, such as `2030-10-15T00:00:00Z`."),
       receivedTo: time("Received before this time."),
       limit: z.int().min(1).max(100).optional().describe("Messages per page, 50 by default."),
