@@ -121,12 +121,8 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("names the api tokens that end soon, and tells Prometheus when the first one does", () => {
-    const write = join(folder, "written");
-    mkdirSync(write);
-    const figures = () => readFileSync(join(write, "libredi_stack.prom"), "utf8");
-    const args = ["--write-metrics", write];
-    const ending = check(args, {
+  it("names the api tokens that end soon", () => {
+    const ending = check([], {
       STUB_TOKENS:
         "admins 2 5\ntoken -172800 operator ERP of the warehouse\ntoken 300000 admin first admin (install.sh)\ntoken 1900800 viewer dashboard",
     });
@@ -136,12 +132,7 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
         '  note     the viewer token "dashboard" ends in 22 d 0 h: rotate it before (docs/operations.md#api-tokens)\n',
     );
     expect(ending.out).toContain("2 problems need a person");
-    const end = /^libredi_stack_token_end_timestamp_seconds (\d+)$/m.exec(figures())?.[1];
-    expect(Math.abs(Number(end) - (Date.now() / 1000 - 172_800))).toBeLessThan(60);
-
-    // None: no figure either, and a new installation, which has no token yet, is fine.
-    expect(check(args).status).toBe(0);
-    expect(figures()).not.toContain("libredi_stack_token_end_timestamp_seconds");
+    // A new installation has no token yet: it is fine.
     expect(check(["--quiet"], { STUB_TOKENS: "admins 0 0" })).toMatchObject({ status: 0, out: "" });
     expect(check(["--quiet"], { STUB_TOKENS: "admins 0 2" }).out).toContain(
       "PROBLEM  no admin token is left: nobody can make a token, nor rotate one",
@@ -207,10 +198,10 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     const gateway = (state: string) => ({ STUB_PS: `${HEALTHY["STUB_PS"]}\n${state}` });
     const well = check([], gateway("sftp-gateway|running|healthy|0"));
     expect(well.out).toContain(
-      "note     sftp-gateway was started with the profile sftp, which .env does not name",
+      "PROBLEM  sftp-gateway was started with the profile sftp, which .env does not name",
     );
     expect(well.out).toContain("ok       sftp-gateway: 1 running, healthy");
-    expect(well.status).toBe(0);
+    expect(well.status).toBe(1);
     const stopped = check(["--quiet"], gateway("sftp-gateway|exited||0"));
     expect(stopped.status).toBe(1);
     expect(stopped.out).toContain(

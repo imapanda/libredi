@@ -20,7 +20,7 @@
 #            profiles included). For a stack that runs only some of them on purpose.
 # --write-metrics  a folder read by the textfile collector of node_exporter: whether each service
 #            runs is written there, for the alerts on those that Prometheus does not ask itself (the
-#            SFTP gateway, the proxy, the console), and when the next api token ends.
+#            SFTP gateway, the proxy, the console).
 #
 # Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing else, and
 # prints counts, states, and names of queues and of api tokens: never a secret or a document value.
@@ -122,15 +122,13 @@ for service in $(printf '%s\n' "$states" | cut -d'|' -f1 | sort -u); do
   ! printf '%s\n' "$services" | grep -qxF -e "$service" || continue
   case "$service" in sftp-gateway) profile=sftp ;; proxy-tls) profile=tls ;; *) profile="" ;; esac
   if [ -n "$profile" ]; then
-    note "$service was started with the profile $profile, which .env does not name: \`docker compose up\` and an upgrade leave it as it is. Set COMPOSE_PROFILES in .env"
+    problem "$service was started with the profile $profile, which .env does not name: \`docker compose up\` and an upgrade leave it as it is. Set COMPOSE_PROFILES in .env"
     services="$services
 $service"
   else
     note "$service has a container and is not in the stack of .env any more: docker compose up --detach --remove-orphans removes it"
   fi
 done
-# When the next api token ends, `none` when none does soon; empty when it could not be read.
-next_end=""
 checked=$services
 [ -z "$only" ] || checked=$only
 # `service 1` when all its containers run and are healthy, `service 0` otherwise.
@@ -221,12 +219,23 @@ EOF
     problem "cannot read the queues (pgmq), or no answer within ${limit} s"
   fi
 
-  # 4. The messages that need a person, by environment: a failed one that was replayed does not,
-  # its replay carries it on.
+  # 4. The messages that need a person, by environment, as libredi_messages_failed_unhandled counts
+  # them (PgMessageFigures of services/api): a failed one that was replayed does not, its replay
+  # carries it on; nor one whose alert was acknowledged, or older than the 9 days the alerts look
+  # back; nor any where the saved alert settings turn the alerts on failed messages off.
   section "Messages"
   if figures=$(psql "SELECT e.key,
       count(m.id) FILTER (WHERE m.state = 'failed'
-        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)),
+        AND NOT EXISTS (SELECT FROM api.alert_settings a
+          WHERE a.environment_id = m.environment_id AND a.settings -> 'failed' = 'false'::jsonb)
+        AND m.received_at >= now() - interval '216 hours'
+        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+        AND NOT EXISTS (SELECT FROM api.alert_acknowledgements a
+          WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
+            'failed' || chr(10) || m.id || chr(10) || to_char(
+              (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+                AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'UTF8')), 'hex'))),
       count(m.id) FILTER (WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
         AND m.updated_at < now() - interval '1 hour')
     FROM api.environments e LEFT JOIN api.messages m ON m.environment_id = e.id
@@ -265,23 +274,20 @@ EOF
   fi
 
   # 6. The api tokens that end soon, or ended in the last week: from then on, the program that uses one is
-  # refused. Only those made to last, for 30 days or more, and that none of the same name and rights
-  # outlives; a token that a rotation replaced ends on purpose.
+  # refused. The same ones as the alert LibrediApiTokenExpiring: those made for more than 30 days, and
+  # neither revoked nor replaced by a rotation.
   section "API tokens"
   if tokens=$(psql "WITH kept AS (
-      SELECT id, name, role, environments, created_at, expires_at FROM api.tokens WHERE NOT bootstrap AND revoked_at IS NULL
+      SELECT name, role, created_at, expires_at FROM api.tokens WHERE NOT bootstrap AND revoked_at IS NULL
     ), ending AS (
-      SELECT extract(epoch FROM expires_at - now())::bigint AS seconds, role, name FROM kept k
-      WHERE expires_at - created_at >= interval '30 days'
+      SELECT extract(epoch FROM expires_at - now())::bigint AS seconds, role, name FROM kept
+      WHERE expires_at - created_at > interval '30 days'
         AND expires_at BETWEEN now() - interval '7 days' AND now() + interval '30 days'
-        AND NOT EXISTS (SELECT FROM kept o WHERE o.name = k.name AND o.role = k.role AND o.environments @> k.environments
-          AND (o.expires_at IS NULL OR (o.expires_at > k.expires_at AND o.expires_at > now())))
       ORDER BY expires_at LIMIT 20)
     SELECT 'admins ' || count(*) FILTER (WHERE role = 'admin' AND (expires_at IS NULL OR expires_at > now())) || ' ' || count(*) FROM kept
     UNION ALL
     SELECT 'token ' || seconds || ' ' || role || ' '
       || regexp_replace(name, '[\u0001-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]', '', 'g') FROM ending"); then
-    next_end=none
     told=""
     while read -r kind figure role name; do
       case "$kind" in
@@ -294,7 +300,6 @@ EOF
           ;;
         token)
           told=1
-          [ "$next_end" != none ] || next_end=$((now + figure))
           if [ "$figure" -le 0 ]; then
             problem "the $role token \"$name\" ended $(duration $((-figure))) ago: what uses it is refused. Make another, or revoke it if nothing does (docs/operations.md#api-tokens)"
           elif [ "$figure" -lt $((7 * 86400)) ]; then
@@ -408,11 +413,6 @@ if [ -n "$write" ] && [ -n "$states_of_services" ]; then
     echo "# HELP libredi_stack_check_timestamp_seconds When scripts/check-stack.sh last looked at the services."
     echo "# TYPE libredi_stack_check_timestamp_seconds gauge"
     echo "libredi_stack_check_timestamp_seconds $now"
-    if [ -n "$next_end" ] && [ "$next_end" != none ]; then
-      echo "# HELP libredi_stack_token_end_timestamp_seconds When the first api token ends, of those that end within 30 days or ended in the last week."
-      echo "# TYPE libredi_stack_token_end_timestamp_seconds gauge"
-      echo "libredi_stack_token_end_timestamp_seconds $next_end"
-    fi
   } >"$temporary"
   chmod 0644 "$temporary"
   mv "$temporary" "$write/libredi_stack.prom"

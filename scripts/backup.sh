@@ -308,19 +308,24 @@ volume_tar() {
     "$image" -c "cd /volume && $2 >/tmp/list && tar --numeric-owner --no-recursion -T /tmp/list -cf -"
 }
 keys=$(volume sftpgo-keys) || fail "cannot list the volumes of Docker"
+data=$(volume sftpgo-data) || fail "cannot list the volumes of Docker"
 # The database is there from the first start of PostgreSQL, its tables from the first one of the gateway.
-if [ "$gateway" = 1 ] && [ -z "$keys" ]; then
+# A gateway that lacks a volume does not stop the backup of all the rest: it is said, here and in
+# backup.txt, and verify-backup.sh refuses the backup when partners' accounts need what is not there.
+lacks=""
+if [ "$gateway" = 1 ] && { [ -z "$keys" ] || [ -z "$data" ]; }; then
   started=$(compose exec -T postgres psql --username=libredi --dbname=sftpgo --quiet --tuples-only --no-align \
     --command="SELECT to_regclass('public.users') IS NOT NULL" | tr -d '\r') || started=""
-  [ "$started" = f ] ||
-    fail "the SFTP gateway has a database, and no volume of host keys was found (sftpgo-keys of this project): partners would refuse a server restored without them"
+  if [ "$started" != f ]; then
+    [ -n "$keys" ] || lacks="its host keys (sftpgo-keys)"
+    [ -n "$data" ] || lacks="${lacks:+$lacks, }its folders (sftpgo-data)"
+  fi
 fi
 if [ -n "$keys" ]; then
   { volume_tar "$keys" "find ." || echo "tar of the SFTP gateway's host keys" >>"$work/failed"; } |
     store sftpgo-keys.tar
   sftpgo="${sftpgo:+$sftpgo, }its host keys"
 fi
-data=$(volume sftpgo-data) || fail "cannot list the volumes of Docker"
 if [ -n "$data" ]; then
   { volume_tar "$data" "find . -type d" || echo "tar of the SFTP gateway's folders" >>"$work/failed"; } |
     store sftpgo-folders.tar
@@ -335,7 +340,7 @@ fi
   echo "latest migration: $migration"
   echo "archive objects: $objects"
   echo "configuration: $config_line"
-  echo "SFTP gateway: ${sftpgo:-none}"
+  echo "SFTP gateway: ${sftpgo:-none}${lacks:+; NO VOLUME FOUND for $lacks}"
   if [ -n "$plaintext" ]; then
     echo "encryption: none"
   else
@@ -362,6 +367,8 @@ fi
 bytes=$(($(du -sk "$out" | cut -f1) * 1024))
 # The backup is whole: nothing that fails from here on takes it away.
 created=""
+[ -z "$lacks" ] ||
+  echo "backup: WARNING: the SFTP gateway has a database, and this project has no volume for $lacks: partners would refuse a gateway restored without its host keys. If you do not run the gateway any more, drop its database, which docs/backup.md#back-up explains" >&2
 echo "Backed up the database and $objects archive objects to $out ($bytes bytes$([ -n "$plaintext" ] && echo ", not encrypted"))"
 if [ -n "$metrics" ]; then
   unsaid() { rm -f "${temporary:-}"; fail "the backup is in $out, whole; its time could not be written in $metrics, so the alert LibrediBackupMissing will say that there is none"; }

@@ -246,6 +246,8 @@ sum=$(printf 'UNB+UNOA:3' | sha256sum | cut -d' ' -f1)
 object="$saved/archive/objects/$(echo "$sum" | cut -c1-2)/$(echo "$sum" | cut -c3-4)/$sum"
 mkdir -p "$(dirname "$object")"
 printf 'UNB+UNOA:3' >"$object"
+# The database refers to it: the check of a backup refuses an archive that its database does not know.
+psql_smoke --command="insert into api.archive_objects (sha256, size) values (decode('$sum', 'hex'), 10);"
 scripts/backup.sh --recipients "$saved/key/recipients.txt" --sign-key "$saved/key/sign" \
   --out "$saved/backup" --archive "$saved/archive" >/dev/null || fail "scripts/backup.sh failed"
 ! grep -q -r 'UNB+UNOA' "$saved/backup" || fail "the backup holds plain bytes of the archive"

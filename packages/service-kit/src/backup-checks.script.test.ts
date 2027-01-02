@@ -194,6 +194,15 @@ describe("scripts/verify-backup.sh", () => {
     expect(readFileSync(join(world, "restored"), "utf8")).toBe("the dump that was signed\n");
   });
 
+  it("fails on an archive whose database refers to none of its objects", () => {
+    backup();
+    const run = verify([], { STUB_REFERENCED: "0" });
+    expect(run.status).toBe(1);
+    expect(run.err).toContain("has 3 objects of the archive, and its database refers to none");
+    backup({ counted: 0 });
+    expect(verify([], { STUB_REFERENCED: "0", STUB_HAS: "0" }).status).toBe(0);
+  });
+
   it("fails on the users of the SFTP gateway without its host keys, which partners pin", () => {
     backup();
     writeFileSync(join(given, "sftpgo.dump"), "the users\n");
@@ -237,12 +246,19 @@ describe("scripts/backup.sh", () => {
     expect(existsSync(given)).toBe(false);
   });
 
-  it("stops when the gateway's host keys are not found, unless it never started", () => {
+  it("makes the backup without the volumes of a gateway that are not found, and says it", () => {
     const lost = make({ STUB_GATEWAY: "1" });
-    expect(lost.status).toBe(1);
-    expect(lost.err).toContain("no volume of host keys was found");
-    expect(existsSync(given)).toBe(false);
-    expect(make({ STUB_GATEWAY: "1", STUB_GATEWAY_STARTED: "f" }).status).toBe(0);
+    expect(lost.status).toBe(0);
+    const missing = "its host keys (sftpgo-keys), its folders (sftpgo-data)";
+    expect(lost.err).toContain(`has a database, and this project has no volume for ${missing}`);
+    expect(readFileSync(join(given, "backup.txt"), "utf8")).toContain(
+      `SFTP gateway: its database; NO VOLUME FOUND for ${missing}\n`,
+    );
+    expect(existsSync(join(metrics, "libredi_backup.prom"))).toBe(true);
+    // Its database is there, and it never started.
+    rmSync(given, { recursive: true });
+    const unused = make({ STUB_GATEWAY: "1", STUB_GATEWAY_STARTED: "f" });
+    expect(unused).toMatchObject({ status: 0, err: "" });
   });
 
   it("keeps a whole backup whose time it cannot write, and says so", () => {

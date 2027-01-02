@@ -122,6 +122,14 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
 
+**A gateway that was tried, then given up**: when its volumes are gone and its database is not, every
+backup is made and says what it lacks, and `verify-backup.sh` refuses it as long as that database has
+partners' accounts. Drop it, if you do not run the gateway any more:
+
+```bash
+docker compose exec postgres dropdb --username=libredi sftpgo
+```
+
 ## Verify
 
 ```bash
@@ -311,9 +319,8 @@ Two ways, which work together:
   [node_exporter](https://github.com/prometheus/node_exporter)
   (`--collector.textfile.directory`), which the job `libredi-host` of
   [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) scrapes (its target is
-  `host.docker.internal:9100`: on Linux, give the Prometheus container
-  `extra_hosts: ["host.docker.internal:host-gateway"]`, or put the address of the machine). The
-  rules of
+  `node-exporter:9100`, that of [`compose.monitoring.yaml`](monitoring.md); put the address of your
+  own if you run one elsewhere). The rules of
   [`alerts.yml`](../infra/observability/prometheus/alerts.yml), tested by
   [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml):
 
@@ -322,7 +329,7 @@ Two ways, which work together:
 | `LibrediStorageFilling` (warning) | A volume (`database`, `archive`, `backups`) is more than 80 % full for 15 minutes |
 | `LibrediStorageAlmostFull` (critical) | More than 90 % full for 5 minutes |
 | `LibrediStorageOutOfFiles` (warning) | More than 80 % of its files (inodes) used |
-| `LibrediStorageFillsWithinThreeDays` (warning) | Free space has fallen for six hours at a pace that fills it within three days (not for the backups, which fall every night) |
+| `LibrediStorageFillsWithinThreeDays` (warning) | A volume more than half full fills within three days at the pace of the last six hours and of the last day (not the backups, whose free space falls every night) |
 | `LibrediStorageNotChecked` (warning) | `check-storage.sh` has not measured every volume for 30 minutes, or never while node_exporter is scraped |
 | `LibrediBackupMissing` (critical) | No backup has succeeded for 26 hours, or none ever while node_exporter is scraped |
 | `LibrediBackupNotVerified` (warning) | No backup has been checked by `verify-backup.sh` for 8 days |
