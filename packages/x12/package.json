@@ -1,0 +1,23 @@
+{
+  "name": "@libredi/x12",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ANSI X12 engine: the envelope syntax only; what a transaction set holds comes from schemas the user supplies",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "bench": "node --expose-gc bench/run.ts",
+    "fuzz": "vitest run src/fuzz.test.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

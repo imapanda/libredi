@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -282,6 +283,38 @@ func TestMailbox(t *testing.T) {
 	res, _ = wrong.Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, base)})
 	if steps(res) != "dns:ok tcp:ok tls:ok authentication:AUTHENTICATION_FAILED" {
 		t.Fatalf("wrong password: %s", steps(res))
+	}
+}
+
+// A server whose greeting never ends says what it is, rather than that the credentials or the port
+// are wrong.
+func TestAnAnswerWithoutAnEndHasItsOwnCode(t *testing.T) {
+	for kind, line := range map[string]string{"ftp-remote": "220-hello\r\n", "mailbox": "* OK hello\r\n"} {
+		t.Run(kind, func(t *testing.T) {
+			ln := listen(t)
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer func() { _ = conn.Close() }()
+						for err := error(nil); err == nil; {
+							_, err = io.WriteString(conn, strings.Repeat(line, 1000))
+						}
+					}()
+				}
+			}()
+			res, err := tester().Run(t.Context(), Request{Kind: kind, Settings: settings(t, map[string]any{"host": "127.0.0.1",
+				"port": port(ln), "user": "edi", "password": map[string]string{"env": "PW"}, "tls": "none"})})
+			if err != nil || steps(res) != "dns:ok tcp:ok authentication:ANSWER_TOO_LONG" {
+				t.Fatalf("%s, %v", steps(res), err)
+			}
+			if res.Steps[2].Message == "" {
+				t.Fatal("the code has no message")
+			}
+		})
 	}
 }
 
