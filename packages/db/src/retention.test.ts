@@ -71,6 +71,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
     expect(left.rows).toEqual(
       [...replays].sort().map((id) => ({ id, replay: true, replay_of: null, versions: 1 })),
     );
+    // The worker knows them for replays still, which answer the partner nothing.
+    const read = await pool.query("SELECT replay_of FROM api.worker_message($1)", [replays[0]]);
+    expect(read.rows[0]?.replay_of).toBe(replays[0]);
     // Their interchanges stay those of a replay when they change.
     const after = await pool.query(
       "UPDATE api.interchanges SET position = 8 WHERE id = $1 RETURNING replay",
@@ -156,9 +159,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
     expect(second).toMatchObject({ more: true });
     expect((second?.messages ?? 0) + (second?.kept ?? 0)).toBe(20);
     expect(await there()).toBe(true);
-    // To the end, where nothing is remembered any more.
+    // To the end, from where the jobs that only have files left look for nothing.
     for (let job = 0; job < 100 && (await sweep(200, true))?.more; job += 1);
-    expect((await pool.query("SELECT FROM worker.retention_progress")).rowCount).toBe(0);
+    expect(await sweep(200, true)).toEqual({ messages: 0, files: 0, kept: 0, more: false });
     expect(await there()).toBe(true);
     // The next hour: that one, and the originals whose copy went after them.
     expect(await sweep(200, false)).toMatchObject({ more: false });

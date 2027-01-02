@@ -51,6 +51,26 @@ BEGIN
 END
 $$;
 
+-- What the worker reads of a message (0009), the same but for one thing: a replay whose original is
+-- gone repeats itself. The worker must still know it for a replay, which sends the partner no second
+-- CONTRL (#606).
+CREATE OR REPLACE FUNCTION api.worker_message(p_message_id uuid)
+RETURNS TABLE (
+  id uuid, environment text, direction text, flow_id bigint, partner_id bigint, state text,
+  file_sha256 text, file_name text, since timestamptz, replay_of uuid, mapping_version_ids text[]
+)
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT m.id, e.key, m.direction, m.flow_id, m.partner_id, m.state,
+    encode(m.file_sha256, 'hex'), m.file_name,
+    coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id), m.received_at),
+    coalesce(m.replay_of, CASE WHEN m.replay THEN m.id END), m.replay_mapping_version_ids::text[]
+  FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
+  WHERE m.id = p_message_id
+$$;
+
 -- The messages on legal hold: a few, which a dry run looked for among all those past their retention.
 -- lint: allow large-index: 0.3 s on 330917 rows of api.messages, services stopped
 CREATE INDEX messages_held ON api.messages (environment_id, received_at, id) WHERE legal_hold;
@@ -68,8 +88,10 @@ AS $$
   END
 $$;
 
--- Where the sweep of an environment is, between two of its jobs: after this message. Here and not
--- in the job, which a worker of an earlier version would refuse with a field it does not know.
+-- Where the sweep of an environment is, between two of its jobs: after this message, or after all
+-- (`infinity`) once a job found fewer than it may remove, since the jobs that follow may have files
+-- left to remove and no message. Here and not in the job, which a worker of an earlier version would
+-- refuse with a field it does not know.
 CREATE TABLE worker.retention_progress (
   environment text PRIMARY KEY CHECK (length(environment) BETWEEN 1 AND 64),
   received_at timestamptz NOT NULL,
@@ -228,14 +250,11 @@ BEGIN
   FROM api.retention_due(env_id, p_default, p_types, p_retentions, now(), false, after_at, after_id,
     batch) AS x;
   more := batch > 0 AND cardinality(ids) = batch;
-  IF more THEN
-    INSERT INTO worker.retention_progress AS r (environment, received_at, message_id)
-    VALUES (p_environment, after_at, ids[batch])
-    ON CONFLICT (environment) DO UPDATE SET received_at = EXCLUDED.received_at,
-      message_id = EXCLUDED.message_id;
-  ELSE
-    DELETE FROM worker.retention_progress r WHERE r.environment = p_environment;
-  END IF;
+  INSERT INTO worker.retention_progress AS r (environment, received_at, message_id)
+  VALUES (p_environment, CASE WHEN more THEN after_at ELSE 'infinity' END,
+    CASE WHEN more THEN ids[batch] ELSE 'ffffffff-ffff-ffff-ffff-ffffffffffff' END)
+  ON CONFLICT (environment) DO UPDATE SET received_at = EXCLUDED.received_at,
+    message_id = EXCLUDED.message_id;
   -- Locked, and read again under the lock: a hold set, or a move to a state that stays, since the
   -- read above keeps its message (its reception and so its retention do not change).
   ids := ARRAY(

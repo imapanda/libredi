@@ -41,6 +41,7 @@ export const SWEEP_FILES = 1_000;
 export const FOLLOW_UPS = 100;
 /** A dry run, every hour, counts the messages past their retention up to this. */
 export const REPORT_CAP = 10_000;
+const counted = (messages: number) => (messages >= REPORT_CAP ? `${REPORT_CAP} or more` : messages);
 /**
  * How long a file waits between leaving the database and leaving the archive
  * (api.worker_archive_removals_due): a service that stores the same bytes meanwhile writes its row
@@ -205,9 +206,9 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
           level: "info",
           msg: "retention is a dry run: messages past their retention are kept until LIBREDI_RETENTION_APPLY=on",
           environment,
-          pastRetention: expired >= REPORT_CAP ? `${REPORT_CAP} or more` : expired,
+          pastRetention: counted(expired),
           oldest: report?.oldest?.toISOString(),
-          onLegalHold: onHold,
+          onLegalHold: counted(onHold),
         });
       }
       return;
