@@ -153,6 +153,7 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
 | `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning |
 | `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
+| `connectors` | They gave up on an endpoint after an error that they do not try again, and no file is taken from it until they restart; or `connectors.json` changed since they started (a warning) |
 | `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
 
 It exits 1 when a check failed, 0 otherwise, 2 on a wrong option. A check that could not be made says
@@ -161,7 +162,9 @@ seconds (`CHECK_STACK_TIMEOUT`). `--quiet` prints only the warnings and the fail
 `--skip-endpoints` connects to no partner, and `--json` writes one document for a program:
 `schemaVersion` (1), `at`, `version` (`LIBREDI_VERSION`), `status`, `counts`, and `checks`, each with
 `check`, `status`, `message` and `next` (null when there is nothing to do). It changes nothing, and
-prints names, versions, states and counts, never a secret.
+prints names, versions, states and counts, never a secret. Those names are the ones of your
+endpoints, partners, hosts and folders: to share it, make a support bundle, which gives each a
+pseudonym, or replace them first.
 
 ## A support bundle
 
@@ -947,7 +950,10 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT pid, usename,
 
 Without Prometheus, cron mails what the script prints: a line, and exit 1, for connections,
 transactions, transaction ids, replication slots, dead letters and queues not drained; exit 2 when
-PostgreSQL does not answer or a query fails. Deadlocks and the disks of the machine need Prometheus.
+PostgreSQL does not answer or a query fails or takes more than 10 seconds
+(`CHECK_POSTGRES_TIMEOUT`). The time of the check is then left out of the metrics, and
+`LibrediPostgresNotChecked` fires: what was not read is not taken for well. Deadlocks and the
+disks of the machine need Prometheus.
 
 ### Connections
 

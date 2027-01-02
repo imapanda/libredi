@@ -61,7 +61,7 @@ function check(args: string[], env: Record<string, string> = {}) {
   );
   writeFileSync(
     join(metrics, "libredi_backup_verify.prom"),
-    `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\n`,
+    `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\nlibredi_backup_last_verified_created_timestamp_seconds ${env["CHECKED_MADE"] ?? now - 2 * 86400}\n`,
   );
   const result = spawnSync("sh", [script, "--metrics", metrics, ...args], {
     encoding: "utf8",
@@ -217,6 +217,15 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("still sends to example.com");
     expect(run.out).toMatch(/the heartbeat receiver of .*alertmanager\.yml is empty/);
     expect(run.status).toBe(1);
+  });
+
+  it("says when the backup that is checked every week is always the same one", () => {
+    const made = String(Math.floor(Date.now() / 1000) - 180 * 86400);
+    const run = check(["--quiet"], { CHECKED_MADE: made });
+    expect(run.status).toBe(1);
+    expect(run.out).toMatch(
+      /PROBLEM {2}the last backup that was checked was made 180 d 0 h ago: do newer ones still arrive/,
+    );
   });
 
   it("says when no backup is known", () => {

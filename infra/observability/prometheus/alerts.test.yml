@@ -522,6 +522,32 @@ tests:
               summary: "No backup has been restored and checked for more than a week"
               description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."
 
+  # Checked every week, on a backup that was made a day before time 0 and is never followed by another.
+  - name: a check that goes on, of a backup that grows old
+    interval: 1m
+    input_series:
+      - series: 'libredi_backup_last_verified_timestamp_seconds'
+        values: '0x10000 600000x6000'
+      - series: 'libredi_backup_last_verified_created_timestamp_seconds'
+        values: '-86400x16000'
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x16000'
+    alert_rule_test:
+      - eval_time: 7d
+        alertname: LibrediVerifiedBackupOld
+        exp_alerts: []
+      - eval_time: 10d
+        alertname: LibrediBackupNotVerified
+        exp_alerts: []
+      - eval_time: 10d
+        alertname: LibrediVerifiedBackupOld
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediverifiedbackupold"
+              summary: "The last backup that was checked was made 11d 0h 0m 0s ago"
+              description: "The newer ones are not checked, or no longer arrive where scripts/verify-backup.sh runs. See docs/backup.md#verify."
+
   - name: no backup at all, while node_exporter is scraped
     interval: 1m
     input_series:

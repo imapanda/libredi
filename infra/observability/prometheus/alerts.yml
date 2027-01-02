@@ -350,6 +350,18 @@ groups:
           summary: "No backup has been restored and checked for more than a week"
           description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."
 
+      # The check of every week takes the newest backup it finds. When the copies stop arriving where it
+      # runs, it checks the same one for ever, and LibrediBackupNotVerified stays silent.
+      - alert: LibrediVerifiedBackupOld
+        expr: time() - max(libredi_backup_last_verified_created_timestamp_seconds) > 9 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediverifiedbackupold"
+          summary: "The last backup that was checked was made {{ $value | humanizeDuration }} ago"
+          description: "The newer ones are not checked, or no longer arrive where scripts/verify-backup.sh runs. See docs/backup.md#verify."
+
       - alert: LibrediHostMetricsDown
         expr: up{job="libredi-host"} == 0
         for: 5m

@@ -21,7 +21,8 @@ an answer given in a discussion helps the next person with the same question.
   prices and references, and remove passwords, private keys, certificates and tokens, in every
   message, log and configuration you share. The repository is public.
 - On an installation, run `scripts/diagnose.sh` first: it often names the problem and what to do
-  ([what it checks](docs/operations.md#diagnose-an-installation)).
+  ([what it checks](docs/operations.md#diagnose-an-installation)). It names your endpoints, partners
+  and hosts: replace them before you paste it anywhere.
 - Still stuck, make a bundle of the diagnosis, the logs and the configuration with
   `scripts/support-bundle.sh`. It removes secrets, partners' names and documents
   ([what, and how](docs/operations.md#a-support-bundle)), and you read it before you share it.

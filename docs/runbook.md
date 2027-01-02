@@ -380,6 +380,15 @@ needs someone now, even at night; `warning` the same day.
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
 
+### LibrediVerifiedBackupOld
+
+- **Means**: the last backup that `verify-backup.sh` checked was made more than 9 days ago. The check
+  of every week runs, and finds nothing newer.
+- **Confirm**: `ls` of the folder it reads, on the machine that checks; on the server, the newest
+  folder of the backups.
+- **Do**: put right what copies the backups off the server, then check the newest one.
+- **Resolved when**: a newer backup is checked with `--metrics`.
+
 ## PostgreSQL
 
 The section [PostgreSQL](operations.md#postgresql) of operations has the queries.
@@ -394,10 +403,12 @@ The section [PostgreSQL](operations.md#postgresql) of operations has the queries
 
 ### LibrediPostgresNotChecked
 
-- **Means**: `scripts/check-postgres.sh` has not run for 5 minutes: PostgreSQL and the queues are
-  not watched.
-- **Do**: its cron line ([PostgreSQL](operations.md#postgresql)); run it by hand.
-- **Resolved when**: it writes its figures every minute.
+- **Means**: `scripts/check-postgres.sh` has not read all its figures for 5 minutes: it does not run,
+  or one of its queries fails or takes more than 10 seconds. A part of PostgreSQL or of the queues is
+  not watched, dead letters perhaps.
+- **Do**: run it by hand, it says which query failed; then its cron line
+  ([PostgreSQL](operations.md#postgresql)).
+- **Resolved when**: it reads every figure again.
 
 ### LibrediPostgresConnectionsHigh
 

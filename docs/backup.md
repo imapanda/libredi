@@ -117,7 +117,8 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
   names a folder that does not exist, the backup stops rather than leave it out.
 - **Linux.** The scripts use GNU tools (`stat -c`, `date -d`, `find`), as on the Linux machine the
   stack runs on.
-- **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
+- **S3 archives** are not copied by the script: use the versioning or replication of the bucket, and
+  tell `verify-backup.sh` so with `--no-archive`.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
 
@@ -125,7 +126,7 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 
 ```bash
 scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key
+  --identity ~/libredi-backup.key --max-age 8
 ```
 
 A backup that was never restored is a hope. `verify-backup.sh` restores one into a throwaway
@@ -135,15 +136,24 @@ PostgreSQL of the same image, with no network, removed at the end, and checks:
    checked); the checksums of the files, and that the folder holds no file they do not list; then
    that age decrypts each of them (a cut file fails);
 2. the roles, then the database, restored in one transaction that stops at the first error;
-3. that every archive object has the hash it is named by, and that every object the database refers
-   to (`api.archive_objects`) is in the backup;
+3. that every archive object has the hash it is named by, that none of those `backup.txt` counts was
+   lost on the way, and that every object the database refers to (`api.archive_objects`) is in the
+   backup. A backup made without `--archive` fails here, unless `--no-archive` says that the archive
+   is kept another way; the last line then says that it was not checked;
 4. that the configuration folder unpacks to files and folders only; it says how many flow folders
    it has, whether `connectors.json` is there, and whether its secrets are.
 
 It prints what the backup holds (latest migration, messages by state, archive objects, jobs in the
 queues, the configuration) and exits 1 on any failure. It does not touch the stack, which need not
-run: run it where the private key is, such as the machine the backups are copied to. With
-`--metrics`, it writes the time of the last good check for the alerts below. A run killed before
+run: run it where the private key is, such as the machine the backups are copied to. `--max-age`
+refuses a backup made more than that many days ago: a check of every week would otherwise find the
+same one for ever once the copies stop arriving. Without it, one older than 8 days is said.
+
+It first copies the files of the backup, but the archive, to a folder that only you can write in, and
+checks and restores that copy: nobody can change a file between the two. That folder is in `$TMPDIR`
+(`/tmp` by default), and needs their size: set it to a larger disk for a large database. With
+`--metrics`, it writes the time of the last good check, and when that backup was made, for the
+alerts below. A run killed before
 its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`.
 
 ## Restore
@@ -221,7 +231,7 @@ And, every week, **on the machine that holds the private key** (with a clone of 
 scripts and the image), check the latest copy:
 
 ```cron
-30 6 * * 1 cd /srv/libredi && scripts/verify-backup.sh "$(ls -d /backups/libredi-* | tail -n 1)" --signer /etc/libredi/backup-signing.key.pub --identity /root/libredi-backup.key --metrics /var/lib/node_exporter/textfile >/dev/null
+30 6 * * 1 cd /srv/libredi && scripts/verify-backup.sh "$(ls -d /backups/libredi-* | tail -n 1)" --signer /etc/libredi/backup-signing.key.pub --identity /root/libredi-backup.key --max-age 8 --metrics /var/lib/node_exporter/textfile >/dev/null
 ```
 
 Its `--metrics` folder must be one that Prometheus scrapes: run node_exporter there too and add
@@ -258,6 +268,7 @@ Two ways, which work together:
 | `LibrediStorageNotChecked` (warning) | `check-storage.sh` has not measured every volume for 30 minutes, or never while node_exporter is scraped |
 | `LibrediBackupMissing` (critical) | No backup has succeeded for 26 hours, or none ever while node_exporter is scraped |
 | `LibrediBackupNotVerified` (warning) | No backup has been checked by `verify-backup.sh` for 8 days |
+| `LibrediVerifiedBackupOld` (warning) | The last backup it checked was made more than 9 days ago: no newer one arrives there |
 | `LibrediHostMetricsDown` (warning) | Prometheus cannot reach node_exporter |
 
 The alerts of messages and endpoints (`@libredi/alerts`) are sent by the services themselves; the

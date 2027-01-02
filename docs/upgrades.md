@@ -321,6 +321,13 @@ http stops with a message that says so: put https in front of that api, or, on a
 yours from end to end, add `--allow-http`. In the scripts, `scripts/new-admin-token.sh` refuses an
 argument, and a shell where `LIBREDI_ADMIN_TOKEN` is set, which would win over the one it writes.
 
+### The check of a backup (#746)
+
+`scripts/verify-backup.sh` now fails on a backup that does not have the objects its database refers
+to. When your archive is kept another way (an S3 bucket), add `--no-archive` to its line in cron, or
+it mails you every week. Add `--max-age 8` to it in any case ([schedule](backup.md#schedule)): a
+check that finds the same old backup every week then fails.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous
