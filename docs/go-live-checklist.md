@@ -21,7 +21,7 @@ go-live is written ([below](#the-record-of-the-go-live)).
 
 | # | Item | What the command checks | By hand |
 | --- | --- | --- | --- |
-| 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups | |
+| 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups; then that shadow mode is off | |
 | 2 | [DNS, HTTPS and published ports](#2-dns-https-and-published-ports) | The domain of `.env` resolves, answers over HTTPS with a trusted certificate, sends HSTS, sends HTTP to HTTPS; no other port published on every address | A front of your own, without `--domain`; the cloud's firewall |
 | 3 | [Keys kept apart](#3-keys-kept-apart) | The sealing key pair of the endpoints' secrets set (a leftover `LIBREDI_MASTER_KEYS` is a note); `.env` and the token and secret files readable by their owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the sealing keys, the age private key and the signing key's public half are kept |
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
@@ -39,6 +39,9 @@ message, the alert sweeps on time, no alert that fires, a recent backup: what
 shown under this item, and its problems count here, except the failed or stuck messages of
 `test`, which are notes: trying files that fail is what test is for. Fix them first: the other
 items assume a healthy stack.
+
+[Shadow mode](pilot.md#shadow-mode) must be off, in `COMPOSE_FILE` and in `connectors.json`: a
+machine that ran the pilot with it shows every message `delivered`, and sends none.
 
 Every container runs as `compose.yaml` sets it: not root, read-only, without capabilities, within
 limits ([how the containers run](operations.md#how-the-containers-run)). CI checks `compose.yaml`
@@ -178,6 +181,9 @@ database, read-only):
   nothing looks for files there.
 - **The rules** of the gateway are in SFTPGo's database, which an upgrade does not change: when they
   are not those of this version, it is a problem, and `scripts/sftp-gateway.sh rules` updates them.
+- **The disk**: a user without a quota, or that may send files of any size, and files of
+  `in/.processed/` that nothing deletes are notes; a quota with nothing that deletes them is a
+  problem, since it ends full ([the gateway's disk](sftp-gateway.md#the-gateways-disk)).
 - **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file whose call of the
   upload hook failed; without it, such a file waits unseen, while the partner believes it delivered.
   Missing is a problem, as are its API key missing from `config/secrets/`, its
@@ -187,7 +193,8 @@ database, read-only):
   denying the login method `password` (which SFTPGo applies to API keys too), or without `list`,
   `download`, `rename_files` (or `rename`) and `create_dirs` on `/in`. The command also asks the
   connectors how their last sweep went: a user it could not look at is a problem. The sweeper looks
-  at the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
+  at the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`: an active user
+  of the gateway that is in none of them is a problem too.
 - **The web admin** of SFTPGo is off: on, it is a problem, since a gateway without an administrator
   gives the account to whoever asks first. The names of the administrators are a box to tick: one
   that is not yours has the gateway ([the administrator](sftp-gateway.md#the-administrator)).
