@@ -485,7 +485,7 @@ const serviceCharacters = (separators: Separators) =>
     separators.component,
     separators.element,
     separators.decimalMark,
-    separators.release,
+    separators.release ?? 0x20,
     separators.repetition ?? 0x20,
     separators.terminator,
   ]
