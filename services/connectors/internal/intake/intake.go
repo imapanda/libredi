@@ -200,7 +200,7 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 		ReceivedAt: c.now().UTC(), IdempotencyKey: f.IdempotencyKey,
 		EndpointId: &f.EndpointID,
 	}
-	if f.RemoteName != "" { // the api refuses an empty one, as an error of the connectors
+	if f.RemoteName != "" { // a part of a mail may have none, and the api refuses an empty one
 		file.RemoteName = &f.RemoteName
 	}
 	if f.PartnerID != "" {
