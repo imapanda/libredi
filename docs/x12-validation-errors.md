@@ -276,7 +276,8 @@ or SE when the transaction set ends.
 Message: The required QHD segment is missing before the QPT segment.
 
 What to do: Add the segment where the structure puts it. The order matters: a segment in the wrong
-place can look like a missing one.
+place can look like a missing one, and so can one that an earlier place of the schema for the same
+segment has taken.
 
 ### `TOO_MANY_REPETITIONS`
 
@@ -288,7 +289,8 @@ the structure allows. The position is the first occurrence that is too many.
 Message: QHD occurs more often than allowed: 2 occurrences, and at most 1 occurrence.
 
 What to do: Remove the extra occurrences, or check that the segment that opens a new loop is not
-missing in between.
+missing in between. If the file is right, set `max` in the schema: without it, a segment or a loop
+occurs once.
 
 ### `SEGMENT_OUT_OF_ORDER`
 
@@ -301,8 +303,8 @@ tells its places apart (`when`).
 Message: The QHD segment is out of order: at this point the transaction set can go on with QTX,
 QLN (loop line) or QTL.
 
-What to do: Move the segment to its place in the structure. The segments of a loop follow the one
-that opens the loop.
+What to do: Move the segment to its place in the structure, or correct the value that tells which
+place it is for. The segments of a loop follow the one that opens the loop.
 
 ### `UNKNOWN_SEGMENT`
 
@@ -377,7 +379,8 @@ separate nothing are accepted.
 Message: The QTL segment has 2 elements, and its definition has 1 element.
 
 What to do: Remove the extra elements. A value that holds the element separator is read as two:
-X12 cannot escape it.
+X12 cannot escape it. If the file is right, the schema lacks a position of this segment, and the
+ones after it are read one too early.
 
 ### `UNEXPECTED_COMPONENT`
 

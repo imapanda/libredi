@@ -1,5 +1,6 @@
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { link, lstat, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   acknowledgeInterchange,
@@ -40,14 +41,17 @@ Arguments:
 
 Options:
   --schema <path>       A schema, in YAML or JSON, or a folder of them (*.x12-schema.yaml, .yml and
-                        .json). Repeat for several: the first one that has the version and the
-                        transaction set is used.
+                        .json). Repeat for several. Two that describe the same transaction set in
+                        the same version are refused.
   --encoding <name>     utf-8 (the default) or iso-8859-1. X12 files do not say theirs.
   --json                inspect: write one JSON document instead of text.
   --max-issues <n>      inspect: most issues to list; all are counted. Default 1000.
+  --max-values <n>      read: most segments, elements and components of one transaction set.
+                        Default 500000, which is about 5 MB of JSON.
   --control-number <n>  acknowledge: the number of the first answer, 1 to 999999999. Every
-                        interchange and every group written takes the next one. Take them from the
-                        numbering you have with the partner.
+                        interchange and every group written takes the next one, and the command
+                        says which was the last. Take them from the numbering you have with the
+                        partner.
   --isa <a,b,c>         acknowledge: the codes of elements 1, 3 and 14 of ISA in the answers, as you
                         agreed them with the partner. They come from the standard, so Libredi
                         proposes none. Elements 2 and 4 are left blank.
@@ -57,7 +61,7 @@ Options:
 
 Exit status:
   0  inspect: the file has no error (warnings do not count). read, acknowledge: everything was written
-  1  the file has errors or holds no interchange; acknowledge: an interchange is not accepted whole
+  1  the file has errors or holds nothing to read; acknowledge: not all of it is accepted and answered
   2  the command line is wrong
   3  the file or a schema cannot be read, or is not valid
   4  something else went wrong: the output cannot be written, or a bug
@@ -66,6 +70,8 @@ Exit status:
 class UsageError extends Error {}
 /** A file or a schema that cannot be used: the message says which and why. */
 class InputError extends Error {}
+/** The result could not be written whole. */
+class OutputError extends Error {}
 
 const COMMANDS = ["inspect", "read", "acknowledge"] as const;
 type Command = (typeof COMMANDS)[number];
@@ -77,6 +83,7 @@ interface Arguments {
   readonly encoding: Encoding;
   readonly json: boolean;
   readonly maxIssues: number | undefined;
+  readonly maxValues: number | undefined;
   readonly controlNumber: number | undefined;
   readonly isa: readonly [string, string, string] | undefined;
   readonly output: string | undefined;
@@ -85,11 +92,13 @@ interface Arguments {
 /** Which options each command takes: one that it would pass over in silence is refused. */
 const OPTIONS: Readonly<Record<Command, ReadonlySet<string>>> = {
   inspect: new Set(["schema", "encoding", "json", "max-issues"]),
-  read: new Set(["schema", "encoding", "output"]),
+  read: new Set(["schema", "encoding", "output", "max-values"]),
   acknowledge: new Set(["schema", "encoding", "output", "control-number", "isa"]),
 };
 
 const MAX_CONTROL_NUMBER = 999_999_999;
+/** Elements 1, 3 and 14 of ISA: two characters, two and one, none of them a space. */
+const ISA_CODES = /^([!-+\--~]{1,2}),([!-+\--~]{1,2}),([!-+\--~])$/;
 
 function wholeNumber(option: string, text: string | undefined): number | undefined {
   if (text === undefined) {
@@ -103,15 +112,17 @@ function wholeNumber(option: string, text: string | undefined): number | undefin
 }
 
 function parseArguments(argv: readonly string[]): Arguments | "help" {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args: [...argv],
     allowPositionals: true,
     strict: true,
+    tokens: true,
     options: {
       schema: { type: "string", multiple: true },
       encoding: { type: "string" },
       json: { type: "boolean" },
       "max-issues": { type: "string" },
+      "max-values": { type: "string" },
       "control-number": { type: "string" },
       isa: { type: "string" },
       output: { type: "string" },
@@ -141,6 +152,15 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
       throw new UsageError(`x12 ${command} has no option --${option}`);
     }
   }
+  const given = new Set<string>();
+  for (const token of tokens) {
+    if (token.kind === "option" && token.name !== "schema") {
+      if (given.has(token.name)) {
+        throw new UsageError(`--${token.name} is given twice`);
+      }
+      given.add(token.name);
+    }
+  }
   const schemas = values.schema ?? [];
   if (schemas.includes("") || values.output === "") {
     throw new UsageError("--schema and --output expect a path");
@@ -155,16 +175,16 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
     throw new UsageError(`--encoding expects utf-8 or iso-8859-1, not "${encoding}"`);
   }
   const controlNumber = wholeNumber("control-number", values["control-number"]);
-  const isa = values.isa?.split(",");
+  const isa = ISA_CODES.exec(values.isa ?? "")?.slice(1) as [string, string, string] | undefined;
   if (command === "acknowledge") {
     if (controlNumber === undefined || controlNumber < 1 || controlNumber > MAX_CONTROL_NUMBER) {
       throw new UsageError(
-        `x12 acknowledge needs --control-number, from 1 to ${MAX_CONTROL_NUMBER}: the next one of your numbering with the partner`,
+        `x12 acknowledge needs --control-number, from 1 to ${MAX_CONTROL_NUMBER}${controlNumber === undefined ? "" : `, not ${controlNumber}`}: the next one of your numbering with the partner`,
       );
     }
-    if (isa === undefined || isa.length !== 3 || isa.includes("")) {
+    if (isa === undefined) {
       throw new UsageError(
-        "x12 acknowledge needs --isa with three codes, for elements 1, 3 and 14 of ISA, such as a,b,c",
+        "x12 acknowledge needs --isa with the codes of elements 1, 3 and 14 of ISA that you agreed with the partner: two characters, two and one, such as aa,bb,c",
       );
     }
   }
@@ -175,8 +195,9 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
     encoding,
     json: values.json === true,
     maxIssues: wholeNumber("max-issues", values["max-issues"]),
+    maxValues: wholeNumber("max-values", values["max-values"]),
     controlNumber,
-    isa: isa as [string, string, string] | undefined,
+    isa,
     output: values.output,
   };
 }
@@ -217,11 +238,12 @@ async function schemaFiles(path: string, cwd: string): Promise<string[]> {
   throw new InputError(`no schema (*.x12-schema.yaml, .yml or .json) in the folder ${path}`);
 }
 
-/** Aliases of a YAML document are expanded up to this many nodes: the yaml package refuses more. */
+const TEXT = new TextDecoder("utf-8", { fatal: true });
+
 async function loadSchemaFile(path: string, cwd: string): Promise<X12Schema> {
   let document: unknown;
   try {
-    document = parse(await readFile(resolve(cwd, path), "utf8"));
+    document = parse(TEXT.decode(await readFile(resolve(cwd, path))));
   } catch (error) {
     throw new InputError(`cannot read schema ${path}: ${reason(error)}`);
   }
@@ -362,25 +384,45 @@ function* asJson(name: string, size: number, report: ValidationReport): Generato
 
 const UTF8 = new TextEncoder();
 
-/** Writes the whole result, to a file that did not exist or to standard output. */
+/** Refuses an output that exists already, before the work and not after it. */
+async function checkOutput(output: string | undefined, cwd: string): Promise<void> {
+  if (output !== undefined && (await lstat(resolve(cwd, output)).catch(() => null)) !== null) {
+    throw new OutputError(`cannot write ${output}: it exists already, and is never replaced`);
+  }
+}
+
+/**
+ * Writes the whole result, to a file that did not exist or to standard output, or throws. A file gets its
+ * name once it is whole: half of an answer could pass for one.
+ */
 async function writeOutput(
-  pieces: Uint8Array,
+  bytes: Uint8Array,
   output: string | undefined,
   context: CliContext,
   cwd: string,
 ): Promise<void> {
-  if (output !== undefined) {
+  if (output === undefined) {
     try {
-      await writeFile(resolve(cwd, output), pieces, { flag: "wx" });
+      if (context.stdoutBytes === undefined) {
+        throw new Error("it takes no bytes here: give --output");
+      }
+      await context.stdoutBytes(bytes);
     } catch (error) {
-      throw new InputError(`cannot write ${output}: ${reason(error)}`);
+      throw new OutputError(`cannot write to standard output: ${reason(error)}`);
     }
     return;
   }
-  if (context.stdoutBytes === undefined) {
-    throw new InputError("standard output takes no bytes here: give --output");
+  const path = resolve(cwd, output);
+  const temporary = join(dirname(path), `.libredi-${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, bytes, { flag: "wx" });
+    // Unlike a move, a link never takes the place of a file.
+    await link(temporary, path);
+  } catch (error) {
+    throw new OutputError(`cannot write ${output}: ${reason(error).replaceAll(temporary, output)}`);
+  } finally {
+    await rm(temporary, { force: true });
   }
-  await context.stdoutBytes(pieces);
 }
 
 /** Says on standard error what is wrong with a file that a command cannot use. */
@@ -403,7 +445,8 @@ async function read(
   context: CliContext,
   cwd: string,
 ): Promise<number> {
-  const { encoding } = args;
+  const { encoding, maxValues } = args;
+  const options = maxValues === undefined ? {} : { maxValues };
   const report = validate(bytes, { encoding, schemas, maxIssues: FEW });
   if (!report.valid || report.checkedCount < report.transactionSetCount) {
     return refuse(report, context.stderr, "the file is not read: correct it, or its schema, first");
@@ -411,21 +454,28 @@ async function read(
   const documents: Uint8Array[] = [];
   for (const set of readTransactionSets(bytes, { encoding })) {
     try {
-      const json = JSON.stringify(readDocument(set, schemas), null, 2);
+      const json = JSON.stringify(readDocument(set, schemas, options), null, 2);
       documents.push(UTF8.encode(`${documents.length === 0 ? "[\n" : ",\n"}${json}`));
     } catch (error) {
       if (error instanceof DocumentError) {
+        const hint = error.code === "TOO_LARGE" ? " (the option is --max-values)" : "";
         throw new InputError(
-          `transaction set at line ${set.interchange.locate(set.start).line}: ${error.message}`,
+          `interchange ${set.interchange.index + 1}, transaction set at segment ${set.st.number}: ${error.message}${hint}`,
         );
       }
       throw error;
     }
   }
-  const isEmpty = documents.length === 0;
-  documents.push(UTF8.encode(isEmpty ? "[]\n" : "\n]\n"));
+  if (documents.length === 0) {
+    context.stderr("libredi: the file holds no transaction set, and nothing was written\n");
+    return EXIT.invalid;
+  }
+  documents.push(UTF8.encode("\n]\n"));
   await writeOutput(Buffer.concat(documents), args.output, context, cwd);
-  return isEmpty ? EXIT.invalid : EXIT.ok;
+  for (const issue of report.issues) {
+    context.stderr(issueText(issue)); // warnings: an error would have stopped it
+  }
+  return EXIT.ok;
 }
 
 async function answer(
@@ -448,8 +498,9 @@ async function answer(
   }
   const report = validate(bytes, { encoding, schemas, summary: true, maxIssues: FEW });
   let next = args.controlNumber as number;
-  const answers = report.interchanges.map((summary) =>
-    acknowledgeInterchange(summary, {
+  const answers = report.interchanges.map((summary) => {
+    const first = next;
+    const one = acknowledgeInterchange(summary, {
       layout,
       agreement: {
         authorization: { qualifier: authorization },
@@ -459,11 +510,15 @@ async function answer(
       controlNumber: () => String(next++),
       // Nobody looked at what is inside it: the partner must not read that it was accepted.
       notChecked: "reject",
-    }),
-  );
+    });
+    if (one.bytes === null) {
+      next = first; // what is not written uses no number
+    }
+    return one;
+  });
   if (next - 1 > MAX_CONTROL_NUMBER) {
-    throw new InputError(
-      `the control numbers go past ${MAX_CONTROL_NUMBER}: start from a lower one`,
+    throw new UsageError(
+      `the answers need the control numbers ${args.controlNumber} to ${next - 1}, and ${MAX_CONTROL_NUMBER} is the last one there is`,
     );
   }
   const written = answers.flatMap((one) => (one.bytes === null ? [] : [one.bytes]));
@@ -477,13 +532,19 @@ async function answer(
     context.stderr("The file was not read to its end:\n");
     refuse(report, context.stderr, "what comes after the last error is in no answer");
   }
+  if (!report.summaryComplete) {
+    context.stderr(
+      `Only the first ${report.interchanges.length} of ${report.interchangeCount} interchanges, or a part of them, could be answered: split the file.\n`,
+    );
+  }
   context.stderr(
     written.length === 0
       ? "No answer was written.\n"
       : `The last control number used is ${next - 1}.\n`,
   );
   const isAccepted = answers.every((one) => one.bytes !== null && one.outcome === "accepted");
-  return report.complete && answers.length > 0 && isAccepted ? EXIT.ok : EXIT.invalid;
+  const isComplete = report.complete && report.summaryComplete;
+  return isComplete && answers.length > 0 && isAccepted ? EXIT.ok : EXIT.invalid;
 }
 
 const OUTCOMES = {
@@ -493,27 +554,44 @@ const OUTCOMES = {
 } as const;
 
 const REASONS = {
-  no_group: "it holds no group",
-  incomplete_group: "its groups lack a number, an agency or a version",
+  no_group: "it holds no group, so there is nothing to answer",
+  incomplete_group: "its groups lack a number, an agency or a version, which an answer repeats",
   is_acknowledgement: "it holds acknowledgements only, which are never acknowledged",
   too_large: "it has too many transaction sets, or its answer would be too large",
-  not_writable: "its answer could not be read",
+  not_writable: "its answer would not be valid",
 } as const;
 
-function told({
-  summary,
-  outcome,
-  notAnswered,
-  problem,
-  groups,
-}: InterchangeAcknowledgement): string {
+/** What was decided of an interchange, and whether the partner will read it. */
+function told(one: InterchangeAcknowledgement): string {
+  const { summary, outcome, notAnswered, problem, groups } = one;
   const name = `Interchange ${summary.index + 1} (${summary.header.controlNumber})`;
+  const sets = groups.flatMap((group) => group.summary.transactionSets);
+  const accepted = groups.flatMap((group) => group.accepted).filter((is) => is).length;
+  const unchecked = sets.filter((set) => !set.checked).length;
+  const errors = errorsIn(summary);
+  const decision = [
+    `${OUTCOMES[outcome]}: ${accepted} of ${count(sets.length, "transaction set")} accepted`,
+    ...(errors === 0 ? [] : [count(errors, "error")]),
+    ...(unchecked === 0 ? [] : [`${unchecked} not checked, as no schema describes them`]),
+  ].join(", ");
   if (notAnswered !== null) {
-    return `${name}: ${OUTCOMES[outcome]}, and no answer: ${REASONS[notAnswered]}${problem === null ? "" : `: ${problem}`}`;
+    return `${name}: NO ANSWER, ${REASONS[notAnswered]}${problem === null ? "" : `: ${problem}`} (${decision})`;
   }
   const left = groups.filter((group) => group.notAnswered !== null).length;
-  const without = left === 0 ? "" : `; ${count(left, "group")} left out of the answer`;
-  return `${name}: ${OUTCOMES[outcome]}${without}`;
+  return `${name}: ${decision}${left === 0 ? "" : `; ${count(left, "group")} left out of the answer`}`;
+}
+
+/** The pieces in blocks, so that a hundred thousand lines are not as many writes. */
+function* inBlocks(pieces: Iterable<string>): Generator<string> {
+  let block = "";
+  for (const piece of pieces) {
+    block += piece;
+    if (block.length >= 1 << 16) {
+      yield block;
+      block = "";
+    }
+  }
+  yield block;
 }
 
 /** `libredi x12`. The arguments are those after the command. Returns the exit status. */
@@ -541,6 +619,7 @@ export async function x12(argv: readonly string[], context: CliContext): Promise
   }
   const cwd = context.cwd ?? process.cwd();
   try {
+    await checkOutput(args.output, cwd);
     const bytes = await readInput(args.file, context, cwd);
     const schemas = await loadSchemas(args.schemas, cwd);
     switch (args.command) {
@@ -560,8 +639,8 @@ export async function x12(argv: readonly string[], context: CliContext): Promise
         const pieces = json
           ? asJson(name, bytes.length, report)
           : inspection(name, bytes.length, report, schemas.length > 0);
-        for (const piece of pieces) {
-          await stdout(piece);
+        for (const block of inBlocks(pieces)) {
+          await stdout(block);
         }
         return report.valid && report.interchangeCount > 0 ? EXIT.ok : EXIT.invalid;
       }
@@ -571,6 +650,13 @@ export async function x12(argv: readonly string[], context: CliContext): Promise
       // Each line on its own: `plain` makes a "?" of a line break, and a list of problems has some.
       stderr(`libredi: ${error.message.split("\n").map(plain).join("\n")}\n`);
       return EXIT.unreadable;
+    }
+    if (error instanceof OutputError) {
+      stderr(`libredi: ${plain(error.message)}\n`);
+      return EXIT.failed;
+    }
+    if (error instanceof UsageError) {
+      return wrongUsage(error.message);
     }
     throw error;
   }

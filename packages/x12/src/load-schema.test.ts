@@ -85,7 +85,7 @@ describe("the shape of a document", () => {
     [
       "a fact that does not exist",
       (d) => (d.acknowledgement.segments.groupStart[0].elements[0].from = "group.name"),
-      "/acknowledgement/segments/groupStart/0/elements/0: must be a fact (`from`, one of those in the README), a `text`, or `components`",
+      "/acknowledgement/segments/groupStart/0/elements/0: must be one of a fact (`from`, with a name of the table in contracts/x12-schema/README.md), a `text`, or `components`",
     ],
   ] as [string, (document: Loose) => void, string][])(
     "refuses %s, with one problem",
@@ -99,6 +99,7 @@ describe("the shape of a document", () => {
       const [problem, ...others] = problems((d) => (d.elements.unit.codes = ["EACH", code]));
       expect(others).toEqual([]);
       expect(problem).toMatch(/^\/elements\/unit\/codes: must be a list of codes.*quote a code/);
+      expect(problem).toContain(`; number 2 of the list is ${code}, not a text`);
     }
   });
 

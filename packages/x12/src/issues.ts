@@ -270,7 +270,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "The structure of the transaction set requires a segment, or a loop (by the segment that opens it), that is not there. The position is the segment found where the missing one belongs: the next one, or SE when the transaction set ends.",
     message: "The required {expected} segment is missing before the {found} segment.",
-    hint: "Add the segment where the structure puts it. The order matters: a segment in the wrong place can look like a missing one.",
+    hint: "Add the segment where the structure puts it. The order matters: a segment in the wrong place can look like a missing one, and so can one that an earlier place of the schema for the same segment has taken.",
     example: { expected: "QHD", found: "QPT" },
   },
   TOO_MANY_REPETITIONS: {
@@ -280,7 +280,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "A segment, or a loop (counted by the segment that opens it), occurs more often in its place than the structure allows. The position is the first occurrence that is too many.",
     message: "{name} occurs more often than allowed: {found}, and at most {expected}.",
-    hint: "Remove the extra occurrences, or check that the segment that opens a new loop is not missing in between.",
+    hint: "Remove the extra occurrences, or check that the segment that opens a new loop is not missing in between. If the file is right, set `max` in the schema: without it, a segment or a loop occurs once.",
     example: { name: "QHD", expected: "1 occurrence", found: "2 occurrences" },
   },
   SEGMENT_OUT_OF_ORDER: {
@@ -291,7 +291,7 @@ export const ISSUE_CATALOGUE = {
       "A segment that the structure has stands where the structure cannot go on with it: it belongs before the segments in front of it, in a loop that has not started, or nowhere with the value that tells its places apart (`when`).",
     message:
       "The {tag} segment is out of order: at this point the transaction set can go on with {expected}.",
-    hint: "Move the segment to its place in the structure. The segments of a loop follow the one that opens the loop.",
+    hint: "Move the segment to its place in the structure, or correct the value that tells which place it is for. The segments of a loop follow the one that opens the loop.",
     example: { tag: "QHD", expected: "QTX, QLN (loop line) or QTL" },
   },
   UNKNOWN_SEGMENT: {
@@ -359,7 +359,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "A segment has a value after the last element of its definition. Separators at its end that separate nothing are accepted.",
     message: "The {tag} segment has {found}, and its definition has {expected}.",
-    hint: "Remove the extra elements. A value that holds the element separator is read as two: X12 cannot escape it.",
+    hint: "Remove the extra elements. A value that holds the element separator is read as two: X12 cannot escape it. If the file is right, the schema lacks a position of this segment, and the ones after it are read one too early.",
     example: { tag: "QTL", expected: "1 element", found: "2 elements" },
   },
   UNEXPECTED_COMPONENT: {

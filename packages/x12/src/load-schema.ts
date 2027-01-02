@@ -81,7 +81,8 @@ export function checkSchema(document: unknown): Problem[] {
 
 let compiled: ReturnType<Ajv2020["compile"]> | undefined;
 
-const FACT = "must be a fact (`from`, one of those in the README), a `text`, or `components`";
+const FACT =
+  "must be one of a fact (`from`, with a name of the table in contracts/x12-schema/README.md), a `text`, or `components`";
 
 /**
  * What to say where the JSON Schema offers a choice, by the place in the document: ajv lists what is wrong
@@ -112,6 +113,7 @@ function checkShape(document: unknown): Problem[] {
     strictRequired: false,
     strictTypes: false,
     allErrors: true,
+    verbose: true, // the value at fault, for the message of a list of codes
   }).compile(shape);
   if (compiled(document)) {
     return [];
@@ -132,6 +134,14 @@ function checkShape(document: unknown): Problem[] {
     problems.set(JSON.stringify(problem), problem);
   }
   return [...problems.values()].slice(0, MAX_PROBLEMS);
+}
+
+/** For a list of codes, the first that YAML read as something else: "; the first one that is not: false". */
+function notText(data: unknown): string {
+  const at = Array.isArray(data) ? data.findIndex((one) => typeof one !== "string") : -1;
+  return at < 0
+    ? ""
+    : `; number ${at + 1} of the list is ${shown(String((data as unknown[])[at]))}, not a text`;
 }
 
 /** `/a/b/c` is in `/a/b` and in `/a`. */
@@ -162,10 +172,10 @@ function describe(error: ErrorObject): string {
     case "pattern":
       return `${name}does not match ${String(params["pattern"])}`;
     case "oneOf":
-      return (
+      return `${
         CHOICES.find(([place]) => place.test(error.instancePath))?.[1] ??
         "must match exactly one of the choices"
-      );
+      }${notText(error.data)}`;
     default:
       return `${name}${error.message ?? "is not valid"}`;
   }

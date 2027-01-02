@@ -89,6 +89,12 @@ export function isaData(settings: IsaSettings): SegmentData {
   };
 }
 
+/** The IEA that closes it: its number is the one of ISA as it is written, zeros included. */
+export const ieaData = (groups: number, controlNumber: string): SegmentData => ({
+  tag: "IEA",
+  elements: [String(groups), controlNumber.padStart(9, "0")],
+});
+
 export function gsData(settings: GsSettings): SegmentData {
   const { day, time } = written(settings.preparedAt);
   return {

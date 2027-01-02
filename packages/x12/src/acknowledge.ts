@@ -1,4 +1,11 @@
-import { checkDate, gsData, type IsaAgreement, isaData, trimmed } from "./envelope-data.ts";
+import {
+  checkDate,
+  gsData,
+  type IsaAgreement,
+  ieaData,
+  isaData,
+  trimmed,
+} from "./envelope-data.ts";
 import { X12WriteError, X12WriteErrorCode } from "./errors.ts";
 import { type IssueCode, inert, type ValidationIssue } from "./issues.ts";
 import type {
@@ -329,7 +336,7 @@ function write(
     answer.add({ tag: "SE", elements: [String(count), SET_NUMBER] });
     answer.add({ tag: "GE", elements: ["1", number] });
   }
-  answer.add({ tag: "IEA", elements: [String(groups.length), interchangeNumber] });
+  answer.add(ieaData(groups.length, interchangeNumber));
   return serializeData(
     {
       segments: answer.segments,

@@ -436,7 +436,7 @@ a usage error, 3 when the flow cannot be read, 4 on another failure.
 
 ```text
 libredi x12 inspect <file> [--schema <path>]... [--encoding <name>] [--json] [--max-issues <n>]
-libredi x12 read <file> --schema <path>... [--encoding <name>] [--output <path>]
+libredi x12 read <file> --schema <path>... [--encoding <name>] [--output <path>] [--max-values <n>]
 libredi x12 acknowledge <file> --schema <path>... --control-number <n> --isa <a,b,c> [--encoding <name>] [--output <path>]
 ```
 
@@ -447,23 +447,28 @@ libredi x12 acknowledge <file> --schema <path>... --control-number <n> --isa <a,
 
 - **`inspect`** shows the interchanges, the groups and the transaction sets, then what is wrong,
   with the messages of the [X12 validation errors](../../docs/x12-validation-errors.md). Its last
-  line says how many transaction sets were checked against a schema. `--json` writes one document:
-  `valid`, `complete`, `counts`, `issues` and `interchanges`, which are those of the
+  line says how many transaction sets were checked against a schema: one that no schema describes is
+  a warning, and the status is 0. `--json` writes one document: `valid`, `complete`, `counts`
+  (`checked` and `transactionSets` among them), `issues` and `interchanges`, which are those of the
   [report](../x12/README.md#validate).
-- **`read`** writes a JSON list with the document of each transaction set. A file with an error, or
-  with a transaction set that no schema describes, is not read at all.
+- **`read`** writes a JSON list with the document of each transaction set, those of the whole file
+  one after the other. A file with an error, or with a transaction set that no schema describes, is
+  not read at all. Its warnings are shown on standard error.
 - **`acknowledge`** writes an answer for each interchange, one after the other, and says on standard
-  error what was decided and which control number was used last. A transaction set that no schema
-  describes is rejected. Exactly one of the schemas must have an `acknowledgement`.
-- `--output` never replaces a file. Two schemas that describe the same transaction set in the same
-  version are refused, as only the first would be used.
+  error what was decided of each, how many transaction sets were accepted, and which control number
+  was used last. A transaction set that no schema describes is rejected. Exactly one of the schemas
+  must have an `acknowledgement`. An interchange without an answer uses no number.
+- `--output` never replaces a file, and the file gets its name once it is whole. Two schemas that
+  describe the same transaction set in the same version are refused, as only the first would be
+  used.
 
 | Status | Meaning |
 | --- | --- |
-| 0 | `inspect`: no error (warnings do not count). `read`, `acknowledge`: everything was written, and accepted |
-| 1 | The file has errors, holds no interchange, or is not accepted whole |
-| 2 | The command line is wrong |
-| 3 | The file or a schema cannot be read or is not valid, or the output file exists |
+| 0 | `inspect`: no error (warnings do not count). `read`: everything was written. `acknowledge`: everything was accepted, and the answers were written |
+| 1 | The file has errors, or nothing to show or to read. `acknowledge`: an interchange was not accepted whole, or gets no answer, such as one that holds acknowledgements; the other answers were written |
+| 2 | The command line is wrong, or the answers need more control numbers than there are |
+| 3 | The file or a schema cannot be read, or is not valid |
+| 4 | The result could not be written whole: the output file exists, or the reader of standard output went away |
 
 ## Tests
 

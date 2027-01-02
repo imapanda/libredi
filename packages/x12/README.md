@@ -237,12 +237,14 @@ const bytes = buildInterchange({
 ```
 
 The layout of a document is in the [mapping
-format](../../contracts/mapping/README.md#x12-transaction-sets). Writing a document that was read
-gives the same segments back.
+format](../../contracts/mapping/README.md#x12-transaction-sets). A document that is written and read
+again is the same document. The file is the same but for what says nothing: zeros in front of a
+number, empty repetitions, and spaces and separators with nothing after them.
 
 - **Validate before you read, and after you write.** `readDocument` refuses a segment or a value
-  that the schema has no place for, and `buildInterchange` a property; neither checks lengths, codes
-  or what is required. A `DocumentError` has a `code` and the `path` in the document, such as
+  that the schema has no place for. `buildInterchange` refuses a property that the schema does not
+  have, and more occurrences than it allows. Neither checks lengths, codes or what is required. A
+  `DocumentError` has a `code`, and when a document is written the `path` in it, such as
   `line[2].QLN.e4.c2`.
 - **A number has one form in a document**, whatever the file does: no zero in front, and a point
   where the schema implies one. It is written back with the decimals and the least length the schema

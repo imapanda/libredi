@@ -78,9 +78,7 @@ describe("the answer to an interchange", () => {
         "GE*1*7",
         "IEA*1*000000042",
         "",
-      ]
-        .join("~\n")
-        .replace("IEA*1*000000042~\n", "IEA*1*42~\n"),
+      ].join("~\n"),
     );
   });
 

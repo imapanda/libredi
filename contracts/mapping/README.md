@@ -114,7 +114,13 @@ What EDIFACT messages do holds here too, with these differences:
 - **A number of the schema** (`integer`, `decimal`) has the form of a canonical decimal: no zero in
   front, and a point where the schema implies decimals, so that `1250` with two of them is `12.50`.
   When writing, give it in that form: a number with more decimals than the file can say is refused.
-- Inbound, `interchange`, `group` and `transactionSet` are what ISA, GS and ST say.
+- **A text is as the file has it**, spaces included: a partner that pads its codes needs `$trim`. A
+  value of spaces only is left out.
+- When writing, a list longer than the schema allows is refused, and not left to the validation: a
+  second buyer could be read as the first of the parties that follow.
+- Inbound, `interchange` has the `sender` and the `receiver` of ISA, its `date`, `time`, `version`,
+  `controlNumber` and `usage`; `group` has the eight elements of GS, and `transactionSet` the
+  `type`, the `controlNumber` and the `convention` of ST.
 - Outbound, the envelope comes from the settings, not from the mapping.
 
 [`x12-to-order`](examples/x12-to-order.mapping.yaml) and

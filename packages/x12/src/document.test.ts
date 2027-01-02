@@ -128,6 +128,7 @@ describe("a transaction set read as a document", () => {
     ["0", "0", "0.00"],
     ["-5", "-5", "-0.05"],
     ["-001250", "-1250", "-12.50"],
+    ["-000", "0", "0.00"],
   ])("has the number %s as %s, and as %s with two implied decimals", (written, whole, implied) => {
     const schema = schemaOf({
       elements: {
@@ -202,6 +203,35 @@ describe("a transaction set read as a document", () => {
     expect(() => readDocument(set, [fictitious], { maxValues: 0 })).toThrow(RangeError);
   });
 
+  it("reads what the validator accepts: separators and spaces that separate nothing", () => {
+    const loose = [
+      "QHD*PO-0001^*20301015*0830*^ * ",
+      "QPT*BUYER*SAMPLE RETAIL ONE*LYON::",
+      "QPT*SELLER*SAMPLE SUPPLIES",
+      "QLN*1*12*EACH*ITEM-100:::: *1250*",
+      "QTL*1* ",
+    ];
+    const strict = [
+      "QHD*PO-0001*20301015*0830",
+      "QPT*BUYER*SAMPLE RETAIL ONE*LYON",
+      "QPT*SELLER*SAMPLE SUPPLIES",
+      "QLN*1*12*EACH*ITEM-100*1250",
+      "QTL*1",
+    ];
+    expect(validate(bytesOf(file(loose)), { schemas: [fictitious] }).issues).toEqual([]);
+    expect(documentOf(loose)).toEqual(documentOf(strict));
+  });
+
+  it("keeps the spaces of a text, and those that are not of ASCII", () => {
+    const document = documentOf(["QHD* PO 1 *20301015", "QPT*BUYER*\u00a0", "QLN*1***I", "QTL*1"]);
+    expect(document).toMatchObject({ QHD: { e1: " PO 1 " }, buyer: { QPT: { e2: "\u00a0" } } });
+  });
+
+  it("leaves out a repetition that is empty, as EDIFACT messages do", () => {
+    const body = ORDER.map((segment) => segment.replace("CARE^CALL", "CARE^^ ^CALL"));
+    expect(documentOf(body)["QTX"]).toEqual([{ e1: ["HANDLE WITH CARE", "CALL FIRST"] }]);
+  });
+
   it("refuses what it would have to leave out", () => {
     for (const [change, code, what] of [
       ["QHD*PO-0001*20301015*0830*MORE", "UNEXPECTED_DATA", "an element 4"],
@@ -232,7 +262,7 @@ describe("a document written as an interchange", () => {
   it("gives back the file it was read from", () => {
     const text = file(ORDER);
     const bytes = build(readDocument(setOf(text), [fictitious]));
-    expect(textOf(bytes)).toBe(text.replace("IEA*1*000000001", "IEA*1*1"));
+    expect(textOf(bytes)).toBe(text);
     expect(validate(bytes, { schemas: [fictitious] }).issues).toEqual([]);
   });
 
@@ -310,6 +340,16 @@ describe("a document written as an interchange", () => {
       "line.QLN.e4: expected an object: the composite has the components c1 to c3",
     ],
     [{ line: { QLN: { e4: { c4: "X" } } } }, "UNKNOWN_PROPERTY", "line.QLN.e4.c4: "],
+    [
+      { buyer: [{ QPT: { e1: "BUYER" } }, { QPT: { e1: "BUYER" } }] },
+      "INVALID_VALUE",
+      "buyer: the schema allows 1 here, and the document has 2",
+    ],
+    [
+      { QTX: { e1: ["1", "2", "3", "4", "5", "6"] } },
+      "INVALID_VALUE",
+      "QTX.e1: the schema allows 5 here, and the document has 6",
+    ],
     [
       { line: { QLN: { e5: "1.255" } } },
       "INVALID_VALUE",

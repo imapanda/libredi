@@ -1,9 +1,11 @@
 import type { Delimiters } from "./delimiters.ts";
 import { METADATA } from "./document-names.ts";
+import { hasText, isBlank } from "./elements.ts";
 import type { Encoding } from "./encoding.ts";
 import {
   gsData,
   type IsaAgreement,
+  ieaData,
   isaData,
   type Party,
   setData,
@@ -55,7 +57,10 @@ export type DocumentErrorCode =
 
 export class DocumentError extends Error {
   readonly code: DocumentErrorCode;
-  /** Where in the document, such as `line[2].QLN.e4.c2`; empty for the whole document. */
+  /**
+   * When a document is written, where in it, such as `line[2].QLN.e4.c2`. Empty for the whole document, and
+   * when one is read: the message names the segment of the file.
+   */
   readonly path: string;
 
   constructor(code: DocumentErrorCode, path: string, message: string) {
@@ -97,7 +102,7 @@ const withoutZeros = (digits: string): string => digits.replace(/^0+(?=[0-9])/, 
 /**
  * A number of the file in the form of a canonical decimal: no zero in front, a point where the schema
  * implies one, a digit on both sides of it. `000120` is `120`, `1250` with two implied decimals is `12.50`,
- * `.5` is `0.5`. Nothing is rounded and no zero at the end goes. What is no number is left as it is: the
+ * `.5` is `0.5`, `-000` is `0`. Nothing is rounded and no zero at the end goes. What is no number is left as it is: the
  * validator has said so.
  */
 function readNumber(text: string, { type, impliedDecimals }: ElementDef): string {
@@ -109,7 +114,8 @@ function readNumber(text: string, { type, impliedDecimals }: ElementDef): string
   const cut = digits.length - impliedDecimals;
   const integer = withoutZeros(digits.slice(0, cut)) || "0";
   const decimals = digits.slice(cut) + fraction;
-  return decimals === "" ? `${sign}${integer}` : `${sign}${integer}.${decimals}`;
+  const minus = /[1-9]/.test(text) ? sign : "";
+  return decimals === "" ? `${minus}${integer}` : `${minus}${integer}.${decimals}`;
 }
 
 /** The opposite, filled with zeros in front to the least number of digits. */
@@ -144,7 +150,7 @@ const isNumber = ({ type }: ElementDef): boolean => type === "integer" || type =
 /** A value, or undefined for one that is not there. Spaces only are no value, as for the validator. */
 function readValue(component: Component | undefined, definition: ElementDef): string | undefined {
   const text = component?.text() ?? "";
-  if (text.trim() === "") {
+  if (isBlank(text)) {
     return undefined;
   }
   return isNumber(definition) ? readNumber(text, definition) : text;
@@ -190,7 +196,7 @@ function readRepetition(
 ): unknown {
   counter.add(segment);
   const room = position.composite?.components.length ?? 1;
-  const extra = components.findIndex((one, c) => c >= room && one.start < one.end);
+  const extra = components.findIndex((one, c) => c >= room && hasText(one));
   if (extra >= 0) {
     throw unexpected(segment, `a component ${extra + 1} in element ${element}`);
   }
@@ -213,7 +219,9 @@ function readElements(
 ): Record<string, unknown> {
   counter.add(segment);
   const elements = segment.elements;
-  const extra = elements.findIndex((element, e) => e >= positions.length && !element.empty);
+  const extra = elements.findIndex(
+    (element, e) => e >= positions.length && element.repetitions.some((one) => one.some(hasText)),
+  );
   if (extra >= 0) {
     throw unexpected(segment, `an element ${extra + 1}`);
   }
@@ -277,15 +285,16 @@ export function readDocument(
       ["qualifier", qualifier.trim() || undefined],
       ["id", id || undefined],
     ]);
+  const said = (value: string): string | undefined => value.trim() || undefined;
   const document: TransactionSetDocument = {
     interchange: compact([
       ["sender", party(header.senderQualifier, header.sender)],
       ["receiver", party(header.receiverQualifier, header.receiver)],
-      ["date", header.date],
-      ["time", header.time],
-      ["version", header.version],
-      ["controlNumber", header.controlNumber],
-      ["usage", header.usage],
+      ["date", said(header.date)],
+      ["time", said(header.time)],
+      ["version", said(header.version)],
+      ["controlNumber", said(header.controlNumber)],
+      ["usage", said(header.usage)],
     ]),
     group: compact([
       ["type", text(gs, 1)],
@@ -412,6 +421,20 @@ function writeRepetition(value: unknown, position: PositionDef, path: string): r
   return trimmed(written);
 }
 
+/**
+ * More than the schema allows is refused here, and not left to the validation: a second buyer could be read as
+ * the first of the parties that follow, and the file would be right.
+ */
+function atMost(count: number, max: number, path: string): void {
+  if (count > max) {
+    throw new DocumentError(
+      "INVALID_VALUE",
+      path,
+      `the schema allows ${max} here, and the document has ${count}`,
+    );
+  }
+}
+
 function writeSegment(definition: SegmentDef, value: unknown, path: string): SegmentData {
   const { tag, positions } = definition;
   const what = `${tag} has the elements e1 to e${positions.length}`;
@@ -428,6 +451,7 @@ function writeSegment(definition: SegmentDef, value: unknown, path: string): Seg
     if (position.maxRepeat === 1) {
       throw new DocumentError("INVALID_VALUE", at, "this element is not repeated: give one value");
     }
+    atMost(one.length, position.maxRepeat, at);
     // Empty ones are left out, as the reader leaves them out.
     const repetitions = one
       .map((item, i) => writeRepetition(item, position, `${at}[${i}]`))
@@ -466,6 +490,7 @@ function writeNodes(
     const at = join(path, node.key);
     // One object is taken where there can be several: JSONata gives a list of one as its item.
     const items = Array.isArray(content) ? content : [content];
+    atMost(items.length, node.max, at);
     items.forEach((item, i) => {
       const here = Array.isArray(content) ? `${at}[${i}]` : at;
       if (node.loop === null) {
@@ -585,10 +610,7 @@ export function buildInterchange(interchange: InterchangeToBuild): Uint8Array {
     });
     segments.push({ tag: "GE", elements: [String(transactionSets.length), controlNumber] });
   }
-  segments.push({
-    tag: "IEA",
-    elements: [String(groups.length), interchange.controlNumber],
-  });
+  segments.push(ieaData(groups.length, interchange.controlNumber));
   return serializeData({
     segments,
     ...(delimiters === undefined ? {} : { delimiters }),

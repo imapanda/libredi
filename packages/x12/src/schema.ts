@@ -57,7 +57,7 @@ export interface NodeDocument {
   readonly when?: { readonly element: number; readonly is: readonly string[] };
 }
 
-export interface TransactionSetDocument {
+export interface TransactionSetEntry {
   readonly name?: string;
   readonly group?: string;
   readonly structure: readonly NodeDocument[];
@@ -123,7 +123,7 @@ export interface SchemaDocument {
   readonly elements: Readonly<Record<string, ElementDocument>>;
   readonly composites?: Readonly<Record<string, CompositeDocument>>;
   readonly segments: Readonly<Record<string, SegmentDocument>>;
-  readonly transactionSets: Readonly<Record<string, TransactionSetDocument>>;
+  readonly transactionSets: Readonly<Record<string, TransactionSetEntry>>;
   readonly acknowledgement?: AcknowledgementDocument;
 }
 

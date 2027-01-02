@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
+import { run } from "./run.ts";
 import { cli, must } from "./testing.ts";
 
 const at = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
@@ -56,6 +57,13 @@ describe("the command line", () => {
     [["acknowledge", "a", "--schema", "s", "--control-number", "0"], "from 1 to 999999999"],
     [["acknowledge", "a", "--schema", "s", "--control-number", "1"], "needs --isa"],
     [["acknowledge", "a", "--schema", "s", "--control-number", "1", "--isa", "a,b"], "needs --isa"],
+    [
+      ["acknowledge", "a", "--schema", "s", "--control-number", "1", "--isa", "abc,b,c"],
+      "needs --isa",
+    ],
+    [["acknowledge", "a", "--schema", "s", "--control-number", "1000000000"], "not 1000000000"],
+    [["read", "a", "--schema", "s", "--output", "b", "--output", "c"], "--output is given twice"],
+    [["inspect", "a", "--max-values", "9"], "x12 inspect has no option --max-values"],
   ])("%j is a usage error that says why", async (args, why) => {
     const { status, out, err } = await cli(["x12", ...args]);
     expect([status, out]).toEqual([EXIT.usage, ""]);
@@ -96,6 +104,16 @@ describe("the files it is given", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("refuses a schema that is not UTF-8, rather than read other codes", async () => {
+    const text = (await readFile(SCHEMA, "utf8")).replace("[EACH, CASE]", "[EACH, CASÉ]");
+    await writeFile(join(scratch, "latin.yaml"), Buffer.from(text, "latin1"));
+    const { status, err } = await cli(["x12", "inspect", ORDER, "--schema", "latin.yaml"], {
+      cwd: scratch,
+    });
+    expect(status).toBe(EXIT.unreadable);
+    expect(err).toContain("cannot read schema latin.yaml: ");
   });
 
   it("refuses two schemas of the same transaction set, and reads one named twice once", async () => {
@@ -212,8 +230,70 @@ describe("x12 read", () => {
     expect([first.status, first.bytes.length]).toEqual([EXIT.ok, 0]);
     expect(JSON.parse(await readFile(join(scratch, "order.json"), "utf8"))).toHaveLength(1);
     const again = await cli(args, { cwd: scratch });
-    expect(again.status).toBe(EXIT.unreadable);
-    expect(again.err).toContain("cannot write order.json: EEXIST");
+    expect(again.status).toBe(EXIT.failed);
+    expect(again.err).toContain(
+      "cannot write order.json: it exists already, and is never replaced",
+    );
+    const nowhere = await cli([...args.slice(0, -1), "no/order.json"], { cwd: scratch });
+    expect(nowhere.status).toBe(EXIT.failed);
+    expect(nowhere.err).toMatch(
+      /^libredi: cannot write no\/order\.json: ENOENT[^.]*'no\/order\.json'\n$/,
+    );
+    // Nothing of a file that was being written stays behind.
+    expect((await readdir(scratch)).filter((name) => name.startsWith(".libredi"))).toEqual([]);
+  });
+
+  it("fails when the result does not arrive, and does not say that it was written", async () => {
+    for (const args of [
+      ["read", ORDER, "--schema", SCHEMA],
+      ["acknowledge", ORDER, ...ACKNOWLEDGE],
+    ]) {
+      let err = "";
+      const status = await run(["x12", ...args], {
+        env: {},
+        stdout: () => {},
+        stderr: (text) => {
+          err += text;
+        },
+        stdoutBytes: () =>
+          Promise.reject(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })),
+      });
+      expect(status).toBe(EXIT.failed);
+      expect(err).toBe("libredi: cannot write to standard output: write EPIPE\n");
+    }
+  });
+
+  it("says that there is nothing to read, and shows the warnings of what it reads", async () => {
+    const none = await cli([
+      "x12",
+      "read",
+      sample("valid/answer-without-group"),
+      "--schema",
+      SCHEMA,
+    ]);
+    expect([none.status, none.bytes.length]).toEqual([EXIT.invalid, 0]);
+    expect(none.err).toBe("libredi: the file holds no transaction set, and nothing was written\n");
+    const text = (await readFile(ORDER, "utf8")).replace(
+      "GE*1*1",
+      "ST*Q50*0001~\nQHD*PO-2*20301015~\nQPT*BUYER*A~\nQLN*1***I~\nQTL*1~\nSE*6*0001~\nGE*2*1",
+    );
+    const two = await cli(["x12", "read", "-", "--schema", SCHEMA], {
+      stdin: new Uint8Array(Buffer.from(text)),
+    });
+    expect(two.status).toBe(EXIT.ok);
+    expect(two.err).toContain("warning DUPLICATE_CONTROL_NUMBER");
+    expect(JSON.parse(Buffer.from(two.bytes).toString())).toHaveLength(2);
+  });
+
+  it("refuses a transaction set over the limit, and names the option that raises it", async () => {
+    const args = ["x12", "read", ORDER, "--schema", SCHEMA, "--max-values"];
+    const { status, err } = await cli([...args, "10"]);
+    expect(status).toBe(EXIT.unreadable);
+    expect(err).toContain(
+      "interchange 1, transaction set at segment 3: the transaction set has more than 10",
+    );
+    expect(err).toContain("(the option is --max-values)");
+    expect((await cli([...args, "100"])).status).toBe(EXIT.ok);
   });
 
   it("reads nothing of a file with an error, or with a transaction set that no schema describes", async () => {
@@ -241,19 +321,47 @@ describe("x12 acknowledge", () => {
       /^ISA\*Q0\*.*\*QB\*SAMPLESELLER {3}\*QA\*SAMPLEBUYER .*\*000000041\*Q\*Q\*:~/,
     );
     expect(text).toContain("~QRT*0001*TAKEN*Q50~");
-    expect(err).toBe("Interchange 1 (000000001): accepted\nThe last control number used is 42.\n");
+    expect(text).toMatch(/~IEA\*1\*000000041~$/);
+    expect(err).toBe(
+      "Interchange 1 (000000001): accepted: 1 of 1 transaction set accepted\nThe last control number used is 42.\n",
+    );
   });
 
   it("rejects what no schema describes, and a file with an error", async () => {
     const text = await readFile(ORDER, "utf8");
-    for (const edit of [text.replace("*12*EACH*", "*A*EACH*"), text.replace("ST*Q50", "ST*Q51")]) {
+    for (const [edit, why] of [
+      [text.replace("*12*EACH*", "*A*EACH*"), "1 error"],
+      [text.replace("ST*Q50", "ST*Q51"), "1 not checked, as no schema describes them"],
+    ] as const) {
       const { status, bytes, err } = await cli(["x12", "acknowledge", "-", ...ACKNOWLEDGE], {
         stdin: new Uint8Array(Buffer.from(edit)),
       });
       expect(status).toBe(EXIT.invalid);
       expect(Buffer.from(bytes).toString()).toContain("*REFUSED");
-      expect(err).toContain("Interchange 1 (000000001): rejected");
+      expect(err).toContain(
+        `Interchange 1 (000000001): rejected: 0 of 1 transaction set accepted, ${why}\n`,
+      );
     }
+  });
+
+  it("uses no number for an answer that it does not write", async () => {
+    const good = await readFile(ORDER, "utf8");
+    // The receiver of the first one is blank, so that its answer would have no sender.
+    const text = good.replace("SAMPLESELLER   ", " ".repeat(15)) + good;
+    const { status, bytes, err } = await cli(["x12", "acknowledge", "-", ...ACKNOWLEDGE], {
+      stdin: new Uint8Array(Buffer.from(text)),
+    });
+    expect(status).toBe(EXIT.invalid);
+    expect(err).toContain("Interchange 1 (000000001): NO ANSWER, its answer would not be valid: ");
+    expect(err).toContain("The last control number used is 42.\n");
+    expect(Buffer.from(bytes).toString()).toContain("*000000041*Q*Q*:~");
+  });
+
+  it("does not go past the last control number there is", async () => {
+    const args = ["--schema", SCHEMA, "--control-number", "999999999", "--isa", "Q0,Q0,Q"];
+    const { status, bytes, err } = await cli(["x12", "acknowledge", ORDER, ...args]);
+    expect([status, bytes.length]).toEqual([EXIT.usage, 0]);
+    expect(err).toContain("the answers need the control numbers 999999999 to 1000000000");
   });
 
   it("answers what it could read of a file that is cut, and says so", async () => {
@@ -263,7 +371,7 @@ describe("x12 acknowledge", () => {
     });
     expect(status).toBe(EXIT.invalid);
     expect(bytes.length).toBeGreaterThan(0);
-    expect(err).toContain("Interchange 1 (000000001): accepted");
+    expect(err).toContain("Interchange 1 (000000001): accepted: 1 of 1");
     expect(err).toContain("what comes after the last error is in no answer");
   });
 

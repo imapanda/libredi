@@ -4,7 +4,9 @@ name: Fictitious X12 order to order
 description: >-
   Reads an order of the invented X12 schema (contracts/x12-schema/examples), laid out as
   "X12 transaction sets" of the README says, and builds the canonical order. Nothing in it is a real
-  X12 transaction set: the segments and the codes exist nowhere.
+  X12 transaction set: the segments and the codes exist nowhere. An example leaves things out: here
+  the cut-off time (QHD.e3), the places (QPT.e3) and the payer. Write in yours what you leave out, or
+  nobody will know.
 version: 1
 flow:
   direction: inbound
@@ -39,10 +41,11 @@ fields:
       supplier:
         fields:
           name:
-            expression: party[QPT.e1 = "SELLER"].QPT.e2
+            expression: party[QPT.e1 = "SELLER"][0].QPT.e2
+            note: The schema allows several parties of one role. The first one counts.
   notes:
-    expression: QTX.e1[]
-    note: An element that may be repeated is a list, and there can be several QTX segments.
+    expression: $append(QTX.e1, buyer.QTX.e1)[]
+    note: A note can stand in three places. Those of a line go with the line, below.
   lines:
     forEach: line
     fields:
@@ -59,12 +62,16 @@ fields:
           value:
             expression: QLN.e2
           unit:
-            expression: $lookup($lookups.units, QLN.e3)
+            expression: 'QLN.e3 ? $lookup($lookups.units, QLN.e3) ?? $error("unknown unit")'
+            note: A unit that the table lacks stops the order, rather than leave a quantity of nothing.
       unitPrice:
         fields:
           amount:
             expression: QLN.e5
             note: The schema implies two decimals, and the document has the point.
+      notes:
+        expression: QTX.e1[]
+        note: An element that may be repeated is a list, and there can be several QTX segments.
 fixtures:
   - name: an order of two lines
     input:
@@ -91,6 +98,8 @@ fixtures:
         - { e1: [HANDLE WITH CARE, CALL FIRST] }
       buyer:
         QPT: { e1: BUYER, e2: SAMPLE RETAIL ONE, e3: EXEMPLEVILLE }
+        QTX:
+          - { e1: [NEW ADDRESS] }
       party:
         - QPT: { e1: SELLER, e2: SAMPLE SUPPLIES }
       line:
@@ -100,6 +109,8 @@ fixtures:
             e3: EACH
             e4: { c1: ITEM-100, c2: BLUE, c3: L }
             e5: "12.50"
+          QTX:
+            - { e1: [GIFT] }
         - QLN: { e1: "2", e2: "3.5", e3: CASE, e4: { c1: ITEM-200 }, e5: "0.05" }
       QTL: { e1: "2" }
     expected:
@@ -110,12 +121,13 @@ fixtures:
       parties:
         buyer: { name: SAMPLE RETAIL ONE }
         supplier: { name: SAMPLE SUPPLIES }
-      notes: [HANDLE WITH CARE, CALL FIRST]
+      notes: [HANDLE WITH CARE, CALL FIRST, NEW ADDRESS]
       lines:
         - lineNumber: 1
           product: { supplierItemId: ITEM-100, description: BLUE L }
           quantity: { value: "12", unit: PCE }
           unitPrice: { amount: "12.50" }
+          notes: [GIFT]
         - lineNumber: 2
           product: { supplierItemId: ITEM-200 }
           quantity: { value: "3.5", unit: CS }

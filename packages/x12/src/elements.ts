@@ -14,8 +14,8 @@ import type { Component, Element, Segment } from "./segments.ts";
 export type ElementReport = (draft: Omit<IssueDraft, "segment" | "tag">) => void;
 
 /** Blank counts as absent: a value made of spaces says nothing, wherever it is. */
-const isBlank = (text: string): boolean => /^ *$/.test(text);
-const hasText = (component: Component): boolean =>
+export const isBlank = (text: string): boolean => /^ *$/.test(text);
+export const hasText = (component: Component): boolean =>
   component.start < component.end && !isBlank(component.text());
 
 /** "item (QLN04)", "size (component 3 of QLN04)". */

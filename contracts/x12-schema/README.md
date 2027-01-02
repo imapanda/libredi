@@ -56,7 +56,7 @@ elements:
 | --- | --- | --- |
 | `text` | any characters | characters |
 | `integer` | digits, with a minus sign in front if need be; `impliedDecimals: 2` says that the last two are decimals, no mark being sent: `1250` is 12.50 | digits |
-| `decimal` | the same with an optional point: `12`, `12.5`, `.5`, `-3` | digits |
+| `decimal` | the same with an optional point: `12`, `12.5`, `.5`, `12.`, `-3` | digits |
 | `date` | a day that exists, `CCYYMMDD` or `YYMMDD` | digits |
 | `time` | `HHMM`, `HHMMSS`, `HHMMSSD` or `HHMMSSDD`, from `0000` | digits |
 
@@ -217,8 +217,9 @@ applies. Besides the JSON Schema it checks that:
   that it can have;
 - a loop starts with a segment, which has no `required` and no `max` of its own, and two loops side
   by side have different names;
-- no loop is named `interchange`, `group` or `transactionSet`, like a segment beside it, or like
-  `QTX_2`, which have a meaning in a transaction set read as JSON;
+- no loop has a name with another meaning in a transaction set read as JSON: `interchange`, `group`
+  and `transactionSet` at the top of the structure, and anywhere the tag of a segment beside it or a
+  name such as `QTX_2`;
 - of two places side by side for the same segment, the first does not take what is meant for the
   second;
 - structures are at most 20 loops deep and have at most 10,000 segments and loops;
