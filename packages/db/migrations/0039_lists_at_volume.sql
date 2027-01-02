@@ -16,6 +16,7 @@
 CREATE SCHEMA IF NOT EXISTS extensions AUTHORIZATION libredi_owner;
 -- lint: allow unchecked-sql: the trigram operators of the index messages_file_name
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+-- lint: allow unchecked-sql: only for the operator class of the next index
 SELECT set_config('search_path', n.nspname, true)
 FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
 WHERE e.extname = 'pg_trgm';
@@ -25,6 +26,7 @@ SET LOCAL lock_timeout = '5s';
 -- lint: allow large-index: 9 s on 2081612 rows of api.messages, services stopped
 CREATE INDEX messages_file_name ON api.messages
   USING gin (file_name gin_trgm_ops) WITH (fastupdate = off);
+-- lint: allow unchecked-sql: the end of it
 SET LOCAL search_path TO DEFAULT;
 
 SET LOCAL ROLE libredi_owner;
