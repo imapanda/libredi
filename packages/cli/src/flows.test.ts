@@ -9,7 +9,7 @@ import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import type { EInvoiceData, EInvoiceFormat } from "@libredi/einvoice";
-import { type CsvFormat, readCsv } from "@libredi/erp-formats";
+import { readFiles } from "@libredi/erp-formats";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -55,9 +55,96 @@ describe("the reference flows", () => {
       "invoic-to-einvoice",
       "ordchg-to-csv",
       "orders-to-csv",
+      "orders-to-json",
       "ordrsp-to-csv",
       "recadv-to-csv",
+      "xml-to-desadv",
     ]);
+  });
+
+  // Each flow is complete in its folder, so some hold the mapping of the same partner: one copy
+  // corrected alone would leave the other wrong.
+  it.each([
+    ["orders-to-json/orders.mapping.yaml", "orders-to-csv/orders.mapping.yaml"],
+    ["xml-to-desadv/desadv.mapping.yaml", "csv-to-desadv/desadv.mapping.yaml"],
+  ])("has the same mapping in %s and %s", (copy, original) => {
+    expect(readFileSync(`${flows}${copy}`, "utf8")).toBe(
+      readFileSync(`${flows}${original}`, "utf8"),
+    );
+  });
+
+  it("reads XML only through a format that describes it", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "libredi-flow-"));
+    try {
+      await cp(`${flows}xml-to-desadv`, folder, { recursive: true });
+      await writeFile(
+        join(folder, "despatches.xml.yaml"),
+        "formatVersion: 1\nformat: xml\nroot: Despatch\n",
+      );
+      await expect(loadFlow(join(folder, "flow.yaml"))).rejects.toThrow(
+        "despatches.xml.yaml: an outbound flow reads ERP files, and it describes no fields or records, without which xml is written only",
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  describe("says what nothing fills, and runs all the same", () => {
+    /** The warnings of an example flow with a part of one of its files written otherwise. */
+    const warnings = async (flow: string, file: string, from: string, to: string) => {
+      const folder = await mkdtemp(join(tmpdir(), "libredi-flow-"));
+      try {
+        await cp(`${flows}${flow}`, folder, { recursive: true });
+        const text = readFileSync(join(folder, file), "utf8");
+        expect(text).toContain(from);
+        await writeFile(join(folder, file), text.replace(from, to));
+        return (await loadFlow(join(folder, "flow.yaml"))).warnings;
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    };
+
+    it("has nothing to say of the example flows", async () => {
+      for (const flow of readdirSync(flows)) {
+        expect((await loadFlow(`${flows}${flow}/flow.yaml`)).warnings, flow).toEqual([]);
+      }
+    });
+
+    it("names a column that a canonical document cannot fill", async () => {
+      expect(
+        await warnings(
+          "orders-to-csv",
+          "orders.csv.yaml",
+          "field: parties.buyer.gln",
+          "field: parties.buyer.glm",
+        ),
+      ).toEqual([
+        "orders.csv.yaml: header.BUYER_GLN is empty in every file: a canonical order has no parties.buyer.glm; it has gln, name, address, identifiers",
+      ]);
+      expect(
+        await warnings(
+          "orders-to-csv",
+          "orders.csv.yaml",
+          "field: quantity.value, type: decimal, required: true",
+          "field: quantity.amount, type: decimal, required: true",
+        ),
+      ).toEqual([
+        "orders.csv.yaml: line.QUANTITY is required and never there, so that every document that has one fails: a canonical order has no lines[].quantity.amount; it has value, unit",
+      ]);
+    });
+
+    it("names a column that the ERP mapping does not give", async () => {
+      const [warning, ...others] = await warnings(
+        "desadv-to-csv",
+        "goods-receipts.csv.yaml",
+        "field: gtin",
+        "field: ean",
+      );
+      expect(others).toEqual([]);
+      expect(warning).toMatch(
+        /^goods-receipts\.csv\.yaml: line\.GTIN is empty in every file: despatch-advice-to-erp\.mapping\.yaml has no lines\[\]\.ean; it has line, gtin, /,
+      );
+    });
   });
 
   // Numeric data elements (type n in the registry): a quantity is of type an in the sample
@@ -111,7 +198,7 @@ describe("the reference flows", () => {
           for (const [file, input] of Object.entries(fixture.input as Record<string, string>)) {
             files[file] = await readFile(resolve(flow.folder, input));
           }
-          const documents = readCsv(flow.format as CsvFormat, files);
+          const documents = readFiles(flow.format as Parameters<typeof readFiles>[0], files);
           expect(documents.length, fixture.name).toBeGreaterThan(0);
           for (const read of documents) {
             const document = await partner.run(read);

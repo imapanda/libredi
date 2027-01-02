@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { openapi } from "@libredi/contracts/openapi";
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { testCertificate } from "../configuration/test-certificate.ts";
 import { Problem } from "../schemas.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
 
@@ -308,6 +309,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
     const aSecret = () =>
       api.call("PUT", `${t}/endpoints/${endpoint}/secrets/password`, { value: "Fict1tious" });
 
+    // Two certificates for all the AS2 identifiers: a key takes a while to make.
+    const [first, second] = [testCertificate({ serial: 1 }), testCertificate({ serial: 2 })];
+    const aCertificate = (as2Id: string, certificate = first) =>
+      create(`${t}/as2-certificates`, { as2Id, certificate: certificate.certificate });
+    const as2Id = () => unique("PARTNER").replace(" ", "-");
+    const certificate = await aCertificate(as2Id());
+
     const environment = "test";
     const alerts = {
       failed: true,
@@ -390,6 +398,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         return { parameters: { environment, id: endpoint, field: "password" } };
       },
       testEndpoint: () => ({ parameters: { environment, id: endpoint, write: "false" } }),
+      listAs2Certificates: () => ({ parameters: { environment } }),
+      getAs2Certificate: () => ({ parameters: { environment, id: certificate } }),
+      addAs2Certificate: () => ({
+        parameters: { environment },
+        body: {
+          as2Id: as2Id(),
+          certificate: first.certificate,
+          privateKey: first.privateKey,
+          passphrase: "Fict1tious",
+        },
+      }),
+      promoteAs2Certificate: async () => {
+        const partner = as2Id();
+        await aCertificate(partner);
+        return { parameters: { environment, id: await aCertificate(partner, second) } };
+      },
+      deleteAs2Certificate: async () => ({
+        parameters: { environment, id: await aCertificate(as2Id()) },
+      }),
       getSampleLibrary: () => ({ parameters: { environment } }),
       validateSample: () => ({
         parameters: { environment, "Idempotency-Key": unique("sample").replace(" ", "-") },
@@ -706,6 +733,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         `/environments/${environment}/flows`,
         `/environments/${environment}/alert-settings`,
         `/environments/${environment}/alerts`,
+        `/environments/${environment}/as2-certificates`,
         `/messages?environment=${environment}&limit=100`,
       ]),
       "/environments/test/specifications",

@@ -110,7 +110,8 @@ describe("the api operations the MCP tools cover", () => {
 
   it("keeps promotions, credentials and secrets out of every tool", () => {
     const called = new Set(TOOLS.flatMap(([, operations]) => operations));
-    for (const id of ["promoteFlow", "createToken", "rotateToken", "setEndpointSecret"]) {
+    const kept = ["promoteFlow", "createToken", "rotateToken", "setEndpointSecret"];
+    for (const id of [...kept, "addAs2Certificate", "promoteAs2Certificate"]) {
       expect(called.has(id), id).toBe(false);
     }
   });

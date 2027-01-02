@@ -1,15 +1,20 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has five commands:
+The `libredi` command line program. Today it has these commands:
 
 | Command | What it does |
 | --- | --- |
 | `libredi inspect <file>` | Shows the interchanges, messages and segments of an EDIFACT file and what is wrong with it, as text or as JSON ([#52](https://github.com/imapanda/libredi/issues/52)) |
 | `libredi convert <input>...` | Converts an EDIFACT file into the files of the ERP, or the files of the ERP into an EDIFACT interchange, through a flow ([#71](https://github.com/imapanda/libredi/issues/71)) |
 | `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
+| `libredi compare-edifact <ours> <theirs>` | Compares the EDIFACT messages that two tools wrote for the same documents, element by element, with explicit rules for what may differ ([#159](https://github.com/imapanda/libredi/issues/159)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
-| `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
+| `libredi pilot day <pilot.yaml>` | Compares the files of a day (ERP files and EDIFACT messages) from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
+| `libredi pilot differences <pilot.yaml>` | Lists the differences of the pilot that its log does not settle yet, with the entries to fill in ([#162](https://github.com/imapanda/libredi/issues/162)) |
+| `libredi pilot report <pilot.yaml>` | Computes the exit criteria of the pilot: met or not met, why, and the files that show it ([#162](https://github.com/imapanda/libredi/issues/162)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
+| `libredi format propose <sample>` | Drafts the description of an ERP file from a sample of it, with each choice it made and how sure it is ([Describing an ERP file](../../docs/erp-files.md)) |
+| `libredi format check <description> [<file>...]` | Checks the description of an ERP file, and reads files of the ERP with it: how many documents each holds, what does not follow, and what has no value in any of them |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
@@ -289,6 +294,97 @@ Result: 1 message mapped lately would fail on this release: do not upgrade befor
 | 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or no enabled flow runs a promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
 
+## `libredi format propose`
+
+```text
+libredi format propose <sample> [--kind <kind>] [--document <path>] [--output <path>] [--json]
+```
+
+Drafts the description of an ERP file ([`contracts/erp-formats`](../../contracts/erp-formats/README.md))
+from a sample: CSV, fixed width, XML, JSON or JSON Lines, of up to 2 MiB. The draft is YAML, on
+standard output or in the file of `--output`, which is never written over. Every choice is listed on
+standard error, the least sure first:
+
+```text
+despatches.csv: 18 choices, 3 of them guesses to check.
+  guess   /files/0/records/0/columns/3: DATE is a date written dd/MM/yyyy, because the 12 values are dates, such as "01/02/2030".
+          Otherwise: MM/dd/yyyy, which the sample fits too.
+  likely  /files/0/header: the first line names the columns, because it holds texts only, where the other lines hold numbers or dates.
+  sure    /separator: a semicolon between values, because no other separator cuts the lines into the same number of values.
+The draft reads 3 documents in the sample, and writes the same file again.
+```
+
+`sure` means that the sample fits one only of the forms that are tried, `likely` that it speaks for
+the choice, and `guess` that it does not say: a column of digits is drafted as a text, which loses
+nothing, until you say that it is a number. What is not sure is also a comment in the draft, next to
+what it is about. In a fixed-width file, the draft is cut so that a longer value of another file is
+refused, and not split. The comments and the list quote values of the sample, and so do the names of
+the columns when a line of values was taken for names: read the draft before you share it.
+
+| Option | Meaning |
+| --- | --- |
+| `--kind <kind>` | `csv`, `fixed-width`, `xml` or `json`, when the file is taken for something else |
+| `--document <path>` | XML and JSON: where the documents are, such as `Export/Orders/Order` |
+| `--output <path>` | Write the draft there |
+| `--json` | The draft, the choices and the trial on the sample as one JSON document |
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The draft reads the sample |
+| 1 | It does not: the reason is given, and the draft is written to be corrected |
+| 2 | The command line is wrong |
+| 3 | The sample cannot be read, or looks like no format |
+| 4 | Something else went wrong: the output exists already or cannot be written, or a bug |
+
+[Describing an ERP file](../../docs/erp-files.md) says what to do with the draft.
+
+## `libredi format check`
+
+```text
+libredi format check <description> [<file>...] [--documents | --json]
+```
+
+Checks the description of an ERP file, with every problem it has, then reads files of the ERP with
+it and writes them again, without a flow, a mapping or a registry:
+
+```text
+despatches.csv.yaml: a valid description of CSV files
+2030-10-01.csv: 12 documents; written again, the same file
+2030-10-02.csv: 3 documents; written again, another file from line 4
+2030-10-03.csv: line 3, character 8, byte 52, record line, column DATE: "31/02/2030" is not a date such as 15/10/2030
+2 of 3 files read
+What the files hold, to compare with what you know of them:
+  ORDER (lines[].number): 84 texts, the first "PO-1"
+  DATE (date): 15 dates, from 2030-10-01 to 2030-10-12; no day is over 12, so that dd/MM/yyyy may take the month for the day
+  QUANTITY (lines[].quantity): 84 numbers, from 1 to 1250.00
+No file that was read has a value for:
+  BATCH (lines[].batch)
+```
+
+A file written again as another one is read all the same: `007,50` is written `7,50`, for instance.
+It matters when Libredi writes that file.
+
+**The same file is not a right description**: it proves that nothing was lost, and a quantity taken
+for a price, a day for a month or a column cut too early are written back where they were. Read what
+the files hold at each column: an amount of 9520000010010, a day that is never over 12 or a text
+that starts in the middle of a word show there. The list at the end is where a mistake in a path
+shows: a field whose element or property has another name in the files is empty in every document,
+and no file is refused for it when the description says `unknown: ignore`.
+
+For a description of several files, give the files of one export, named as the description says, and
+one export at a time. All the files are opened before the first is read.
+`--documents` writes the documents to standard output, and the report to standard error: they are
+what a mapping takes, so a document is the start of a fixture, once the names, the prices and the
+numbers of your customers are replaced. The report quotes some of them too.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The description is valid, reads every file, and finds a document |
+| 1 | A file does not follow the description, or none of them gives a document |
+| 2 | The command line is wrong |
+| 3 | The description is not valid, or a file cannot be opened |
+| 4 | Something else went wrong: the output cannot be written, or a bug |
+
 ## `libredi convert`
 
 ```text
@@ -315,6 +411,9 @@ one stops the conversion (`CANONICAL_INVALID`, status 1).
 - The output goes to standard output, or to `--output`: a file, or, for a format of several files,
   a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
   Windows-1252 stays Windows-1252.
+- A column, a field or an element of the format whose path is neither in the canonical document nor
+  in what the ERP mapping gives (`parties.buyer.glm`) is empty in every file, and nothing fails for
+  it: `convert` and `flow import` warn of it on standard error, with the names that are there.
 
 ```bash
 # An order from a distributor to the CSV of the ERP.
@@ -340,7 +439,8 @@ environment, is the numbering of M3.
 
 ```text
 libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [--file <name>]
-                [--sort <record>=<column>,...]... [--ignore <column>]... [--pair-by <how>]
+                [--sort <record>=<column>,...]... [--ignore <column>]... [--no-rule <name>]...
+                [--pair-by <how>]
                 [--allow-empty] [--json] [--limit <n>]
 ```
 
@@ -357,6 +457,11 @@ normalized before it is compared, so that only what changes a value is a differe
   three): in a format with a decimal comma, `1.500` is fifteen hundred to some tools and one and a
   half to others, so it is not read as a number, and `1.500` against `1,500` is a difference whose
   reason says so (#536);
+- a column of dates is compared as days, when the value follows its pattern, and what the format says
+  stands for no value (`emptyAs`) as an empty one;
+- the first is a rule, `writing`, and the last two are another, `numbers`: the report says how often
+  each took two things as equal, its JSON has that count for each column with the first 20 pairs
+  (`absorbed`), and `--no-rule` turns one off, which makes them differences, all listed;
 - `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
   the columns given, for records whose order carries no meaning; records of other types stay
   where they are;
@@ -413,21 +518,146 @@ The text shows 50 differences per file (`--limit`); the JSON has all of them.
 
 To run it every day on the files of the day of each flow of a pilot, use `libredi pilot day`.
 
+## `libredi compare-edifact`
+
+```text
+libredi compare-edifact <ours> <theirs> [--type <type>]... [--pair-by <place>]
+                        [--rule <name>]... [--no-rule <name>]... [--ignore <place>]...
+                        [--allow-empty] [--json] [--limit <n>]
+```
+
+Compares the EDIFACT messages that two tools wrote for the same documents: the despatch advices,
+invoices, order responses and CONTRLs of Libredi with those of the EDI provider it replaces. Two
+files or two folders are read, and the messages are paired one by one, whatever the files and the
+interchanges they are in: by their type and the number of their document (`BGM`, element 2), a
+CONTRL by the interchange it answers (`UCI`, element 1), or by another place with `--pair-by`, such
+as `RFF+DQ.1.2`. When several messages have the same number, those of the same parties go together,
+the identical ones first; what is left is on one side only, so a document sent twice shows.
+
+Each message is compared segment by segment and element by element, its `UNB`, `UNH` and `UNZ`
+included: the parties, the version of the message and the test indicator are part of what a partner
+receives. What legitimately differs between two tools is taken as equal **by these rules, and by
+nothing else**:
+
+| Rule | On | What it takes as equal | What it never hides |
+| --- | --- | --- | --- |
+| `separators` | yes | The service characters (`UNA`), line breaks between segments, release characters | A value, which is compared as read |
+| `trailing-separators` | yes | Separators of what is empty at the end of a segment or a composite | An element at another place, a last value left out |
+| `interchange-reference` | yes | The control reference of `UNB` and `UNG`, each tool's own | One that is missing, over 14 characters, not the one of `UNZ`, or that one side gives to two interchanges for one recipient |
+| `message-reference` | yes | The reference of `UNH`, each tool's own | One that is missing, over 14 characters, not the one of `UNT`, or that two messages of an interchange have |
+| `preparation-time` | yes | The date and time of `UNB` and `UNG`: when each tool wrote it | What is not a date of the calendar and a time of the day |
+| `batching` | yes | How many messages an interchange holds | A count of `UNZ` that is not what the file holds |
+| `numbers` | yes | Zeros that do not count and the decimal mark, in `QTY`, `PRI`, `MOA`, `PCD`, `CNT`, `MEA`, `PAC`, `QVR`, `TAX` and `CUX`, and how the counts of `UNT`, `UNE` and `UNZ` are written | Another value; a mark that may be a thousands separator (`1,875` against `1875.00`), with the reason; a zero in front of a code or a reference |
+| `document-time` | no | The time of day of the date of the document (`DTM+137`) | Another day, any other date |
+| `qualified-order` | no | The order of `DTM`, `RFF`, `MOA`, `QTY`, `PIA` and `MEA` that follow each other directly, by qualifier | Two of one qualifier swapped, one under another segment, another one just before a segment that says more about it |
+
+`--no-rule` turns one off and `--rule` turns one on. `--ignore` leaves a place out: a segment
+(`FTX`, `FTX+AAI`), an element (`UNB.7`) or a component (`DTM+2.1.2`). Nothing is taken as equal in
+silence: the report lists every rule, whether it was on and how often it was used, and the JSON has
+each pair of values (`absorbed`), ignored ones included.
+
+The counts and references of each side's envelope (`UNT`, `UNE`, `UNZ`) are checked against its own
+file, and a wrong one is a difference. So is a reference that one side gives twice, which a partner
+takes for a duplicate and drops: within the files that are compared (`libredi pilot report` looks
+across the days). The other errors of a message (a character that its character set does not have)
+are listed with it, by code (`otherErrors`), and are no difference when both sides have the same
+value; a text that cannot be decoded is compared by its bytes. Two messages that need more than
+2,000 edits to align are paired by what their segments are, and the segments that are in another
+order are differences like the others.
+
+```text
+INVOIC INV-2030-0101 (out.edi / 77001.edi): 3 differences
+  segment 12 of ours, under LIN 1, only in ours: PIA+1+SUP-001:SA
+  segment 18 of ours, 17 of theirs, QTY+47, under LIN 2, element 1.2: ours "1250", theirs "1205"
+  segment 21 of theirs, under LIN 2, only in theirs: FTX+ZZZ+++ANOTHER
+Rules on, and how often each took two values as equal: separators (1), trailing-separators (0), ...
+Identical: 0, different: 1, only in ours: 0, only in theirs: 0, not readable: 0.
+```
+
+In the JSON, `messages` has for each document its `result`, its `type` and number (`document`), the
+file, the reference and the parties of each side, and `differences`, each with a `kind`: `element`
+(the segment, its qualifier, the line it is under, the element, the component, and on each side the
+number of the segment in the message and the value), `onlyOurs` and `onlyTheirs` (a segment),
+`moved` (the same segment at another place), `envelope` (a file that does not hold together) and
+`writing` (how it is written, with its rule off). `otherTypes` counts the messages that `--type`
+left out. The exit status is the one of `libredi compare`, and 1 when nothing was compared (without
+`--allow-empty`).
+
 ## `libredi pilot day`
 
 ```text
 libredi pilot day <pilot.yaml> [--date <YYYY-MM-DD>] [--json]
 ```
 
-The daily comparison of the shadow pilot ([pilot exit criteria](../../docs/pilot-exit-criteria.md#every-day-libredi-pilot-day)).
-For each flow of the pilot file, the ERP files of the day from both sides are copied into
-`<reports>/<date>/<flow>/`, compared with `libredi compare` and the rules of the flow, and the day
-is summed up in `summary.json` and `summary.md`: the counts of each flow, the rules with their
-reasons, and the working days in a row without a difference. Without `--date`, the day before, in
-the time zone of the pilot file. The status is 0 when every flow is identical, 1 when one differs,
-2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared, 4 when
-the reports cannot be written or another run compares the same day (`<reports>/.run-<date>/`).
-What the folder of a day holds and is not a file is not compared, and counted in the summary.
+The daily comparison of the shadow pilot ([pilot exit
+criteria](../../docs/pilot-exit-criteria.md#every-day-libredi-pilot-day)). For each flow of the
+pilot file, the files of the day from both sides are copied into `<reports>/<date>/<flow>/`,
+compared with the rules of the flow, by `libredi compare` (a flow with its `flow`, for ERP files) or
+`libredi compare-edifact` (one with `edifact`, the types of its messages), and the day is summed up
+in `summary.json` and `summary.md`: the counts of each flow, the rules with their reasons, and the
+working days in a row without a difference. Without `--date`, the day before, in the time zone of
+the pilot file. What was not compared is never identical: a working day with a flow that has nothing
+to compare, an entry that is no file, or messages of a type that no flow compares is not clean until
+the pilot file says why (#669); nor is a day compared before it was over, or without a flow that
+joined the pilot file since, until it is compared again. The status is 0 when every flow is
+identical or has nothing to compare as expected, 1 when one differs or something was not compared
+without a reason, 2 on a usage error,
+3 when the pilot file cannot be read or a flow could not be compared, 4 when the reports cannot be
+written or another run compares the same day (`<reports>/.run-<date>/`). What the folder of a day
+holds and is not a file is not compared, and counted in the summary.
+
+Each difference of the day is also kept in `<reports>/<date>/differences.json`, with an id made from
+what it is (the flow, the document, the place and both values, never a line number). A day compared
+again keeps those that are gone, marked so: what was reported once has to be explained. The command
+does not run on folders that are in a Git checkout, as what they hold is real.
+
+## `libredi pilot differences`
+
+```text
+libredi pilot differences <pilot.yaml> [--all | --yaml | --json]
+```
+
+Lists the differences that the log of differences (`log` in the pilot file) does not settle, by flow
+and by place, with what each lacks. Each entry of the log names the differences it explains by their
+id, its category (`libredi`, `provider`, `convention`, `timing` or `open`), its reason, its author
+and who agreed; `--yaml` writes the entries to fill in. A difference is settled when:
+
+- it is gone from the comparison of its day, which has its message on both sides, and its category is
+  `libredi` (fixed) or `timing`. With the files of the message taken away, it is not gone; when only
+  Libredi had that message, someone other than the author has to agree that it was not to be
+  written;
+- or its category is `provider` or `convention`, and someone other than the author agreed (or the
+  author, when `criteria.alone` of the pilot file names them).
+
+An id changes with the values, so an entry never covers another difference than those it names. The
+status is 0 when every difference is settled, 1 when some are not, 2 on a usage error, 3 when the
+pilot file or the log cannot be read or is not valid, 4 when the reports cannot be.
+
+## `libredi pilot report`
+
+```text
+libredi pilot report <pilot.yaml> [--until <YYYY-MM-DD>] [--outside] [--json]
+```
+
+Computes the six [exit criteria](../../docs/pilot-exit-criteria.md#the-criteria) from what `libredi
+pilot day` recorded, the log and `criteria` of the pilot file, and says for each whether it is met,
+why not, and which files of the reports folder show it. What cannot be established is not met, and a
+file of evidence that cannot be read stops the command. The folders of both sides are listed again:
+a file that came in after the comparison of its day, or on a day that nobody compared, is not met.
+The report lists every rule that a day was compared with, and ends with what a person has to
+confirm. It writes `report.md`, `report.json` and `outside.md` in `<reports>/end/`; the last one,
+which `--outside` prints, has counts only, without a name, a document or a value. The status is 0
+when every criterion is met, 1 while one is not, 2 on a usage error, 3 when the pilot file, the log
+or a folder it names cannot be read, 4 when a report cannot be read or written.
+
+### A rehearsal
+
+`pnpm --filter @libredi/cli rehearse <folder> --registry <folder>` lays out a pilot of four weeks on
+a fictitious business ([`src/rehearsal`](src/rehearsal)), compares every day and prints the report.
+Libredi's side is made by `libredi convert` with the reference flows and by its CONTRLs. The
+provider's is written by a second implementation from the business documents: it differs in every
+way the rules allow, and is wrong twice (`--clean`: never). The tests run two weeks of it and check
+that those two differences are found, and no other.
 
 ## `libredi flow import`
 
@@ -436,9 +666,10 @@ libredi flow import <flow.yaml> --api <url> --partner <name> --destination <endp
   [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
 ```
 
-The worker runs the flows the api stores, never files ([#452](https://github.com/imapanda/libredi/issues/452)).
-This command writes a flow file there, through the api, with the admin token in
-`LIBREDI_API_TOKEN`. The file is checked first as `libredi convert` checks it. Then:
+The worker runs the flows the api stores, never files
+([#452](https://github.com/imapanda/libredi/issues/452)). This command writes a flow file there,
+through the api, with the admin token in `LIBREDI_API_TOKEN`. The file is checked first as `libredi
+convert` checks it. Then:
 
 - each mapping is found by its name, or created, and its document becomes a new draft version,
   unless a version has the same document, which is used instead;
@@ -461,8 +692,8 @@ a usage error, 3 when the flow cannot be read, 4 on another failure.
 
 - every valid and invalid sample of the [sample corpus](../../samples/edifact/README.md) through
   `inspect`: the exit status, the JSON against the `.expected.json` of the sample (interchange,
-  messages, every segment and value, the offsets, what a CONTRL says), the expected issues with their
-  positions, with and without the hand-written registries of the corpus written to a folder as
+  messages, every segment and value, the offsets, what a CONTRL says), the expected issues with
+  their positions, with and without the hand-written registries of the corpus written to a folder as
   `libredi registry build` would;
 - the command line (each usage error, a file that cannot be read, each way a registry can be
   unusable, relative paths), the text and JSON layouts, a file cut off, an empty file, values that

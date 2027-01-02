@@ -11,8 +11,10 @@ The partners, companies, products and numbers are fictitious, like the
 | Flow | Direction | Chain |
 | --- | --- | --- |
 | [`orders-to-csv`](flows/orders-to-csv) | inbound | ORDERS D.96A → partner mapping → canonical order → CSV of the ERP (header and line rows) |
+| [`orders-to-json`](flows/orders-to-json) | inbound | ORDERS D.96A → partner mapping → canonical order → JSON of the ERP (the same orders, for an ERP that imports JSON) |
 | [`csv-to-ordrsp`](flows/csv-to-ordrsp) | outbound | CSV of the ERP → ERP mapping → canonical order response → partner mapping → ORDRSP D.96A |
 | [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
+| [`xml-to-desadv`](flows/xml-to-desadv) | outbound | XML of the ERP (pallets that hold their lines) → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
 | [`csv-to-invoic`](flows/csv-to-invoic) | outbound | CSV of the customer invoices of the ERP (an H row, L rows and T rows per invoice) → ERP mapping → canonical invoice or credit note → partner mapping → INVOIC D.96A, the message that `invoic-to-csv` reads |
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
 | [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (a row per line and pallet, with its SSCC and the quantity it holds) |
@@ -107,8 +109,8 @@ fixtures:
   mappings going the other way (an outbound one after an inbound partner mapping), all for the
   same canonical document. The message type and version (`ORDRSP`, `D.96A`) are those of the
   partner mapping.
-- **`format`** is an ERP format. An outbound flow reads ERP files, so its format is CSV or
-  fixed-width; JSON and XML are written only.
+- **`format`** is an ERP format. An outbound flow reads ERP files, so its format is CSV,
+  fixed-width, or a JSON or XML format with the `fields` and `records` that describe the file.
 - **`envelope`** is what UNB says: `syntax` (UNOA, UNOB, UNOC or UNOW, which is also the
   character set, and version 3 or 4), `sender` and `recipient` (`id`, `qualifier`,
   `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`,
