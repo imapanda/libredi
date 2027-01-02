@@ -28,6 +28,7 @@ REVOKE ALL ON FUNCTION api.references_may_meet(smallint, bigint, bigint) FROM PU
 -- As in 0033, with `destination_shared` (outbound: another partner's interchanges go to the
 -- destination endpoint too) and `acknowledgements_shared` (inbound: another partner's CONTRLs go to
 -- the endpoint of the flow's). A disabled flow counts: the files it sent may still be there.
+-- lint: allow contract-step: made again in this transaction, with two more columns, which the workers of the version before ignore
 DROP FUNCTION api.worker_flow(bigint, bigint[]);
 CREATE FUNCTION api.worker_flow(p_flow_id bigint, p_mapping_version_ids bigint[] DEFAULT NULL)
 RETURNS TABLE (
