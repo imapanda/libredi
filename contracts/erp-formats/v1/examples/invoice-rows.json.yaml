@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../json.schema.json
+formatVersion: 1
+format: json
+name: ERP invoice rows, JSON Lines
+description: >-
+  Invoices as the rows of a query, one JSON object on each line of the file, which is read and
+  written: the rows that follow each other with the same invoice number are one document, in the
+  shape a mapping of rows expects. Amounts are JSON numbers, read and written digit by digit, and
+  the export pads its texts with spaces.
+layout: lines
+rows: { source: rows, groupBy: [invoice_number] }
+unknown: ignore
+trimValues: true
+missingValues: "null"
+datePattern: dd/MM/yyyy
+fields:
+  - { path: invoice, field: invoice_number, required: true }
+  - { path: date, field: invoice_date, type: date, required: true }
+  - { path: line, field: line, type: integer, required: true }
+  - { path: item/code, field: gtin }
+  - { path: item/label, field: description }
+  - { path: quantity, field: quantity, type: decimal, required: true }
+  - { path: price, field: unit_price, type: decimal, scale: 2 }
+  - { path: paid, field: paid, type: boolean }

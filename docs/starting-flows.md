@@ -17,6 +17,7 @@ is in the repository; build your registries on your machine with `libredi regist
 | Order changes in | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv) | ORDCHG D.96A → canonical order change → CSV of the ERP |
 | Receiving advices in | [`recadv-to-csv`](../examples/flows/recadv-to-csv) | RECADV D.96A → canonical receiving advice → CSV of the customer receipts |
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
+| Invoices as electronic invoices (UBL or CII), from the INVOIC your system already sends | [`invoic-to-einvoice`](../examples/flows/invoic-to-einvoice) | INVOIC D.96A → canonical invoice, completed with what you give and checked → file in a syntax of EN 16931, for the endpoint of your choice. Libredi is not a French *plateforme agréée*: see [what it does not do](../packages/einvoice/README.md#what-this-is-not) |
 | CONTRL out, for the orders | A setting of the inbound flow | Below |
 | CONTRL in, for what you send | A setting and an endpoint | Below |
 
@@ -62,6 +63,26 @@ A partner that answers nothing, by agreement, or answers with an APERAK, which L
 read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
 for an answer.
 
+## Which flow a file runs
+
+**Inbound**, the message decides. A partner sends its orders and its invoices through one endpoint:
+give each type a flow, all with that source endpoint (or none, for any). The worker reads the type,
+the version and the association assigned code of the first message (UNH), and runs the enabled flow
+of the partner that reads them:
+
+- the one of that association code, else the one that names none, else the only flow of the type and
+  version (with two, both of other codes, the message keeps the flow it had at its reception);
+- when none reads it, the flow the message had at its reception, which fails it with
+  `UNEXPECTED_MESSAGE` and says what it reads instead (`FLOW_NOT_CONFIGURED` when it had none). A
+  file holds messages of one type: one that mixes them fails whole, the same way.
+
+A file that a partner sends to the api itself, through no endpoint, may run any of its flows. The
+message keeps its flow, in its history and for its replays: a file that failed before its flow was
+there is sent again by the partner, or replayed with the flow you name when it had none.
+
+**Outbound**, an ERP file does not say which flow it is for: give each outbound flow a source
+endpoint of its own.
+
 ## From a reference flow to yours
 
 1. **Copy the folder** of the closest reference flow, and give the flow and its mappings their
@@ -72,6 +93,9 @@ for an answer.
    `libredi test` ([partner onboarding](partner-onboarding.md)).
 3. **The ERP's side**: the ERP format (separator, decimal mark, encoding, columns) and the ERP
    mapping, so that a real export of the ERP reads, and that what is written imports.
+   [Describing an ERP file](erp-files.md) starts from a sample. For an ERP that exchanges XML or
+   JSON, [`xml-to-desadv`](../examples/flows/xml-to-desadv) and
+   [`orders-to-json`](../examples/flows/orders-to-json) show the same chain with such files.
 4. **The fixtures**: replace the reference files by anonymized files of your own, and run
    `libredi convert` until the output is the one expected, byte for byte. Keep them, and the
    fixtures of the mappings: they are the tests of the flow.

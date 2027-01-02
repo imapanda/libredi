@@ -1,11 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
+import { ApiError, createApiClient, isTemporary, type LibrediApi } from "@libredi/api-client";
+import { documentSha256 } from "@libredi/mapping/digest";
 import { parse } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
 import { loadFlow } from "./flow.ts";
-import { reason } from "./plain.ts";
+import { mappingVersions } from "./mapping-versions.ts";
+import { plain, reason } from "./plain.ts";
 
 /*
  * `libredi flow import`: a flow file (contracts/flow, as examples/flows has them) into the
@@ -24,7 +26,8 @@ an environment, through the api: the worker runs the flows the api stores, not f
     latest version that has the same document is reused;
   - the flow of the same partner, direction and message is updated, or created, with the ERP
     format and the envelope in its settings and the versions in its chain. The file and the
-    options are what the flow becomes: its settings, endpoints and acknowledgement are replaced.
+    options are what the flow becomes: its settings, endpoints and acknowledgement are replaced,
+    but for the settings a flow file cannot hold (acceptTests, fileNames), which stay.
 
 Options:
   --api <url>                 The api, such as http://localhost:8080 or https://edi.example.com/api.
@@ -56,6 +59,8 @@ export interface FlowImport {
     readonly name: string;
     readonly document: Readonly<Record<string, unknown>>;
   }[];
+  /** What the flow file has that is probably a mistake: see Flow. */
+  readonly warnings: readonly string[];
 }
 
 /**
@@ -103,6 +108,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
         : { overrides: flow.overrides.map(({ overrides }) => overrides) }),
     },
     mappings,
+    warnings: flow.warnings,
   };
 }
 
@@ -113,6 +119,28 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
  * again, makes a new version once.
  */
 const asWritten = (value: unknown): string => JSON.stringify(value);
+
+/**
+ * The newest version of a mapping that holds this document as written, if any. The list gives no
+ * document: only those of the same SHA-256, which are the same but for the order of their fields,
+ * are read. A retired version is kept for replays, not chained again: the same document gets a new
+ * one.
+ */
+async function sameVersion(
+  api: LibrediApi,
+  mappingId: string,
+  document: unknown,
+): Promise<{ readonly version: number } | undefined> {
+  const sha256 = documentSha256(document);
+  for await (const known of mappingVersions(api, mappingId)) {
+    if (known.status === "retired" || known.sha256 !== sha256) continue;
+    const version = await api.getMappingVersion({
+      params: { id: mappingId, version: String(known.version) },
+    });
+    if (asWritten(version.document) === asWritten(document)) return version;
+  }
+  return undefined;
+}
 
 /** Something the configuration lacks for the import: the partner or an endpoint. */
 export class ImportRefused extends Error {}
@@ -125,7 +153,27 @@ export interface ImportOptions {
   readonly acknowledgements?: string | undefined;
 }
 
+/**
+ * The settings that a flow file and the options of the import write. The others are the operator's,
+ * set through the api: an import that dropped them would change what production takes or sends at
+ * the next promotion, and nothing in test would show it.
+ */
+const WRITTEN = [
+  "format",
+  "envelope",
+  "message",
+  "outputName",
+  "parties",
+  "overrides",
+  "acknowledgements",
+];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 export interface ImportResult {
+  /** The settings the flow had that a flow file cannot hold: they stay. */
+  readonly kept: readonly string[];
   readonly flow: { readonly id: string; readonly name: string; readonly created: boolean };
   readonly mappings: readonly {
     readonly mappingId: string;
@@ -170,11 +218,7 @@ export async function importFlow(
   for (const { name, document } of flow.mappings) {
     let mapping = known.find((m) => m.name === name);
     if (mapping === undefined) mapping = await api.createMapping({ body: { name } });
-    const versions = (await api.listMappingVersions({ params: { id: mapping.id } })).items;
-    // A retired version is kept for replays, not chained again: the same document gets a new one.
-    const same = versions
-      .filter((v) => v.status !== "retired" && asWritten(v.document) === asWritten(document))
-      .sort((a, b) => b.version - a.version)[0];
+    const same = await sameVersion(api, mapping.id, document);
     const version =
       same ??
       (await api.createMappingVersion({
@@ -189,20 +233,6 @@ export async function importFlow(
     });
   }
 
-  const settings = {
-    ...flow.settings,
-    ...(acknowledgements === undefined
-      ? {}
-      : { acknowledgements: { endpoint: acknowledgements.name } }),
-  };
-  const fields = {
-    name: flow.name,
-    sourceEndpointId: source?.id ?? null,
-    destinationEndpointId: destination.id,
-    acknowledgement: acknowledgements === undefined ? ("none" as const) : ("contrl" as const),
-    settings,
-    mappings: chain.map((m) => ({ mappingId: m.mappingId, version: m.version })),
-  };
   // One flow handles a message of a partner in an environment: the same is updated.
   const existing = (await api.listFlows({ params })).items.find(
     (f) =>
@@ -212,6 +242,24 @@ export async function importFlow(
       f.messageVersion === flow.messageVersion &&
       f.associationCode === flow.associationCode,
   );
+  const before: Readonly<Record<string, unknown>> = existing?.settings ?? {};
+  const kept = Object.fromEntries(Object.entries(before).filter(([key]) => !WRITTEN.includes(key)));
+  const answers = isObject(before["acknowledgements"]) ? before["acknowledgements"] : {};
+  const settings = {
+    ...kept,
+    ...flow.settings,
+    ...(acknowledgements === undefined
+      ? {}
+      : { acknowledgements: { ...answers, endpoint: acknowledgements.name } }),
+  };
+  const fields = {
+    name: flow.name,
+    sourceEndpointId: source?.id ?? null,
+    destinationEndpointId: destination.id,
+    acknowledgement: acknowledgements === undefined ? ("none" as const) : ("contrl" as const),
+    settings,
+    mappings: chain.map((m) => ({ mappingId: m.mappingId, version: m.version })),
+  };
   const saved =
     existing === undefined
       ? await api.createFlow({
@@ -232,6 +280,7 @@ export async function importFlow(
   return {
     flow: { id: saved.id, name: saved.name, created: existing === undefined },
     mappings: chain,
+    kept: Object.keys(kept),
   };
 }
 
@@ -297,6 +346,9 @@ export async function flowCommand(
     context.stderr(`libredi flow import: ${reason(error)}\n`);
     return EXIT.unreadable;
   }
+  for (const warning of flow.warnings) {
+    context.stderr(`libredi flow import: warning: ${plain(warning)}\n`);
+  }
   const baseUrl = (values["api"] as string).replace(/\/+$/, "");
   try {
     const result = await importFlow(client({ baseUrl, token }), flow, {
@@ -315,6 +367,9 @@ export async function flowCommand(
           (m) =>
             `  ${m.name}: version ${m.version} (${m.created ? "new version" : "same document as this version"})`,
         ),
+        ...(result.kept.length === 0
+          ? []
+          : [`  settings kept, which a flow file cannot hold: ${result.kept.join(", ")}`]),
       ];
       await context.stdout(`${lines.join("\n")}\n`);
     }
@@ -324,7 +379,15 @@ export async function flowCommand(
       context.stderr(`libredi flow import: ${error.message}\n`);
       return EXIT.invalid;
     }
-    if (error instanceof ApiError && error.status !== 0) {
+    if (isTemporary(error)) {
+      // Nothing is wrong with the flow: what was written stays, and the same import goes on from
+      // there (a mapping version that is there already is used again).
+      context.stderr(
+        `libredi flow import: the api cannot take it now: ${reason(error)}\nRun the same command again once it can: what is already imported is not imported twice.\n`,
+      );
+      return EXIT.failed;
+    }
+    if (error instanceof ApiError) {
       context.stderr(`libredi flow import: the api refused it: ${error.message}\n`);
       return EXIT.invalid;
     }

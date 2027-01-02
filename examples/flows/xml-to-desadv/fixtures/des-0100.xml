@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="windows-1252"?>
+<Export xmlns="urn:example:erp:export" version="3">
+  <Audit user="WAREHOUSE 1">Exported on 20/10/2030 at 08:15, 2 despatches, dock n° 7</Audit>
+  <Despatches>
+    <Despatch number="DES-0100">
+      <ShippedOn>20/10/2030</ShippedOn>
+      <ExpectedOn>21/10/2030</ExpectedOn>
+      <Order>PO-0100</Order>
+      <Parties>
+        <Supplier gln="9520000000035"/>
+        <Customer gln="9520000000011">SAMPLE RETAIL SA</Customer>
+        <DeliverTo gln="9520000000028"/>
+      </Parties>
+      <Lines>
+        <Line no="1">
+          <Gtin>9520000010010</Gtin>
+          <Label>SAMPLE BISCUITS 200G</Label>
+          <Quantity unit="PCE">48</Quantity>
+        </Line>
+        <Line no="2">
+          <Gtin>9520000010027</Gtin>
+          <Label>SAMPLE JUICE 1L</Label>
+          <Quantity unit="PCE">24</Quantity>
+        </Line>
+      </Lines>
+      <Pallets>
+        <Pallet sscc="395200000000000012">
+          <Content line="1">
+            <Quantity unit="PCE">40</Quantity>
+            <Batch>LOT-0001</Batch>
+          </Content>
+        </Pallet>
+        <Pallet sscc="395200000000000029">
+          <Content line="1">
+            <Quantity unit="PCE">8</Quantity>
+            <Batch>LOT-0002</Batch>
+          </Content>
+          <Content line="2">
+            <Quantity unit="PCE">24</Quantity>
+            <Batch/>
+          </Content>
+        </Pallet>
+      </Pallets>
+    </Despatch>
+    <Despatch number="DES-0101">
+      <ShippedOn>20/10/2030</ShippedOn>
+      <ExpectedOn/>
+      <Order/>
+      <Parties>
+        <Supplier gln="9520000000035"/>
+        <Customer gln="9520000000011">SAMPLE RETAIL SA</Customer>
+      </Parties>
+      <Lines>
+        <Line no="1">
+          <Gtin>9520000010034</Gtin>
+          <Label>SAMPLE COFFEE 250G</Label>
+          <Quantity unit="KGM">6,5</Quantity>
+        </Line>
+      </Lines>
+    </Despatch>
+  </Despatches>
+</Export>

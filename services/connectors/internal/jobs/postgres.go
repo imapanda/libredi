@@ -6,23 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Postgres is the Queue on pgmq (docs/jobs.md, "For the PostgreSQL implementation").
-// Claims go through pgmq.read; read_ct is the attempt. Extend, Complete, Release and
-// DeadLetter are statements on pgmq's own tables with read_ct in the WHERE, because
-// pgmq's functions take the message id only and would not fence a holder that lost its
-// lease. read_ct alone is the fence, as in @libredi/queue: every pgmq.read increments
-// it under a row lock, so a holder whose lease ran out still holds the job as long as
-// nobody claimed it again, and may finish it. Leases have pgmq's one-second granularity
-// on claim; extensions are exact.
+// Postgres is the Queue on pgmq (docs/jobs.md, "For the PostgreSQL implementation"). A claim
+// is a statement on pgmq's own table (claims.go); read_ct is the attempt. Extend, Complete,
+// Release and DeadLetter are statements on it too, with read_ct in the WHERE, because pgmq's
+// functions take the message id only and would not fence a holder that lost its lease.
+// read_ct alone is the fence, as in @libredi/queue: every claim increments it under a row
+// lock, so a holder whose lease ran out still holds the job as long as nobody claimed it
+// again, and may finish it. A Postgres is one consumer of its queues: it keeps where its
+// claims are between their groups.
 type Postgres struct {
 	Pool *pgxpool.Pool
+
+	mu      sync.Mutex
+	cursors map[string]*queueCursor // by queue
 }
 
 func tables(queue string) (q, a string, err error) {
@@ -46,6 +53,15 @@ func (p *Postgres) Create(ctx context.Context, queue string) error {
 			return fmt.Errorf("jobs: create %s: %w", name, err)
 		}
 	}
+	table, _, err := tables(queue)
+	if err != nil {
+		return err
+	}
+	for _, statement := range indexes(queue, table) {
+		if _, err := p.Pool.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("jobs: index %s: %w", queue, err)
+		}
+	}
 	return nil
 }
 
@@ -63,34 +79,6 @@ func (p *Postgres) Send(ctx context.Context, queue string, message json.RawMessa
 	return strconv.FormatInt(id, 10), nil
 }
 
-// Claim implements Queue. pgmq.read hides the jobs for whole seconds: the lease is
-// rounded up.
-func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
-	if err := CheckQueue(queue); err != nil {
-		return nil, err
-	}
-	vt := max(1, int(math.Ceil(seconds(lease))))
-	rows, err := p.Pool.Query(ctx,
-		"select msg_id, read_ct, enqueued_at, vt, message from pgmq.read($1::text, $2::integer, $3::integer)",
-		queue, vt, limit)
-	if err != nil {
-		return nil, fmt.Errorf("jobs: claim from %s: %w", queue, err)
-	}
-	defer rows.Close()
-	var out []ClaimedJob
-	for rows.Next() {
-		var id int64
-		var j ClaimedJob
-		var msg []byte
-		if err := rows.Scan(&id, &j.Attempt, &j.EnqueuedAt, &j.LeaseEndsAt, &msg); err != nil {
-			return nil, err
-		}
-		j.Queue, j.ID, j.Message = queue, strconv.FormatInt(id, 10), msg
-		out = append(out, j)
-	}
-	return out, rows.Err()
-}
-
 func msgID(c Claim) (int64, error) {
 	id, err := strconv.ParseInt(c.ID, 10, 64)
 	if err != nil {
@@ -99,8 +87,11 @@ func msgID(c Claim) (int64, error) {
 	return id, nil
 }
 
-// setVT moves the end of a held claim's lease to now + d.
-func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, error) {
+// committed is the key of the headers of a job that marks it (Commit).
+const committed = "committed"
+
+// setVT moves the end of a held claim's lease to now + d, and sets what else is given.
+func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration, also string) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
 		return false, err
@@ -109,7 +100,7 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 	if err != nil {
 		return false, err
 	}
-	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)
+	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)`+also+`
 		where msg_id = $1 and read_ct = $2`, id, c.Attempt, seconds(d))
 	if err != nil {
 		return false, err
@@ -117,12 +108,22 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 	return tag.RowsAffected() == 1, nil
 }
 
-// Extend implements Queue.
+// Extend implements Queue. As at the claim, the lease of a job claimed before lasts from one to
+// two times as long, at random: the jobs that one process had in hand when it died come back at
+// different moments, and not together at each attempt with the one that kills it (#903).
 func (p *Postgres) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
-	return p.setVT(ctx, c, lease)
+	if c.Attempt > 1 && lease > 0 {
+		lease += rand.N(lease)
+	}
+	return p.setVT(ctx, c, lease, "")
 }
 
-// Defer implements Queue: read_ct goes back to what it was before the claim.
+// Commit implements Queue.
+func (p *Postgres) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	return p.setVT(ctx, c, lease, `, headers = coalesce(headers, '{}') || '{"`+committed+`": true}'`)
+}
+
+// Defer implements Queue: read_ct goes back to what it was before the claim, and the mark of Commit goes.
 func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
@@ -133,7 +134,7 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 		return false, err
 	}
 	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3),
-		read_ct = read_ct - 1 where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
+		read_ct = read_ct - 1, headers = headers - '`+committed+`' where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
 	if err != nil {
 		return false, err
 	}
@@ -142,25 +143,26 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 
 // Release implements Queue.
 func (p *Postgres) Release(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
-	return p.setVT(ctx, c, delay)
+	return p.setVT(ctx, c, delay, `, headers = headers - '`+committed+`'`)
 }
 
-// remove deletes a held claim, inside tx, and returns its message; ok is false when the
-// claim is no longer held (another worker claimed the job since).
-func remove(ctx context.Context, tx pgx.Tx, c Claim) (msg json.RawMessage, ok bool, err error) {
+// remove deletes a held claim, inside tx, and returns its message and its group; ok is false
+// when the claim is no longer held (another worker claimed the job since).
+func remove(ctx context.Context, tx pgx.Tx, c Claim) (msg json.RawMessage, group string, ok bool, err error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	id, err := msgID(c)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	err = tx.QueryRow(ctx, "delete from "+q+" where msg_id = $1 and read_ct = $2 returning message", id, c.Attempt).Scan(&msg)
+	err = tx.QueryRow(ctx, "delete from "+q+" where msg_id = $1 and read_ct = $2 returning message, coalesce(headers->>'"+groupHeader+"', '')",
+		id, c.Attempt).Scan(&msg, &group)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
-	return msg, err == nil, err
+	return msg, group, err == nil, err
 }
 
 // Complete implements Queue: the job is deleted, as @libredi/queue does by default, and
@@ -172,7 +174,7 @@ func (p *Postgres) Complete(ctx context.Context, c Claim, then ...Outgoing) (boo
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		var err error
-		if _, done, err = remove(ctx, tx, c); err != nil || !done {
+		if _, _, done, err = remove(ctx, tx, c); err != nil || !done {
 			return err
 		}
 		return sendAll(ctx, tx, then)
@@ -185,6 +187,9 @@ func checkOutgoing(out []Outgoing) error {
 		if err := CheckQueue(o.Queue); err != nil {
 			return err
 		}
+		if len(o.Group) > maxGroup || strings.ContainsRune(o.Group, 0) || !utf8.ValidString(o.Group) {
+			return fmt.Errorf("jobs: the group of a message is an identifier of %d bytes at most", maxGroup)
+		}
 	}
 	return nil
 }
@@ -192,11 +197,20 @@ func checkOutgoing(out []Outgoing) error {
 // sendAll sends the outgoing messages inside tx, so they commit with the end of the job.
 func sendAll(ctx context.Context, tx pgx.Tx, out []Outgoing) error {
 	for _, o := range out {
-		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", o.Queue, string(o.Message)); err != nil {
+		if err := sendIn(ctx, tx, o); err != nil {
 			return fmt.Errorf("jobs: send to %s: %w", o.Queue, err)
 		}
 	}
 	return nil
+}
+
+func sendIn(ctx context.Context, tx pgx.Tx, o Outgoing) error {
+	with, err := headers(o.Group)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb, $3::jsonb)", o.Queue, string(o.Message), with)
+	return err
 }
 
 // ErrMissingQueue means a queue the service needs does not exist in the database.
@@ -237,15 +251,16 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then 
 	}
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
-		msg, ok, err := remove(ctx, tx, c)
+		msg, group, ok, err := remove(ctx, tx, c)
 		if err != nil || !ok {
 			return err
 		}
-		dead, err := json.Marshal(DeadLetter{ID: c.ID, Message: msg, Reason: reason, Attempts: c.Attempt})
+		dead, err := json.Marshal(DeadLetter{ID: c.ID, Message: msg, Reason: storable(reason), Attempts: c.Attempt})
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", c.Queue+DeadLetterSuffix, string(dead)); err != nil {
+		// The letter keeps the group, for a redrive to put the job back in it.
+		if err := sendIn(ctx, tx, Outgoing{Queue: c.Queue + DeadLetterSuffix, Message: dead, Group: group}); err != nil {
 			return err
 		}
 		if err := sendAll(ctx, tx, then); err != nil {
@@ -257,22 +272,23 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then 
 	return done, err
 }
 
-// Stats implements Queue.
+// Stats implements Queue. The depth and the age are those of queue_state (packages/db), the one
+// definition of the services.
 func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	q, _, err := tables(queue)
 	if err != nil {
 		return Stats{}, err
 	}
 	var s Stats
-	err = p.Pool.QueryRow(ctx, `select
-		count(*) filter (where vt <= clock_timestamp()),
-		count(*) filter (where vt > clock_timestamp() and read_ct > 0),
-		coalesce(extract(epoch from clock_timestamp() - min(vt) filter (where vt <= clock_timestamp())), 0)::bigint
-	from `+q).Scan(&s.Depth, &s.InFlight, &s.OldestAgeSeconds)
+	err = p.Pool.QueryRow(ctx, `select state.ready, state.oldest_seconds::bigint, (select count(*) from (
+			select from `+q+` where `+claimedBefore+` and read_ct > 0 and vt > (select clock_timestamp())
+			order by `+jobGroup+`, vt limit `+strconv.Itoa(countCap)+`) as held)
+		from connectors.queue_state($1, $2) as state`, queue, countCap).
+		Scan(&s.Depth, &s.OldestAgeSeconds, &s.InFlight)
 	if err != nil || checkWithDeadLetter(queue) != nil {
 		return s, err // a queue with no room for "_dlq" has no dead-letter queue
 	}
 	dlq := pgx.Identifier{"pgmq", "q_" + queue + DeadLetterSuffix}.Sanitize()
-	err = p.Pool.QueryRow(ctx, "select count(*) from "+dlq).Scan(&s.DeadLettered)
+	err = p.Pool.QueryRow(ctx, "select count(*) from (select from "+dlq+" limit $1) as letters", countCap).Scan(&s.DeadLettered)
 	return s, err
 }

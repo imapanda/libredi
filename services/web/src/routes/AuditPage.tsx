@@ -3,42 +3,53 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { ENVIRONMENTS } from "../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
 
 type Action = Components["schemas"]["AuditAction"];
 type Via = Components["schemas"]["AuditVia"];
 type Entry = Components["schemas"]["AuditEntry"];
 
-export const AUDIT_ACTIONS: readonly Action[] = [
-  "token.create",
-  "token.revoke",
-  "token.rotate",
-  "partner.create",
-  "partner.update",
-  "endpoint.create",
-  "endpoint.update",
-  "endpoint.test",
-  "endpoint-secret.set",
-  "endpoint-secret.delete",
-  "mapping.create",
-  "mapping.run",
-  "mapping-version.create",
-  "flow.create",
-  "flow.update",
-  "flow.promote",
-  "alert-settings.save",
-  "alert-settings.test",
-  "sample.validate",
-  "mcp.call",
-  "message.replay",
-  "message.receive",
-  "message.bulk-replay",
-  "alert.acknowledge",
-  "message.refused",
-];
+/** Every action of the contract: one that the filter lacks is a type error here. */
+const EVERY_ACTION: Readonly<Record<Action, true>> = {
+  "token.create": true,
+  "token.revoke": true,
+  "token.rotate": true,
+  "partner.create": true,
+  "partner.update": true,
+  "partner.numbering": true,
+  "endpoint.create": true,
+  "endpoint.update": true,
+  "endpoint.test": true,
+  "endpoint-secret.set": true,
+  "endpoint-secret.delete": true,
+  "certificate.add": true,
+  "certificate.promote": true,
+  "certificate.delete": true,
+  "mapping.create": true,
+  "mapping.run": true,
+  "mapping-version.create": true,
+  "flow.create": true,
+  "flow.update": true,
+  "flow.promote": true,
+  "alert-settings.save": true,
+  "alert-settings.test": true,
+  "sample.validate": true,
+  "mcp.call": true,
+  "message.replay": true,
+  "message.resend-acknowledgement": true,
+  "message.receive": true,
+  "message.bulk-replay": true,
+  "alert.acknowledge": true,
+  "message.refused": true,
+  "specification.ingest": true,
+  "specification.read": true,
+  "specification.delete": true,
+};
+export const AUDIT_ACTIONS = Object.keys(EVERY_ACTION) as Action[];
 const VIAS: readonly Via[] = ["console", "api", "mcp"];
 
 interface Filters {
@@ -77,6 +88,7 @@ export function AuditPage() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const id = useId();
+  const focusNext = useFocusNext();
   const [draft, setDraft] = useState<Filters>(EMPTY);
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const entries = useInfiniteQuery({
@@ -107,56 +119,67 @@ export function AuditPage() {
       <p className="hint">{t("audit.hint")}</p>
       <form onSubmit={submit} aria-labelledby={`${id}-filters`} className="filters">
         <h2 id={`${id}-filters`}>{t("messages.filters")}</h2>
-        <label htmlFor={`${id}-action`}>{t("audit.column.action")}</label>
-        <select {...field("action")}>
-          <option value="">{t("audit.any")}</option>
-          {AUDIT_ACTIONS.map((action) => (
-            <option key={action} value={action}>
-              {t(`audit.action.${action}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
-        <select {...field("environment")}>
-          <option value="">{t("audit.any")}</option>
-          {ENVIRONMENTS.map((key) => (
-            <option key={key} value={key}>
-              {t(`environment.${key}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-via`}>{t("audit.column.via")}</label>
-        <select {...field("via")}>
-          <option value="">{t("audit.any")}</option>
-          {VIAS.map((via) => (
-            <option key={via} value={via}>
-              {t(`audit.via.${via}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-tokenId`}>{t("audit.actor")}</label>
-        <select {...field("tokenId")}>
-          <option value="">{t("audit.any")}</option>
-          {tokens.data?.items.map((token) => (
-            <option key={token.id} value={token.id}>
-              {token.revokedAt === null
-                ? t("audit.actorName", { name: token.name, role: t(`role.${token.role}`) })
-                : t("audit.actorRevoked", { name: token.name, role: t(`role.${token.role}`) })}
-            </option>
-          ))}
-        </select>
+        <div className="field">
+          <label htmlFor={`${id}-action`}>{t("audit.column.action")}</label>
+          <select {...field("action")}>
+            <option value="">{t("audit.any")}</option>
+            {AUDIT_ACTIONS.map((action) => (
+              <option key={action} value={action}>
+                {t(`audit.action.${action}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
+          <select {...field("environment")}>
+            <option value="">{t("audit.any")}</option>
+            {ENVIRONMENTS.map((key) => (
+              <option key={key} value={key}>
+                {t(`environment.${key}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-via`}>{t("audit.column.via")}</label>
+          <select {...field("via")}>
+            <option value="">{t("audit.any")}</option>
+            {VIAS.map((via) => (
+              <option key={via} value={via}>
+                {t(`audit.via.${via}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-tokenId`}>{t("audit.actor")}</label>
+          <select {...field("tokenId")}>
+            <option value="">{t("audit.any")}</option>
+            {tokens.data?.items.map((token) => (
+              <option key={token.id} value={token.id}>
+                {token.revokedAt === null
+                  ? t("audit.actorName", { name: token.name, role: t(`role.${token.role}`) })
+                  : t("audit.actorRevoked", { name: token.name, role: t(`role.${token.role}`) })}
+              </option>
+            ))}
+          </select>
+        </div>
         <button type="submit">{t("messages.apply")}</button>
       </form>
 
+      <StaleNotice query={entries} />
       {entries.isPending ? (
         <p role="status">{t("audit.loading")}</p>
-      ) : entries.isError ? (
+      ) : entries.data === undefined ? (
         <ProblemMessage error={entries.error} message="audit.error" />
       ) : items.length === 0 ? (
         <p role="status">{t("audit.empty")}</p>
       ) : (
         <>
-          <p role="status">{t("audit.count", { count: String(items.length) })}</p>
+          <p role="status" id={`${id}-count`} tabIndex={-1}>
+            {t("audit.count", { count: items.length })}
+          </p>
           <table>
             <caption className="visually-hidden">{t("audit.title")}</caption>
             <thead>
@@ -200,7 +223,7 @@ export function AuditPage() {
                   </td>
                   <td>{t(`audit.outcome.${entry.outcome}`)}</td>
                   <td>
-                    <ul className="plain">
+                    <ul className="plain facts">
                       {detailLines(entry.details).map((line) => (
                         <li key={line}>
                           <code>{line}</code>
@@ -213,13 +236,17 @@ export function AuditPage() {
             </tbody>
           </table>
           {entries.hasNextPage && (
-            <button
-              type="button"
-              disabled={entries.isFetchingNextPage}
-              onClick={() => void entries.fetchNextPage()}
+            <BusyButton
+              busy={entries.isFetchingNextPage}
+              onClick={() => {
+                // With the last page, the button goes: the focus goes to the count.
+                void entries.fetchNextPage().then((after) => {
+                  if (!after.hasNextPage) focusNext(`${id}-count`);
+                });
+              }}
             >
               {t("messages.loadMore")}
-            </button>
+            </BusyButton>
           )}
         </>
       )}

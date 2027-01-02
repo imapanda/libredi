@@ -71,7 +71,7 @@ const TYPES: readonly MessageType[] = [
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+632+REC-0001+9", "BGM+632+REC-0001+1", /is a cancellation, and the ERP only books/],
       ["QTY+12:48:PCE", "QTY+12:4:CT", /line 1 is in several units \(PCE, CT\)/],
-      ["QTY+194:42:PCE'\n", "", /line 1 is damaged and does not say how much of it is accepted/],
+      ["QTY+194:42:PCE'\n", "", /CANONICAL_INVALID in lines\[0\]\.acceptedQuantity: it is missing/],
     ],
     wrongFile: [
       ["D;2;SHORT", "D;3;SHORT", /REC-0101 has a D row for line 3, which has no L row/],

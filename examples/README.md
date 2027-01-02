@@ -11,12 +11,15 @@ The partners, companies, products and numbers are fictitious, like the
 | Flow | Direction | Chain |
 | --- | --- | --- |
 | [`orders-to-csv`](flows/orders-to-csv) | inbound | ORDERS D.96A → partner mapping → canonical order → CSV of the ERP (header and line rows) |
+| [`orders-to-json`](flows/orders-to-json) | inbound | ORDERS D.96A → partner mapping → canonical order → JSON of the ERP (the same orders, for an ERP that imports JSON) |
 | [`csv-to-ordrsp`](flows/csv-to-ordrsp) | outbound | CSV of the ERP → ERP mapping → canonical order response → partner mapping → ORDRSP D.96A |
 | [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
+| [`xml-to-desadv`](flows/xml-to-desadv) | outbound | XML of the ERP (pallets that hold their lines) → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
 | [`csv-to-invoic`](flows/csv-to-invoic) | outbound | CSV of the customer invoices of the ERP (an H row, L rows and T rows per invoice) → ERP mapping → canonical invoice or credit note → partner mapping → INVOIC D.96A, the message that `invoic-to-csv` reads |
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
-| [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
-| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate, the invoice a credit note refers to) |
+| [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (a row per line and pallet, with its SSCC and the quantity it holds) |
+| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, discounts and charges on the whole, one row per VAT rate, what was paid in advance, the invoice a credit note refers to) |
+| [`invoic-to-einvoice`](flows/invoic-to-einvoice) | inbound | INVOIC D.96A the company sends its customers, the parties named by GLN only → partner mapping → canonical invoice or credit note → completed and checked ([e-invoice format](../contracts/erp-formats/README.md#e-invoice)) → UBL 2.1, one file per invoice |
 | [`recadv-to-csv`](flows/recadv-to-csv) | inbound | RECADV D.96A of a retailer → partner mapping → canonical receiving advice → ERP mapping → CSV of the customer receipts (per line what was received and accepted, and a row per discrepancy) |
 | [`csv-to-recadv`](flows/csv-to-recadv) | outbound | CSV of the goods received → ERP mapping → canonical receiving advice → partner mapping → RECADV D.96A, the message that `recadv-to-csv` reads |
 | [`ordchg-to-csv`](flows/ordchg-to-csv) | inbound | ORDCHG D.96A of a distributor → partner mapping → canonical order change → ERP mapping → CSV of the order changes (the lines added, changed or cancelled, or the whole order cancelled) |
@@ -26,6 +29,14 @@ RECADV and ORDCHG have both directions with one layout of the ERP file, so a fil
 and comes back is the same, byte for byte: `packages/cli/src/reference-messages.test.ts` checks it,
 with what each message is refused for. The
 [mapping reference](../docs/mapping-reference.md#message-types) says what each mapping reads.
+
+**A flow stops at what it would get wrong.** A file of the partner or of the ERP that says
+something the other side has no place for (a cancellation, free goods on an order, a price for a
+hundred, two dates where one is read) fails with a sentence that names it, rather than be booked
+without it. Each case is in `packages/cli/src/reference-refusals.test.ts`, and what is not there is
+not checked: a line to be delivered elsewhere, or an order named on a line of an invoice, is not
+looked at. When you copy a flow, keep these checks, or give what they refuse a column of its own,
+and read your own files with your partner's guide beside them.
 
 Each folder holds:
 
@@ -95,8 +106,8 @@ fixtures:
   mappings going the other way (an outbound one after an inbound partner mapping), all for the
   same canonical document. The message type and version (`ORDRSP`, `D.96A`) are those of the
   partner mapping.
-- **`format`** is an ERP format. An outbound flow reads ERP files, so its format is CSV or
-  fixed-width; JSON and XML are written only.
+- **`format`** is an ERP format. An outbound flow reads ERP files, so its format is CSV,
+  fixed-width, or a JSON or XML format with the `fields` and `records` that describe the file.
 - **`envelope`** is what UNB says: `syntax` (UNOA, UNOB, UNOC or UNOW, which is also the
   character set, and version 3 or 4), `sender` and `recipient` (`id`, `qualifier`,
   `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`,

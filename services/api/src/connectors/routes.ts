@@ -37,7 +37,7 @@ export function registerEndpointTestRoutes(
   api.post(
     "/environments/:environment/endpoints/:id/test",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: { params: Params, querystring: Query, response: { 200: EndpointTestResult } },
     },
     async (request, reply) => {
@@ -61,11 +61,14 @@ export function registerEndpointTestRoutes(
           outcome: details["ok"] === true ? "success" : "error",
           details: { name: endpoint.name, kind: endpoint.kind, write, ...details },
         });
+      // The api's own setting (the size of a file received), which the connectors do not know and
+      // would refuse (#647).
+      const { maxFileBytes: _ours, ...settings } = endpoint.settings;
       try {
         const result = await tester.test({
           endpointId: endpoint.id,
           kind: endpoint.kind,
-          settings: endpoint.settings,
+          settings,
           write,
         });
         const failed = result.steps.find((step) => !step.ok);
@@ -88,8 +91,14 @@ export function registerEndpointTestRoutes(
             "endpoint not tested",
           );
           await record({ ok: false, failedStep: null, code: null, durationMs: null });
+          const busy =
+            error instanceof EndpointTestUnavailable ? error.retryAfterSeconds : undefined;
+          if (busy !== undefined) reply.header("retry-after", String(busy));
           // Their messages are written for the operator, and hold nothing secret: shown as they are.
-          return sendProblem(request, reply, error.statusCode, { detail: error.message });
+          return sendProblem(request, reply, error.statusCode, {
+            ...(busy === undefined ? {} : { code: "OVERLOADED" }),
+            detail: error.message,
+          });
         }
         throw error;
       }

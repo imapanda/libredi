@@ -4,7 +4,8 @@
 // later statement, so a holder that lost its lease changes nothing; failures are retried
 // with backoff, then dead-lettered; a stopping consumer gives its jobs back.
 //
-// Delivery is at least once: a handler must be safe to run twice.
+// Delivery is at least once: a handler must be safe to run twice, or call NoReturn before the step
+// that is not.
 package jobs
 
 import (
@@ -29,20 +30,27 @@ type Claim struct {
 type ClaimedJob struct {
 	Claim
 	Message     json.RawMessage // the job envelope (contracts/jobs/job-envelope.schema.json)
+	Group       string          // whose job it is, see Outgoing.Group; empty for none
 	EnqueuedAt  time.Time
 	LeaseEndsAt time.Time
+	// Committed says that an earlier claim called Commit and did not end the job, nor give it back:
+	// what it was doing may be done.
+	Committed bool
 }
 
-// Stats describes a queue.
+// Stats describes a queue, at a cost that does not depend on what it holds.
 type Stats struct {
-	Depth    int64 // jobs ready to be claimed now
-	InFlight int64 // jobs claimed whose lease has not run out
+	Depth    int64 // jobs ready to be claimed now: exact below countCap, then an estimate
+	InFlight int64 // jobs claimed whose lease has not run out, countCap at most
 	// OldestAgeSeconds is how long the job that has been ready the longest has waited to be claimed;
 	// 0 when none is ready. Since it was ready, not since it was sent: a job tried again every few
 	// minutes while a partner's server is down is old, and waits for nobody.
 	OldestAgeSeconds int64
-	DeadLettered     int64 // jobs given up on
+	DeadLettered     int64 // jobs given up on, countCap at most
 }
+
+// countCap is where the counts of Stats stop, as in @libredi/queue.
+const countCap = 10_000
 
 // Outgoing is a message sent together with the end of a job: in the same transaction as
 // Complete or DeadLetter, so it is sent exactly when the job ends, never lost and never
@@ -50,14 +58,42 @@ type Stats struct {
 type Outgoing struct {
 	Queue   string
 	Message json.RawMessage
+	// Group says whose it is (a partner, an endpoint): the groups of a queue are served in turn,
+	// so that one with many jobs waiting does not hold back the others. Empty for none.
+	Group string
 }
 
-// Queue is the port the consumer takes jobs through. Extend, Complete, Release, Defer and
+// maxGroup is the longest Group in bytes, as in @libredi/queue: an index holds it.
+const maxGroup = 200
+
+// maxReason is the longest reason kept with a dead letter, in characters (ADR 14).
+const maxReason = 2000
+
+// storable is the reason of a dead letter as jsonb takes it: the text of an error can quote what a
+// file or a server holds, of any length, and jsonb refuses U+0000 and what is not UTF-8.
+func storable(reason string) string {
+	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
+	if kept := []rune(reason); len(kept) > maxReason {
+		reason = string(kept[:maxReason-1]) + "…"
+	}
+	return reason
+}
+
+// Queue is the port the consumer takes jobs through. Extend, Commit, Complete, Release, Defer and
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
+	// Claim takes up to limit jobs, in turn between their groups, and by turns those claimed
+	// before (a retry that is due, a job whose worker died) and the others. Jobs returned with an
+	// error are taken all the same: they are the caller's to run.
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
+	// ClaimExcept is Claim without the jobs of some groups, which stay as they are: those whose
+	// server has all the deliveries it takes at once.
+	ClaimExcept(ctx context.Context, queue string, limit int, lease time.Duration, leaveOut []string) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
+	// Commit is Extend, and marks the job: its holder is about to do what must not be done twice. The
+	// mark goes with Release and Defer, whose caller knows that it was not done.
+	Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)
 	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
 	// Defer gives the job back for delay as if this claim had not happened: the attempt is

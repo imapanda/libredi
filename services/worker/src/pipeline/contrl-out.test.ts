@@ -52,6 +52,8 @@ async function flow(acknowledgements: boolean, release = "01B"): Promise<Inbound
     ) as InboundFlow["format"],
     outputName: "orders.csv",
     endpoint: "erp-orders",
+    // The sample is marked as a test (UNB 0035), and most of these tests are about production.
+    acceptTests: true,
     ...(acknowledgements ? { acknowledgements: { endpoint: "distributor-sftp" } } : {}),
   };
 }
@@ -225,6 +227,55 @@ describe("the CONTRL the worker sends back", () => {
     },
   );
 
+  it("refuses a test interchange in production, and says so to the partner (#848)", async () => {
+    // ASKS is marked as a test (UNB 0035).
+    const text = (await read(ASKS)).toString("latin1");
+    const real = text.replace("+LBRTEST+1'", "+LBRTEST'").replaceAll("IC000112", "IC000113");
+    const bare = (file: string) => file.slice(file.indexOf("UNB+"));
+    const last = (id: string) => store.transitions.get(id)?.at(-1);
+    const encode = (file: string) => new TextEncoder().encode(file);
+    const plain = { acceptTests: false };
+
+    const test = await receive(encode(text), true, "01B", "production", plain);
+    expect([last(test)?.from, last(test)?.to, last(test)?.error?.code]).toEqual([
+      "parsed",
+      "failed",
+      "TEST_IN_PRODUCTION",
+    ]);
+    expect(last(test)?.error?.message).toContain("Interchange 1 of the file is marked as a test");
+    // With a real one: the file is processed whole or not at all, and claims neither.
+    const mixed = await receive(encode(real + bare(text)), true, "01B", "production", plain);
+    expect(last(mixed)?.error?.message).toContain("Interchange 2 of the file");
+    const alone = await receive(encode(real), true, "01B", "production", plain);
+    expect(store.transitions.get(alone)?.some((move) => move.to === "validated")).toBe(true);
+    // A flow that takes them, and the test environment, which takes both.
+    for (const [environment, overrides] of [
+      ["production", { acceptTests: true }],
+      ["test", plain],
+    ] as const) {
+      const id = await receive(
+        encode(text.replaceAll("IC000112", `IC-${environment.toUpperCase()}`)),
+        true,
+        "01B",
+        environment,
+        overrides,
+      );
+      expect(
+        store.transitions.get(id)?.some((move) => move.to === "validated"),
+        environment,
+      ).toBe(true);
+    }
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.outcome])).toEqual([
+      ["IC000112", "rejected"],
+      ["IC000113", "rejected"],
+      ["IC000112", "rejected"],
+      ["IC000113", "accepted"],
+      ["IC-PRODUCTION", "accepted"],
+      ["IC-TEST", "accepted"],
+    ]);
+  });
+
   it("checks a partner's file, and answers it, with the rules of the partner (#711)", async () => {
     const directory = { agency: "UN", version: "D", release: "01B" };
     const text = (await read(ASKS)).toString("latin1");
@@ -301,6 +352,101 @@ describe("the CONTRL the worker sends back", () => {
     expect(answers.map((a) => a.outcome)).toEqual(["accepted", "rejected"]);
   });
 
+  it("claims no interchange without a message, whatever the partner's rules let through (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const overrides = [{ directory, severity: { EMPTY_INTERCHANGE: "off" as const } }];
+    const text = (await read(ASKS)).toString("latin1");
+    const [start, end] = [text.indexOf("UNH+"), text.indexOf("UNZ+")];
+    const empty = `${text.slice(0, start)}${text.slice(end).replace(/^UNZ\+\d+/, "UNZ+0")}`;
+    const received = (content: string) =>
+      receive(new TextEncoder().encode(content), true, "01B", "production", { overrides });
+    const last = (id: string) => store.transitions.get(id)?.at(-1);
+    // Alone, the file holds nothing to process; beside an order, the order goes on.
+    expect(last(await received(empty))?.error?.code).toBe("EMPTY_INTERCHANGE");
+    const other = text.replaceAll("IC000112", "IC000113").replaceAll("PO-", "QO-");
+    const una = /^UNA.{6}\s*/.exec(text)?.[0] ?? "";
+    const beside = await received(`${empty}${other.slice(una.length)}`);
+    expect(store.transitions.get(beside)?.some((move) => move.to === "validated")).toBe(true);
+    // The order that comes under the reference of the empty one is not its duplicate; that of the
+    // other is.
+    const order = await received(text);
+    expect(store.transitions.get(order)?.some((move) => move.to === "validated")).toBe(true);
+    const again = await received(`${empty}${other.slice(una.length)}\n`);
+    expect(last(again)).toMatchObject({ to: "duplicate", duplicateOf: beside });
+    // The refusal counts the empty one, and the CONTRL gives the duplicate its own answer.
+    const third = other.replaceAll("IC000113", "IC000114").replaceAll("QO-", "RO-");
+    const partly = await received(`${empty}${other.slice(una.length)}${third.slice(una.length)}`);
+    expect(last(partly)?.error).toMatchObject({
+      code: "INTERCHANGE_RECEIVED_ALREADY",
+      message: expect.stringContaining("interchange 2 was received already"),
+    });
+    const answers = (await contrls()).slice(-3).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.code ?? null])).toEqual([
+      ["IC000112", null],
+      ["IC000113", "26"],
+      ["IC000114", null],
+    ]);
+  });
+
+  it("does not throw away an order without a reference that comes beside a known one (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const severity = { MISSING_MANDATORY_ELEMENT: "warning" as const };
+    const received = async (content: string) => {
+      const id = await receive(new TextEncoder().encode(content), true, "01B", "production", {
+        overrides: [{ directory, severity }],
+      });
+      return store.transitions.get(id) ?? [];
+    };
+    const text = (await read(ASKS)).toString("latin1");
+    expect((await received(text)).some((move) => move.to === "validated")).toBe(true);
+    const una = /^UNA.{6}\s*/.exec(text)?.[0] ?? "";
+    const nameless = text.slice(una.length).replaceAll("IC000112", "").replaceAll("PO-", "QO-");
+    const end = (await received(`${text}${nameless}`)).at(-1);
+    expect([end?.to, end?.error?.code]).toEqual(["failed", "INTERCHANGE_RECEIVED_ALREADY"]);
+  });
+
+  it("claims the interchanges that a partner's rules let go without a recipient (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const severity = { MISSING_MANDATORY_ELEMENT: "warning" as const };
+    const text = (await read(ASKS)).toString("latin1");
+    const nobody = text.replace(/^(UNB\+[^+]*\+[^+]*\+)[^+]*\+/m, "$1+");
+    expect(nobody).not.toBe(text);
+    const ends = [];
+    // The same interchange twice, in other bytes the second time.
+    for (const content of [nobody, `${nobody}\n`]) {
+      const id = await receive(new TextEncoder().encode(content), true, "01B", "production", {
+        overrides: [{ directory, severity }],
+      });
+      const moves = store.transitions.get(id) ?? [];
+      ends.push(moves.some((move) => move.to === "validated") ? "validated" : moves.at(-1)?.to);
+    }
+    expect(ends).toEqual(["validated", "duplicate"]);
+  });
+
+  it("refuses an interchange that names no sender, whatever the partner's rules let through (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const anonymous = text.replace(/^(UNB\+[^+]*\+)[^+]*\+/m, "$1+");
+    expect(anonymous).not.toBe(text);
+    const codes = [];
+    for (const overrides of [
+      [],
+      [{ directory, severity: { MISSING_MANDATORY_ELEMENT: "warning" as const } }],
+    ]) {
+      const id = await receive(new TextEncoder().encode(anonymous), true, "01B", "production", {
+        overrides,
+      });
+      const end = store.transitions.get(id)?.at(-1);
+      codes.push([end?.from, end?.to, end?.error?.code, (await contrls()).length]);
+    }
+    // Without the rule, the check of the envelope says more: what is missing, and where. Neither
+    // gets a CONTRL: nobody is named to send it to.
+    expect(codes).toEqual([
+      ["received", "failed", "MISSING_MANDATORY_ELEMENT", 0],
+      ["received", "failed", "SENDER_NOT_PARTNER", 0],
+    ]);
+  });
+
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
     const damaged = new TextDecoder()
       .decode(await read(ASKS))
@@ -310,6 +456,35 @@ describe("the CONTRL the worker sends back", () => {
     const [first] = await contrls();
     expect(first?.reading.acknowledgements[0]?.outcome).not.toBe("accepted");
     expect(JSON.stringify(first?.reading.acknowledgements[0])).toContain('"29"');
+  });
+
+  it("rejects at once an interchange, or a message, whose reference is longer than the syntax allows (#693)", async () => {
+    // 15 characters, where UNB and UNH have room for 14: the tables of the worker do too.
+    const text = new TextDecoder().decode(await read(ASKS));
+    for (const [from, to, code, where] of [
+      [/IC000112/g, "IC0000000000112", "39", { code: "39", segment: "UNB" }],
+      [/(UNH|UNT\+10)\+1(?=[+'])/g, "$1+M00000000000001", "39", { code: null }],
+    ] as const) {
+      const id = await receive(new TextEncoder().encode(text.replace(from, to)));
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>failed",
+      ]);
+      expect(store.transitions.get(id)?.[0]?.error).toMatchObject({ code: "VALUE_TOO_LONG" });
+      const last = (await contrls()).at(-1);
+      const [answer] = last?.reading.acknowledgements ?? [];
+      expect(answer).toMatchObject({ outcome: "rejected", ...where });
+      expect(JSON.stringify(answer)).toContain(`"${code}"`);
+    }
+  });
+
+  it("takes an interchange whose date is written as the other syntax version writes it", async () => {
+    // Nothing of the order depends on the date of the envelope: a warning, and no reason to refuse.
+    const text = new TextDecoder().decode(await read(ASKS));
+    expect(text).toContain("+301015:");
+    const id = await receive(new TextEncoder().encode(text.replace("+301015:", "+20301015:")));
+    expect(store.transitions.get(id)?.[1]?.to).toBe("validated");
+    const [first] = await contrls();
+    expect(first?.reading.acknowledgements).toMatchObject([{ outcome: "accepted" }]);
   });
 
   it("rejects the whole interchange when one of its messages is wrong, as the file is not processed (#540)", async () => {

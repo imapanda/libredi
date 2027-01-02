@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=../csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP despatches, packages inside packages
+description: >-
+  The despatch file of a fictitious warehouse: one H row per despatch, an L row per line, then each
+  pallet (P) with its cartons (K) and what is in each of them (C). A row belongs to the one above it
+  that can hold it, and repeats no number of it. Written from the canonical despatch advice, and
+  read back into the same structure; this warehouse always packs in cartons, so that goods lying on
+  a pallet without one have no row here.
+encoding: utf-8
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+datePattern: dd/MM/yyyy
+files:
+  - name: despatches.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: DESPATCH_NO, field: documentNumber, required: true }
+          - { name: SHIPPED_ON, field: despatchDate, type: date }
+          - { name: CUSTOMER_GLN, field: parties.buyer.gln }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: lineNumber, type: integer, required: true }
+          - { name: GTIN, field: product.gtin }
+          - { name: QUANTITY, field: quantity.value, type: decimal, required: true }
+      - name: pallet
+        source: packages
+        columns:
+          - { name: RECORD, value: P }
+          - { name: SSCC, field: sscc }
+      - name: carton
+        parent: pallet
+        source: packages
+        columns:
+          - { name: RECORD, value: K }
+          - { name: SSCC, field: sscc }
+      - name: content
+        parent: carton
+        source: contents
+        columns:
+          - { name: RECORD, value: C }
+          - { name: LINE, field: lineNumber, type: integer, required: true }
+          - { name: QUANTITY, field: quantity.value, type: decimal, required: true }
+          - { name: BATCH, field: batchNumber }
+      - name: end
+        placement: document-end
+        columns:
+          - { name: RECORD, value: E }
+          - { name: CARTONS, count: [carton] }

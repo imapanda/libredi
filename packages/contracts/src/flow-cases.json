@@ -1,0 +1,215 @@
+{
+  "description": "Flows the worker runs, or refuses with FLOW_NOT_CONFIGURED, each from a flow of examples/flows with a change. The worker's tests run them through its own check (flowOfRecord), the console's through what its form says a flow still needs (needsOf): a rule added to one and not to the other fails here. In `settings`, a key replaces the example's, and null removes it. `destination` is the name of the destination endpoint, null for none.",
+  "cases": [
+    {
+      "name": "an inbound flow, as it is imported",
+      "example": "orders-to-csv",
+      "destination": "erp-orders",
+      "runs": true
+    },
+    {
+      "name": "an outbound flow, as it is imported",
+      "example": "csv-to-desadv",
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "a directory without its dot",
+      "example": "orders-to-csv",
+      "flow": { "messageVersion": "D96A" },
+      "destination": "erp-orders",
+      "runs": true
+    },
+    {
+      "name": "CONTRLs with an endpoint for them",
+      "example": "orders-to-csv",
+      "flow": { "acknowledgement": "contrl" },
+      "settings": { "acknowledgements": { "endpoint": "partner-in" } },
+      "destination": "erp-orders",
+      "runs": true
+    },
+    {
+      "name": "CONTRLs asked of an outbound flow, which sends none",
+      "example": "csv-to-desadv",
+      "flow": { "acknowledgement": "contrl" },
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "an envelope without line breaks, in so many words",
+      "example": "csv-to-desadv",
+      "settings": {
+        "envelope": {
+          "syntax": { "identifier": "UNOC", "version": 3 },
+          "sender": { "id": "9520000000035" },
+          "recipient": { "id": "9520000000011" },
+          "lineBreak": "none"
+        }
+      },
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "expected parties",
+      "example": "orders-to-csv",
+      "settings": {
+        "parties": { "test": [{ "function": "BY", "identifiers": ["9520000000011"] }] }
+      },
+      "destination": "erp-orders",
+      "runs": true
+    },
+    {
+      "name": "no mapping",
+      "example": "orders-to-csv",
+      "flow": { "mappings": [] },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    {
+      "name": "a version that is no directory",
+      "example": "orders-to-csv",
+      "flow": { "messageVersion": "96A" },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    {
+      "name": "no ERP format",
+      "example": "orders-to-csv",
+      "settings": { "format": null },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    {
+      "name": "an ERP format of no known kind",
+      "example": "orders-to-csv",
+      "settings": { "format": { "format": "excel" } },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    { "name": "no destination", "example": "orders-to-csv", "destination": null, "runs": false },
+    {
+      "name": "a destination the connectors cannot name",
+      "example": "orders-to-csv",
+      "destination": "ERP orders",
+      "runs": false
+    },
+    {
+      "name": "CONTRLs and no endpoint for them",
+      "example": "orders-to-csv",
+      "flow": { "acknowledgement": "contrl" },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    {
+      "name": "CONTRLs to an endpoint the connectors cannot name",
+      "example": "orders-to-csv",
+      "flow": { "acknowledgement": "contrl" },
+      "settings": { "acknowledgements": { "endpoint": "Partner in" } },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    {
+      "name": "expected parties that are not a list",
+      "example": "orders-to-csv",
+      "settings": { "parties": { "test": "the buyer" } },
+      "destination": "erp-orders",
+      "runs": false
+    },
+    {
+      "name": "an outbound flow without an envelope",
+      "example": "csv-to-desadv",
+      "settings": { "envelope": null },
+      "destination": "partner-in",
+      "runs": false
+    },
+    {
+      "name": "an envelope without a syntax",
+      "example": "csv-to-desadv",
+      "settings": {
+        "envelope": {
+          "syntax": {},
+          "sender": { "id": "9520000000035" },
+          "recipient": { "id": "9520000000011" }
+        }
+      },
+      "destination": "partner-in",
+      "runs": false
+    },
+    {
+      "name": "an envelope whose syntax version is a text",
+      "example": "csv-to-desadv",
+      "settings": {
+        "envelope": {
+          "syntax": { "identifier": "UNOC", "version": "3" },
+          "sender": { "id": "9520000000035" },
+          "recipient": { "id": "9520000000011" }
+        }
+      },
+      "destination": "partner-in",
+      "runs": false
+    },
+    {
+      "name": "an envelope without a recipient",
+      "example": "csv-to-desadv",
+      "settings": {
+        "envelope": {
+          "syntax": { "identifier": "UNOC", "version": 3 },
+          "sender": { "id": "9520000000035" },
+          "recipient": {}
+        }
+      },
+      "destination": "partner-in",
+      "runs": false
+    },
+    {
+      "name": "an envelope with a line break of no kind",
+      "example": "csv-to-desadv",
+      "settings": {
+        "envelope": {
+          "syntax": { "identifier": "UNOC", "version": 3 },
+          "sender": { "id": "9520000000035" },
+          "recipient": { "id": "9520000000011" },
+          "lineBreak": "cr"
+        }
+      },
+      "destination": "partner-in",
+      "runs": false
+    },
+    {
+      "name": "an outbound flow that reads the XML its format describes",
+      "example": "csv-to-desadv",
+      "settings": {
+        "format": {
+          "formatVersion": 1,
+          "format": "xml",
+          "root": "Despatch",
+          "fields": [{ "path": "Number", "field": "documentNumber" }]
+        }
+      },
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "an outbound flow that reads the JSON its format describes",
+      "example": "csv-to-desadv",
+      "settings": {
+        "format": {
+          "formatVersion": 1,
+          "format": "json",
+          "records": [
+            { "path": "lines", "source": "lines", "fields": [{ "path": "gtin", "field": "gtin" }] }
+          ]
+        }
+      },
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "an outbound flow that would read XML, and does not say what it holds",
+      "example": "csv-to-desadv",
+      "settings": { "format": { "format": "xml" } },
+      "destination": "partner-in",
+      "runs": false
+    }
+  ]
+}
