@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { format, type Language, useI18n, type Values } from "../../i18n/i18n.tsx";
 import { detailFr } from "./messages.fr.ts";
 
 /*
@@ -24,6 +24,8 @@ export const detailEn = {
     "Once the cause is fixed, replay this message (operators in test, administrators of production in production): the same file sent again is recorded as a duplicate of this one, and does not run. A file the partner corrects is a new message.",
   "detail.failure.fileProblem":
     "The problem is in the file itself: a replay would fail the same way. Ask the partner for a corrected file, which comes as a new message.",
+  "detail.failure.partlyReceived":
+    "An interchange of this file was processed before, or is in the file twice. Do not replay it: a replay processes the whole file, and delivers that interchange again. Ask the partner for the new interchanges, each once, in a file of their own, which comes as a new message.",
   "detail.failure.sendersReading": "Reading the sender from the file…",
   "detail.failure.sendersUnread":
     "The sender could not be read from the file here: see its UNB segment in the file.",
@@ -51,6 +53,8 @@ export const detailEn = {
     "Only the first {count} moves are shown: the message has more, in the database.",
   "detail.worker.scope":
     "Found by the worker, with the rules of the flow, when it processed the message.",
+  "detail.documents.cut":
+    "The first {count} documents are listed: the file may have more, which were processed too.",
   "detail.documents.none":
     "No document recorded yet: they appear once the worker has read the file.",
   "detail.documents.intro":
@@ -67,6 +71,7 @@ export const detailEn = {
   "detail.documents.error": "The document could not be loaded.",
   "detail.documents.notJson": "This document is not JSON: it is shown as text.",
   "detail.download": "Download {name}",
+  "detail.outputs.cut": "The first {count} files are listed: the message may have more.",
   "detail.outputs.none": "No output yet: files appear once the mappings have run.",
   "detail.outputs.heading": "Output {version}, written on {date}",
   "detail.outputs.versions": "(mapping versions: {versions})",
@@ -95,10 +100,13 @@ export type DetailMessages = Record<DetailKey, string>;
 
 export const DETAIL_MESSAGES: Record<Language, DetailMessages> = { en: detailEn, fr: detailFr };
 
-export type DetailTranslate = (key: DetailKey, values?: Record<string, string>) => string;
+export type DetailTranslate = (key: DetailKey, values?: Values) => string;
 
 /** The texts of the page, in the language of the console. */
 export function useDetailText(): DetailTranslate {
   const { language } = useI18n();
-  return useCallback((key, values) => format(DETAIL_MESSAGES[language][key], values), [language]);
+  return useCallback(
+    (key, values) => format(DETAIL_MESSAGES[language][key], values, language),
+    [language],
+  );
 }

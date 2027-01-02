@@ -1239,8 +1239,9 @@ type AlertIncidentKind string
 type AlertIncidentList struct {
 	Items []AlertIncident `json:"items"`
 
-	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-	// (the newest are then not listed, and cannot be acknowledged until older ones end).
+	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+	// listing reads (its newest are then not listed, and cannot be acknowledged until older
+	// ones end).
 	Truncated bool `json:"truncated"`
 }
 

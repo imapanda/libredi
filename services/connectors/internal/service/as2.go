@@ -16,6 +16,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/as2"
+	"github.com/imapanda/libredi/services/connectors/internal/database"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -286,7 +287,7 @@ func (s *Service) as2Database(cfg *Config, getenv func(string) string) (as2.Sour
 			return nil, err
 		}
 	}
-	pool, err := newPool(context.Background(), string(dsn), as2Connections)
+	pool, err := database.Open(context.Background(), string(dsn), as2Connections, database.Limits{})
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}

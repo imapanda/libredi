@@ -41,17 +41,18 @@ sixth attempt.
 
 ## Alerts and scheduled jobs (#420)
 
-Every replica calls `worker.run_due_schedules` every `LIBREDI_WORKER_SCHEDULER_SECONDS`; each period
-of a schedule sends one job to `worker_schedules`, whatever the number of replicas (migrations
-`0007` and `0016`). The schedules are one `alerts.sweep` per environment, every minute: it reads the
-messages of its environment received in the last 9 days (`api.worker_alert_messages`), finds the
-incidents with [`@libredi/alerts`](../../packages/alerts/README.md) under the settings of
-`LIBREDI_ALERTS_FILE`, and sends each alert once per channel as a `transport.deliver` to the
-endpoint the channel names, recorded in `worker.alert_sends` in the same transaction: at most 100
-incidents a sweep, one sweep at a time per environment (an advisory lock). A `transport.result` that
-says an alert failed marks it `failed`; the next sweep sends it again after 5 minutes, while the
-incident lasts, up to 6 attempts. Each replica also removes, every hour, the temporary files that
-interrupted writes left in the archive's `tmp/`.
+Every replica calls `worker.run_due_schedules` every `LIBREDI_WORKER_SCHEDULER_SECONDS`; each
+period of a schedule sends one job to `worker_schedules`, whatever the number of replicas
+(migrations `0007` and `0016`). The schedules are one `alerts.sweep` per environment, every
+minute: it reads, of the messages of its environment received in the last 9 days, the ones that
+wait (`api.worker_alert_messages`), finds the incidents with
+[`@libredi/alerts`](../../packages/alerts/README.md) under the settings of `LIBREDI_ALERTS_FILE`,
+and sends each alert once per channel as a `transport.deliver` to the endpoint the channel names,
+recorded in `worker.alert_sends` in the same transaction: at most 100 incidents a sweep, one sweep
+at a time per environment (an advisory lock). A `transport.result` that says an alert failed marks
+it `failed`; the next sweep sends it again after 5 minutes, while the incident lasts, up to 6
+attempts. Each replica also removes, every hour, the temporary files that interrupted writes left
+in the archive's `tmp/`.
 
 ## Retention (#456)
 
@@ -135,7 +136,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, a few messages at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. One whose interchanges ask for more than 500 CONTRLs (`MOST_ACKNOWLEDGEMENTS_PER_FILE`) fails there too, with `TOO_MANY_INTERCHANGES`, before any is written. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow, as the partner's rules change them (#711). An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. So does one of which a rule hides a part that has no place in the directory (`MESSAGE_NOT_READ`). Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, a few messages at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. One whose interchanges ask for more than 500 CONTRLs (`MOST_ACKNOWLEDGEMENTS_PER_FILE`) fails there too, with `TOO_MANY_INTERCHANGES`, before any is written. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file. A replay claims them too when no message of its file did |
 | `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried. Documents are mapped four at a time, and a job that has worked for 10 s leaves the rest to another (see "A file of many messages") |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 

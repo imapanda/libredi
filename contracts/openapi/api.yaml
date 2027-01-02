@@ -2358,7 +2358,9 @@ paths:
             enum: [test, production]
         - name: limit
           in: query
-          description: Incidents to list, 1 to 500, 100 by default.
+          description: >-
+            Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share,
+            so that many of one kind do not hide the others.
           schema:
             type: string
             pattern: "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -4683,8 +4685,9 @@ components:
         truncated:
           type: boolean
           description: |
-            More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-            (the newest are then not listed, and cannot be acknowledged until older ones end).
+            More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+            listing reads (its newest are then not listed, and cannot be acknowledged until older
+            ones end).
     AlertAcknowledge:
       type: object
       additionalProperties: false

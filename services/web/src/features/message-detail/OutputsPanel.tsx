@@ -2,11 +2,14 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { saveBytes } from "../../download.ts";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
+import { FILE_CALL } from "../../slow-calls.ts";
 import { FileProblem } from "./FileProblem.tsx";
 import { useDetailText } from "./messages.ts";
+import { MOST_LISTED } from "./timeline.ts";
 import { versionLabels } from "./versions.ts";
 
 type History = Components["schemas"]["MessageHistory"];
@@ -54,7 +57,8 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
   const [shown, setShown] = useState(false);
   const fileQuery = {
     queryKey: ["message-file", messageId, file.sha256],
-    queryFn: () => api.getMessageFile({ params: { id: messageId, sha256: file.sha256 } }),
+    queryFn: () =>
+      api.getMessageFile({ params: { id: messageId, sha256: file.sha256 } }, FILE_CALL),
     // The bytes of an archived file never change.
     staleTime: Number.POSITIVE_INFINITY,
   };
@@ -92,9 +96,9 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
           >
             {dt(shown ? "detail.outputs.hide" : "detail.outputs.show", { name: file.fileName })}
           </button>{" "}
-          <button type="button" disabled={download.isPending} onClick={() => download.mutate()}>
+          <BusyButton busy={download.isPending} onClick={() => download.mutate()}>
             {dt("detail.download", { name: file.fileName })}
-          </button>
+          </BusyButton>
         </td>
       </tr>
       <tr id={previewId} hidden={!shown}>
@@ -106,7 +110,7 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
           ) : (
             <>
               {start?.truncated === true && (
-                <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
+                <p className="hint">{dt("detail.text.truncated", { count: MOST_TEXT })}</p>
               )}
               <pre className="file-text">{start?.text}</pre>
             </>
@@ -133,6 +137,9 @@ export function OutputsPanel({ messageId, history }: { messageId: string; histor
     <>
       <h2 className="visually-hidden">{dt("detail.tab.outputs")}</h2>
       {history.outputs.length === 0 && <p className="hint">{dt("detail.outputs.none")}</p>}
+      {history.outputs.reduce((sum, output) => sum + output.files.length, 0) >= MOST_LISTED && (
+        <p>{dt("detail.outputs.cut", { count: MOST_LISTED })}</p>
+      )}
       {history.outputs.map((output) => (
         <table key={output.version} className="output-files">
           <caption>

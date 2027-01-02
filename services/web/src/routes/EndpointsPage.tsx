@@ -1,59 +1,37 @@
 import type { Components } from "@libredi/contracts/api";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useId, useMemo, useState } from "react";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { EndpointForm } from "../features/endpoints/EndpointForm.tsx";
+import { useEndpointsText } from "../features/endpoints/messages.ts";
+import { looksSecret } from "../features/endpoints/settings.ts";
+import { useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { EndpointConnectionTest, TESTABLE_KINDS } from "./EndpointConnectionTest.tsx";
 import { EndpointSecrets } from "./EndpointSecrets.tsx";
 
-type Kind = Components["schemas"]["EndpointKind"];
-const KINDS: readonly Kind[] = [
-  "sftp-folder",
-  "sftp-remote",
-  "ftp-remote",
-  "as2",
-  "http-webhook",
-  "mailbox",
-  "local-folder",
-];
-
-/**
- * Settings never hold a secret: they name one, which the deployment provides. A value under a
- * name that looks like a secret is still masked, in case one was pasted by mistake.
- */
-export function looksSecret(name: string): boolean {
-  return /pass|secret|token|private|credential|apikey|api_key/i.test(name);
-}
-
-/**
- * The form takes every setting as text. The api checks those of AS2, whose yes-or-no ones (`compress`,
- * `allowHttp`) are not text: "true" and "false" are sent as what they say.
- */
-function settingOf(kind: Kind, value: string): string | boolean {
-  if (kind !== "as2") return value;
-  return value === "true" ? true : value === "false" ? false : value;
-}
-
-interface Setting {
-  readonly name: string;
-  readonly value: string;
-}
+type Endpoint = Components["schemas"]["Endpoint"];
 
 export function EndpointsPage() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const et = useEndpointsText();
   const { api } = useSession();
   const role = useMe().role;
   const admin = roleAllows(role, "admin");
   const operator = roleAllows(role, "operator");
   const [testing, setTesting] = useState<string | undefined>(undefined);
-  const [sealing, setSealing] = useState<string | undefined>(undefined);
+  /** The secrets shown: of which endpoint, on which field, and how many times they were opened. */
+  const [sealing, setSealing] = useState<
+    { id: string; field?: string | undefined; turn: number } | undefined
+  >(undefined);
   const start = useStartEnvironment("test");
   const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const endpoints = useQuery({
@@ -64,9 +42,56 @@ export function EndpointsPage() {
     queryKey: ["partners", environment],
     queryFn: () => api.listPartners({ params: { environment } }),
   });
-  const [creating, setCreating] = useState(false);
-  const partnerName = (id: string | null) =>
-    id === null ? t("endpoints.erp") : (partners.data?.items.find((p) => p.id === id)?.name ?? id);
+  const [editing, setEditing] = useState<Endpoint | "new" | undefined>(undefined);
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const id = useId();
+  const focusNext = useFocusNext();
+  /** One panel at a time under the list: a connection test or the secrets. */
+  const showPanel = (panel: { test?: string; secrets?: string; field?: string } = {}) => {
+    setNotice(undefined);
+    setTesting(panel.test);
+    setSealing((current) =>
+      panel.secrets === undefined
+        ? undefined
+        : { id: panel.secrets, field: panel.field, turn: (current?.turn ?? 0) + 1 },
+    );
+  };
+  const edit = (what: Endpoint | "new" | undefined) => {
+    setNotice(undefined);
+    setEditing(what);
+  };
+  const saved = (endpoint: Endpoint, toStore: readonly string[]) => {
+    setEditing(undefined);
+    // The outcome of a test is that of the settings it ran with.
+    setTesting((current) => (current === endpoint.id ? undefined : current));
+    const [field] = toStore;
+    if (field === undefined) {
+      setNotice(et("endpointForm.saved", { name: endpoint.name }));
+      focusNext(`${id}-notice`);
+      return;
+    }
+    // The next thing to do: store the secret its settings name. The panel opens anew, even when it
+    // was open already, and takes the focus.
+    showPanel({ secrets: endpoint.id, field });
+    setNotice(
+      et("endpointForm.savedStoreSecret", {
+        name: endpoint.name,
+        fields: new Intl.ListFormat(language, { type: "conjunction" }).format(toStore),
+      }),
+    );
+  };
+
+  const names = useMemo(
+    () => new Map(partners.data?.items.map(({ id: of, name }) => [of, name])),
+    [partners.data],
+  );
+  const erp = t("endpoints.erp");
+  const textOf = useCallback(
+    ({ id: of, name, kind, partnerId }: Endpoint) =>
+      [name, of, kind, partnerId === null ? erp : (names.get(partnerId) ?? partnerId)].join(" "),
+    [names, erp],
+  );
+  const { lines, filter, more, countId } = useListFilter(endpoints.data?.items, textOf);
 
   return (
     <section>
@@ -74,104 +99,141 @@ export function EndpointsPage() {
       <EnvironmentSelect
         value={environment}
         onChange={(value) => {
-          setTesting(undefined);
-          setSealing(undefined);
           // Partners and endpoints are per environment (#586): a form begun in one never creates
           // in the other, with a partner the new environment does not have.
-          setCreating(false);
+          setEditing(undefined);
+          showPanel();
           setEnvironment(value);
         }}
       />
       <p className="hint">{t("endpoints.secretsHint")}</p>
-      {admin && !creating && (
-        <button type="button" onClick={() => setCreating(true)}>
+      {admin && editing === undefined && (
+        <button type="button" id={`${id}-new`} onClick={() => edit("new")}>
           {t("endpoints.new")}
         </button>
       )}
-      {admin && creating && (
+      {admin && editing !== undefined && (
         <EndpointForm
-          key={environment}
+          key={`${environment}-${editing === "new" ? "new" : editing.id}`}
           environment={environment}
-          onDone={() => setCreating(false)}
+          endpoint={editing === "new" ? undefined : editing}
+          onSaved={saved}
+          onCancel={() => {
+            edit(undefined);
+            // A line the filter no longer shows has no button: then what it found.
+            focusNext(editing === "new" ? `${id}-new` : `${id}-edit-${editing.id}`, countId);
+          }}
         />
       )}
+      {/* The focus goes to what was saved, which is read then; to the panel of the secrets when it
+          opens: this region, always there, says what to do. */}
+      {notice !== undefined && sealing === undefined && (
+        <p id={`${id}-notice`} tabIndex={-1}>
+          {notice}
+        </p>
+      )}
+      <div role="status">{sealing === undefined ? null : notice && <p>{notice}</p>}</div>
+      <StaleNotice query={endpoints} />
       {endpoints.isPending ? (
         <p role="status">{t("endpoints.loading")}</p>
-      ) : endpoints.isError ? (
+      ) : endpoints.data === undefined ? (
         <ProblemMessage error={endpoints.error} message="endpoints.error" />
       ) : endpoints.data.items.length === 0 ? (
         <p>{t("endpoints.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("endpoints.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("endpoints.column.name")}</th>
-              <th scope="col">{t("endpoints.column.kind")}</th>
-              <th scope="col">{t("endpoints.column.partner")}</th>
-              <th scope="col">{t("endpoints.column.settings")}</th>
-              <th scope="col">{t("endpoints.column.status")}</th>
-              {operator && <th scope="col">{t("endpoints.column.connection")}</th>}
-              <th scope="col">{t("endpoints.column.secrets")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {endpoints.data.items.map((endpoint) => (
-              <tr key={endpoint.id}>
-                <th scope="row">{endpoint.name}</th>
-                <td>{t(`endpoints.kind.${endpoint.kind}`)}</td>
-                <td>{partnerName(endpoint.partnerId)}</td>
-                <td>
-                  <dl className="settings-list">
-                    {Object.entries(endpoint.settings).map(([name, value]) => (
-                      <div key={name}>
-                        <dt>{name}</dt>
-                        <dd>
-                          {looksSecret(name) && typeof value !== "object"
-                            ? t("endpoints.masked")
-                            : typeof value === "object" && value !== null
-                              ? JSON.stringify(value)
-                              : String(value)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                </td>
-                <td>{t(endpoint.enabled ? "endpoints.enabled" : "endpoints.disabled")}</td>
-                {operator && (
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("endpoints.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("endpoints.column.name")}</th>
+                <th scope="col">{t("column.id")}</th>
+                <th scope="col">{t("endpoints.column.kind")}</th>
+                <th scope="col">{t("endpoints.column.partner")}</th>
+                <th scope="col">{t("endpoints.column.settings")}</th>
+                <th scope="col">{t("endpoints.column.status")}</th>
+                {operator && <th scope="col">{t("endpoints.column.connection")}</th>}
+                <th scope="col">{t("endpoints.column.secrets")}</th>
+                {admin && <th scope="col">{t("partners.column.actions")}</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((endpoint) => (
+                <tr key={endpoint.id}>
+                  <th scope="row">{endpoint.name}</th>
                   <td>
-                    {TESTABLE_KINDS.includes(endpoint.kind) ? (
+                    <code>{endpoint.id}</code>
+                  </td>
+                  <td>{t(`endpoints.kind.${endpoint.kind}`)}</td>
+                  <td>
+                    {endpoint.partnerId === null
+                      ? erp
+                      : (names.get(endpoint.partnerId) ?? endpoint.partnerId)}
+                  </td>
+                  <td>
+                    <dl className="settings-list">
+                      {Object.entries(endpoint.settings).map(([name, value]) => (
+                        <div key={name}>
+                          <dt>{name}</dt>
+                          <dd>
+                            {looksSecret(name) && typeof value !== "object"
+                              ? t("endpoints.masked")
+                              : typeof value === "object" && value !== null
+                                ? JSON.stringify(value)
+                                : String(value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </td>
+                  <td>{t(endpoint.enabled ? "endpoints.enabled" : "endpoints.disabled")}</td>
+                  {operator && (
+                    <td>
+                      {TESTABLE_KINDS.includes(endpoint.kind) ? (
+                        <button
+                          type="button"
+                          id={`${id}-test-${endpoint.id}`}
+                          aria-label={t("endpoints.testLabel", { name: endpoint.name })}
+                          onClick={() => showPanel({ test: endpoint.id })}
+                        >
+                          {t("endpoints.test")}
+                        </button>
+                      ) : (
+                        <span className="hint">{t("endpoints.notTestable")}</span>
+                      )}
+                    </td>
+                  )}
+                  <td>
+                    <button
+                      type="button"
+                      id={`${id}-secrets-${endpoint.id}`}
+                      aria-label={t("endpoints.secretsLabel", { name: endpoint.name })}
+                      onClick={() => showPanel({ secrets: endpoint.id })}
+                    >
+                      {t("endpoints.secrets")}
+                    </button>
+                  </td>
+                  {admin && (
+                    <td>
                       <button
                         type="button"
-                        aria-label={t("endpoints.testLabel", { name: endpoint.name })}
-                        onClick={() => {
-                          setSealing(undefined);
-                          setTesting(endpoint.id);
-                        }}
+                        id={`${id}-edit-${endpoint.id}`}
+                        aria-label={et("endpointForm.edit", { name: endpoint.name })}
+                        // A form being filled is not thrown away by a click in the list.
+                        disabled={editing !== undefined}
+                        onClick={() => edit(endpoint)}
                       >
-                        {t("endpoints.test")}
+                        {t("partners.edit")}
                       </button>
-                    ) : (
-                      <span className="hint">{t("endpoints.notTestable")}</span>
-                    )}
-                  </td>
-                )}
-                <td>
-                  <button
-                    type="button"
-                    aria-label={t("endpoints.secretsLabel", { name: endpoint.name })}
-                    onClick={() => {
-                      setTesting(undefined);
-                      setSealing(endpoint.id);
-                    }}
-                  >
-                    {t("endpoints.secrets")}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
       {operator &&
         (() => {
@@ -181,157 +243,28 @@ export function EndpointsPage() {
               key={endpoint.id}
               environment={environment}
               endpoint={endpoint}
-              onClose={() => setTesting(undefined)}
+              onClose={() => {
+                showPanel();
+                focusNext(`${id}-test-${endpoint.id}`, countId);
+              }}
             />
           );
         })()}
       {(() => {
-        const endpoint = endpoints.data?.items.find((item) => item.id === sealing);
+        const endpoint = endpoints.data?.items.find((item) => item.id === sealing?.id);
         return endpoint === undefined ? null : (
           <EndpointSecrets
-            key={endpoint.id}
+            key={`${endpoint.id}-${sealing?.turn}`}
             environment={environment}
             endpoint={endpoint}
-            onClose={() => setSealing(undefined)}
+            firstField={sealing?.field}
+            onClose={() => {
+              showPanel();
+              focusNext(`${id}-secrets-${endpoint.id}`, countId);
+            }}
           />
         );
       })()}
     </section>
-  );
-}
-
-function EndpointForm({
-  environment,
-  onDone,
-}: {
-  environment: EnvironmentKey;
-  onDone: () => void;
-}) {
-  const { t } = useI18n();
-  const { api } = useSession();
-  const queryClient = useQueryClient();
-  const partners = useQuery({
-    queryKey: ["partners", environment],
-    queryFn: () => api.listPartners({ params: { environment } }),
-  });
-  const id = useId();
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState<Kind>("sftp-remote");
-  const [partnerId, setPartnerId] = useState("");
-  const [settings, setSettings] = useState<Setting[]>([{ name: "", value: "" }]);
-  const [secretRefused, setSecretRefused] = useState(false);
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.createEndpoint({
-        params: { environment },
-        body: {
-          name: name.trim(),
-          kind,
-          partnerId: partnerId === "" ? null : partnerId,
-          settings: Object.fromEntries(
-            settings
-              .filter((s) => s.name.trim() !== "")
-              .map((s) => [s.name.trim(), settingOf(kind, s.value)]),
-          ),
-        },
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["endpoints", environment] });
-      onDone();
-    },
-  });
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    // A setting named like a secret with a value is a pasted secret: refuse it here.
-    const secret = settings.some((s) => looksSecret(s.name) && s.value.trim() !== "");
-    setSecretRefused(secret);
-    if (!secret) save.mutate();
-  };
-
-  return (
-    <form onSubmit={submit} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t("endpoints.new")}</h2>
-      <label htmlFor={`${id}-name`}>{t("endpoints.column.name")}</label>
-      <input
-        id={`${id}-name`}
-        required
-        maxLength={200}
-        value={name}
-        onChange={(event) => setName(event.target.value)}
-      />
-      <label htmlFor={`${id}-kind`}>{t("endpoints.column.kind")}</label>
-      <select
-        id={`${id}-kind`}
-        value={kind}
-        onChange={(event) => setKind(event.target.value as Kind)}
-      >
-        {KINDS.map((value) => (
-          <option key={value} value={value}>
-            {t(`endpoints.kind.${value}`)}
-          </option>
-        ))}
-      </select>
-      <label htmlFor={`${id}-partner`}>{t("endpoints.column.partner")}</label>
-      <select
-        id={`${id}-partner`}
-        value={partnerId}
-        onChange={(event) => setPartnerId(event.target.value)}
-      >
-        <option value="">{t("endpoints.erp")}</option>
-        {partners.data?.items.map((partner) => (
-          <option key={partner.id} value={partner.id}>
-            {partner.name}
-          </option>
-        ))}
-      </select>
-      <fieldset>
-        <legend>{t("endpoints.column.settings")}</legend>
-        <p className="hint">{t("endpoints.secretsHint")}</p>
-        {settings.map((setting, index) => (
-          <div key={index} className="row">
-            <label>
-              {t("endpoints.setting.name")}
-              <input
-                value={setting.name}
-                onChange={(event) =>
-                  setSettings((current) =>
-                    current.map((s, i) => (i === index ? { ...s, name: event.target.value } : s)),
-                  )
-                }
-              />
-            </label>
-            <label>
-              {t("endpoints.setting.value")}
-              <input
-                value={setting.value}
-                onChange={(event) =>
-                  setSettings((current) =>
-                    current.map((s, i) => (i === index ? { ...s, value: event.target.value } : s)),
-                  )
-                }
-              />
-            </label>
-          </div>
-        ))}
-        <button
-          type="button"
-          onClick={() => setSettings((current) => [...current, { name: "", value: "" }])}
-        >
-          {t("endpoints.setting.add")}
-        </button>
-      </fieldset>
-      {secretRefused && <p role="alert">{t("endpoints.secretRefused")}</p>}
-      {save.isError && <ProblemMessage error={save.error} message="endpoints.saveError" />}
-      <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button type="button" onClick={onDone}>
-          {t("form.cancel")}
-        </button>
-      </div>
-    </form>
   );
 }

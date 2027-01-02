@@ -15,6 +15,7 @@ export const bulkFr: BulkMessages = {
   "bulk.clear": "Vider la sélection",
   "bulk.confirmTitle": "Confirmer le rejeu en {environment}",
   "bulk.confirmCount": "Messages à rejouer : {count}.",
+  "bulk.confirmNames": "Les fichiers",
   "bulk.confirmText":
     "Avec la version {version} du mapping « {mapping} ». Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
   "bulk.confirmFlow":
@@ -24,6 +25,8 @@ export const bulkFr: BulkMessages = {
   "bulk.confirm": "Rejouer maintenant ({count})",
   "bulk.cancel": "Annuler",
   "bulk.error": "Les messages n’ont pas pu être rejoués.",
+  "bulk.unknown":
+    "Le résultat n’est pas connu\u00A0: aucune réponse n’est arrivée à temps. Les messages ont peut-être été rejoués. Renvoyez la demande telle quelle\u00A0: ceux qui l’ont déjà été ne le sont pas deux fois. Avec une autre sélection ou une autre version, ils peuvent l’être.",
   "bulk.result":
     "Rejoués : {replayed}. Déjà rejoués par cette action : {already}. Refusés : {refused}.",
   "bulk.replayedAs": "{message} rejoué comme",

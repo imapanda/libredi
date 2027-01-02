@@ -3179,7 +3179,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "limit",
             "in": "query",
-            "description": "Incidents to list, 1 to 500, 100 by default.",
+            "description": "Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share, so that many of one kind do not hide the others.",
             "schema": {
               "type": "string",
               "pattern": "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -7106,7 +7106,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "truncated": {
             "type": "boolean",
-            "description": "More incidents than listed: past `limit`, or past the 5,000 messages one listing reads\n(the newest are then not listed, and cannot be acknowledged until older ones end).\n"
+            "description": "More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one\nlisting reads (its newest are then not listed, and cannot be acknowledged until older\nones end).\n"
           }
         }
       },
