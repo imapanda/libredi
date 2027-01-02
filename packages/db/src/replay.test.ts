@@ -441,7 +441,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
       expect(result).toBe(direction === "inbound" ? null : "23505");
     }
     // The mark comes from the message, whatever the caller says.
-    expect((await one("SELECT count(*)::int AS n FROM api.interchanges WHERE replay")).n).toBe(1);
+    expect(
+      (
+        await one(
+          "SELECT count(*)::int AS n FROM api.interchanges WHERE replay AND sender_id = 'SENDER'",
+        )
+      ).n,
+    ).toBe(1);
   });
 
   it("lets the late result of a delivery move a failed message to delivered, and clears its error", async () => {
