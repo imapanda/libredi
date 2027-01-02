@@ -89,6 +89,23 @@ export const Message = z.strictObject({
   ]),
   duplicateOf: z.string().nullable(),
   replayOf: z.string().nullable(),
+  /** The replay that took it over (#686): the newest that did not fail, else the newest. */
+  replay: z
+    .strictObject({
+      id: z.string(),
+      state: z.enum([
+        "received",
+        "duplicate",
+        "parsed",
+        "validated",
+        "mapped",
+        "delivered",
+        "acknowledged",
+        "failed",
+      ]),
+    })
+    .nullable()
+    .optional(),
   receivedAt: DateTime,
   /** Why it failed, while it is failed: the code and the worker's sentence (#122's history has more). */
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
@@ -103,6 +120,8 @@ export const MessageReplay = z.strictObject({
     .max(10)
     .optional(),
   reason: z.string().max(500).optional(),
+  /** Deliver the file again, when it was delivered already or is on its way (#665, #686). */
+  deliverAgain: z.boolean().optional(),
 });
 
 /** Messages replayed at most by one bulk action: the confirmation names each of them. */
@@ -115,6 +134,8 @@ export const MessageBulkReplay = z.strictObject({
   messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
   mappings: MessageReplay.shape.mappings,
   reason: MessageReplay.shape.reason,
+  /** Those to deliver again: a yes names the messages it is for. */
+  deliverAgain: z.array(MessageId).max(BULK_REPLAY_LIMIT).optional(),
 });
 
 export const MessageBulkReplayItem = z.strictObject({
@@ -122,6 +143,7 @@ export const MessageBulkReplayItem = z.strictObject({
   outcome: z.enum(["replayed", "already-replayed", "refused"]),
   replayId: z.string().nullable(),
   status: z.int().nullable(),
+  code: z.string().nullable().optional(),
   detail: z.string().nullable(),
 });
 
@@ -283,7 +305,10 @@ export const NewPartner = z.strictObject({
   name: PartnerName,
   identifiers: Identifiers.optional(),
 });
+/** When what the caller read was last changed: a change made since is refused with 409 (#687). */
+const ExpectedUpdatedAt = DateTimeInput.optional();
 export const PartnerUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: PartnerName.optional(),
   active: z.boolean().optional(),
   identifiers: Identifiers.optional(),
@@ -319,6 +344,7 @@ export const NewEndpoint = z.strictObject({
   enabled: z.boolean().optional(),
 });
 export const EndpointUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -411,6 +437,7 @@ export const NewFlow = z.strictObject({
   mappings: Chain,
 });
 export const FlowUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
@@ -434,11 +461,16 @@ export const MappingCheck = z.strictObject({
   fixtures: z.array(FixtureResult),
   lowConfidence: z.array(z.string()),
 });
+const Digest = z.string().regex(/^[0-9a-f]{64}$/);
 export const PromotionReport = z.strictObject({
   passed: z.boolean(),
+  digest: Digest,
   mappings: z.array(MappingCheck),
   problems: z.array(z.string()),
+  warnings: z.array(z.string()),
 });
+/** The promotion of what a report said, and of nothing else: its digest (#687). */
+export const PromotionRequest = z.strictObject({ reviewed: Digest });
 export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
 
 const Minutes = z.int().min(1).max(10080).nullable();
@@ -472,6 +504,8 @@ export const AlertSettingsView = z.strictObject({
   savedAt: DateTime.nullable(),
 });
 export const AlertSettingsUpdate = z.strictObject({
+  /** The `savedAt` the caller read, null when none was saved (#687). */
+  expectedSavedAt: DateTimeInput.nullable().optional(),
   failed: z.boolean(),
   stuckAfterMinutes: Minutes,
   acknowledgementWithinMinutes: Minutes,
@@ -763,6 +797,7 @@ export const COMPONENTS = {
   FixtureResult,
   MappingCheck,
   PromotionReport,
+  PromotionRequest,
   PromotionResult,
   AlertChannelView,
   AlertChannelInput,

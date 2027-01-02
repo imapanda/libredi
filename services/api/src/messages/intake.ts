@@ -27,6 +27,7 @@ import {
   type ReplayVersion,
   type StateCount,
   type StoredMessage,
+  type TakenOver,
 } from "./repository.ts";
 
 export { ReplayRefused } from "./repository.ts";
@@ -141,6 +142,8 @@ export interface ReplayRequest {
   readonly messageId: string;
   readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
   readonly reason?: string | undefined;
+  /** Whether the file may be delivered again, when it was already (WouldDeliverAgain). */
+  readonly deliverAgain?: boolean | undefined;
   readonly idempotencyKey?: string | undefined;
   /** The token that asks for the replay. */
   readonly tokenId: string;
@@ -651,6 +654,7 @@ export class IntakeService {
         actor: { kind: "token", id: request.tokenId },
         reason: request.reason ?? null,
         idempotencyKey: request.idempotencyKey ?? null,
+        deliverAgain: request.deliverAgain ?? false,
         at: now,
       });
       const { message } = result;
@@ -680,6 +684,11 @@ export class IntakeService {
       items: page,
       nextCursor: items.length > filter.limit && last !== undefined ? last.id : null,
     };
+  }
+
+  /** The messages that took over the replayed ones among `messages`, by the id they replay. */
+  takenOver(messages: readonly StoredMessage[]): Promise<ReadonlyMap<string, TakenOver>> {
+    return this.#messages.takenOver(messages.map((message) => message.id));
   }
 
   /** The file of a message, from the archive: read only for a message the caller may see. */

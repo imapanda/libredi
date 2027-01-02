@@ -12,6 +12,18 @@ export class InvalidAlertSettings extends Error {
   readonly statusCode = 400;
 }
 
+/** Settings saved from older ones than those there are (HTTP 409, #687). */
+export class AlertSettingsChanged extends Error {
+  override readonly name = "AlertSettingsChanged";
+  readonly statusCode = 409;
+  readonly problemCode = "CHANGED_SINCE_READ";
+  constructor() {
+    super(
+      "The alert settings were saved by someone else after you read them: read them again, then make your change.",
+    );
+  }
+}
+
 /** A test alert asked while another waits for the environment's next sweep (HTTP 409). */
 export class TestAlertWaiting extends Error {
   override readonly name = "TestAlertWaiting";
@@ -38,7 +50,8 @@ export type SettingsInput = Omit<AlertSettings, "environment" | "channels"> & {
 
 /** Settings as saved, and when. */
 export interface SavedAlertSettings {
-  readonly settings: AlertSettings;
+  /** Undefined when what is saved cannot be used: a row edited by hand. */
+  readonly settings: AlertSettings | undefined;
   readonly savedAt: Date;
 }
 
@@ -77,8 +90,11 @@ export class MemoryAlertOutbox implements AlertOutbox {
  */
 export interface AlertSettingsRepository {
   get(environment: Environment): Promise<SavedAlertSettings | undefined>;
-  /** Saves them, and answers when. */
-  save(settings: AlertSettings): Promise<Date>;
+  /**
+   * Saves them, and answers when; undefined when those saved are not the ones the caller read,
+   * `expectedSavedAt` (null: none were saved).
+   */
+  save(settings: AlertSettings, expectedSavedAt?: Date | null): Promise<Date | undefined>;
 }
 
 export class MemoryAlertSettingsRepository implements AlertSettingsRepository {
@@ -86,7 +102,11 @@ export class MemoryAlertSettingsRepository implements AlertSettingsRepository {
   async get(environment: Environment) {
     return this.#settings.get(environment);
   }
-  async save(settings: AlertSettings) {
+  async save(settings: AlertSettings, expectedSavedAt?: Date | null) {
+    const before = this.#settings.get(settings.environment)?.savedAt ?? null;
+    if (expectedSavedAt !== undefined && before?.getTime() !== expectedSavedAt?.getTime()) {
+      return undefined;
+    }
     const savedAt = new Date();
     this.#settings.set(settings.environment, { settings, savedAt });
     return savedAt;
@@ -121,10 +141,16 @@ export class AlertSettingsService {
     return (await this.#repository.get(environment))?.settings ?? defaultSettings(environment);
   }
 
-  /** The settings and when they were saved: null when never, and the defaults are answered. */
+  /**
+   * The settings and when they were saved, null when never. The defaults are answered then, and for
+   * settings that cannot be used: saving over these names when they were saved.
+   */
   async view(environment: Environment): Promise<{ settings: AlertSettings; savedAt: Date | null }> {
     const saved = await this.#repository.get(environment);
-    return saved ?? { settings: defaultSettings(environment), savedAt: null };
+    return {
+      settings: saved?.settings ?? defaultSettings(environment),
+      savedAt: saved?.savedAt ?? null,
+    };
   }
 
   /**
@@ -135,6 +161,7 @@ export class AlertSettingsService {
   async save(
     environment: Environment,
     input: SettingsInput,
+    expectedSavedAt?: Date | null,
   ): Promise<{ settings: AlertSettings; savedAt: Date }> {
     const channels = input.channels.map(
       (channel): Channel =>
@@ -152,7 +179,9 @@ export class AlertSettingsService {
     if (problems.length > 0) {
       throw new InvalidAlertSettings(`The settings cannot be saved: ${problems.join("; ")}.`);
     }
-    return { settings, savedAt: await this.#repository.save(settings) };
+    const savedAt = await this.#repository.save(settings, expectedSavedAt);
+    if (savedAt === undefined) throw new AlertSettingsChanged();
+    return { settings, savedAt };
   }
 
   /**
@@ -163,7 +192,7 @@ export class AlertSettingsService {
    */
   async sendTest(environment: Environment): Promise<{ id: string; channels: number }> {
     const saved = await this.#repository.get(environment);
-    const channels = saved?.settings.channels.length ?? 0;
+    const channels = saved?.settings?.channels.length ?? 0;
     if (channels === 0) {
       throw new NoAlertChannel(
         "There is no saved channel to send a test alert to: save settings with a channel first.",

@@ -170,7 +170,8 @@ describe("sending back a message with the versions of its flow", () => {
 
   it("sends back several messages at once, each with its own flow's versions", async () => {
     const { bulk, queue, audit } = await setup();
-    const result = (await bulk("test", { messageIds: [FAILED, DELIVERED, PRODUCTION] })).json();
+    const messageIds = [FAILED, DELIVERED, PRODUCTION];
+    const result = (await bulk("test", { messageIds, deliverAgain: [DELIVERED] })).json();
     expect(result).toMatchObject({ replayed: 2, refused: 1 });
     // A message of another environment is not there for this action.
     expect(result.items[2]).toMatchObject({ messageId: PRODUCTION, status: 404 });

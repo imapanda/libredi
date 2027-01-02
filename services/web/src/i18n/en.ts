@@ -79,6 +79,7 @@ export const en = {
   "messages.column.state": "State",
   "messages.column.size": "Size",
   "messages.column.id": "Message id",
+  "messages.replayed": "Replayed: {state}",
   "messages.noFileName": "(no name)",
   "messages.noPartner": "Not known yet",
   "environment.test": "Test",
@@ -212,6 +213,8 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
+  "replay.redeliverFile":
+    "Its file was delivered, whole or in part, or is on its way: it will be delivered again. I confirm the replay.",
   "replay.versions": "Mapping versions",
   "replay.fromFlow": "Those its flow runs now",
   "replay.choose": "A version I choose",
@@ -288,6 +291,7 @@ export const en = {
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
+  "promotion.checkWarnings": "Once promoted, the flow will not receive its files:",
   "promotion.checkFailed": "The promotion would be refused:",
   "promotion.checkAgain": "Check again",
   "tokens.title": "API tokens",

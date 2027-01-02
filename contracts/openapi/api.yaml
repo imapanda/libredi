@@ -1178,6 +1178,12 @@ paths:
         direction and message is replaced, or created. A partner production does not have yet is
         copied there with its identifiers, unless one of them names another partner of production
         (422).
+
+        The request names the report that was read (`reviewed`, the `digest` of
+        `checkFlowPromotion`): when the flow, its partner or production changed since, so that the
+        promotion would do anything else, nothing changes and the answer is 409
+        (`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner
+        it created in production.
       x-libredi-role: admin
       x-libredi-audit: flow.promote
       x-libredi-environments: [production]
@@ -1193,6 +1199,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionRequest"
       responses:
         "200":
           description: The production flow, and the fixtures that passed.
@@ -1211,7 +1223,14 @@ paths:
         Records a new message from the same archived file, linked to the original by `replayOf`,
         with the mapping versions chosen, and starts its processing (decided for #98 on
         2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or
-        `acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.
+        `acknowledged` message is replayed (409 otherwise).
+
+        A replay that would deliver again what was delivered, or is on its way, has to ask for it
+        (`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was
+        delivered or acknowledged, another message of the same file, by replays, did not fail, or
+        some of the interchanges of the file were received already in another message
+        (`INTERCHANGE_RECEIVED_ALREADY`).
+
         Operators replay in test; in production, admins of production, with promoted versions only
         (403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions
         the message's flow runs now (422 when it has no flow, or a flow without mappings): the
@@ -2204,6 +2223,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2274,6 +2299,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2543,6 +2574,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2605,11 +2642,19 @@ components:
             type: string
     PromotionReport:
       type: object
-      required: [passed, mappings, problems]
+      required: [passed, digest, mappings, problems, warnings]
       additionalProperties: false
       properties:
         passed:
           type: boolean
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: |
+            Names all that the promotion would put in production (the flow with its settings, the
+            versions of its mappings, a partner production does not have) and what it meets there, as
+            it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+            with it.
         mappings:
           type: array
           items:
@@ -2619,6 +2664,23 @@ components:
           description: What else stops the promotion, such as an endpoint missing in production.
           items:
             type: string
+        warnings:
+          type: array
+          description: |
+            What does not stop the promotion, and keeps the files of the flow out of production until
+            it changes: its partner, or the endpoint its files come through, is turned off there.
+          items:
+            type: string
+    PromotionRequest:
+      type: object
+      description: The promotion of what a report said, and of nothing else.
+      required: [reviewed]
+      additionalProperties: false
+      properties:
+        reviewed:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The `digest` of the report that was read (`checkFlowPromotion`).
     PromotionResult:
       type: object
       required: [flow, report]
@@ -2667,6 +2729,21 @@ components:
         replayOf:
           type: [string, "null"]
           description: The message this one replays, when a person replayed it (POST .../replay).
+        replay:
+          type: [object, "null"]
+          description: |
+            The message that took this one over, when it was replayed: the newest replay, or replay
+            of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+            nothing is left to do for this message, and replaying it again would deliver its file
+            twice.
+          required: [id, state]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+            state:
+              type: string
+              enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
         receivedAt:
           type: string
           format: date-time
@@ -2988,6 +3065,11 @@ components:
       description: How a message is replayed.
       additionalProperties: false
       properties:
+        deliverAgain:
+          type: boolean
+          description: |
+            Deliver the file again, when it was delivered already or is on its way: without it, such
+            a replay is refused (409, `WOULD_DELIVER_AGAIN`).
         mappings:
           type: array
           description: |
@@ -3008,6 +3090,16 @@ components:
       required: [messageIds]
       additionalProperties: false
       properties:
+        deliverAgain:
+          type: array
+          description: |
+            Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+            is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+            that somebody else replayed meanwhile included, and the others go on.
+          maxItems: 100
+          items:
+            type: string
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         messageIds:
           type: array
           minItems: 1
@@ -3045,6 +3137,9 @@ components:
         status:
           type: [integer, "null"]
           description: For a refusal, the status a single replay would have had (404, 409, 422).
+        code:
+          type: [string, "null"]
+          description: The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
         detail:
           type: [string, "null"]
           description: For a refusal, why.
@@ -3606,6 +3701,12 @@ components:
       required: [failed, stuckAfterMinutes, acknowledgementWithinMinutes, consoleUrl, channels]
       additionalProperties: false
       properties:
+        expectedSavedAt:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)
+            when someone saved others since. Without it, the settings replace whatever is there.
         failed:
           type: boolean
         stuckAfterMinutes:
@@ -3839,7 +3940,9 @@ components:
             `IDEMPOTENCY_KEY_REUSED` (409),
             `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
             (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-            `PARTNER_DAILY_BYTES_REACHED` (429).
+            `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
+            `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
+            twice has `WOULD_DELIVER_AGAIN` (409).
         detail:
           type: string
         instance:

@@ -1622,7 +1622,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Promote a flow to production",
-        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n",
+        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n\nThe request names the report that was read (`reviewed`, the `digest` of\n`checkFlowPromotion`): when the flow, its partner or production changed since, so that the\npromotion would do anything else, nothing changes and the answer is 409\n(`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner\nit created in production.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "flow.promote",
         "x-libredi-environments": [
@@ -1647,6 +1647,16 @@ export const openapi: { readonly [key: string]: unknown } = {
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The production flow, and the fixtures that passed.",
@@ -1671,7 +1681,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Replay a message, as a new message",
-        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
+        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise).\n\nA replay that would deliver again what was delivered, or is on its way, has to ask for it\n(`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was\ndelivered or acknowledged, another message of the same file, by replays, did not fail, or\nsome of the interchanges of the file were received already in another message\n(`INTERCHANGE_RECEIVED_ALREADY`).\n\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
         "x-libredi-assistant": true,
         "x-libredi-role-in-production": "admin",
@@ -3065,6 +3075,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,\nand nothing is changed. Without it, the change is made to whatever is there.\n"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -3193,6 +3208,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,\nand nothing is changed. Without it, the change is made to whatever is there.\n"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -3684,6 +3704,11 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,\nand nothing is changed. Without it, the change is made to whatever is there.\n"
+          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -3801,13 +3826,20 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "required": [
           "passed",
+          "digest",
           "mappings",
-          "problems"
+          "problems",
+          "warnings"
         ],
         "additionalProperties": false,
         "properties": {
           "passed": {
             "type": "boolean"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Names all that the promotion would put in production (the flow with its settings, the\nversions of its mappings, a partner production does not have) and what it meets there, as\nit is (the endpoints, the partner, the flow it replaces). The promotion is asked for\nwith it.\n"
           },
           "mappings": {
             "type": "array",
@@ -3821,6 +3853,28 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "type": "string"
             }
+          },
+          "warnings": {
+            "type": "array",
+            "description": "What does not stop the promotion, and keeps the files of the flow out of production until\nit changes: its partner, or the endpoint its files come through, is turned off there.\n",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PromotionRequest": {
+        "type": "object",
+        "description": "The promotion of what a report said, and of nothing else.",
+        "required": [
+          "reviewed"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reviewed": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The `digest` of the report that was read (`checkFlowPromotion`)."
           }
         }
       },
@@ -3929,6 +3983,36 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "description": "The message this one replays, when a person replayed it (POST .../replay)."
+          },
+          "replay": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The message that took this one over, when it was replayed: the newest replay, or replay\nof a replay, that did not fail, else the newest one. With a `state` other than `failed`,\nnothing is left to do for this message, and replaying it again would deliver its file\ntwice.\n",
+            "required": [
+              "id",
+              "state"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "received",
+                  "duplicate",
+                  "parsed",
+                  "validated",
+                  "mapped",
+                  "delivered",
+                  "acknowledged",
+                  "failed"
+                ]
+              }
+            }
           },
           "receivedAt": {
             "type": "string",
@@ -4530,6 +4614,10 @@ export const openapi: { readonly [key: string]: unknown } = {
         "description": "How a message is replayed.",
         "additionalProperties": false,
         "properties": {
+          "deliverAgain": {
+            "type": "boolean",
+            "description": "Deliver the file again, when it was delivered already or is on its way: without it, such\na replay is refused (409, `WOULD_DELIVER_AGAIN`).\n"
+          },
           "mappings": {
             "type": "array",
             "description": "The mapping versions to run, in the order they run; each must exist. Left out, the\nversions the message's flow runs now: what sends back a message whose processing\nstopped (#439).\n",
@@ -4554,6 +4642,15 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "additionalProperties": false,
         "properties": {
+          "deliverAgain": {
+            "type": "array",
+            "description": "Those of `messageIds` whose file is to be delivered again, when it was delivered already or\nis on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one\nthat somebody else replayed meanwhile included, and the others go on.\n",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
           "messageIds": {
             "type": "array",
             "minItems": 1,
@@ -4615,6 +4712,13 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "description": "For a refusal, the status a single replay would have had (404, 409, 422)."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`)."
           },
           "detail": {
             "type": [
@@ -5563,6 +5667,14 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "additionalProperties": false,
         "properties": {
+          "expectedSavedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)\nwhen someone saved others since. Without it, the settings replace whatever is there.\n"
+          },
           "failed": {
             "type": "boolean"
           },
@@ -5926,7 +6038,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "code": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
-            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429).\n"
+            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has\n`CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file\ntwice has `WOULD_DELIVER_AGAIN` (409).\n"
           },
           "detail": {
             "type": "string"

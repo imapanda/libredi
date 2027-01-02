@@ -33,6 +33,8 @@ export interface ConfigurationRepository {
   getEndpoint(environment: string, id: string): Promise<Endpoint | undefined>;
   /** The endpoint of an environment with this id or, when there is none, this name. */
   findEndpoint(environment: string, idOrName: string): Promise<Endpoint | undefined>;
+  /** Inside a transaction: another change of the endpoint waits until it ends (#699). */
+  lockEndpoint(id: string): Promise<void>;
   saveEndpoint(endpoint: Endpoint): Promise<void>;
 
   /** Every mapping, each with its newest version's number: no version is read for it (#581). */
@@ -56,6 +58,8 @@ export interface ConfigurationRepository {
 
   listFlows(environment: string): Promise<Flow[]>;
   getFlow(environment: string, id: string): Promise<Flow | undefined>;
+  /** Inside a transaction: another change of the flow waits until it ends (#699). */
+  lockFlow(id: string): Promise<void>;
   saveFlow(flow: Flow): Promise<void>;
 }
 
@@ -112,6 +116,8 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
       (await this.listEndpoints(environment)).find((endpoint) => endpoint.name === idOrName)
     );
   }
+  /** Nothing to take, as for the mappings. */
+  async lockEndpoint(_id: string): Promise<void> {}
   async saveEndpoint(endpoint: Endpoint) {
     this.#endpoints.set(endpoint.id, endpoint);
   }
@@ -166,6 +172,8 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     const flow = this.#flows.get(id);
     return flow?.environment === environment ? flow : undefined;
   }
+  /** Nothing to take, as for the mappings. */
+  async lockFlow(_id: string): Promise<void> {}
   async saveFlow(flow: Flow) {
     const same = [...this.#flows.values()].find(
       (other) =>

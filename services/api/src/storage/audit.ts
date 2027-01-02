@@ -11,6 +11,7 @@ import {
   UnknownAuditCursor,
 } from "../audit/log.ts";
 import { TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
+import { change, inOpenTransaction, inTransaction, sharedPool } from "./transaction.ts";
 
 /*
  * The audit log on api.audit_log (migration 0005), which the api's role may only add to and read
@@ -107,11 +108,19 @@ const visible = (environments: string, every: string, tokenActions: string) =>
       ELSE true
     END)`;
 
+/** Whether PostgreSQL refused a row for what it holds: a value, a constraint, a size. */
+const refusesTheData = (error: unknown): boolean =>
+  /^(22|23|54)/.test(String((error as { code?: unknown } | null)?.code));
+
 export class PgAuditLog implements AuditLog {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
+  }
+
+  atomically<T>(work: () => Promise<T>): Promise<T> {
+    return change(this.#pool, work);
   }
 
   async record(entry: NewAuditEntry): Promise<AuditEntry> {
@@ -135,6 +144,9 @@ export class PgAuditLog implements AuditLog {
       targetId: clip(entry.targetId),
       details,
     };
+    // In the transaction of a change, a refused insertion is undone alone, and the next one tried.
+    const alone = <T>(work: () => Promise<T>) =>
+      inOpenTransaction(this.#pool) ? inTransaction(this.#pool, work) : work();
     const insert = (row: NewAuditEntry) =>
       this.#pool.query<{ id: string; at: Date }>(
         `INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
@@ -160,11 +172,13 @@ export class PgAuditLog implements AuditLog {
     let rows: { id: string; at: Date }[];
     let kept = saved;
     try {
-      ({ rows } = await insert(saved));
-    } catch {
+      ({ rows } = await alone(() => insert(saved)));
+    } catch (error) {
       // Whatever the database refused in what was recorded, who did what stays: the entry again,
       // with its details replaced by a mark. Only a database that refuses this too fails the entry.
-      kept = { ...saved, details: { dropped: true } };
+      if (refusesTheData(error)) kept = { ...saved, details: { dropped: true } };
+      // For another reason (a lock, a timeout), the change is made again whole, or not at all.
+      else if (inOpenTransaction(this.#pool)) throw error;
       ({ rows } = await insert(kept));
     }
     const row = rows[0];
@@ -181,10 +195,10 @@ export class PgAuditLog implements AuditLog {
    * every admin.
    */
   async list(query: AuditQuery): Promise<AuditPage> {
-    const environments = query.visibleEnvironments;
+    const allowed = query.visibleEnvironments;
     const everyEnvironment =
-      environments === undefined || TOKEN_ENVIRONMENTS.every((key) => environments.includes(key));
-    const seen = environments === undefined ? null : [...environments];
+      allowed === undefined || TOKEN_ENVIRONMENTS.every((key) => allowed.includes(key));
+    const seen = allowed === undefined ? null : [...allowed];
     if (query.cursor !== undefined) {
       // An entry the reader does not see is no cursor of its: the answer does not tell it is there.
       const known =
@@ -210,8 +224,8 @@ export class PgAuditLog implements AuditLog {
         ? [query.environment]
         : everyEnvironment
           ? undefined
-          : [...environments];
-    const read =
+          : [...allowed];
+    const environments =
       wanted === undefined
         ? undefined
         : (
@@ -235,10 +249,12 @@ export class PgAuditLog implements AuditLog {
         ORDER BY a.id DESC
         LIMIT $9`;
     const pages =
-      read === undefined
+      environments === undefined
         ? [page("")]
         : [
-            ...read.map((_, index) => page(`a.environment_id = $${11 + index}::smallint AND`)),
+            ...environments.map((_, index) =>
+              page(`a.environment_id = $${11 + index}::smallint AND`),
+            ),
             page("a.environment_id IS NULL AND"),
           ];
     const { rows } = await this.#pool.query<Row>(
@@ -258,7 +274,7 @@ export class PgAuditLog implements AuditLog {
         everyEnvironment,
         query.limit + 1,
         [...TOKEN_ACTIONS],
-        ...(read ?? []),
+        ...(environments ?? []),
       ],
     );
     const items = rows.slice(0, query.limit).map(entryOf);

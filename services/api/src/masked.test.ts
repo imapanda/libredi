@@ -26,6 +26,7 @@ describe("what a caller who may not change a setting reads of it (#469)", () => 
       url: "https://hooks.example.com/in/k3y",
       fallbacks: [{ to: " HTTPS://backup.example.com/k3y" }, "http://[::1]:9000/k3y"],
       remote: "sftp://edi@sftp.example.com:2222/in/k3y",
+      relative: "//hooks.example.com/in/k3y",
       host: "sftp.example.com",
       path: "/in/https",
       note: "ask: the partner",
@@ -38,7 +39,36 @@ describe("what a caller who may not change a setting reads of it (#469)", () => 
       ...settings,
       url: "https://hooks.example.com/…",
       remote: "sftp://sftp.example.com:2222/…",
+      relative: "…",
       fallbacks: [{ to: "https://backup.example.com/…" }, "http://[::1]:9000/…"],
+    });
+  });
+
+  it("is nothing of what was saved under the name of a secret, before it was refused", () => {
+    expect(
+      maskedSettings({
+        bearer: "s3cret",
+        tls: { privateKeyPem: "s3cret", verify: true },
+        keys: [{ hmac: "s3cret" }],
+        pw: { value: "s3cret" },
+        auth: { type: "basic", user: "edi", value: "s3cret", other: { env: "NAME" } },
+        login: { auth: ["s3cret"] },
+        password: { stored: "password" },
+        requirePassword: true,
+        token: null,
+        publicKey: "ssh-ed25519 AAAA",
+      }),
+    ).toEqual({
+      bearer: "…",
+      tls: { privateKeyPem: "…", verify: true },
+      keys: [{ hmac: "…" }],
+      pw: "…",
+      auth: { type: "basic", user: "edi", value: "…", other: { env: "NAME" } },
+      login: { auth: "…" },
+      password: { stored: "password" },
+      requirePassword: true,
+      token: null,
+      publicKey: "ssh-ed25519 AAAA",
     });
   });
 
@@ -94,6 +124,22 @@ describe("an address, as an assistant reads it", () => {
     expect(givenBack(read, saved)).toEqual(saved);
     expect(hasMasked(read)).toBe(true);
     expect(hasMasked(saved)).toBe(false);
+  });
+
+  it("is so of what was saved under the name of a secret, which is given back whole", () => {
+    const saved = {
+      auth: { type: "basic", user: "edi", value: "s3cret" },
+      pw: { value: "s3cret" },
+    };
+    const read = maskedSettings({ ...saved, relative: "//host/k3y" });
+    expect(JSON.stringify(read)).not.toMatch(/s3cret|k3y/);
+    expect(givenBack(read, { ...saved, relative: "//host/k3y" })).toEqual({
+      ...saved,
+      relative: "//host/k3y",
+    });
+    const moved = givenBack({ note: "…", auth: { user: "…" } }, saved);
+    expect(JSON.stringify(moved)).not.toContain("s3cret");
+    expect(hasMasked(moved)).toBe(true);
   });
 
   it("does not go where it was not: another setting, or an address of another host", () => {

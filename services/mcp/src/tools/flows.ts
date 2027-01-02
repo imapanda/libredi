@@ -345,6 +345,7 @@ export function registerFlowTools(tools: Toolbox): void {
       }));
       const value = {
         problems: report.problems,
+        warnings: report.warnings,
         mappings,
         tablesChanged: await tablesSincePromotion(report.mappings, api),
       };
@@ -353,8 +354,12 @@ export function registerFlowTools(tools: Toolbox): void {
           ? NOTHING
           : say` Codes of its lookup tables changed (tablesChanged): tell the user which, no field shows them.`;
       if (report.passed) {
+        const warned =
+          report.warnings.length > 0
+            ? say` The warnings stop nothing: tell the user what they say.`
+            : NOTHING;
         return result(
-          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.${tables}`,
+          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.${warned}${tables}`,
           { value },
         );
       }

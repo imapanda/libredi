@@ -1,7 +1,7 @@
 import type { AlertSettings } from "@libredi/alerts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
+import { type AuditLog, audit, audited } from "../audit/log.ts";
 import { byAssistant } from "../audit/mcp.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { digestedUrl, isMasked, maskedUrl } from "../masked.ts";
@@ -100,39 +100,64 @@ export function registerAlertRoutes(
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
-      let { body } = request;
+      const { expectedSavedAt, ...given } = request.body;
+      let input = given;
+      let expected = expectedSavedAt == null ? expectedSavedAt : new Date(expectedSavedAt);
       if (byAssistant(request)) {
         const now = await alerts.view(request.params.environment);
-        // The first ones take the place of the worker's file, and people sign in where alerts link
-        // to. Read, then saved: what a person saves in between is lost, as between two people.
-        if (now.savedAt === null || now.settings.consoleUrl !== request.body.consoleUrl) {
+        // The first ones take the place of the worker's file, and people sign in where alerts link to.
+        if (now.savedAt === null || now.settings.consoleUrl !== given.consoleUrl) {
           return sendProblem(request, reply, 403, {
             detail:
               "The first alert settings of an environment, and the address of the console that alerts link to, are a person's to save.",
           });
         }
+        // What a person saves between this reading and the saving is not lost: a conflict (409).
+        if (expected === undefined) expected = now.savedAt;
         // A webhook given back as it was read keeps its address, its own: each is read differently.
         const saved = new Map(
           now.settings.channels.flatMap((channel) =>
             channel.type === "webhook" ? [[digestedUrl(channel.url), channel.url]] : [],
           ),
         );
-        body = {
-          ...body,
-          channels: body.channels.map((channel) =>
+        input = {
+          ...given,
+          channels: given.channels.map((channel) =>
             channel.type === "webhook"
               ? { ...channel, url: saved.get(channel.url) ?? channel.url }
               : channel,
-          ) as typeof body.channels,
+          ) as typeof given.channels,
         };
-        if (body.channels.some((channel) => channel.type === "webhook" && isMasked(channel.url))) {
+        if (input.channels.some((channel) => channel.type === "webhook" && isMasked(channel.url))) {
           return sendProblem(request, reply, 400, {
             detail:
               "A webhook has a masked address (it ends with “…” and a digest) that is none of the saved ones: give the whole address, or the one read.",
           });
         }
       }
-      const result = await alerts.save(request.params.environment, body);
+      const result = await audited(
+        log,
+        request,
+        () => alerts.save(request.params.environment, input, expected),
+        ({ settings: saved }) => ({
+          action: "alert-settings.save",
+          environment: saved.environment,
+          targetType: "alert-settings",
+          targetId: saved.environment,
+          // What alerts and how many channels; not the addresses or URLs.
+          details: {
+            failed: saved.failed,
+            stuckAfterMinutes: saved.stuckAfterMinutes,
+            acknowledgementWithinMinutes: saved.acknowledgementWithinMinutes,
+            emailChannels: saved.channels.filter((channel) => channel.type === "email").length,
+            webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
+            // Where the alerts now go and where they link to, without an address or a URL's path:
+            // the endpoints of the connectors that send them, and the host of the console.
+            endpoints: [...new Set(saved.channels.map((channel) => channel.endpoint ?? ""))],
+            consoleHost: new URL(saved.consoleUrl).host,
+          },
+        }),
+      );
       const saved = result.settings;
       // JSON, never HTML: the saved settings echo what was sent.
       reply.header("content-type", "application/json; charset=utf-8");
@@ -140,24 +165,6 @@ export function registerAlertRoutes(
         { environment: saved.environment, channels: saved.channels.length },
         "alert settings saved",
       );
-      // What alerts and how many channels; not the addresses or URLs.
-      await audit(log, request, {
-        action: "alert-settings.save",
-        environment: saved.environment,
-        targetType: "alert-settings",
-        targetId: saved.environment,
-        details: {
-          failed: saved.failed,
-          stuckAfterMinutes: saved.stuckAfterMinutes,
-          acknowledgementWithinMinutes: saved.acknowledgementWithinMinutes,
-          emailChannels: saved.channels.filter((channel) => channel.type === "email").length,
-          webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
-          // Where the alerts now go and where they link to, without an address or a URL's path:
-          // the endpoints of the connectors that send them, and the host of the console.
-          endpoints: [...new Set(saved.channels.map((channel) => channel.endpoint ?? ""))],
-          consoleHost: new URL(saved.consoleUrl).host,
-        },
-      });
       return settingsView(result, true, byAssistant(request));
     },
   );
@@ -169,18 +176,23 @@ export function registerAlertRoutes(
       schema: { params: Params, response: { 202: AlertTestResult } },
     },
     async (request, reply) => {
-      const sent = await alerts.sendTest(request.params.environment);
+      const { environment } = request.params;
+      const sent = await audited(
+        log,
+        request,
+        () => alerts.sendTest(environment),
+        ({ id, channels }) => ({
+          action: "alert-settings.test",
+          environment,
+          targetType: "alert-settings",
+          targetId: environment,
+          details: { alertId: id, channels },
+        }),
+      );
       request.log.info(
         { alertId: sent.id, channels: sent.channels },
         "test alert asked: the next sweep sends it",
       );
-      await audit(log, request, {
-        action: "alert-settings.test",
-        environment: request.params.environment,
-        targetType: "alert-settings",
-        targetId: request.params.environment,
-        details: { alertId: sent.id, channels: sent.channels },
-      });
       reply.code(202);
       return sent;
     },
@@ -235,22 +247,26 @@ export function registerAlertRoutes(
         });
       }
       const note = request.body.note ?? null;
-      const done = await incidents.acknowledge(environment, incident, {
-        tokenId: request.token?.id ?? "",
-        note,
-      });
+      const done = await audited(
+        log,
+        request,
+        () =>
+          incidents.acknowledge(environment, incident, { tokenId: request.token?.id ?? "", note }),
+        // Once: acknowledged before, nothing is changed.
+        (done) =>
+          done?.created
+            ? {
+                action: "alert.acknowledge",
+                environment,
+                targetType: "message",
+                targetId: done.item.messageId,
+                details: { incident, kind: done.item.kind, note },
+              }
+            : undefined,
+      );
       if (done === undefined) {
         return sendProblem(request, reply, 404, {
           detail: "There is no such incident in this environment now.",
-        });
-      }
-      if (done.created) {
-        await audit(log, request, {
-          action: "alert.acknowledge",
-          environment,
-          targetType: "message",
-          targetId: done.item.messageId,
-          details: { incident, kind: done.item.kind, note },
         });
       }
       reply.code(done.created ? 201 : 200);

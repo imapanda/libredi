@@ -1,10 +1,11 @@
-/** Whether a text has a masked address, as the api gives an assistant those of the settings. */
+/** Whether a text is masked or has a masked address, as the api gives an assistant the settings. */
 export const isMasked = (text: string): boolean =>
   text.includes("…") &&
-  text.split(/\s+/).some((word) => {
-    const start = word.search(/https?:|:\/\//i);
-    return start !== -1 && word.lastIndexOf("…") > start;
-  });
+  (text.trim() === "…" ||
+    text.split(/\s+/).some((word) => {
+      const start = word.search(/https?:|:\/\//i);
+      return start !== -1 && word.lastIndexOf("…") > start;
+    }));
 
 /**
  * Whether settings give a masked address elsewhere than where it was read: the api keeps one given back

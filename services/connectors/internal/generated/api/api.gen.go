@@ -465,6 +465,42 @@ func (e MessageDirection) Valid() bool {
 	}
 }
 
+// Defines values for MessageReplayState.
+const (
+	MessageReplayStateAcknowledged MessageReplayState = "acknowledged"
+	MessageReplayStateDelivered    MessageReplayState = "delivered"
+	MessageReplayStateDuplicate    MessageReplayState = "duplicate"
+	MessageReplayStateFailed       MessageReplayState = "failed"
+	MessageReplayStateMapped       MessageReplayState = "mapped"
+	MessageReplayStateParsed       MessageReplayState = "parsed"
+	MessageReplayStateReceived     MessageReplayState = "received"
+	MessageReplayStateValidated    MessageReplayState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageReplayState enum.
+func (e MessageReplayState) Valid() bool {
+	switch e {
+	case MessageReplayStateAcknowledged:
+		return true
+	case MessageReplayStateDelivered:
+		return true
+	case MessageReplayStateDuplicate:
+		return true
+	case MessageReplayStateFailed:
+		return true
+	case MessageReplayStateMapped:
+		return true
+	case MessageReplayStateParsed:
+		return true
+	case MessageReplayStateReceived:
+		return true
+	case MessageReplayStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageState.
 const (
 	MessageStateAcknowledged MessageState = "acknowledged"
@@ -1285,9 +1321,13 @@ type EndpointTestStepStep string
 
 // EndpointUpdate defines model for EndpointUpdate.
 type EndpointUpdate struct {
-	Enabled  *bool                   `json:"enabled,omitempty"`
-	Name     *string                 `json:"name,omitempty"`
-	Settings *map[string]interface{} `json:"settings,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
+	Name              *string                 `json:"name,omitempty"`
+	Settings          *map[string]interface{} `json:"settings,omitempty"`
 }
 
 // Environment defines model for Environment.
@@ -1363,11 +1403,15 @@ type FlowUpdate struct {
 	Acknowledgement       *FlowUpdateAcknowledgement `json:"acknowledgement,omitempty"`
 	DestinationEndpointId *string                    `json:"destinationEndpointId,omitempty"`
 	Enabled               *bool                      `json:"enabled,omitempty"`
-	Mappings              *[]FlowMapping             `json:"mappings,omitempty"`
-	Name                  *string                    `json:"name,omitempty"`
-	Settings              *map[string]interface{}    `json:"settings,omitempty"`
-	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
-	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
+	Mappings          *[]FlowMapping          `json:"mappings,omitempty"`
+	Name              *string                 `json:"name,omitempty"`
+	Settings          *map[string]interface{} `json:"settings,omitempty"`
+	SourceEndpointId  *string                 `json:"sourceEndpointId,omitempty"`
+	Validation        *FlowUpdateValidation   `json:"validation,omitempty"`
 }
 
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
@@ -1511,6 +1555,15 @@ type Message struct {
 	PartnerId  *string   `json:"partnerId"`
 	ReceivedAt time.Time `json:"receivedAt"`
 
+	// Replay The message that took this one over, when it was replayed: the newest replay, or replay
+	// of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+	// nothing is left to do for this message, and replaying it again would deliver its file
+	// twice.
+	Replay *struct {
+		Id    string             `json:"id"`
+		State MessageReplayState `json:"state"`
+	} `json:"replay,omitempty"`
+
 	// ReplayOf The message this one replays, when a person replayed it (POST .../replay).
 	ReplayOf *string `json:"replayOf"`
 	Size     int     `json:"size"`
@@ -1522,11 +1575,19 @@ type Message struct {
 // MessageDirection defines model for Message.Direction.
 type MessageDirection string
 
+// MessageReplayState defines model for Message.Replay.State.
+type MessageReplayState string
+
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
 
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
+	// DeliverAgain Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+	// is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+	// that somebody else replayed meanwhile included, and the others go on.
+	DeliverAgain *[]string `json:"deliverAgain,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
 	// message runs the versions its own flow runs now.
 	Mappings   *[]FlowMapping `json:"mappings,omitempty"`
@@ -1538,6 +1599,9 @@ type MessageBulkReplay struct {
 
 // MessageBulkReplayItem What became of one message of a bulk replay.
 type MessageBulkReplayItem struct {
+	// Code The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
+	Code *string `json:"code,omitempty"`
+
 	// Detail For a refusal, why.
 	Detail    *string                      `json:"detail"`
 	MessageId string                       `json:"messageId"`
@@ -1698,6 +1762,10 @@ type MessageOutputFile struct {
 
 // MessageReplay How a message is replayed.
 type MessageReplay struct {
+	// DeliverAgain Deliver the file again, when it was delivered already or is on its way: without it, such
+	// a replay is refused (409, `WOULD_DELIVER_AGAIN`).
+	DeliverAgain *bool `json:"deliverAgain,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
 	// versions the message's flow runs now: what sends back a message whose processing
 	// stopped (#439).
@@ -1861,9 +1929,13 @@ type PartnerList struct {
 
 // PartnerUpdate defines model for PartnerUpdate.
 type PartnerUpdate struct {
-	Active      *bool                `json:"active,omitempty"`
-	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
-	Name        *string              `json:"name,omitempty"`
+	Active *bool `json:"active,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time           `json:"expectedUpdatedAt,omitempty"`
+	Identifiers       *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name              *string              `json:"name,omitempty"`
 }
 
 // Problem Problem details for HTTP APIs (RFC 9457).
@@ -1873,7 +1945,9 @@ type Problem struct {
 	// `IDEMPOTENCY_KEY_REUSED` (409),
 	// `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-	// `PARTNER_DAILY_BYTES_REACHED` (429).
+	// `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
+	// `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
+	// twice has `WOULD_DELIVER_AGAIN` (409).
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
@@ -1904,11 +1978,26 @@ type ProblemErrorsLocation string
 
 // PromotionReport defines model for PromotionReport.
 type PromotionReport struct {
+	// Digest Names all that the promotion would put in production (the flow with its settings, the
+	// versions of its mappings, a partner production does not have) and what it meets there, as
+	// it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+	// with it.
+	Digest   string         `json:"digest"`
 	Mappings []MappingCheck `json:"mappings"`
 	Passed   bool           `json:"passed"`
 
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
+
+	// Warnings What does not stop the promotion, and keeps the files of the flow out of production until
+	// it changes: its partner, or the endpoint its files come through, is turned off there.
+	Warnings []string `json:"warnings"`
+}
+
+// PromotionRequest The promotion of what a report said, and of nothing else.
+type PromotionRequest struct {
+	// Reviewed The `digest` of the report that was read (`checkFlowPromotion`).
+	Reviewed string `json:"reviewed"`
 }
 
 // PromotionResult defines model for PromotionResult.

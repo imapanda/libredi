@@ -274,14 +274,23 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 
 ## What is turned off takes no file
 
-An administrator turns an endpoint off (`enabled: false`) or a partner (`active: false`), in the
-console or the api. From then on the api's intake refuses its files with 409 (`ENDPOINT_DISABLED`,
-`PARTNER_INACTIVE`) and records nothing of them: a file that came through the endpoint, a file
-through any endpoint of the partner, and a file sent with `POST /messages` as that partner, or by
-the ERP for it when the request names the partner. The connectors leave such a file where it is, on
-the partner's server, in the mailbox or in the gateway's `in/` folder, and try again at a later
-poll, so that it comes in once the endpoint or the partner is turned on again. The refusal is noted
-once an hour in the audit log (`message.refused`, with its code) and in the api's log.
+An administrator turns a partner off in the console, or with
+`PATCH /api/environments/<env>/partners/<id>` and `{"active": false}`, and an endpoint with
+`.../endpoints/<id>` and `{"enabled": false}`. From then on the api's intake refuses its files with
+409 (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and records nothing of them: a file that came through
+the endpoint, a file through any endpoint of the partner, and a file sent with `POST /messages` as
+that partner, or by the ERP for it when the request names the partner. The connectors leave such a
+file where it is, on the partner's server, in the mailbox or in the gateway's `in/` folder, and try
+again at a later poll, so that it comes in once the endpoint or the partner is turned on again. The
+refusal is noted once an hour in the audit log (`message.refused`, with its code) and in the api's
+log.
+
+**A partner that sends every file under the same name** (`orders.edi`) replaces the one that waits:
+only the last comes in. Before you turn such a partner or its endpoint off for more than one of its
+sendings, ask it to hold its files, or to name each one differently.
+
+A promotion says what is turned off in production (`warnings` of its report), and does not copy
+there a partner that is turned off in test.
 
 What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
 disable its flows (`enabled: false`, each message then fails with the reason until it is replayed)
@@ -665,6 +674,17 @@ segment and what to do (#335); the codes and what to do are in
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **No file is delivered twice by mistake.** A replay that would deliver again what was delivered,
+   or is on its way, is refused with 409 (`WOULD_DELIVER_AGAIN`) unless the request asks for it
+   (`"deliverAgain": true`; the console asks): the message was delivered or acknowledged, or its
+   partner refused it after the delivery (`CONTRL_REJECTED`), a part of its files arrived before
+   another failed it, a replay of it went through or is still running, or some of its interchanges
+   were received already in another message
+   ([`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already)). A replayed
+   message stays `failed`: the list and the api (`replay`) show which message took it over, and its
+   state. So *Messages*, state `failed`, select all, *Replay* may be done again the next day: "all"
+   leaves out what was replayed, and the api refuses the rest one by one.
 
    **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
    when its file is first read. Only a file refused before it was answered (an unknown sender, a

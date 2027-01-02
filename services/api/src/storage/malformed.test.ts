@@ -417,14 +417,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
       }),
       checkFlowPromotion: () => ({ parameters: { environment, id: flow } }),
-      promoteFlow: () => ({ parameters: { environment, id: flow } }),
+      promoteFlow: async () => ({
+        parameters: { environment, id: flow },
+        body: {
+          reviewed: (await api.call("POST", `${t}/flows/${flow}/promotion/check`)).body.digest,
+        },
+      }),
       replayMessage: () => ({
         parameters: {
           environment,
           id: message,
           "Idempotency-Key": unique("replay").replace(" ", "-"),
         },
-        body: { mappings: [{ mappingId: mapping, version: 1 }], reason: "tried again" },
+        body: {
+          mappings: [{ mappingId: mapping, version: 1 }],
+          reason: "tried again",
+          deliverAgain: true,
+        },
       }),
       replayMessages: () => ({
         parameters: { environment, "Idempotency-Key": unique("bulk").replace(" ", "-") },
@@ -432,6 +441,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           messageIds: [message],
           mappings: [{ mappingId: mapping, version: 1 }],
           reason: "tried again",
+          deliverAgain: [message],
         },
       }),
       listMessages: () => ({

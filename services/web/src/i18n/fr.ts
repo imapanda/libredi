@@ -81,6 +81,7 @@ export const fr: Messages = {
   "messages.column.state": "État",
   "messages.column.size": "Taille",
   "messages.column.id": "Identifiant",
+  "messages.replayed": "Rejoué\u00A0: {state}",
   "messages.noFileName": "(sans nom)",
   "messages.noPartner": "Pas encore connu",
   "environment.test": "Test",
@@ -217,6 +218,8 @@ export const fr: Messages = {
     "En production, un message est rejoué par un administrateur de la production, avec une version de mapping promue seulement.",
   "replay.redeliver":
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
+  "replay.redeliverFile":
+    "Son fichier a été livré, en tout ou en partie, ou va l’être\u00A0: il sera livré à nouveau. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
   "replay.fromFlow": "Celles que son flux exécute aujourd’hui",
   "replay.choose": "Une version que je choisis",
@@ -296,6 +299,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
+  "promotion.checkWarnings": "Une fois promu, le flux ne recevra pas ses fichiers\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",

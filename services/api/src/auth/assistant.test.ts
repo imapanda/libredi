@@ -1,5 +1,6 @@
 import { openapi } from "@libredi/contracts/openapi";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { AlertSettingsService } from "../alerts/service.ts";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { MCP_CALLS_PER_MINUTE } from "../audit/mcp.ts";
@@ -220,7 +221,7 @@ describe("the life of a token made for an assistant", () => {
     const person = await tokens.create({ name: "person", ...admin }, by);
     expect((await tokens.verify(bootstrap)).ok).toBe(false);
     await expect(tokens.revoke(person.token.id)).rejects.toThrow(LastAdminToken);
-    expect((await tokens.revoke(token.id))?.revokedAt).not.toBeNull();
+    expect((await tokens.revoke(token.id))?.token.revokedAt).not.toBeNull();
     expect(await tokens.hasActiveAdmin()).toBe(true);
   });
 
@@ -312,6 +313,35 @@ describe("the addresses a token made for an assistant reads (#149)", () => {
       const refused = await call(assistant, "PUT", at, { ...given, channels: [strange] });
       expect(refused.statusCode).toBe(400);
     }
+  });
+
+  it("are not saved over what a person saves meanwhile", async () => {
+    const { person, assistant, call } = await setup();
+    const at = "/environments/test/alert-settings";
+    const settings = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.com",
+      channels: [],
+    };
+    expect((await call(person, "PUT", at, settings)).statusCode).toBe(200);
+    const view = AlertSettingsService.prototype.view;
+    const spy = vi.spyOn(AlertSettingsService.prototype, "view");
+    spy.mockImplementationOnce(async function (this: AlertSettingsService, environment) {
+      const read = await view.call(this, environment);
+      // Saves are told apart by their time, in milliseconds.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await call(person, "PUT", at, { ...settings, stuckAfterMinutes: 45 });
+      return read;
+    });
+    const late = await call(assistant, "PUT", at, { ...settings, failed: false });
+    spy.mockRestore();
+    expect(late.statusCode).toBe(409);
+    expect((await call(person, "GET", at)).json()).toMatchObject({
+      failed: true,
+      stuckAfterMinutes: 45,
+    });
   });
 
   it("do not count who the token is among its calls", async () => {

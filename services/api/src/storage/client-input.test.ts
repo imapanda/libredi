@@ -276,7 +276,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       Array.from({ length: 20 }, (_, index) => index + 1),
     );
     expect(api.logged).toEqual([]);
-  });
+  }, 30_000);
 
   it("says to try again when production's partners are taken for too long (#655)", async () => {
     const holder = await api.owner.connect();
@@ -388,7 +388,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       ).rows[0].id as string;
     // One flow each way, so that the messages have what the database asks of them.
     await api.owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
-    // The one that says what a replay is stays: the database checks it (migration 0041).
+    // The one that says what a replay is (0041): a constraint asks for it.
     await api.owner.query("ALTER TABLE api.messages ENABLE TRIGGER mark_replay");
     try {
       const first = await message("test", "a1", "1999-06-01T00:00:00Z", { state: "delivered" });

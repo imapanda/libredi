@@ -31,6 +31,7 @@ import {
   processingOf,
   ReplayRefused,
   type StoredMessage,
+  type TakenOver,
 } from "./repository.ts";
 
 /** The id of a message: a UUID. Another id names none, and is answered without a query (#469). */
@@ -66,7 +67,10 @@ const NO_REPLAY: ReplayPolicy = {
   flowMappings: async () => undefined,
 };
 
-export function messageView(message: StoredMessage): z.input<typeof Message> {
+export function messageView(
+  message: StoredMessage,
+  replay: TakenOver | undefined,
+): z.input<typeof Message> {
   return {
     id: message.id,
     environment: message.environment,
@@ -79,6 +83,7 @@ export function messageView(message: StoredMessage): z.input<typeof Message> {
     state: message.state,
     duplicateOf: message.duplicateOf,
     replayOf: message.replayOf,
+    replay: replay === undefined ? null : { ...replay },
     receivedAt: message.receivedAt.toISOString(),
     // Only while it is failed: a message sent on again after a failure has no error left.
     error: message.state === "failed" ? (message.error ?? null) : null,
@@ -358,6 +363,12 @@ export function registerMessageRoutes(
   downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
 ): void {
   const refusals = new Refusals(log);
+  /** A message, with the one that took it over when it was replayed. */
+  const viewOf = async (message: StoredMessage) =>
+    messageView(message, (await intake.takenOver([message])).get(message.id));
+  /** The answer to a file: one just recorded was replayed by nobody, which needs no query. */
+  const answerOf = async ({ message, replayed }: { message: StoredMessage; replayed: boolean }) =>
+    replayed ? viewOf(message) : messageView(message, undefined);
   // POST /messages: files of a token in a minute, and the uploads this replica is receiving.
   const perToken = app.createRateLimit({
     max: UPLOADS_PER_MINUTE,
@@ -497,7 +508,7 @@ export function registerMessageRoutes(
         );
         await recordReceived(request, result, "upload");
         reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
-        return messageView(result.message);
+        return answerOf(result);
       },
     );
     done();
@@ -545,7 +556,7 @@ export function registerMessageRoutes(
       );
       await recordReceived(request, result, "archive");
       reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
-      return messageView(result.message);
+      return answerOf(result);
     },
   );
 
@@ -567,7 +578,11 @@ export function registerMessageRoutes(
         before: query.cursor,
         limit: query.limit === undefined ? 50 : Number(query.limit),
       });
-      return { items: page.items.map(messageView), nextCursor: page.nextCursor };
+      const replays = await intake.takenOver(page.items);
+      return {
+        items: page.items.map((message) => messageView(message, replays.get(message.id))),
+        nextCursor: page.nextCursor,
+      };
     },
   );
 
@@ -685,7 +700,7 @@ export function registerMessageRoutes(
     request: FastifyRequest,
     order: ReplayOrder,
     outcome: "success" | "refused",
-    details: Record<string, string | null>,
+    details: Record<string, string | boolean | null>,
   ) =>
     log === undefined
       ? undefined
@@ -699,6 +714,7 @@ export function registerMessageRoutes(
             // "flow": the versions of the message's flow, when they could not be read.
             versions: order.mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow",
             reason: order.reason ?? null,
+            ...(order.deliverAgain === true ? { deliverAgain: true } : {}),
             ...details,
           },
         });
@@ -730,6 +746,7 @@ export function registerMessageRoutes(
           messageId: order.id,
           mappings: order.mappings ?? [],
           reason: order.reason,
+          deliverAgain: order.deliverAgain,
           idempotencyKey: order.idempotencyKey,
           tokenId: request.token?.id ?? "",
           traceparent: traceparentOf(request.traceContext),
@@ -772,6 +789,7 @@ export function registerMessageRoutes(
         id,
         mappings: request.body.mappings,
         reason: request.body.reason,
+        deliverAgain: request.body.deliverAgain,
         idempotencyKey: request.headers["idempotency-key"],
       };
       const refusal = roleRefusal(request, environment);
@@ -781,7 +799,7 @@ export function registerMessageRoutes(
       }
       const { message, replayed } = await replayOne(request, order);
       reply.code(replayed ? 200 : 201);
-      return messageView(message);
+      return viewOf(message);
     },
   );
 
@@ -808,7 +826,7 @@ export function registerMessageRoutes(
       }
       const { environment } = request.params;
       const key = request.headers["idempotency-key"];
-      const { mappings, reason } = request.body;
+      const { mappings, reason, deliverAgain } = request.body;
       // The same message twice in one action is replayed once.
       const ids = [...new Set(request.body.messageIds)];
       const versions = mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow";
@@ -821,7 +839,13 @@ export function registerMessageRoutes(
               targetType: "messages",
               targetId: key,
               outcome,
-              details: { versions, reason: reason ?? null, messageIds: ids, ...details },
+              details: {
+                versions,
+                reason: reason ?? null,
+                ...(deliverAgain === undefined ? {} : { deliverAgain }),
+                messageIds: ids,
+                ...details,
+              },
             });
       const refusal = roleRefusal(request, environment);
       if (refusal !== undefined) {
@@ -839,6 +863,7 @@ export function registerMessageRoutes(
               id,
               mappings,
               reason,
+              deliverAgain: deliverAgain?.includes(id),
               idempotencyKey: `${key}:${id}`,
             });
             items.push({
@@ -846,6 +871,7 @@ export function registerMessageRoutes(
               outcome: replayed ? "already-replayed" : "replayed",
               replayId: message.id,
               status: null,
+              code: null,
               detail: null,
             });
           } catch (error) {
@@ -855,6 +881,7 @@ export function registerMessageRoutes(
               outcome: "refused",
               replayId: null,
               status: error.statusCode,
+              code: error.problemCode ?? null,
               detail: error.message,
             });
           }
@@ -899,7 +926,7 @@ export function registerMessageRoutes(
       if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
-      return messageView(message);
+      return viewOf(message);
     },
   );
 }
@@ -918,6 +945,8 @@ interface ReplayOrder {
     | readonly { readonly mappingId: string; readonly version: number }[]
     | undefined;
   readonly reason: string | undefined;
+  /** Whether the file may be delivered again, when it was already. */
+  readonly deliverAgain: boolean | undefined;
   readonly idempotencyKey: string | undefined;
 }
 

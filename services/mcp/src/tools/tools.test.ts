@@ -397,6 +397,16 @@ describe("mappings and flows", () => {
         { mappingId, since: 3, changes: ['units: "PCE" gave nothing, and gives "BX"'] },
       ],
     });
+
+    // What stops nothing is said: production has this partner, turned off.
+    const { configuration } = instance.api;
+    for (const { id: there } of await configuration.listPartners("production"))
+      await configuration.updatePartner("production", there, { active: false });
+    const warned = await ok(both, "check_promotion", { id });
+    expect(warned).toMatch(/^Ready: .* tell the user what they say\./);
+    expect(dataOf(warned)).toMatchObject({
+      warnings: expect.arrayContaining([expect.stringMatching(/is turned off in production/)]),
+    });
     // Without production, the token cannot run the checks: a refusal, in words.
     expect(await refused(admin, "check_promotion", { id })).toMatch(/needs access to production/);
   });
@@ -553,6 +563,23 @@ describe("messages", () => {
     const [item] = dataOf(replayed) as { replayId: string }[];
     const replay = dataOf(await ok(operator, "get_message", { id: item?.replayId }));
     expect(replay).toMatchObject({ replayOf: failed, state: "received" });
+
+    // Its replay is on its way: a second one would deliver the file twice, and waits for a person.
+    const second = { ...call, messageIds: [failed], idempotency_key: "fix-2" };
+    expect(await refused(operator, "replay_messages", second)).toMatch(
+      /^Error REJECTED: None of the 1 was replayed\.[\s\S]*WOULD_DELIVER_AGAIN/,
+    );
+    expect(await ok(operator, "replay_messages", { ...second, deliverAgain: [failed] })).toMatch(
+      /^1 replayed/,
+    );
+    const delivered = messageId(9);
+    await instance.api.message({ id: delivered, state: "delivered" }, new Uint8Array([1]));
+    const plan = async (more: object) =>
+      (await operator.call("replay_messages", { ...second, ...more, dry_run: true })).text;
+    expect(await plan({ messageIds: [delivered] })).toContain("would be delivered again");
+    expect(await plan({ messageIds: [delivered], deliverAgain: [delivered] })).not.toContain(
+      "would be delivered again",
+    );
   });
 });
 
