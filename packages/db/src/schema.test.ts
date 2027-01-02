@@ -525,6 +525,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
           ORDER BY p.proname COLLATE "C"`,
       );
       expect(functions.rows.map((row) => row.name)).toEqual([
+        // The certificates of AS2, which keep one current for an identifier (as2_certificates).
+        "add_as2_certificate",
+        "delete_as2_certificate",
+        "promote_as2_certificate",
         "put_endpoint_secret",
         "replay_message",
         "set_legal_hold",
