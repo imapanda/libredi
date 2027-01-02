@@ -68,14 +68,19 @@ refused for its name is an alert nobody received: the message it is about is on 
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, these changes ask something of an upgrade:
+Since 1.0.0-rc.1, these changes ask something of an upgrade (and files set aside while the api
+refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
   `authServId` of that server. Give it to every mailbox in the connectors' configuration before
   you upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
-  ([connectors](connectors.md#files-in)).
+  ([connectors](connectors.md#files-in)). Check too that the server removes the
+  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
+  counts the refused ones by reason, and the same page says what each reason asks for.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -129,19 +134,21 @@ the folder of the stack:
    `scripts/init-env.sh`, which adds to `.env` the settings the new version needs and never
    changes one that is set (until it has run, `docker compose` refuses to start).
 2. **Check the data and the mappings against the new version**, with the stack of the current
-   version still running: `scripts/check-upgrade.sh`. It runs the [checks before an
-   upgrade](#checks-before-an-upgrade) of the new version on the database, reading only, and lists
-   what that version would refuse. Fix what it lists, run it again until it says there is nothing
-   to fix, then go on. It exits with 1 while something is listed. It reaches the database through
-   `docker compose`, so run it with the same `COMPOSE_PROJECT_NAME` as the running stack, if you
-   set one. Then check the promoted and retired mappings against the new engine, with an API token
-   of the running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck
-   --api <url of its api>`. A promoted version is frozen but the engine that runs it is not: the
-   version of `jsonata` is in the release notes, and each mapped message records the engine of the
-   worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`). Every
-   version must pass: one that fails would map its messages differently after the upgrade; fix it
-   in test and promote it again first. A release that changes the engine is best upgraded all at
-   once, not one service at a time.
+   version still running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
+   of the new version on the database, reading only, and lists what that version would refuse.
+   Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
+   with 1 while something is listed. It reaches the database through `docker compose`, so run it
+   with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
+   Then check the promoted mappings against the new engine, with an API token of the running
+   instance that is allowed in every environment: `LIBREDI_API_TOKEN=<token> pnpm --filter
+   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
+   engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped
+   message records the engine of the worker's release (`engine` in the `detail` of its move to
+   `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
+   fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
+   the new version, and run the check again. The versions that no flow runs any more are listed
+   apart, as warnings: only the replay of an old message runs them. A release that changes the
+   engine is best upgraded all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
@@ -292,8 +299,8 @@ by the version before and after it ([contracts](../contracts/README.md)):
 
 Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
 `LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
-ignores those variables with a warning at start. Before upgrading, import each folder into its test
-environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+ignores those variables with a warning at start. Before upgrading, import each folder into its
+test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
 says:
 
 ```bash

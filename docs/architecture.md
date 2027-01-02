@@ -183,7 +183,7 @@ sequenceDiagram
 2. **Content-addressed archive.** Files are stored once, by SHA-256, and never modified; every read
    checks the hash (#229: the `@libredi/archive` package, on `main`, which the translator uses).
 3. **Idempotency everywhere.** Duplicates by content hash and idempotency keys at the intake, by
-   partner and interchange reference (#249, `@libredi/duplicates`); consumers fenced by the
+   partner and interchange reference in the worker (#556); consumers fenced by the
    attempt they read (#312, `@libredi/queue`).
 4. **Jobs with the state change.** A job is sent in the transaction that records the change that
    triggers it, and removed in the transaction of what it did.
@@ -205,7 +205,9 @@ sequenceDiagram
 1. **No local state.** State goes to PostgreSQL, files to the archive. A replica can be killed at
    any time.
 2. **Safe concurrency.** Uniqueness (duplicates, numbering) is enforced by constraints and
-   transactions; endpoints are polled under leases; jobs are fenced by their attempt.
+   transactions; endpoints are polled under leases, once an interval for all the replicas; jobs are
+   fenced by their attempt. What a replica still keeps in memory, and what that means for a limit,
+   is listed in [Scaling](scaling.md#what-each-replica-keeps).
 3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263).
 4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
    then exits (#284, in `@libredi/queue`); an abandoned lease expires.

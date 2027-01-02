@@ -362,7 +362,10 @@ export class MemoryReferences implements References {
   }
 }
 
-/** The translator in the process: the same evaluator the service runs, on the same archive. */
+/**
+ * The translator in the process, for the tests: the same evaluator the service runs, on the same
+ * archive, and without its limits. A worker without the service uses `ProcessTranslator`.
+ */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
   calls = 0;
