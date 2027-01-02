@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { FormatError } from "../errors.ts";
 import { loadFormat, readFiles } from "../formats.ts";
 import { bytes } from "../test-support.ts";
 import { type Choice, ProposalError } from "./choices.ts";
@@ -100,6 +101,16 @@ describe("a draft from the files of the example flows", () => {
   });
 });
 
+/** What a draft reads in another file than its sample, or the message of its refusal. */
+const readNext = ({ format }: Proposal, content: string): unknown => {
+  try {
+    return readFiles(loadFormat(format), { "sample.txt": bytes(content) });
+  } catch (error) {
+    if (error instanceof FormatError) return error.message;
+    throw error;
+  }
+};
+
 describe("what the sample does not say", () => {
   const csv = (rows: string[]) =>
     propose(`code;value\n${rows.map((value, i) => `C${i};${value}\n`).join("")}`);
@@ -170,6 +181,21 @@ describe("what the sample does not say", () => {
       "sure",
       undefined,
     ],
+    [
+      "a day before a point, which nobody writes after the month",
+      ["01.02.2030", "03.04.2030"],
+      { type: "date", datePattern: "dd.MM.yyyy" },
+      "likely",
+      "MM.dd.yyyy",
+    ],
+    [
+      "a registration number written in groups of three",
+      ["552 100 554", "732 829 320"],
+      { type: "decimal", thousandsSeparator: " " },
+      "likely",
+      "a text, if it is a code",
+    ],
+    ["a version", ["4.10", "1.0"], { type: "decimal" }, "likely", "a text, if it is a version"],
     ["digits", ["12", "7"], {}, "guess", "type: decimal"],
     ["digits after zeros", ["007", "012"], {}, "likely", "padding"],
     ["a counter", ["1", "2", "3"], { type: "integer" }, "likely", undefined],
@@ -226,6 +252,30 @@ describe("what the sample does not say", () => {
     expect(column(against, 2)).not.toHaveProperty("type");
     expect(choiceAt(against, "/files/0/records/0/columns/2")?.confidence).toBe("guess");
     expect(against.trial).toMatchObject({ reads: true, same: true });
+  });
+
+  it("is what a point before three digits is, when the file has two decimal marks", () => {
+    const proposal = propose("POS;ITEM;QTY;PRICE\n1.1;SCREW;1.500;12,50\n1.2;BOLT;2.250;3,10\n");
+    expect(proposal.format).toMatchObject({ decimalMark: "," });
+    expect(choiceAt(proposal, "/decimalMark")).toMatchObject({
+      confidence: "likely",
+      otherwise: expect.stringContaining('"1.1"'),
+    });
+    expect(column(proposal, 2)).toMatchObject({ type: "decimal", thousandsSeparator: "." });
+    expect(choiceAt(proposal, "/files/0/records/0/columns/2")).toMatchObject({
+      confidence: "guess",
+      because: expect.stringContaining("two decimal marks"),
+      otherwise: expect.stringContaining('decimalMark: "."'),
+    });
+    expect(proposal.trial).toMatchObject({ reads: true });
+  });
+
+  it("is a guess too beside a version number in another record", () => {
+    const proposal = propose(
+      "H;PO-1;1.0\nL;1;A;1.500;12,50\nL;2;B;2.000;3,10\nH;PO-2;1.0\nL;1;A;3.000;1,20\n",
+    );
+    expect(proposal.format).toMatchObject({ decimalMark: "," });
+    expect(choiceAt(proposal, "/files/0/records/1/columns/3")?.confidence).toBe("guess");
   });
 
   it("is the encoding of a sample without a special character", () => {
@@ -337,6 +387,85 @@ describe("the lines of a file", () => {
   });
 });
 
+describe("a fixed-width draft, on another file than its sample", () => {
+  const line = (text: string, value: string) => `${text.padEnd(28 - value.length)}${value}\n`;
+  const proposal = propose(
+    line("ORANGE JUICE", "12.00") + line("BISCUITS", "99.95") + line("JAM", "3.10"),
+  );
+
+  it("reads a number that is wider than those of the sample", () => {
+    expect(proposal.trial).toMatchObject({ reads: true, same: true });
+    expect(readNext(proposal, line("ORANGE JUICE", "1250.00"))).toEqual([
+      { rows: [{ column_1: "ORANGE JUICE", column_2: "1250.00" }] },
+    ]);
+    const choice = choiceAt(proposal, "/files/0/records/0/columns/1");
+    expect(choice?.confidence).toBe("likely");
+    expect(choice?.otherwise).toContain("width");
+  });
+
+  it("refuses a text that is longer, which would end in the number", () => {
+    expect(readNext(proposal, line("BISCUITS, CHOCOLATE", "12.00"))).toContain(
+      "is not a decimal number",
+    );
+  });
+
+  it("refuses both next to digits that may be a code", () => {
+    const digits = propose(line("ORANGE JUICE", "12") + line("BISCUITS", "200") + line("JAM", "5"));
+    expect(digits.trial).toMatchObject({ reads: true, same: true });
+    expect(column(digits, 1)).toMatchObject({ value: "", width: 13 });
+    expect(readNext(digits, line("BISCUITS", "7"))).toEqual([
+      { rows: [{ column_1: "BISCUITS", column_2: "7" }] },
+    ]);
+    for (const wider of [line("BISCUITS", "1200"), line("BISCUITS, CHOCOLATE", "12")]) {
+      expect(readNext(digits, wider)).toContain("column GAP_2");
+    }
+    expect(choiceAt(digits, "/files/0/records/0/columns/1")?.confidence).toBe("guess");
+  });
+
+  it("keeps the zeros in front of a number, and what is before it apart", () => {
+    const zeros = propose(line("BISCUITS", "000012.00") + line("JAM", "000003.10"));
+    expect(zeros.trial).toMatchObject({ reads: true, same: true });
+    expect(column(zeros, 2)).toMatchObject({ width: 9 });
+    expect(readNext(zeros, line("JAM", "9000012.00"))).toContain("column GAP_2");
+  });
+});
+
+describe("a draft, on files that its sample did not show", () => {
+  // What is written, and how: a word on the left, a number or digits on the right.
+  const word = fc.stringMatching(/^[A-Z]{1,12}$/);
+  const amount = fc
+    .tuple(fc.integer({ min: 0, max: 99_999 }), fc.integer({ min: 0, max: 99 }))
+    .map(([whole, cents]) => `${whole}.${String(cents).padStart(2, "0")}`);
+  const quantity = fc.integer({ min: 1, max: 99_999 }).map(String);
+  const row = fc.tuple(word, amount, word, quantity, word);
+  const rows = fc.tuple(
+    fc.array(row, { minLength: 2, maxLength: 5 }),
+    fc.array(row, { minLength: 1, maxLength: 5 }),
+  );
+  const fixed = ([a, n, b, q, c]: readonly string[]) =>
+    `${a?.padEnd(13)}${n?.padStart(10)}  ${b?.padEnd(13)}${q?.padStart(8)}  ${c?.padEnd(12)}\n`;
+  /** The values of each row, without the names that the draft gives them. */
+  const valuesOf = (documents: unknown) =>
+    (documents as { rows: Record<string, unknown>[] }[]).flatMap((document) =>
+      document.rows.map((each) => Object.values(each).map(String)),
+    );
+
+  it("gives every value whole, or refuses the file", () => {
+    let read = 0;
+    fc.assert(
+      fc.property(rows, ([sample, next]) => {
+        const proposal = propose(sample.map(fixed).join(""), { kind: "fixed-width" });
+        const documents = readNext(proposal, next.map(fixed).join(""));
+        if (typeof documents === "string") return;
+        read++;
+        expect(valuesOf(documents)).toEqual(next);
+      }),
+      { numRuns: 500 },
+    );
+    expect(read).toBeGreaterThan(50);
+  });
+});
+
 describe("what a sample has that no description can have", () => {
   it("is a title above the names, which the draft says instead of taking it for a name", () => {
     const proposal = propose("Export 2030\nnum;day\n1;2030-10-15\n2;2030-10-16\n");
@@ -346,6 +475,25 @@ describe("what a sample has that no description can have", () => {
     });
     expect(column(proposal, 0)).toMatchObject({ name: "num" });
     expect(proposal.trial).toMatchObject({ reads: false });
+  });
+
+  it("is two columns of the same name, in a line that is not taken for values", () => {
+    const proposal = propose("ORDER;QTY;PRICE;QTY\nA1;5;1,50;6\nA2;7;2,50;8\n");
+    expect(proposal.format).toMatchObject({ files: [{ header: true }] });
+    expect(proposal.choices).toContainEqual(
+      expect.objectContaining({
+        at: "/files/0/header",
+        confidence: "guess",
+        choice: "column 4 is called QTY_2",
+        because: expect.stringContaining('"QTY" twice'),
+      }),
+    );
+    expect(proposal.trial).toMatchObject({
+      reads: false,
+      problem: expect.stringContaining("QTY_2"),
+    });
+    // Without a number under it, the first line may be one of values.
+    expect(propose("FR;FR;A\nBE;FR;B\n").format).not.toMatchObject({ files: [{ header: true }] });
   });
 
   it("is a column without a name", () => {
@@ -410,11 +558,11 @@ describe("lines told apart by a code", () => {
 
   it("keep the numbers of a fixed-width file on the side they are on", () => {
     const proposal = propose("ABCDEF   12.50  Y\nGHIJKL    3.25  N\n");
-    expect(column(proposal, 1)).toMatchObject({ type: "decimal", width: 5 });
+    expect(column(proposal, 1)).toMatchObject({ type: "decimal", width: 8 });
     expect(column(proposal, 1)).not.toHaveProperty("align");
     expect(column(proposal, 2)).toMatchObject({ value: "", width: 2 });
     expect(proposal.choices.map(({ choice }) => choice)).toContainEqual(
-      expect.stringContaining("on the right of 5 characters"),
+      expect.stringContaining("on the right of 8 characters"),
     );
     expect(proposal.trial).toEqual({ reads: true, documents: 1, same: true });
   });

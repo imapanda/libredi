@@ -227,7 +227,17 @@ export function addSigns(
   const because = `a value shows it: ${quoted(signs.shownBy ?? "")}`;
   if (signs.decimalMark !== undefined) {
     options["decimalMark"] = signs.decimalMark;
-    choices.add("sure", "/decimalMark", `decimals after ${quoted(signs.decimalMark)}`, because);
+    const choice = `decimals after ${quoted(signs.decimalMark)}`;
+    if (signs.otherMark === undefined) choices.add("sure", "/decimalMark", choice, because);
+    else {
+      choices.add(
+        "likely",
+        "/decimalMark",
+        choice,
+        `most values that show one have it, such as ${quoted(signs.shownBy ?? "")}`,
+        `the one of ${quoted(signs.otherMark)}, which each column written so has for itself`,
+      );
+    }
   } else if (signs.thousandsSeparator === ".") {
     // The default is a point, which these numbers have between their thousands.
     options["decimalMark"] = ",";
@@ -295,7 +305,9 @@ function oneKind(
       "/files/0/header",
       "the first line names the columns",
       named.because,
-      "a line of values like the others",
+      named.confidence === "guess"
+        ? "a line of values like the others: the names and the fields drafted here are then values of your file, to replace before you share it"
+        : "a line of values like the others",
     );
   } else {
     choices.add(
@@ -318,7 +330,7 @@ function oneKind(
         `column ${index + 1} is called ${name}`,
         written === ""
           ? "the line of names has none for it, and a column needs one: the sample is not read until it has"
-          : `the line of names has ${quoted(written)} twice, and a column needs a name of its own`,
+          : `the line of names has ${quoted(written)} twice, and a column needs a name of its own: the sample is not read until it has`,
         "columnsByName: true without that column, if nobody needs it",
       );
     }
@@ -381,17 +393,17 @@ function codeColumn(
   return undefined;
 }
 
-/** Whether the first line names the columns: texts, all different, unlike what is under them. */
+/** Whether the first line names the columns: texts, unlike what is under them. */
 function looksLikeNames(
   first: readonly string[],
   rest: readonly string[][],
 ): { confidence: "likely" | "guess"; because: string } | undefined {
   const names = first.filter((cell) => cell !== "");
   if (names.length === 0 || names.length * 2 < first.length) return undefined;
-  if (new Set(names).size !== names.length) return undefined;
+  const twice = names.find((name, index) => names.indexOf(name) !== index);
   if (names.some((cell) => /^[+-]?[0-9][0-9 .,/:-]*$/.test(cell) || cell.length > 60))
     return undefined;
-  if (rest.length === 0)
+  if (rest.length === 0 && twice === undefined)
     return {
       confidence: "guess",
       because: "its values are all different texts, and there is no other line",
@@ -402,6 +414,14 @@ function looksLikeNames(
   );
   if (repeated) return undefined;
   const values = rest.flat().some((cell) => /^[+-]?[0-9]/.test(cell));
+  if (twice !== undefined) {
+    // Names may come twice, and so may the values of a line: numbers under them tell.
+    if (!values) return undefined;
+    return {
+      confidence: "guess",
+      because: `it holds texts only, where the other lines hold numbers or dates, although it has ${quoted(twice)} twice`,
+    };
+  }
   return values
     ? {
         confidence: "likely",
