@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import type { UsageMeter } from "../usage/meter.ts";
 import {
@@ -14,7 +15,6 @@ import {
   MemoryProcessingQueue,
   NO_ENDPOINTS,
   type ProcessingQueue,
-  sha256Of,
 } from "./ports.ts";
 import {
   ContentTaken,
@@ -38,16 +38,28 @@ export { ReplayRefused } from "./repository.ts";
 import {
   checkPartnerLimits,
   DEFAULT_PARTNER_LIMITS,
+  fileTooLarge,
   type PartnerLimits,
 } from "./partner-limits.ts";
 import { uuidv7 } from "./uuid.ts";
+
+/** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
+export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
 
 export interface IntakeRequest {
   readonly environment: string;
   readonly partnerId?: string | undefined;
   readonly fileName?: string | undefined;
   readonly idempotencyKey?: string | undefined;
-  readonly bytes: Uint8Array;
+  /** The file, as it comes: it goes to the archive part by part, never whole in memory. */
+  readonly bytes: Uint8Array | AsyncIterable<Uint8Array>;
+  /** Its size as its sender announces it, to refuse one too large before it is read. */
+  readonly size?: number | undefined;
+  /**
+   * Runs the part of the work that waits for the sender, the reading of the file: the route gives
+   * the place of the request back meanwhile (admission.ts).
+   */
+  readonly whileReading?: (<T>(read: () => Promise<T>) => Promise<T>) | undefined;
   /** W3C trace context of the request, carried by the job of the worker. */
   readonly traceparent?: string | undefined;
 }
@@ -132,6 +144,55 @@ export class UnknownPartner extends Error {
   override readonly name = "UnknownPartner";
   readonly statusCode = 422;
   readonly problemCode = "PARTNER_UNKNOWN";
+}
+
+/** A file without a byte: most likely an error of its sender. */
+export class EmptyFile extends Error {
+  override readonly name = "EmptyFile";
+  readonly statusCode = 400;
+  constructor() {
+    super("The body must be the file: it is empty.");
+  }
+}
+
+/** The sender went, or was cut off, before the end of the file: nothing of it is kept. */
+export class IncompleteFile extends Error {
+  override readonly name = "IncompleteFile";
+  readonly statusCode = 400;
+}
+
+/** The parts of a file, as long as it stays within `most` bytes; `tooLarge` is thrown past them. */
+async function* within(
+  parts: AsyncIterable<Uint8Array>,
+  most: number,
+  tooLarge: () => Error,
+): AsyncIterable<Uint8Array> {
+  let size = 0;
+  const source = parts[Symbol.asyncIterator]();
+  try {
+    for (;;) {
+      const part = await source.next().catch((cause: unknown) => {
+        throw new IncompleteFile("The file did not come whole.", { cause });
+      });
+      if (part.done === true) break;
+      size += part.value.byteLength;
+      if (size > most) throw tooLarge();
+      yield part.value;
+    }
+  } finally {
+    await source.return?.().catch(() => undefined);
+  }
+  if (size === 0) throw new EmptyFile();
+}
+
+async function* inOnePart(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  yield bytes;
+}
+
+async function hashOf(parts: AsyncIterable<Uint8Array>): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const part of parts) hash.update(part);
+  return hash.digest("hex");
 }
 
 export interface IntakeResult {
@@ -287,34 +348,51 @@ export class IntakeService {
     this.#now = dependencies.now ?? (() => new Date());
   }
 
-  /** Receives the bytes of a file: archives them, then records the message. */
+  /**
+   * Receives the bytes of a file: archives them as they come, then records the message. Refused
+   * before they are read, when what is known already refuses them.
+   */
   async receive(request: IntakeRequest): Promise<IntakeResult> {
-    const sha256 = sha256Of(request.bytes);
-    const earlier = await this.#earlier(request, sha256);
+    const { environment, partnerId } = request;
+    const whileReading = request.whileReading ?? ((read) => read());
+    const limited = { partnerId: partnerId ?? "" };
+    const most = Math.min(INTAKE_LIMIT_BYTES, this.#limits.maxFileBytes);
+    const parts = () =>
+      within(
+        request.bytes instanceof Uint8Array ? inOnePart(request.bytes) : request.bytes,
+        most,
+        () => fileTooLarge(undefined, most, limited),
+      );
+    // A retry of a file that has its message: read to know that it is the same, and not kept again.
+    const earlier = await this.#earlier(request, () => whileReading(() => hashOf(parts())));
     if (earlier !== undefined) return earlier;
     // Without an endpoint, a file sent to the api is a partner's: inbound, and of a partner that
     // exists, whose limits it counts against.
-    if (request.partnerId === undefined) {
+    if (partnerId === undefined) {
       throw new UnknownPartner("A file sent to the api comes from a partner: name it (partnerId).");
     }
-    await this.#knownPartner(request.environment, request.partnerId);
-    const limited = { partnerId: request.partnerId };
-    // What the partner may send, before its bytes take room in the archive.
-    await this.#limit(request.environment, limited, request.bytes.byteLength);
+    await this.#knownPartner(environment, partnerId);
+    // What the partner may send, before its bytes take room in the archive, and again once their
+    // size is known, in the transaction that records them.
+    const announced = request.bytes instanceof Uint8Array ? request.bytes.byteLength : request.size;
+    await this.#limit(environment, limited, announced ?? 0);
     // 1. The bytes, before anything refers to them.
-    const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
-    // 2. The record. The bytes again in its transaction, if retention removed them in between (the
-    // archive had them, from a message past its retention, and skipped the write).
+    const { sha256, size } = await whileReading(() => this.#archive.put(parts()));
+    // 2. The record.
     return this.#record({
       ...request,
       direction: "inbound",
-      sha256: stored.sha256,
-      size: stored.size,
+      sha256,
+      size,
       receivedAt: this.#now(),
       limited,
+      // The archive had these bytes, from a message past its retention, which removed them between
+      // the write and the record: they are gone from here too, and come again with the retry.
       ensureArchived: async () => {
         if ((await this.#archive.stat(sha256)) === undefined) {
-          await this.#archive.put(request.bytes, { expectedSha256: sha256 });
+          throw new ArchiveObjectGone(
+            "The file was removed from the archive while it was recorded: send the request again.",
+          );
         }
       },
     });
@@ -325,7 +403,7 @@ export class IntakeService {
    * not travel twice). The archive must hold it with the size given.
    */
   async receiveArchived(request: ArchivedIntakeRequest): Promise<IntakeResult> {
-    const earlier = await this.#earlier(request, request.sha256);
+    const earlier = await this.#earlier(request, async () => request.sha256);
     if (earlier !== undefined) return earlier;
     if (request.endpointId === undefined && request.partnerId === undefined) {
       throw new UnknownPartner(
@@ -471,11 +549,11 @@ export class IntakeService {
 
   /**
    * The message an idempotency key already recorded, if any; 409 when its bytes differ, or the
-   * partner that the caller names.
+   * partner that the caller names, which is said before the bytes are read.
    */
   async #earlier(
     request: Pick<IntakeRequest, "environment" | "idempotencyKey" | "partnerId">,
-    sha256: string,
+    sha256: () => Promise<string>,
   ) {
     if (request.idempotencyKey === undefined) return undefined;
     const earlier = await this.#messages.findByIdempotencyKey(
@@ -493,7 +571,7 @@ export class IntakeService {
     ) {
       throw new IdempotencyConflict(earlier.id);
     }
-    return this.#replay(earlier, sha256);
+    return this.#replay(earlier, await sha256());
   }
 
   /** Records the message of archived bytes, and counts it once recorded (#177). */

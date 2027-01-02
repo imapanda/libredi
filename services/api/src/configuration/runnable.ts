@@ -13,6 +13,8 @@ export function cannotRun(
   environment: string,
   /** The name of its destination endpoint, null when it names none. */
   destinationEndpoint: string | null,
+  /** Those of its mappings, for an e-invoice: the worker reads what each gives (#727). None otherwise. */
+  documents: readonly Readonly<Record<string, unknown>>[] = [],
 ): string | undefined {
   const { syntax, direction, messageType, messageVersion, associationCode, settings } = flow;
   // Said by the gate, in its own words, with the document at fault.
@@ -32,16 +34,14 @@ export function cannotRun(
         settings: rest,
         enabled: true,
         destinationEndpoint,
-        mappings: [
-          {
-            versionId: "1",
-            mappingId: "1",
-            name: "",
-            version: 1,
-            status: "promoted",
-            document: {},
-          },
-        ],
+        mappings: (documents.length === 0 ? [{}] : documents).map((document, index) => ({
+          versionId: String(index),
+          mappingId: String(index),
+          name: "",
+          version: 1,
+          status: "promoted",
+          document,
+        })),
         destinationShared: false,
         acknowledgementsShared: false,
       },

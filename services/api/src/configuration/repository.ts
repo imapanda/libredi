@@ -1,14 +1,39 @@
 import {
+  contrlEndpointOf,
   type Endpoint,
   type Flow,
   flowKey,
+  type InterchangeNumbering,
   type ListedMapping,
   type Mapping,
   type MappingVersion,
   type MappingVersionInfo,
+  nextReference,
   type Partner,
   type RoutedMessage,
 } from "./model.ts";
+import type { ListQuery, Position } from "./pages.ts";
+
+export interface NewNumbering {
+  readonly prefix: string;
+  readonly width: number;
+  readonly next?: number | undefined;
+}
+
+/** Nobody set the numbers yet, and the next one is not given: 1 is a choice too. */
+export class NumberingUnchosen extends Error {
+  override readonly name = "NumberingUnchosen";
+}
+
+/** Going back would give a reference that an interchange has already. */
+export class NumberingGoesBack extends Error {
+  override readonly name = "NumberingGoesBack";
+}
+
+/** The number does not fit the width, or the 14 characters of a reference. */
+export class NumberingTooLong extends Error {
+  override readonly name = "NumberingTooLong";
+}
 
 /**
  * Where the configuration is kept. The in-memory implementation serves tests and the first
@@ -26,11 +51,25 @@ export interface ConfigurationRepository {
   lockPartners(environment: string): Promise<void>;
   nextId(): Promise<string>;
 
-  listPartners(environment: string): Promise<Partner[]>;
+  /** The lists are by name, then by id; `query` narrows them, and gives a page of them (#702). */
+  listPartners(
+    environment: string,
+    query?: Pick<ListQuery, "name" | "after" | "limit">,
+  ): Promise<Partner[]>;
+  /** The partners of an environment that have an identifier of one of these values. */
+  partnersIdentifiedBy(environment: string, values: readonly string[]): Promise<Partner[]>;
   getPartner(environment: string, id: string): Promise<Partner | undefined>;
   savePartner(partner: Partner): Promise<void>;
+  /** The numbering of the interchanges to a partner that exists; `unset` when it has no counter. */
+  getNumbering(partnerId: string): Promise<InterchangeNumbering>;
+  /**
+   * Sets it, as one step: without `next`, the next number stays. Throws NumberingUnchosen without
+   * `next` when it is `unset`, NumberingGoesBack for a number before the next one of a counter that
+   * gave some, and NumberingTooLong for one that does not fit.
+   */
+  setNumbering(partnerId: string, numbering: NewNumbering): Promise<InterchangeNumbering>;
 
-  listEndpoints(environment: string): Promise<Endpoint[]>;
+  listEndpoints(environment: string, query?: Omit<ListQuery, "endpointId">): Promise<Endpoint[]>;
   getEndpoint(environment: string, id: string): Promise<Endpoint | undefined>;
   /** The endpoint of an environment with this id or, when there is none, this name. */
   findEndpoint(environment: string, idOrName: string): Promise<Endpoint | undefined>;
@@ -41,7 +80,7 @@ export interface ConfigurationRepository {
   saveEndpoint(endpoint: Endpoint): Promise<void>;
 
   /** Every mapping, each with its newest version's number: no version is read for it (#581). */
-  listMappings(): Promise<ListedMapping[]>;
+  listMappings(query?: Pick<ListQuery, "name" | "after" | "limit">): Promise<ListedMapping[]>;
   getMapping(id: string): Promise<ListedMapping | undefined>;
   /** Inside a transaction: the versions of the mapping are added one after the other until it ends. */
   lockMapping(id: string): Promise<void>;
@@ -59,7 +98,7 @@ export interface ConfigurationRepository {
   /** Freezes a draft: production may run it from `at` on. A version that is no draft stays as it is. */
   promoteVersion(mappingId: string, version: number, at: Date): Promise<void>;
 
-  listFlows(environment: string): Promise<Flow[]>;
+  listFlows(environment: string, query?: ListQuery): Promise<Flow[]>;
   getFlow(environment: string, id: string): Promise<Flow | undefined>;
   /** The enabled flows that could handle a message, by id: see `ConfigurationService.flowsFor`. */
   flowsFor(message: RoutedMessage): Promise<Flow[]>;
@@ -71,7 +110,18 @@ export interface ConfigurationRepository {
 /** A version without its document. */
 const infoOf = ({ document: _document, ...info }: MappingVersion): MappingVersionInfo => info;
 
-const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name);
+const byName = (a: Position, b: Position) =>
+  a.name.localeCompare(b.name) || Number(a.id) - Number(b.id);
+
+/** The rows of a page, as PostgreSQL gives them. */
+function page<T extends Position>(rows: Iterable<T>, query: ListQuery): T[] {
+  const { name, after, limit } = query;
+  return [...rows]
+    .filter((row) => name === undefined || row.name === name)
+    .filter((row) => after === undefined || byName(row, after) > 0)
+    .sort(byName)
+    .slice(0, limit);
+}
 
 export class InMemoryConfigurationRepository implements ConfigurationRepository {
   #counter = 0;
@@ -80,6 +130,7 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   readonly #mappings = new Map<string, Mapping>();
   readonly #versions = new Map<string, MappingVersion>();
   readonly #flows = new Map<string, Flow>();
+  readonly #numbering = new Map<string, InterchangeNumbering>();
   #queue: Promise<unknown> = Promise.resolve();
 
   /** One at a time: what a transaction reads cannot change before it writes. */
@@ -97,8 +148,16 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     return String(this.#counter);
   }
 
-  async listPartners(environment: string) {
-    return [...this.#partners.values()].filter((p) => p.environment === environment).sort(byName);
+  async listPartners(environment: string, query: ListQuery = {}) {
+    return page(
+      [...this.#partners.values()].filter((p) => p.environment === environment),
+      query,
+    );
+  }
+  async partnersIdentifiedBy(environment: string, values: readonly string[]) {
+    return (await this.listPartners(environment)).filter((partner) =>
+      partner.identifiers.some(({ value }) => values.includes(value)),
+    );
   }
   async getPartner(environment: string, id: string) {
     const partner = this.#partners.get(id);
@@ -108,8 +167,28 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     this.#partners.set(partner.id, partner);
   }
 
-  async listEndpoints(environment: string) {
-    return [...this.#endpoints.values()].filter((e) => e.environment === environment).sort(byName);
+  /** Never used here: the worker numbers in PostgreSQL. */
+  async getNumbering(partnerId: string): Promise<InterchangeNumbering> {
+    return this.#numbering.get(partnerId) ?? { prefix: "", width: 0, next: 1, state: "unset" };
+  }
+  async setNumbering(partnerId: string, { prefix, width, ...input }: NewNumbering) {
+    const next = input.next ?? this.#numbering.get(partnerId)?.next;
+    if (next === undefined) throw new NumberingUnchosen();
+    const numbering: InterchangeNumbering = { prefix, width, next, state: "set" };
+    if (nextReference(numbering) === null) throw new NumberingTooLong();
+    this.#numbering.set(partnerId, numbering);
+    return numbering;
+  }
+
+  async listEndpoints(environment: string, query: ListQuery = {}) {
+    return page(
+      [...this.#endpoints.values()].filter(
+        (e) =>
+          e.environment === environment &&
+          (query.partnerId === undefined || e.partnerId === query.partnerId),
+      ),
+      query,
+    );
   }
   async getEndpoint(environment: string, id: string) {
     const endpoint = this.#endpoints.get(id);
@@ -139,8 +218,8 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     return { ...mapping, latestVersion: numbers.length === 0 ? null : Math.max(...numbers) };
   }
 
-  async listMappings() {
-    return [...this.#mappings.values()].sort(byName).map((mapping) => this.#listed(mapping));
+  async listMappings(query: ListQuery = {}) {
+    return page(this.#mappings.values(), query).map((mapping) => this.#listed(mapping));
   }
   async getMapping(id: string) {
     const mapping = this.#mappings.get(id);
@@ -175,8 +254,23 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     await this.addVersion({ ...found, status: "promoted", promotedAt: at });
   }
 
-  async listFlows(environment: string) {
-    return [...this.#flows.values()].filter((f) => f.environment === environment).sort(byName);
+  async listFlows(environment: string, query: ListQuery = {}) {
+    const { partnerId, endpointId } = query;
+    const contrl =
+      endpointId === undefined
+        ? undefined
+        : (await this.getEndpoint(environment, endpointId))?.name;
+    return page(
+      [...this.#flows.values()].filter(
+        (f) =>
+          f.environment === environment &&
+          (partnerId === undefined || f.partnerId === partnerId) &&
+          (endpointId === undefined ||
+            [f.sourceEndpointId, f.destinationEndpointId].includes(endpointId) ||
+            (contrlEndpointOf(f) !== undefined && contrlEndpointOf(f) === contrl)),
+      ),
+      query,
+    );
   }
   async flowsFor({ environment, direction, partnerId, endpointId }: RoutedMessage) {
     return [...this.#flows.values()]

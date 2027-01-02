@@ -16,6 +16,7 @@ COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
 COPY packages/alerts/package.json packages/alerts/
 COPY packages/edifact/package.json packages/edifact/
+COPY packages/einvoice/package.json packages/einvoice/
 COPY packages/registry/package.json packages/registry/
 COPY packages/secrets/package.json packages/secrets/
 COPY packages/erp-formats/package.json packages/erp-formats/
@@ -35,13 +36,17 @@ COPY packages/archive packages/archive
 COPY packages/db packages/db
 COPY packages/service-kit packages/service-kit
 # The OpenAPI contract is bundled from its generated module; the registry package bundles the
-# schemas of contracts/registry and contracts/overrides, which samples are checked against.
+# schemas of contracts/registry and contracts/overrides, which samples are checked against, and the
+# e-invoice package those of the e-invoice format and of the canonical invoice.
 COPY packages/contracts packages/contracts
 COPY contracts/registry/registry.schema.json contracts/registry/
 COPY contracts/overrides/overrides.schema.json contracts/overrides/
+COPY contracts/canonical/v1/common.schema.json contracts/canonical/v1/invoice.schema.json contracts/canonical/v1/
+COPY contracts/erp-formats/v1/common.schema.json contracts/erp-formats/v1/einvoice.schema.json contracts/erp-formats/v1/
 COPY packages/mapping packages/mapping
 COPY packages/alerts packages/alerts
 COPY packages/edifact packages/edifact
+COPY packages/einvoice packages/einvoice
 COPY packages/registry packages/registry
 COPY packages/secrets packages/secrets
 # What the worker needs of a flow, which the promotion checks (#736): its reading of a flow is bundled

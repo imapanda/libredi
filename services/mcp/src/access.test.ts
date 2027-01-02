@@ -148,6 +148,8 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   list_partners: () => ({}),
   create_partner: (_of, n) => ({ name: `Partner ${n}` }),
   update_partner: (of, n) => ({ id: of.partnerId, name: `Sample Retail ${n}` }),
+  get_partner_numbering: (of) => ({ id: of.partnerId }),
+  set_partner_numbering: (of, n) => ({ id: of.partnerId, prefix: "IC", width: 6, next: n + 1 }),
   list_endpoints: () => ({}),
   get_endpoint: (of) => ({ id: of.endpointId }),
   create_endpoint: (of, n) => ({
@@ -252,7 +254,8 @@ const TOKENS = ROLES.flatMap((role) =>
   })),
 );
 
-describe("what each tool lets a token do", () => {
+// Each token tries every tool against a real api: seconds on a busy runner.
+describe("what each tool lets a token do", { timeout: 30_000 }, () => {
   it.each(TOKENS)("is what the api lets a $role of $environments do", async (token) => {
     const secret = await instance.api.token(token.role, token.environments);
     for (const tool of TOOLS) {

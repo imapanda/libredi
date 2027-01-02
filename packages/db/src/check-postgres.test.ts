@@ -39,14 +39,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the figures of scripts/check-postgres
   });
 
   /** Every line the queries print, by the figure and its labels. */
-  async function figures(name: string): Promise<Map<string, number>> {
+  async function figures(
+    name: string,
+    session: pg.Pool | pg.Client = pool,
+  ): Promise<Map<string, number>> {
     // The sessions of this test's database only: the other test files share the server.
     const sql = queries(name).replaceAll(
       "FROM pg_stat_activity",
       "FROM (SELECT * FROM pg_stat_activity WHERE datname = current_database()) AS activity",
     );
     // Several statements in one call: one result each.
-    const results = (await pool.query(sql)) as unknown as pg.QueryResult[];
+    const results = (await session.query(sql)) as unknown as pg.QueryResult[];
     const lines = [results]
       .flat()
       .flatMap((result) => result.rows.map((row) => String(Object.values(row as object)[0])));
@@ -82,6 +85,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the figures of scripts/check-postgres
     expect(await age("connectors_deliver")).toBeGreaterThanOrEqual(1200);
     expect(await age("connectors_deliver")).toBeLessThan(1260);
     expect(await age("messages")).toBe(0);
+  });
+
+  it("say nothing of a database that is dropped while they are read", async () => {
+    const dropped = await freshDatabase();
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      // What the session sees from here on still has the database.
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      await client.query("SELECT count(*) FROM pg_database");
+      await dropped.drop();
+      const sizes = [...(await figures("server", client)).keys()].filter((figure) =>
+        figure.startsWith("database_size_bytes"),
+      );
+      expect(sizes).toContain(`database_size_bytes{database="${database.name}"}`);
+      expect(sizes).not.toContain(`database_size_bytes{database="${dropped.name}"}`);
+    } finally {
+      await client.end();
+    }
   });
 
   it("time a transaction of a client, and not the dump of the nightly backup", async () => {

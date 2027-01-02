@@ -15,6 +15,7 @@ import {
   PooledFixtureRunner,
 } from "./mappings.ts";
 import type { Flow } from "./model.ts";
+import { type ListQuery, type Position, pageOf } from "./pages.ts";
 import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { FORMAT } from "./testing.ts";
@@ -94,6 +95,24 @@ const outboundEnvelope = {
   sender: { id: "9520000000035", qualifier: "14" },
   recipient: { id: "9520000000011", qualifier: "14" },
 };
+
+describe("a flow stored as lenient by an earlier version (#704)", () => {
+  it("still changes, and is promoted as what it is: strict", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { flow } = await testFlow(service);
+    await repository.saveFlow({ ...flow, validation: "lenient" });
+    // Alone, or with the flow as it was read.
+    for (const change of [{ name: "Again" }, { name: "Renamed", validation: "lenient" }] as const) {
+      expect(await service.updateFlow("test", flow.id, change)).toMatchObject({
+        name: change.name,
+        validation: "lenient",
+      });
+    }
+    const { flow: promoted } = await promote(service, flow.id);
+    expect(promoted).toMatchObject({ name: "Renamed", validation: "strict" });
+  });
+});
 
 describe("a flow stored with a test indicator by an earlier version (#604)", () => {
   it("is still renamed, and promoted without it", async () => {
@@ -285,6 +304,48 @@ export function describeConfigurationService(
       await service.updatePartner("test", partner.id, { active: false });
       expect(await service.endpoint("test", "drop")).toMatchObject({ enabled: false });
       expect(await service.partner("test", partner.id)).toEqual({ active: false });
+    });
+
+    it("numbers the interchanges to a partner as an administrator sets it, each environment apart (#784)", async () => {
+      const service = await makeService();
+      const { partner, productionPartner } = await testFlow(service);
+      const unset = { prefix: "", width: 0, next: 1, state: "unset" };
+      expect(await service.numbering("test", partner.id)).toEqual(unset);
+      // 1 is a choice, which someone makes: a prefix alone would leave it unsaid.
+      await expect(
+        service.setNumbering("test", partner.id, { prefix: "IC", width: 6 }),
+      ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("next number") });
+      expect(await service.numbering("test", partner.id)).toEqual(unset);
+      const provider = { prefix: "IC", width: 6, next: 4712 };
+      expect((await service.setNumbering("test", partner.id, provider)).numbering).toEqual({
+        ...provider,
+        state: "set",
+      });
+      expect(await service.numbering("test", partner.id)).toEqual({ ...provider, state: "set" });
+      expect(await service.numbering("production", productionPartner.id)).toEqual(unset);
+      // Corrected before any interchange, back included; without a number, the next one stays.
+      await service.setNumbering("test", partner.id, { ...provider, next: 471 });
+      await service.setNumbering("test", partner.id, { prefix: "", width: 0 });
+      expect(await service.numbering("test", partner.id)).toMatchObject({ prefix: "", next: 471 });
+
+      const refused = async (input: { prefix: string; width: number; next?: number }) =>
+        service.setNumbering("test", partner.id, input).catch((error: unknown) => error);
+      expect(await refused({ prefix: "", width: 2 })).toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining("The number 471 does not fit"),
+      });
+      expect(await refused({ prefix: "ABCDEFGH", width: 0, next: 1_000_000 })).toMatchObject({
+        statusCode: 400,
+      });
+      expect(await refused({ prefix: "ABCDEFGH", width: 7 })).toMatchObject({ statusCode: 400 });
+      // A partner of another environment is not there, nor is one that does not exist.
+      for (const id of [productionPartner.id, "999999", "0", "x"]) {
+        await expect(service.numbering("test", id), id).rejects.toMatchObject({ statusCode: 404 });
+        await expect(service.setNumbering("test", id, provider), id).rejects.toMatchObject({
+          statusCode: 404,
+        });
+      }
+      expect(await service.numbering("test", partner.id)).toMatchObject({ next: 471 });
     });
 
     it("keeps a version's fields in the order written, through the store and over HTTP (#533)", async () => {
@@ -487,6 +548,102 @@ export function describeConfigurationService(
       expect((await set(null)).partnerId).toBeNull();
     });
 
+    it("gives its lists a page at a time, each row once, in the order of the whole list (#702)", async () => {
+      const service = await makeService();
+      const { mapping, partner, flow, productionEndpoint } = await testFlow(service);
+      const names = ["a", "B", "b", "É", "e-1", "e 1", "100%", "9", "'; --", "漢字"];
+      // As long in a cursor as a name can be.
+      names.push("\u0001".repeat(200));
+      for (const [index, name] of names.entries()) {
+        await service.createMapping({ name });
+        const { id } = await service.createPartner("test", { name });
+        await service.createPartner("production", { name });
+        const end = { name, kind: "local-folder" as const };
+        const mine = await service.createEndpoint("test", { ...end, partnerId: id });
+        await service.createFlow("test", {
+          partnerId: index % 2 === 0 ? id : partner.id,
+          // Flows may share a name.
+          name: index < 6 ? "Same name" : name,
+          direction: "inbound",
+          messageType: "INVOIC",
+          messageVersion: `D${index}`,
+          sourceEndpointId: index % 2 === 0 ? mine.id : null,
+          mappings: [{ mappingId: mapping.id, version: 1 }],
+        });
+      }
+      const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id);
+      const walk = async (
+        read: (query: ListQuery) => Promise<Position[]>,
+        limit: number,
+        filters: { partnerId?: string; endpointId?: string } = {},
+      ) => {
+        const seen: string[] = [];
+        for (let cursor: string | null | undefined; cursor !== null; ) {
+          const query = { ...filters, limit: String(limit), ...(cursor ? { cursor } : {}) };
+          const page = await pageOf(query, read, (row) => row);
+          expect(page.items.length).toBeLessThanOrEqual(limit);
+          expect(page.nextCursor).not.toBeUndefined();
+          cursor = page.nextCursor ?? null;
+          seen.push(...ids(page.items));
+        }
+        return seen;
+      };
+      const lists = {
+        partners: (query?: ListQuery) => service.listPartners("test", query),
+        endpoints: (query?: ListQuery) => service.listEndpoints("test", query),
+        mappings: (query?: ListQuery) => service.listMappings(query),
+        flows: (query?: ListQuery) => service.listFlows("test", query),
+      };
+      for (const [what, read] of Object.entries(lists)) {
+        const whole = await read();
+        // Those made here, and those of testFlow.
+        expect(
+          whole.map(({ name }) => name),
+          what,
+        ).toEqual(expect.arrayContaining(what === "flows" ? names.slice(6) : names));
+        for (const limit of [1, 4, 11, 100]) {
+          expect(await walk(read, limit), `${what} by ${limit}`).toEqual(ids(whole));
+        }
+        // A name is exact: no case, no pattern.
+        const [b, ...more] = await read({ name: what === "flows" ? "漢字" : "b" });
+        expect(b?.name).toBe(what === "flows" ? "漢字" : "b");
+        expect(more, what).toEqual([]);
+        expect(await read({ name: "%" })).toEqual([]);
+        // The row a page ended with was renamed since: the next page starts where it was.
+        const third = whole[2] as Position;
+        const rest = whole.slice(3).filter(({ name }) => name !== third.name);
+        expect(
+          (await read({ after: { name: third.name, id: "999999999" } })).map(({ id }) => id),
+          what,
+        ).toEqual(ids(rest));
+      }
+
+      // Narrowed to a partner, or to an endpoint.
+      const flows = await service.listFlows("test");
+      const ofPartner = ids(flows.filter(({ partnerId }) => partnerId === partner.id));
+      expect(ofPartner).toHaveLength(6);
+      expect(await walk(lists.flows, 2, { partnerId: partner.id })).toEqual(ofPartner);
+      expect(ids(await service.listEndpoints("test", { partnerId: partner.id }))).toEqual([
+        flow.sourceEndpointId,
+      ]);
+      const through = (endpointId: string) => service.listFlows("test", { endpointId });
+      expect(ids(await through(flow.sourceEndpointId ?? ""))).toEqual([flow.id]);
+      const contrl = await service.createEndpoint("test", { name: "contrl", kind: "local-folder" });
+      expect(await through(contrl.id)).toEqual([]);
+      await service.updateFlow("test", flow.id, {
+        acknowledgement: "contrl",
+        settings: { acknowledgements: { endpoint: "contrl" } },
+      });
+      expect(ids(await through(contrl.id))).toEqual([flow.id]);
+      // What names nothing, or what another environment has, gives nothing.
+      expect(await through(productionEndpoint?.id ?? "")).toEqual([]);
+      for (const id of ["nothing", "0", "007", "99999999999999999999"]) {
+        expect(await through(id), id).toEqual([]);
+        expect(await service.listFlows("test", { partnerId: id }), id).toEqual([]);
+        expect(await service.listEndpoints("test", { partnerId: id }), id).toEqual([]);
+      }
+    });
+
     it("refuses a second flow for the same message in one environment", async () => {
       const service = await makeService();
       const { flow } = await testFlow(service);
@@ -510,10 +667,10 @@ export function describeConfigurationService(
       expect(await service.listFlows("production")).toEqual([promoted]);
 
       // Promoting again replaces the production flow instead of adding one.
-      await service.updateFlow("test", flow.id, { validation: "lenient" });
+      await service.updateFlow("test", flow.id, { name: "Orders, renamed" });
       const again = await promote(service, flow.id);
       expect(again.flow.id).toBe(promoted.id);
-      expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+      expect((await service.listFlows("production"))[0]?.name).toBe("Orders, renamed");
     });
 
     it("promotes what was reviewed, and nothing else (#687)", async () => {
@@ -557,7 +714,7 @@ export function describeConfigurationService(
           () =>
             service.updateFlow("test", flow.id, { settings: { format: FORMAT, outputName: "x" } }),
         ],
-        ["its validation", () => service.updateFlow("test", flow.id, { validation: "lenient" })],
+        ["its name", () => service.updateFlow("test", flow.id, { name: "Renamed" })],
         [
           "the partner it goes to",
           () => service.updatePartner("test", partner.id, { name: "New" }),
@@ -1087,6 +1244,32 @@ export function describeConfigurationService(
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
     });
 
+    it("refuses lenient validation, which never did anything, and says what does (#704)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const refused = {
+        statusCode: 400,
+        message: expect.stringContaining("settings.overrides"),
+      };
+      await expect(
+        service.updateFlow("test", flow.id, { validation: "lenient" }),
+      ).rejects.toMatchObject(refused);
+      await expect(
+        service.createFlow("test", {
+          partnerId: flow.partnerId,
+          name: "Invoices",
+          direction: "inbound",
+          messageType: "INVOIC",
+          messageVersion: "D.96A",
+          validation: "lenient",
+          mappings: flow.mappings,
+        }),
+      ).rejects.toMatchObject(refused);
+      expect((await service.updateFlow("test", flow.id, { validation: "strict" })).validation).toBe(
+        "strict",
+      );
+    });
+
     it("refuses a test indicator in a flow's envelope: the environment says it (#604)", async () => {
       const service = await makeService();
       const { flow } = await testFlow(service);
@@ -1152,6 +1335,20 @@ export function describeConfigurationService(
         ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
       }
       expect((await promote(service, flow.id)).flow.settings).toEqual(settings);
+    });
+
+    it("takes the setting that lets test files into production, as true or false only (#848)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const settings = { acceptTests: true, format: FORMAT };
+      await service.updateFlow("test", flow.id, { settings });
+      expect((await promote(service, flow.id)).flow.settings).toEqual(settings);
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { acceptTests: "yes" } }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining("settings.acceptTests is true or false"),
+      });
     });
 
     it("refuses a way to name files that the worker does not know (#608)", async () => {
@@ -1220,6 +1417,47 @@ export function describeConfigurationService(
       // Promotion carries them: production reads its own list.
       const { flow: promoted } = await promote(service, flow.id);
       expect(promoted.settings).toEqual(settings);
+    });
+
+    it("refuses an e-invoice format the worker could not write with, and says where", async () => {
+      const service = await makeService();
+      const { flow, mapping: orders } = await testFlow(service);
+      const mapping = await service.createMapping({ name: "invoices in" });
+      await service.createVersion(mapping.id, {
+        ...mappingDocument(),
+        flow: {
+          direction: "inbound",
+          message: { syntax: "edifact", type: "INVOIC", version: "D.96A" },
+          canonical: { documentType: "invoice", schemaVersion: 1 },
+        },
+      });
+      const invoices = [{ mappingId: mapping.id, version: 1 }];
+      const format = { formatVersion: 1, format: "einvoice", syntax: "ubl" };
+      const save = (mappings: readonly { mappingId: string; version: number }[], f: unknown) =>
+        service.updateFlow("test", flow.id, { mappings, settings: { format: f } });
+      await expect(save(invoices, format)).resolves.toMatchObject({ settings: { format } });
+      // The worker reads in the mapping that it gives an invoice: the promotion shows it the same (#736).
+      expect((await service.checkPromotion("test", flow.id)).problems).toEqual([]);
+      await expect(
+        save(invoices, { ...format, data: { parties: [{ gln: "952" }] } }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringMatching(
+          /^settings\.format is not a valid e-invoice format: \/data\/parties\/0\/gln /,
+        ),
+      });
+      // It writes the canonical invoice itself: nothing between the two, and nothing else.
+      const order = { mappingId: orders.id, version: 1 };
+      for (const chain of [[order], [...invoices, order]]) {
+        await expect(save(chain, format)).rejects.toMatchObject({
+          statusCode: 400,
+          message: expect.stringContaining("has one mapping"),
+        });
+      }
+      // The formats of ERP files are the worker's to check, as before.
+      await expect(save([order], { format: "csv" })).resolves.toMatchObject({
+        settings: { format: { format: "csv" } },
+      });
     });
 
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {
@@ -1443,7 +1681,12 @@ describe("configuration over HTTP", () => {
     const configuration = new ConfigurationService();
     const audit = new MemoryAuditLog();
     const app = buildApp({ tokens, configuration, audit });
-    const call = (method: "GET" | "POST" | "PATCH", url: string, payload?: object, token = admin) =>
+    const call = (
+      method: "GET" | "POST" | "PATCH" | "PUT",
+      url: string,
+      payload?: object,
+      token = admin,
+    ) =>
       app.inject({
         method,
         url,
@@ -1468,6 +1711,123 @@ describe("configuration over HTTP", () => {
     expect(
       (await call("POST", "/environments/test/partners", { name: "X" }, viewer)).statusCode,
     ).toBe(403);
+  });
+
+  it("answers one record, or a page of a list, and the whole list as before (#702, #838)", async () => {
+    const { call, viewer, configuration } = await setup();
+    const { flow, partner, mapping } = await testFlow(configuration);
+    for (const name of ["One", "Two", "Three"]) await configuration.createPartner("test", { name });
+    const url = "/environments/test/partners";
+    const names = (items: { name: string }[]) => items.map(({ name }) => name);
+    const whole = (await call("GET", url, undefined, viewer)).json();
+    expect(Object.keys(whole)).toEqual(["items"]);
+    expect(names(whole.items)).toEqual(["One", "Retailer", "Three", "Two"]);
+    const first = (await call("GET", `${url}?limit=3`, undefined, viewer)).json();
+    expect(names(first.items)).toEqual(["One", "Retailer", "Three"]);
+    const last = (await call("GET", `${url}?limit=3&cursor=${first.nextCursor}`)).json();
+    expect(last).toEqual({ items: [whole.items[3]], nextCursor: null });
+    expect((await call("GET", `${url}?name=Two`)).json()).toEqual({ items: [whole.items[3]] });
+    for (const [at, query] of [
+      ["/environments/test/flows", `?partnerId=${partner.id}&limit=1`],
+      ["/environments/test/flows", `?endpointId=${flow.sourceEndpointId}&limit=1`],
+      ["/environments/test/endpoints", `?partnerId=${partner.id}&limit=1`],
+      ["/mappings", "?name=orders%20in&limit=1"],
+    ]) {
+      const page = (await call("GET", `${at}${query}`)).json();
+      expect(page, at).toMatchObject({ items: [{}], nextCursor: null });
+      const [item] = page.items;
+      const one = await call("GET", `${at}/${item.id}`, undefined, viewer);
+      expect([one.statusCode, one.json()], at).toEqual([200, item]);
+      const nobody = await call("GET", `${at}/999`, undefined, viewer);
+      expect(nobody.statusCode, at).toBe(404);
+      expect(nobody.json().detail).toMatch(/^There is no \w+ with this id\.$/);
+    }
+    expect((await call("GET", `${url}/${partner.id}`, undefined, viewer)).json()).toEqual(
+      whole.items[1],
+    );
+    expect((await call("GET", `/mappings/${mapping.id}`)).json().latestVersion).toBe(1);
+    // Of another environment: not found here.
+    expect((await call("GET", `/environments/production/flows/${flow.id}`)).statusCode).toBe(404);
+
+    // A cursor is one the api gave.
+    const cursor = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    for (const made of [
+      "x",
+      cursor("x"),
+      cursor([1, "a"]),
+      cursor(["0", "a"]),
+      cursor(["1", "a\u0000"]),
+      cursor(["1", "\ud800"]),
+      cursor(["9".repeat(30), "a"]),
+      cursor(["1", ""]),
+      cursor(["1", "a", "b"]),
+    ]) {
+      const refused = await call("GET", `${url}?limit=1&cursor=${made}`);
+      expect([refused.statusCode, refused.json().detail], made).toEqual([
+        400,
+        "cursor: this is not the nextCursor of a page of this list.",
+      ]);
+    }
+    for (const limit of ["0", "101", "-1", "1e1", "a"]) {
+      expect((await call("GET", `${url}?limit=${limit}`)).statusCode, limit).toBe(400);
+    }
+  });
+
+  it("masks the addresses of one endpoint as those of the list (#469)", async () => {
+    const { call, viewer, configuration } = await setup();
+    const { id } = await configuration.createEndpoint("test", {
+      name: "hook",
+      kind: "http-webhook",
+      settings: { url: "https://erp.example.com/hooks/abc" },
+    });
+    const url = (answer: { json(): { settings: { url: string } } }) => answer.json().settings.url;
+    expect(url(await call("GET", `/environments/test/endpoints/${id}`))).toBe(
+      "https://erp.example.com/hooks/abc",
+    );
+    expect(url(await call("GET", `/environments/test/endpoints/${id}`, undefined, viewer))).toBe(
+      "https://erp.example.com/…",
+    );
+  });
+
+  it("shows and sets the numbers of a partner's interchanges (#784)", async () => {
+    const { call, viewer, audit } = await setup();
+    const { id } = (
+      await call("POST", "/environments/test/partners", { name: "Sample Retail" })
+    ).json();
+    const url = `/environments/test/partners/${id}/numbering`;
+    expect((await call("GET", url, undefined, viewer)).json()).toEqual({
+      prefix: "",
+      width: 0,
+      next: 1,
+      nextReference: "1",
+      state: "unset",
+    });
+    const numbering = { prefix: "IC", width: 6, next: 4712 };
+    expect((await call("PUT", url, numbering, viewer)).statusCode).toBe(403);
+    const set = await call("PUT", url, numbering);
+    expect([set.statusCode, set.json()]).toEqual([
+      200,
+      { ...numbering, nextReference: "IC004712", state: "set" },
+    ]);
+    const [entry] = (await audit.list({ limit: 1 })).items;
+    expect(entry).toMatchObject({
+      action: "partner.numbering",
+      environment: "test",
+      targetId: id,
+      details: { name: "Sample Retail", ...numbering },
+    });
+    for (const wrong of [
+      { ...numbering, prefix: "ic" },
+      { ...numbering, prefix: "ABCDEFGHI" },
+      { ...numbering, width: 15 },
+      { ...numbering, next: 0 },
+      { ...numbering, next: 100_000_000_000_000 },
+      { ...numbering, next: 1_000_000 },
+      { width: 6 },
+    ]) {
+      expect((await call("PUT", url, wrong)).statusCode, JSON.stringify(wrong)).toBe(400);
+    }
+    expect((await call("GET", url)).json().nextReference).toBe("IC004712");
   });
 
   it("creates a partner, an endpoint, a mapping version and a flow, then promotes it", async () => {

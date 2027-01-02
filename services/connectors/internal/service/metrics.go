@@ -20,7 +20,7 @@ var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
 const notAllowed = "sender_not_allowed"
 
 // refusalReasons are the reasons a mail is refused for its sender (docs/connectors.md, files in).
-var refusalReasons = []string{notAllowed, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
+var refusalReasons = []string{notAllowed, email.ReasonNoSender, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
 	email.ReasonNotChecked, email.ReasonAmbiguous, email.ReasonOtherDomain, email.ReasonNoSignature,
 	email.ReasonOddSignature, email.ReasonSeveralSenders, "result_none", "result_fail", "result_policy",
 	"result_neutral", "result_temperror", "result_permerror", "result_other"}
@@ -66,7 +66,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		tooLarge:        byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
 		quarantined:     byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL)", "endpoint", "environment", "code")),
 		refused:         r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
-		disabled:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
+		disabled:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment")),
 		intakeRefusals:  byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
 		intakeTurnedOff: byEndpoint(r.Counter("libredi_connector_intake_turned_off_total", "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api", "endpoint", "environment")),
 		certExpiry:      byEndpoint(r.Gauge("libredi_connector_certificate_expiry_timestamp_seconds", "When the TLS certificate of an endpoint expires, as the last check that reached it read", "endpoint", "environment")),

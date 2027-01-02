@@ -120,6 +120,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
           [
             "partners",
             "partner_identifiers",
+            "reference_counters",
             "endpoints",
             "endpoint_secrets",
             "mappings",
@@ -146,6 +147,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
       const changes: [string, string, object?][] = [
         ["POST", `${t}/partners`, { name: "Unrecorded" }],
         ["PATCH", `${t}/partners/${ids.partner}`, { active: false }],
+        ["PUT", `${t}/partners/${ids.partner}/numbering`, { prefix: "IC", width: 6, next: 901 }],
         ["POST", `${t}/endpoints`, { name: "unrecorded", kind: "local-folder" }],
         ["PATCH", `${t}/endpoints/${ids.endpoint}`, { enabled: false }],
         ["PUT", `${t}/endpoints/${ids.endpoint}/secrets/password`, { value: "Other" }],
@@ -262,6 +264,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     expect((await promote(await reviewed())).body.flow).toMatchObject({ enabled: false });
     await api.call("PATCH", `/environments/production/flows/${production}`, { enabled: true });
     expect((await promote(await reviewed())).body.flow).toMatchObject({ enabled: true });
+  });
+
+  it("that the database refuses says why, with what there is", async () => {
+    const numbering = `${t}/partners/${ids.partner}/numbering`;
+    const set = (body: object) => api.call("PUT", numbering, body);
+    // The reason is read after the refusal, in the transaction of the change and of its entry.
+    expect(await set({ prefix: "IC", width: 6 })).toMatchObject({
+      status: 400,
+      body: { detail: expect.stringContaining("Give the next number") },
+    });
+    expect((await set({ prefix: "IC", width: 6, next: 471 })).status).toBe(200);
+    expect(await set({ prefix: "", width: 2 })).toMatchObject({
+      status: 400,
+      body: { detail: expect.stringContaining("The number 471 does not fit") },
+    });
+    expect((await api.call("GET", numbering)).body).toMatchObject({ prefix: "IC", next: 471 });
   });
 
   it("made at the same moment as another of the same thing keeps both", async () => {

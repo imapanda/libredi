@@ -1,4 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
+import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
@@ -20,6 +21,7 @@ import {
   type Flow,
   type FlowMapping,
   flowKey,
+  type InterchangeNumbering,
   type ListedMapping,
   type MappingVersion,
   type MappingVersionInfo,
@@ -27,7 +29,15 @@ import {
   type PartnerIdentifier,
   type RoutedMessage,
 } from "./model.ts";
-import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
+import type { ListQuery } from "./pages.ts";
+import {
+  type ConfigurationRepository,
+  InMemoryConfigurationRepository,
+  type NewNumbering,
+  NumberingGoesBack,
+  NumberingTooLong,
+  NumberingUnchosen,
+} from "./repository.ts";
 import { cannotRun } from "./runnable.ts";
 
 /** A configuration request the service refuses, with the HTTP status that says why. */
@@ -219,6 +229,28 @@ function checkFileNames(
     acknowledgements["fileNames"],
     ["per-message"],
     "the CONTRLs are named by their reference",
+  );
+}
+
+/**
+ * Refuses lenient validation (#704): nothing ever read it, and a flow that says it is lenient fails
+ * the files a person expects it to take. What a partner may bend is said rule by rule.
+ */
+function checkValidation(validation: Flow["validation"] | undefined): void {
+  if (validation !== "lenient") return;
+  throw new ConfigurationError(
+    400,
+    "A flow is validated strictly: lenient was never applied, and is no longer taken. Send strict, or leave validation out. Say what the partner may bend, rule by rule, in settings.overrides (contracts/overrides).",
+  );
+}
+
+/** Refuses an `acceptTests` that is not a boolean: the worker would read it as false (#848). */
+function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefined): void {
+  const value = settings?.["acceptTests"];
+  if (value === undefined || typeof value === "boolean") return;
+  throw new ConfigurationError(
+    400,
+    "settings.acceptTests is true or false: whether production takes the interchanges marked as a test (UNB 0035) as real ones.",
   );
 }
 
@@ -510,8 +542,14 @@ export class ConfigurationService {
   // Partners
 
   /** The partners of one environment: those of another are never seen from it. */
-  listPartners(environment: string): Promise<Partner[]> {
-    return this.#repository.listPartners(this.environment(environment).key);
+  listPartners(environment: string, query?: ListQuery): Promise<Partner[]> {
+    return this.#repository.listPartners(this.environment(environment).key, query);
+  }
+
+  async getPartner(environment: string, id: string): Promise<Partner> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    return partner;
   }
 
   async createPartner(
@@ -566,10 +604,56 @@ export class ConfigurationService {
     });
   }
 
+  /** How the interchanges to a partner are numbered: the worker's, CONTRLs included. */
+  async numbering(environment: string, id: string): Promise<InterchangeNumbering> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    return this.#repository.getNumbering(partner.id);
+  }
+
+  async setNumbering(
+    environment: string,
+    id: string,
+    input: NewNumbering,
+  ): Promise<{ partner: Partner; numbering: InterchangeNumbering }> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    if (input.prefix.length + input.width > 14) {
+      throw new ConfigurationError(
+        400,
+        "A reference is at most 14 characters, its prefix included.",
+      );
+    }
+    try {
+      return { partner, numbering: await this.#repository.setNumbering(partner.id, input) };
+    } catch (error) {
+      if (error instanceof NumberingUnchosen) {
+        throw new ConfigurationError(
+          400,
+          "Give the next number: nobody set the numbers of this partner yet. 1 is right when no other EDI provider sent it interchanges.",
+        );
+      }
+      const next = async () => (await this.#repository.getNumbering(partner.id)).next;
+      if (error instanceof NumberingGoesBack) {
+        throw new ConfigurationError(
+          409,
+          `The next interchange to this partner is number ${await next()}: numbers were given before it, and only go forward.`,
+        );
+      }
+      if (error instanceof NumberingTooLong) {
+        throw new ConfigurationError(
+          400,
+          `The number ${input.next ?? (await next())} does not fit: give it more digits, or a shorter prefix (14 characters in all).`,
+        );
+      }
+      throw error;
+    }
+  }
+
   /** A name is unique in an environment: promotion finds production's partner by it. */
   async #checkPartnerName(environment: string, name: string, id: string | undefined) {
-    const same = (await this.#repository.listPartners(environment)).find(
-      (partner) => partner.name === name && partner.id !== id,
+    const [same] = (await this.#repository.listPartners(environment, { name })).filter(
+      (partner) => partner.id !== id,
     );
     if (same !== undefined) {
       throw new ConfigurationError(409, `A partner of ${environment} is already named "${name}".`);
@@ -591,7 +675,8 @@ export class ConfigurationService {
     if (new Set(wanted).size !== wanted.length) {
       throw new ConfigurationError(400, "The same identifier is given twice.");
     }
-    for (const other of await this.#repository.listPartners(environment)) {
+    const values = identifiers.map(({ value }) => value);
+    for (const other of await this.#repository.partnersIdentifiedBy(environment, values)) {
       if (other.id === partnerId) continue;
       const taken = other.identifiers.find((identifier) =>
         identifiers.some((mine) => sameSender(identifier, mine)),
@@ -607,8 +692,8 @@ export class ConfigurationService {
 
   // Endpoints
 
-  listEndpoints(environment: string): Promise<Endpoint[]> {
-    return this.#repository.listEndpoints(this.environment(environment).key);
+  listEndpoints(environment: string, query?: ListQuery): Promise<Endpoint[]> {
+    return this.#repository.listEndpoints(this.environment(environment).key, query);
   }
 
   async createEndpoint(
@@ -700,12 +785,8 @@ export class ConfigurationService {
     ) {
       throw new ConfigurationError(400, `There is no partner ${partnerId} in ${environment}.`);
     }
-    const flow = (await this.#repository.listFlows(environment)).find(
-      (candidate) =>
-        ([candidate.sourceEndpointId, candidate.destinationEndpointId].includes(id) ||
-          contrlEndpointOf(candidate) === name) &&
-        partnerId !== null &&
-        candidate.partnerId !== partnerId,
+    const flow = (await this.#repository.listFlows(environment, { endpointId: id })).find(
+      (candidate) => partnerId !== null && candidate.partnerId !== partnerId,
     );
     if (flow !== undefined) {
       throw new ConfigurationError(
@@ -722,8 +803,8 @@ export class ConfigurationService {
   }
 
   async #checkEndpointName(environment: string, name: string, id: string | undefined) {
-    const same = (await this.#repository.listEndpoints(environment)).find(
-      (endpoint) => endpoint.name === name && endpoint.id !== id,
+    const [same] = (await this.#repository.listEndpoints(environment, { name })).filter(
+      (endpoint) => endpoint.id !== id,
     );
     if (same !== undefined) {
       throw new ConfigurationError(
@@ -735,14 +816,20 @@ export class ConfigurationService {
 
   // Mappings
 
-  /** Every mapping, by name, with the number of its newest version. */
-  listMappings(): Promise<ListedMapping[]> {
-    return this.#repository.listMappings();
+  /** The mappings, by name, each with the number of its newest version. */
+  listMappings(query?: ListQuery): Promise<ListedMapping[]> {
+    return this.#repository.listMappings(query);
+  }
+
+  async getMapping(id: string): Promise<ListedMapping> {
+    const mapping = await this.#repository.getMapping(id);
+    if (mapping === undefined) throw notFound("mapping");
+    return mapping;
   }
 
   async createMapping(input: { name: string }): Promise<ListedMapping> {
     return this.#repository.transaction(async () => {
-      if ((await this.#repository.listMappings()).some((mapping) => mapping.name === input.name)) {
+      if ((await this.#repository.listMappings({ name: input.name })).length > 0) {
         throw new ConfigurationError(409, `A mapping is already named "${input.name}".`);
       }
       const mapping = {
@@ -842,13 +929,21 @@ export class ConfigurationService {
     return this.#repository.flowsFor(message);
   }
 
-  listFlows(environment: string): Promise<Flow[]> {
-    return this.#repository.listFlows(this.environment(environment).key);
+  listFlows(environment: string, query?: ListQuery): Promise<Flow[]> {
+    return this.#repository.listFlows(this.environment(environment).key, query);
+  }
+
+  async getFlow(environment: string, id: string): Promise<Flow> {
+    const flow = await this.#repository.getFlow(this.environment(environment).key, id);
+    if (flow === undefined) throw notFound("flow");
+    return flow;
   }
 
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
+    checkValidation(input.validation);
     checkFileNames(input.direction, input.settings);
     checkOverrides(input);
     return this.#repository.transaction(async () => {
@@ -891,11 +986,14 @@ export class ConfigurationService {
       Object.entries(input).every(([name, value]) => name === "enabled" || value === undefined);
     const key = stops ? this.environment(environment).key : this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
     return this.#repository.transaction(async () => {
       await this.#repository.lockFlow(id);
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
       unchangedSince("flow", flow, expectedUpdatedAt);
+      // A client that reads a flow and sends it back whole gives what an earlier version stored.
+      if (input.validation !== flow.validation) checkValidation(input.validation);
       checkFileNames(flow.direction, input.settings);
       if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
@@ -936,9 +1034,7 @@ export class ConfigurationService {
     const named =
       contrl === undefined || (!starts && contrl === contrlEndpointOf(before))
         ? undefined
-        : (await this.#repository.listEndpoints(flow.environment)).find(
-            ({ name }) => name === contrl,
-          )?.id;
+        : (await this.#repository.listEndpoints(flow.environment, { name: contrl }))[0]?.id;
     const ends = (["sourceEndpointId", "destinationEndpointId"] as const).flatMap((end) => {
       const id = flow[end];
       return id === null ? [] : [{ id, chosen: starts || before[end] !== id }];
@@ -968,7 +1064,9 @@ export class ConfigurationService {
         );
       }
     }
-    const same = (await this.#repository.listFlows(flow.environment)).find(
+    await this.#checkEInvoiceFormat(flow);
+    const { partnerId } = flow;
+    const same = (await this.#repository.listFlows(flow.environment, { partnerId })).find(
       (other) => other.id !== flow.id && flowKey(other) === flowKey(flow),
     );
     if (same !== undefined) {
@@ -990,7 +1088,10 @@ export class ConfigurationService {
     if (before?.enabled && before.sourceEndpointId === sourceEndpointId) return;
     // Of two that take it at the same moment, the second waits, and finds the first.
     await this.#repository.lockEndpoint(sourceEndpointId);
-    const other = sameSource(flow, await this.#repository.listFlows(flow.environment));
+    const other = sameSource(
+      flow,
+      await this.#repository.listFlows(flow.environment, { endpointId: sourceEndpointId }),
+    );
     if (other === undefined) return;
     throw new ConfigurationError(
       409,
@@ -1010,7 +1111,7 @@ export class ConfigurationService {
     const next = successor(
       flow,
       await this.#repository.getEndpoint(flow.environment, sourceEndpointId),
-      await this.#repository.listFlows(flow.environment),
+      await this.#repository.listFlows(flow.environment, { endpointId: sourceEndpointId }),
     );
     if (next === undefined) return;
     throw new ConfigurationError(
@@ -1038,6 +1139,41 @@ export class ConfigurationService {
       }
       const problem = partiesProblem(list, `settings.parties.${environment}`);
       if (problem !== undefined) throw new ConfigurationError(400, `${problem}.`);
+    }
+  }
+
+  /**
+   * An e-invoice format (`settings.format`) is one the worker can write with: its data is typed by
+   * hand, and a mistake said here is not found by the first invoice. The worker checks the formats
+   * of ERP files when it reads the flow. Such a format writes the canonical invoice itself: the flow
+   * is inbound, and has no mapping but the partner's.
+   */
+  async #checkEInvoiceFormat(flow: Flow) {
+    const format = flow.settings["format"] as { format?: unknown } | null | undefined;
+    if (format?.format !== "einvoice") return;
+    try {
+      loadEInvoiceFormat(format);
+    } catch (error) {
+      if (!(error instanceof EInvoiceFormatError)) throw error;
+      throw new ConfigurationError(
+        400,
+        `settings.format is not a valid e-invoice format: ${error.message}.`,
+      );
+    }
+    const about: unknown[] = [];
+    // The documents, which can take 5 MiB each, are read for such a flow only (#581).
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      const source = version?.document["flow"] as
+        | { canonical?: { documentType?: unknown } }
+        | undefined;
+      about.push(source?.canonical?.documentType);
+    }
+    if (flow.direction !== "inbound" || about.length > 1 || about.some((t) => t !== "invoice")) {
+      throw new ConfigurationError(
+        400,
+        "An e-invoice format writes the canonical invoice itself: the flow is inbound and has one mapping, from the partner's message to a canonical invoice.",
+      );
     }
   }
 
@@ -1126,7 +1262,14 @@ export class ConfigurationService {
       destinationEndpointId === null
         ? undefined
         : await this.#repository.getEndpoint(source, destinationEndpointId);
-    const unable = cannotRun(flow, target, destination?.name ?? null);
+    // It looks into the mappings of an e-invoice only (#727): a document can take 5 MiB (#581).
+    const documents: Readonly<Record<string, unknown>>[] = [];
+    const format = flow.settings["format"] as { format?: unknown } | null | undefined;
+    for (const step of format?.format === "einvoice" ? flow.mappings : []) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      if (version !== undefined) documents.push(version.document);
+    }
+    const unable = cannotRun(flow, target, destination?.name ?? null, documents);
     if (unable !== undefined) {
       problems.push(`The worker could not run the flow in production: ${unable}`);
     }
@@ -1143,7 +1286,8 @@ export class ConfigurationService {
       }
     }
 
-    const production = await this.#repository.listEndpoints(target);
+    const inProduction = async (name: string): Promise<Endpoint | undefined> =>
+      (await this.#repository.listEndpoints(target, { name }))[0];
     // Partners are matched by their name, and an endpoint without one is the ERP's.
     const ownerIn = async (environment: string, { partnerId }: Endpoint) =>
       partnerId === null
@@ -1158,7 +1302,7 @@ export class ConfigurationService {
     const endpointIn = async (endpointId: string | null): Promise<Endpoint | null> => {
       if (endpointId === null) return null;
       const endpoint = await this.#repository.getEndpoint(source, endpointId);
-      const match = production.find((candidate) => candidate.name === endpoint?.name);
+      const match = endpoint === undefined ? undefined : await inProduction(endpoint.name);
       if (match === undefined) {
         const owner = endpoint === undefined ? "its partner" : await ownerIn(source, endpoint);
         problems.push(
@@ -1209,15 +1353,13 @@ export class ConfigurationService {
           "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
         );
       } else {
-        acknowledgementEndpoint = production.find((candidate) => candidate.name === named);
+        acknowledgementEndpoint = await inProduction(named);
         if (acknowledgementEndpoint === undefined) {
           problems.push(
             `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
           );
         } else {
-          const here = (await this.#repository.listEndpoints(source)).find(
-            (candidate) => candidate.name === named,
-          );
+          const [here] = await this.#repository.listEndpoints(source, { name: named });
           // Not made in test, where the CONTRLs then fail: in production, it is the partner's or the ERP's.
           const partnerId = acknowledgementEndpoint.partnerId === null ? null : flow.partnerId;
           await compare(here ?? { ...acknowledgementEndpoint, partnerId }, acknowledgementEndpoint);
@@ -1230,8 +1372,8 @@ export class ConfigurationService {
     if (testPartner === undefined) {
       problems.push(`There is no partner ${flow.partnerId} in ${source}.`);
     } else {
-      const partners = await this.#repository.listPartners(target);
-      const existing = partners.find((candidate) => candidate.name === testPartner.name);
+      const { name } = testPartner;
+      const [existing] = await this.#repository.listPartners(target, { name });
       if (existing !== undefined) {
         partner = { found: existing };
         const has = new Set(existing.identifiers.map(identifierText));
@@ -1255,7 +1397,13 @@ export class ConfigurationService {
             `Production does not have the partner "${testPartner.name}", which is turned off in ${source}: turn it on there, or create it in production first.`,
           );
         }
-        const clash = clashingIdentifier(testPartner, partners);
+        const clash = clashingIdentifier(
+          testPartner,
+          await this.#repository.partnersIdentifiedBy(
+            target,
+            testPartner.identifiers.map(({ value }) => value),
+          ),
+        );
         if (clash === undefined) partner = { carry: testPartner };
         else problems.push(clash);
       }
@@ -1263,15 +1411,18 @@ export class ConfigurationService {
 
     // The same message in production: same fields, with production's partner.
     const partnerId = partner !== undefined && "found" in partner ? partner.found.id : undefined;
-    const flowsThere = await this.#repository.listFlows(target);
-    const replaced =
-      partnerId === undefined
-        ? undefined
-        : flowsThere.find((other) => flowKey(other) === flowKey({ ...flow, partnerId }));
+    const flowsOfPartner =
+      partnerId === undefined ? [] : await this.#repository.listFlows(target, { partnerId });
+    const flowsThrough = (endpointId: string) => this.#repository.listFlows(target, { endpointId });
+    const replaced = flowsOfPartner.find(
+      (other) => flowKey(other) === flowKey({ ...flow, partnerId: other.partnerId }),
+    );
     // Whether it runs in production is decided there (#782): a promotion changes what runs, no more.
     const runs = replaced?.enabled ?? flow.enabled;
     if (sourceEndpoint !== null) {
-      const others = flowsThere.filter((other) => other.id !== replaced?.id);
+      const others = (await flowsThrough(sourceEndpoint.id)).filter(
+        (other) => other.id !== replaced?.id,
+      );
       const taken = sameSource({ ...flow, sourceEndpointId: sourceEndpoint.id }, others);
       if (flow.direction === "outbound" && runs && taken !== undefined) {
         problems.push(
@@ -1280,11 +1431,15 @@ export class ConfigurationService {
       }
     }
     // The flow it replaces was the one that took the files of an endpoint others are for too.
-    const left = production.find(({ id }) => id === replaced?.sourceEndpointId);
-    const next =
-      replaced === undefined || left?.id === sourceEndpoint?.id
+    const leftId = replaced?.sourceEndpointId ?? null;
+    const left =
+      leftId === null || leftId === sourceEndpoint?.id
         ? undefined
-        : successor(replaced, left, flowsThere);
+        : await this.#repository.getEndpoint(target, leftId);
+    const next =
+      replaced === undefined || left === undefined
+        ? undefined
+        : successor(replaced, left, await flowsThrough(left.id));
     if (next !== undefined) {
       warnings.push(
         `The flow "${next.name}" takes the files of the endpoint "${left?.name}" of production from now on: the ERP must put those of this flow in its new endpoint.`,
@@ -1301,11 +1456,10 @@ export class ConfigurationService {
           : `The flow is disabled in ${source}, and goes on in production: to stop it, disable it there.`,
       );
     }
-    const older = flowsThere.find(
+    const older = flowsOfPartner.find(
       (other) =>
         other.enabled &&
         other.id !== replaced?.id &&
-        other.partnerId === partnerId &&
         flowKey({ ...other, associationCode: flow.associationCode }) ===
           flowKey({ ...flow, partnerId: other.partnerId }),
     );
@@ -1315,12 +1469,7 @@ export class ConfigurationService {
       );
     }
     for (const { id, name } of given) {
-      const other = flowsThere.find(
-        (candidate) =>
-          ([candidate.sourceEndpointId, candidate.destinationEndpointId].includes(id) ||
-            contrlEndpointOf(candidate) === name) &&
-          candidate.partnerId !== partnerId,
-      );
+      const other = (await flowsThrough(id)).find((candidate) => candidate.partnerId !== partnerId);
       if (other === undefined) {
         warnings.push(
           `The endpoint "${name}" of production is of no partner yet: the promotion gives it to "${testPartner?.name ?? flow.partnerId}", whose files then come through it.`,
@@ -1478,6 +1627,8 @@ export class ConfigurationService {
         sourceEndpointId: gate.sourceEndpoint?.id ?? null,
         destinationEndpointId: gate.destinationEndpoint?.id ?? null,
         settings: withoutTestIndicator(flow.settings),
+        // A flow stored as lenient by an earlier version was strict all along (#704).
+        validation: "strict",
         enabled: gate.replaced?.enabled ?? flow.enabled,
         createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
