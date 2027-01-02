@@ -15,6 +15,46 @@ import {
  * role of a service (SET ROLE), as a login role of that service would.
  */
 
+/** What the api's role may write in the schemas of the services, and the code that does. */
+const API_WRITES = [
+  // services/api/src/storage/alerts.ts
+  "alert_acknowledgements INSERT all",
+  "alert_settings INSERT all",
+  "alert_settings UPDATE all",
+  "alert_tests INSERT all",
+  "alert_tests UPDATE all",
+  // postgres.ts, the intake
+  "archive_objects INSERT sha256 size",
+  // audit.ts: neither the id nor the time, which are the database's
+  "audit_log INSERT action actor actor_kind details entity_id entity_type environment_id",
+  // endpoint-secrets.ts: a value is written through api.put_endpoint_secret
+  "endpoint_secrets DELETE all",
+  // configuration.ts
+  "endpoints INSERT all",
+  "endpoints UPDATE enabled kind name partner_id settings updated_at",
+  "flow_mappings DELETE all",
+  "flow_mappings INSERT all",
+  "flows INSERT all",
+  "flows UPDATE all",
+  "mapping_versions INSERT all",
+  "mapping_versions UPDATE all",
+  "mappings INSERT all",
+  "mappings UPDATE name",
+  // postgres.ts, the intake: a message is recorded once, its state is the worker's
+  "messages INSERT direction duplicate_of endpoint_id environment_id file_name file_sha256 flow_id id idempotency_key partner_id received_at state",
+  // configuration.ts
+  "partner_identifiers DELETE all",
+  "partner_identifiers INSERT all",
+  "partners INSERT all",
+  "partners UPDATE active name updated_at",
+  // specifications.ts
+  "specifications DELETE all",
+  "specifications INSERT all",
+  // packages/db/src/stores/tokens.ts
+  "tokens INSERT all",
+  "tokens UPDATE revoked_at",
+];
+
 const sha = (text: string): Buffer => createHash("sha256").update(text).digest();
 
 describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
@@ -32,6 +72,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         await client.query(sql, values);
       } finally {
         await client.query("ROLLBACK");
+      }
+    });
+
+  /** As `as`, and what it changed stays. */
+  const keptAs = (role: string, sql: string, values: unknown[] = []) =>
+    sqlState(async () => {
+      await client.query(`SET ROLE ${role}`);
+      try {
+        await client.query(sql, values);
+      } finally {
+        await client.query("RESET ROLE");
       }
     });
 
@@ -411,7 +462,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
 
     it("lets the api change a state only through the function, and never the audit log", async () => {
       expect(await as("libredi_api", "UPDATE api.messages SET state = 'failed'")).toBe("42501");
-      expect(await as("libredi_api", "UPDATE api.messages SET flow_id = NULL")).toBeNull();
+      expect(await as("libredi_api", "UPDATE api.messages SET flow_id = NULL")).toBe("42501");
       expect(
         await as(
           "libredi_api",
@@ -436,7 +487,59 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_api", "UPDATE api.reference_counters SET next_value = 1")).toBe(
         "42501",
       );
-      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBeNull();
+      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBe("42501");
+    });
+
+    it("lets the api add to the audit log in the name of a token, never of a service nor at a time of its choice", async () => {
+      const add = (columns: string, values: string) =>
+        as(
+          "libredi_api",
+          `INSERT INTO api.audit_log (${columns}, actor, action, entity_type, entity_id)
+            VALUES (${values}, 'x', 'flow.update', 'flow', '1') RETURNING id`,
+        );
+      expect(await add("actor_kind", "'token'")).toBeNull();
+      // What the triggers and the functions of the schema record, as its owner.
+      expect(await add("actor_kind", "'service'")).toBe("42501");
+      expect(await add("actor_kind, at", "'token', '2020-01-01'")).toBe("42501");
+      expect(
+        await as(
+          "libredi_api",
+          `INSERT INTO api.audit_log (id, actor_kind, actor, action, entity_type, entity_id)
+            OVERRIDING SYSTEM VALUE VALUES (1, 'token', 'x', 'flow.update', 'flow', '1')`,
+        ),
+      ).toBe("42501");
+    });
+
+    it("gives the api the rights its code uses, and no other", async () => {
+      // A right added here names the code that needs it; one that no code uses fails the test.
+      const { rows } = await client.query<{ name: string; right: string; columns: string }>(
+        `SELECT c.relname AS name, r.priv AS right,
+            CASE WHEN has_table_privilege('libredi_api', c.oid, r.priv) THEN 'all' ELSE (
+              SELECT string_agg(a.attname, ' ' ORDER BY a.attname COLLATE "C") FROM pg_attribute a
+              WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                AND r.priv IN ('INSERT', 'UPDATE')
+                AND has_column_privilege('libredi_api', c.oid, a.attnum, r.priv)) END AS columns
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('TRIGGER')) r (priv)
+          WHERE n.nspname IN ('api', 'worker', 'connectors') AND c.relkind IN ('r', 'p', 'v')
+          ORDER BY c.relname COLLATE "C", r.priv COLLATE "C"`,
+      );
+      const writes = rows
+        .filter((row) => row.columns !== null)
+        .map((row) => `${row.name} ${row.right} ${row.columns}`);
+      expect(writes).toEqual(API_WRITES);
+      // What it may also do through functions that run as their owner.
+      const functions = await client.query<{ name: string }>(
+        `SELECT p.proname AS name FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname IN ('api', 'worker', 'connectors') AND p.prosecdef
+            AND has_function_privilege('libredi_api', p.oid, 'EXECUTE')
+          ORDER BY p.proname COLLATE "C"`,
+      );
+      expect(functions.rows.map((row) => row.name)).toEqual([
+        "put_endpoint_secret",
+        "replay_message",
+        "set_legal_hold",
+      ]);
     });
 
     it("keeps every service out of the schemas of the others, and of public", async () => {
@@ -624,6 +727,52 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         client.query("UPDATE api.mapping_versions SET status = 'retired' WHERE id = $1", [version]),
       ),
     ).toBeNull();
+  });
+
+  it("takes the status of a mapping version forward only, and its promotion once (#804)", async () => {
+    const mapping = (
+      await client.query("INSERT INTO api.mappings (name) VALUES ('in order') RETURNING id")
+    ).rows[0]?.id;
+    const version = (
+      await client.query(
+        "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 1, '{}', $2) RETURNING id",
+        [mapping, sha("{}")],
+      )
+    ).rows[0]?.id;
+    // As the role whose code held these rules alone.
+    const set = (columns: string) =>
+      keptAs("libredi_api", `UPDATE api.mapping_versions SET ${columns} WHERE id = $1`, [version]);
+    const promoted = "status = 'promoted', promoted_at = '2030-01-01T00:00:00Z'";
+    expect(await set("status = 'retired', promoted_at = now()")).toBe("23000");
+    expect(await set(promoted)).toBeNull();
+    // The same again changes nothing: an upsert of the version as it is.
+    expect(await set(promoted)).toBeNull();
+    expect(await set("promoted_at = now()")).toBe("23000");
+    expect(await set("status = 'draft', promoted_at = NULL")).toBe("23000");
+    expect(await set("status = 'retired'")).toBeNull();
+    expect(await set("status = 'promoted'")).toBe("23000");
+    expect(await set("promoted_at = now()")).toBe("23000");
+    const { rows } = await client.query(
+      "SELECT status, promoted_at FROM api.mapping_versions WHERE id = $1",
+      [version],
+    );
+    expect(rows[0]).toEqual({ status: "retired", promoted_at: new Date("2030-01-01T00:00:00Z") });
+  });
+
+  it("neither undoes the revocation of a token nor puts it off (#804)", async () => {
+    await client.query(
+      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('revoked', 'Revoked', 'viewer', repeat('0', 64), '2030-01-01T00:00:00Z')",
+    );
+    const set = (date: string | null) =>
+      keptAs("libredi_api", "UPDATE api.tokens SET revoked_at = $1 WHERE id = 'revoked'", [date]);
+    expect(await set("2030-01-05T00:00:00Z")).toBeNull();
+    expect(await set(null)).toBe("23000");
+    expect(await set("2030-01-06T00:00:00Z")).toBe("23000");
+    expect(await set("2030-01-05T00:00:00Z")).toBeNull();
+    // An earlier one, of a revocation that had begun before.
+    expect(await set("2030-01-04T00:00:00Z")).toBeNull();
+    const { rows } = await client.query("SELECT revoked_at FROM api.tokens WHERE id = 'revoked'");
+    expect(rows[0]?.revoked_at).toEqual(new Date("2030-01-04T00:00:00Z"));
   });
 
   describe("each role does what its service does, and nothing more (#558)", () => {
