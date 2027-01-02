@@ -192,13 +192,13 @@ export class Claims {
     const took = this.#clock() - started;
     rows.sort((a, b) => a.place - b.place);
     const jobs = rows.map((row) => ({
-        msg_id: String(row.msg_id),
-        read_ct: row.read_ct,
-        message: row.message,
-        group: row.job_group,
-        timeouts: Number(row.timeouts ?? 0) || 0,
-        age: Math.max(0, row.age),
-      }));
+      msg_id: String(row.msg_id),
+      read_ct: row.read_ct,
+      message: row.message,
+      group: row.job_group,
+      timeouts: Number(row.timeouts ?? 0) || 0,
+      age: Math.max(0, row.age),
+    }));
     const last = rows.at(-1);
     const wasRead = last?.again === true;
     if (wasRead) this.#readAfter = last.job_group;
