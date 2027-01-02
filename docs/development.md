@@ -31,6 +31,11 @@ docker compose up --wait --scale worker=5 # five workers; --scale translator=2 w
 docker compose down                       # add --volumes to also delete the database
 ```
 
+With a stack that is up, stop the services (`docker compose stop api worker connectors`) before you
+start a branch that adds a migration: `migrate` refuses to change the database under them. It also
+refuses the database of a branch that had more migrations: go back to that branch, or start from an
+empty one (`docker compose down --volumes`).
+
 The proxy is the only container with a host port (`LIBREDI_PORT`, default `8080`, bound to
 `127.0.0.1`). Services have none, so any number of replicas can run. The proxy routes
 `/api/*` to `api` and `/mcp/*` to `mcp`, strips the prefix, and spreads requests over every
@@ -199,9 +204,12 @@ Whatever its route, a request is refused (400, with where) when a text of its pa
 JSON body holds U+0000 or half of a surrogate pair, which PostgreSQL does not keep, or when its JSON
 nests deeper than 200 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
 bytes, is marked with `freeText` in `schemas.ts`.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+
+The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
+behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
+the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
+other. The other services are stubs that answer `GET /healthz` only. Business logic comes with the
+milestones of the [roadmap](roadmap.md).
 
 ### Who may send a file as a partner
 

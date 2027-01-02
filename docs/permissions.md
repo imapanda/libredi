@@ -122,32 +122,128 @@ Under `/api` behind the proxy. *Public* operations need no token.
 
 [The remote MCP server](mcp-remote.md) has no permission of its own: each tool calls the api with
 the API token of the connection, so it needs the role and the environments of the operations it
-calls, and the api records each call in its audit log under that token. No tool sends, replays or
-promotes, or changes a partner, an endpoint or a flow. `validate_sample` and `run_mapping` try
-something in a test environment and keep nothing; `ingest_specification` and
-`delete_specification` add and remove a partner's specification there, for its operators.
-Each tool gets an API client that has the operations declared for it in
-`services/mcp/src/permissions.ts` and nothing else, however its code reaches them;
-`services/mcp/src/permissions.test.ts` fails when a tool is not declared there, or when its code
-calls an operation it does not declare.
+calls, and the api records each call in its audit log under that token.
+
+- **An assistant changes nothing in production** ([ADR 8](adr/0008-mcp-scope.md)): the api refuses
+  (403) every call of the MCP server that is not a read and acts on a production environment, named
+  by the call or changed by a promotion, whatever the role of its token, and records the refusal.
+- **A tool calls the operations it declares**: it gets an API client that has the operations of
+  `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
+  `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of
+  environments: each works exactly when the api lets that token do it, and calls what it declares.
+  The dry run of a tool that acts also reads the token and the environments (`getCurrentToken`,
+  `listEnvironments`), which the table leaves out.
+- **Every operation of the api has a tool, or a reason to have none**: the second table below. A
+  new route without either fails `services/mcp/src/permissions.test.ts`.
 
 <!-- mcp-matrix: written by services/mcp/src/permissions.test.ts -->
 
 | Tool | API operations | Role | Environments of the token | Writes |
 | --- | --- | --- | --- | --- |
+| `get_connection` | `getCurrentToken`, `listEnvironments` | viewer | None | No |
+| `list_tokens` | `listTokens` | admin | None | No |
+| `list_audit_log` | `listAuditEntries` | admin | A filter of the entries the token may read | No |
+| `get_usage` | `getUsage` | admin | None | No |
 | `list_messages` | `listMessages` | viewer | The one the call names | No |
 | `get_message` | `getMessage`, `getMessageHistory` | viewer | Those of the messages read | No |
+| `get_message_history` | `getMessageHistory` | viewer | Those of the messages read | No |
+| `read_message_file` | `getMessage`, `getMessageHistory`, `getMessageContent`, `getMessageFile` | viewer | Those of the messages read | No |
+| `message_statistics` | `getMessageCounts`, `listPartners` | viewer | The one the call names | No |
+| `replay_messages` | `getMessage`, `replayMessages` | operator | The one the call names | Replays messages, in a test environment only |
+| `send_test_file` | `listPartners`, `receiveMessage` | operator | The one the call names | Sends a file as a partner, in a test environment only |
+| `list_incidents` | `listAlertIncidents` | viewer | The one the call names | No |
+| `acknowledge_incident` | `listAlertIncidents`, `acknowledgeAlertIncident` | operator | The one the call names | Acknowledges an incident, in a test environment only |
+| `get_alert_settings` | `getAlertSettings` | viewer | The one the call names | No |
+| `save_alert_settings` | `getAlertSettings`, `saveAlertSettings` | admin | The one the call names | Replaces the alert settings of a test environment only |
+| `send_test_alert` | `getAlertSettings`, `sendTestAlert` | admin | The one the call names | Sends a test alert from a test environment only |
 | `list_partners` | `listPartners` | viewer | The one the call names | No |
+| `create_partner` | `listPartners`, `createPartner` | admin | The one the call names | Creates a partner, in a test environment only |
+| `update_partner` | `listPartners`, `updatePartner` | admin | The one the call names | Changes a partner, in a test environment only |
+| `list_endpoints` | `listEndpoints` | viewer | The one the call names | No |
+| `get_endpoint` | `listEndpoints`, `listEndpointSecrets` | viewer | The one the call names | No |
+| `create_endpoint` | `listEndpoints`, `listPartners`, `createEndpoint` | admin | The one the call names | Creates an endpoint, in a test environment only |
+| `update_endpoint` | `listEndpoints`, `updateEndpoint` | admin | The one the call names | Changes an endpoint, in a test environment only |
+| `test_endpoint` | `listEndpoints`, `testEndpoint` | operator | The one the call names | Connects to an endpoint, in a test environment only; `write` adds a file there and removes it |
+| `list_mappings` | `listMappings` | viewer | None | No |
+| `list_mapping_versions` | `listMappingVersions` | viewer | None | No |
+| `get_mapping_version` | `getMappingVersion` | viewer | None | No |
+| `create_mapping` | `listMappings`, `createMapping` | admin | None | Creates a mapping without a version |
+| `create_mapping_version` | `listMappingVersions`, `getMappingVersion`, `createMappingVersion` | admin | None | Adds a draft version, which runs in test only until a person promotes it |
+| `run_mapping` | `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
 | `list_flows` | `listFlows` | viewer | The one the call names | No |
-| `message_statistics` | `listMessages` | viewer | The one the call names | No |
+| `get_flow` | `listFlows` | viewer | The one the call names | No |
+| `create_flow` | `listFlows`, `listPartners`, `listEndpoints`, `getMappingVersion`, `createFlow` | admin | The one the call names | Creates a flow, in a test environment only |
+| `update_flow` | `listFlows`, `getMappingVersion`, `updateFlow` | admin | The one the call names | Changes a flow, in a test environment only |
+| `check_promotion` | `checkFlowPromotion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
 | `validate_sample` | `getSampleLibrary`, `validateSample` | operator | The one the call names | Nothing kept: a try in a test environment |
-| `run_mapping` | `listEnvironments`, `getCurrentToken`, `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
-| `ingest_specification` | `listEnvironments`, `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
+| `ingest_specification` | `ingestSpecification` | operator | The one the call names | Keeps a specification or sample, in a test environment only |
 | `list_specifications` | `listSpecifications` | operator | The one the call names | No |
 | `read_specification` | `getSpecification` | operator | The one the call names | No |
 | `delete_specification` | `listSpecifications`, `deleteSpecification` | operator | The one the call names | Deletes a kept specification or sample, in a test environment only |
 
 <!-- mcp-matrix end -->
+
+What of the api an assistant reaches, and what ADR 8 leaves to a person:
+
+<!-- mcp-coverage: written by services/mcp/src/permissions.test.ts -->
+
+| Operation | Tools | Why none |
+| --- | --- | --- |
+| `getHealth` | None | A probe of the deployment, or the contract itself: nothing an operator does. |
+| `getReadiness` | None | A probe of the deployment, or the contract itself: nothing an operator does. |
+| `getOpenApi` | None | A probe of the deployment, or the contract itself: nothing an operator does. |
+| `getCurrentToken` | `get_connection` | - |
+| `listTokens` | `list_tokens` | - |
+| `createToken` | None | An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only). |
+| `revokeToken` | None | An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only). |
+| `rotateToken` | None | An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only). |
+| `listEnvironments` | `get_connection` | - |
+| `listPartners` | `message_statistics`, `send_test_file`, `list_partners`, `create_partner`, `update_partner`, `create_endpoint`, `create_flow` | - |
+| `createPartner` | `create_partner` | - |
+| `updatePartner` | `update_partner` | - |
+| `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` | - |
+| `createEndpoint` | `create_endpoint` | - |
+| `updateEndpoint` | `update_endpoint` | - |
+| `listEndpointSecrets` | `get_endpoint` | - |
+| `setEndpointSecret` | None | A secret would pass through the assistant and its model: a person enters it in the console (ADR 8: what an assistant reads goes to the model of its user). |
+| `deleteEndpointSecret` | None | No tool can store a secret, so none removes one that only a person can put back. |
+| `testEndpoint` | `test_endpoint` | - |
+| `getSampleLibrary` | `validate_sample` | - |
+| `validateSample` | `validate_sample` | - |
+| `listSpecifications` | `list_specifications`, `delete_specification` | - |
+| `ingestSpecification` | `ingest_specification` | - |
+| `getSpecification` | `read_specification` | - |
+| `deleteSpecification` | `delete_specification` | - |
+| `runMappingVersion` | `run_mapping` | - |
+| `listMappings` | `list_mappings`, `create_mapping` | - |
+| `createMapping` | `create_mapping` | - |
+| `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
+| `createMappingVersion` | `create_mapping_version` | - |
+| `getMappingVersion` | `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
+| `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
+| `createFlow` | `create_flow` | - |
+| `updateFlow` | `update_flow` | - |
+| `checkFlowPromotion` | `check_promotion` | - |
+| `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |
+| `replayMessage` | None | `replay_messages` replays one message as well as several. |
+| `replayMessages` | `replay_messages` | - |
+| `listMessages` | `list_messages` | - |
+| `receiveMessage` | `send_test_file` | - |
+| `receiveArchivedMessage` | None | For the services of the deployment, on its private network; `send_test_file` sends a file in test. |
+| `getMessage` | `get_message`, `read_message_file`, `replay_messages` | - |
+| `getMessageContent` | `read_message_file` | - |
+| `getMessageCounts` | `message_statistics` | - |
+| `getMessageHistory` | `get_message`, `get_message_history`, `read_message_file` | - |
+| `getMessageFile` | `read_message_file` | - |
+| `listAuditEntries` | `list_audit_log` | - |
+| `getAlertSettings` | `get_alert_settings`, `save_alert_settings`, `send_test_alert` | - |
+| `saveAlertSettings` | `save_alert_settings` | - |
+| `sendTestAlert` | `send_test_alert` | - |
+| `listAlertIncidents` | `list_incidents`, `acknowledge_incident` | - |
+| `acknowledgeAlertIncident` | `acknowledge_incident` | - |
+| `getUsage` | `get_usage` | - |
+
+<!-- mcp-coverage end -->
 
 ## The local MCP server
 

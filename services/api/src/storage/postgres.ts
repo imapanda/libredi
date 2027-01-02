@@ -2,7 +2,11 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
-import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
+import {
+  type AcknowledgementStore,
+  ALERT_WINDOW_DAYS,
+  type AlertMessageSource,
+} from "../alerts/incidents.ts";
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
@@ -43,6 +47,7 @@ import {
 import type {
   AwaitedAcknowledgements,
   FailedUnhandled,
+  InProgress,
   MessageFigures,
   MessageFiguresSource,
   StateCount as StateFigure,
@@ -933,13 +938,19 @@ const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
  * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
  * environment are in each state, how long the oldest in a step of processing has been there, and
  * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; and the
- * failed messages that no message replays, which wait for a person.
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; the failed
+ * messages that wait for a person (#668), which are those of the last ALERT_WINDOW_DAYS that no
+ * message replays and whose alert nobody acknowledged: a failure that a person took on, or that the
+ * partner corrected with another file, stops alerting once its alert is acknowledged. None in an
+ * environment whose saved alert settings turn the alerts on failed messages off: nothing could be
+ * acknowledged there. And when the next API token expires.
  *
  * One statement, so one snapshot and one pass over api.messages: no index has `state`
  * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
- * api. The time of a message's last transition is looked up only for the messages it is needed
- * for (in a step, or waiting for an acknowledgement), by the index of api.transitions.
+ * api. `updated_at` is when a message entered its state, to the length of a transaction:
+ * api.apply_transition alone writes it, with the transition (with 2 million messages, looking the
+ * transition up instead was 13 of the 17 seconds of a count). The incident of a failed message needs
+ * the transition itself: looked up for the failed messages of the last days only.
  */
 export class PgMessageFigures implements MessageFiguresSource {
   readonly #pool: pg.Pool;
@@ -958,48 +969,57 @@ export class PgMessageFigures implements MessageFiguresSource {
       oldest_seconds: number;
     }>(
       `WITH m AS (
-        SELECT m.id, m.environment_id, m.state, m.received_at,
+        SELECT m.environment_id, m.state, m.updated_at,
           m.state = ANY ($1::text[]) AS in_progress,
           -- In this order: the interchange is looked for only for a delivered outbound message.
+          -- As the in-app alerts, not past the days they look back.
           m.state = 'delivered' AND m.direction = 'outbound'
+            AND m.received_at >= now() - make_interval(hours => $2)
             AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting,
           -- A failed message that was replayed waits for nobody: its replay carries it on. By the
-          -- index on replay_of, for the failed messages only.
-          m.state = 'failed'
-            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id) AS unhandled
+          -- index on replay_of, for the failed messages only. Nor does one whose alert a person
+          -- acknowledged: the incident is incidentId of @libredi/alerts, whose times are in
+          -- milliseconds.
+          m.state = 'failed' AND m.received_at >= now() - make_interval(hours => $2)
+            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+            AND NOT EXISTS (
+              SELECT FROM api.alert_acknowledgements a
+              WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
+                'failed' || chr(10) || m.id || chr(10) || to_char(
+                  (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+                    AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'UTF8')), 'hex')
+            ) AS unhandled
         FROM api.messages m
       ), per AS (
-        -- since: when the message entered its state, its last transition or its receipt.
+        -- since: when the message entered its state.
         SELECT environment_id, state, count(*) AS count, count(*) FILTER (WHERE awaiting) AS awaited,
           count(*) FILTER (WHERE unhandled) AS unhandled,
-          min(CASE WHEN in_progress OR awaiting THEN
-              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-                received_at)
-            END) AS since
+          min(updated_at) FILTER (WHERE in_progress OR awaiting) AS since
         FROM m
         GROUP BY environment_id, state
       )
       SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
-        coalesce(p.awaited, 0) AS awaited, coalesce(p.unhandled, 0) AS unhandled,
+        coalesce(p.awaited, 0) AS awaited,
+        CASE WHEN a.settings -> 'failed' = 'false'::jsonb THEN 0
+          ELSE coalesce(p.unhandled, 0) END AS unhandled,
         coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
       FROM api.environments e
       CROSS JOIN api.message_states s
-      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state`,
-      [IN_PROGRESS],
+      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state
+      LEFT JOIN api.alert_settings a ON a.environment_id = e.id`,
+      [IN_PROGRESS, ALERT_WINDOW_DAYS * 24],
     );
     const states: StateFigure[] = [];
-    const inProgress = new Map<string, number>();
+    const inProgress: InProgress[] = [];
     const acknowledgements: AwaitedAcknowledgements[] = [];
     const failedUnhandled: FailedUnhandled[] = [];
     for (const row of rows) {
       const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
       states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
       if (IN_PROGRESS.includes(row.state)) {
-        // The oldest of the steps; every environment is told, 0 when none of its messages is.
-        inProgress.set(
-          row.environment,
-          Math.max(inProgress.get(row.environment) ?? 0, oldestSeconds),
-        );
+        // Every environment and step is told, 0 when no message is in it.
+        inProgress.push({ environment: row.environment, state: row.state, oldestSeconds });
       }
       if (row.state === "failed") {
         failedUnhandled.push({ environment: row.environment, count: Number(row.unhandled) });
@@ -1015,12 +1035,25 @@ export class PgMessageFigures implements MessageFiguresSource {
     return {
       states,
       failedUnhandled,
-      inProgress: [...inProgress].map(([environment, oldestSeconds]) => ({
-        environment,
-        oldestSeconds,
-      })),
+      inProgress,
       acknowledgements,
+      nextTokenExpiry: await this.#nextTokenExpiry(),
     };
+  }
+
+  /**
+   * The expiry of the unrevoked token that expires first, or that expired less than a week ago: what
+   * used it has just stopped. Not the tokens made for 30 days or less, whose end was the intention,
+   * nor the bootstrap token of .env, which lasts a day.
+   */
+  async #nextTokenExpiry(): Promise<Date | undefined> {
+    const { rows } = await this.#pool.query<{ next: Date | null }>(
+      `SELECT min(t.expires_at) AS next FROM api.tokens t
+        WHERE t.revoked_at IS NULL AND NOT t.bootstrap
+          AND t.expires_at > now() - interval '7 days'
+          AND t.expires_at - t.created_at > interval '30 days'`,
+    );
+    return rows[0]?.next ?? undefined;
   }
 }
 
