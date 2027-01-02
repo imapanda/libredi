@@ -370,8 +370,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
     ) =>
       (
         await api.owner.query(
-          `INSERT INTO api.messages (environment_id, direction, file_sha256, received_at, state, duplicate_of, replay_of)
-            SELECT id, $2, decode(repeat($3, 32), 'hex'), $4, $5, $6, $7 FROM api.environments WHERE key = $1
+          `INSERT INTO api.messages (environment_id, direction, file_sha256, received_at, state, duplicate_of, replay_of, error)
+            SELECT id, $2, decode(repeat($3, 32), 'hex'), $4, $5::text, $6, $7,
+              CASE WHEN $5::text = 'failed' THEN '{"code":"UNKNOWN","message":"fictitious"}'::jsonb END
+              FROM api.environments WHERE key = $1
             RETURNING id`,
           [
             environment,
