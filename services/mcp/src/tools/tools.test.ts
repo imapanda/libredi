@@ -114,6 +114,23 @@ describe("partners and endpoints", () => {
     );
   });
 
+  it("reads and sets the numbers of the interchanges to a partner", async () => {
+    const named = { environment: "test", text: "Sample Retail" };
+    const [{ id }] = dataOf(await ok(admin, "list_partners", named)) as [{ id: string }];
+    const before = await ok(admin, "get_partner_numbering", { environment: "test", id });
+    expect(dataOf(before)).toMatchObject({ next: 1, nextReference: "1", state: "unset" });
+    const form = { id, prefix: "IC", width: 6 };
+    expect(await refused(admin, "set_partner_numbering", { ...form, dry_run: true })).toContain(
+      "nobody set these numbers yet: give next",
+    );
+    expect(await refused(admin, "set_partner_numbering", form)).toContain("Give the next number");
+    const planned = await ok(admin, "set_partner_numbering", { ...form, next: 47, dry_run: true });
+    expect(planned).toContain(`would set prefix, width, next of the numbers of partner ${id}`);
+    expect(await ok(admin, "set_partner_numbering", { ...form, next: 47 })).toContain(
+      "has the reference IC000047.",
+    );
+  });
+
   it("finds partners by name or identifier", async () => {
     const found = await ok(admin, "list_partners", { environment: "test", text: "95200000000" });
     expect(dataOf(found)).toMatchObject([{ name: "Sample Retail" }]);
