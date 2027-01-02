@@ -110,11 +110,12 @@ that name.
   names it leaves out.
 - **Each replica paces its own sweeps and scans**, which are then more frequent than in the service,
   where all of them share the turns.
-- **Short outages of the archive.** A delivery is given up within half a minute
-  ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server or the folder of the
-  ERP may be down for longer, as a person then sends the delivery again; the archive is never out
-  for longer than half a second. No fault strikes the reading of the archive for a partner's server,
-  which gives the delivery up at once ([#808](https://github.com/imapanda/libredi/issues/808)).
+- **Connectors that give up sooner than the real ones.** In a run a delivery is given up within half
+  a minute, as it was before [#897](https://github.com/imapanda/libredi/pull/897), and a person sends
+  it again; the service now tries for 24 hours, and lets one delivery at a time try an endpoint that
+  is down. So the archive is never out for longer than half a second in a run, and no fault strikes
+  its reading for a partner's server, which gave the delivery up at once
+  ([#808](https://github.com/imapanda/libredi/issues/808)).
 - **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or
   volume.
 - **A clock of the database that goes back hides the jobs** sent before it did, for as long as it
