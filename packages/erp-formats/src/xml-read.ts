@@ -1,5 +1,6 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { charactersBetween, decode, lineStartOf, type TextEncoding } from "./encoding.ts";
+import { isNamed } from "./encoding-names.ts";
 import { FormatError, type Position, shown, shownName, TooLargeError } from "./errors.ts";
 import { MAX_TEXT, MAX_XML_TEXT } from "./limits.ts";
 import type { ReadLimits } from "./records.ts";
@@ -33,32 +34,6 @@ const PIECE = 64 * 1024;
 
 const XSI = "http://www.w3.org/2001/XMLSchema-instance";
 const XMLNS = "http://www.w3.org/2000/xmlns/";
-
-/**
- * The names a file may give to each encoding, in lowercase. US-ASCII is a part of all. Many programs
- * on Windows say ISO-8859-1 and write Windows-1252, which is the same but for 27 characters that
- * ISO-8859-1 does not have, the euro sign among them: browsers read the name so too.
- */
-const ENCODING_NAMES: Readonly<Partial<Record<TextEncoding, readonly string[]>>> = {
-  "utf-8": ["utf8"],
-  "utf-16le": ["utf-16"],
-  "windows-1250": ["cp1250"],
-  "windows-1251": ["cp1251"],
-  "windows-1252": ["cp1252", "iso-8859-1", "latin1"],
-  "windows-1253": ["cp1253"],
-  "windows-1254": ["cp1254", "iso-8859-9", "latin5"],
-  "windows-1257": ["cp1257"],
-  "iso-8859-1": ["latin1"],
-  "iso-8859-2": ["latin2"],
-  "iso-8859-9": ["latin5"],
-  "iso-8859-15": ["latin-9"],
-  cp437: ["ibm437"],
-  cp850: ["ibm850"],
-  cp852: ["ibm852"],
-  cp858: ["ibm858", "ibm00858"],
-};
-const isNamed = (encoding: TextEncoding, name: string): boolean =>
-  name === encoding || (ENCODING_NAMES[encoding] ?? []).includes(name);
 
 /** An element that is open, and what the format says of it. */
 interface Open {

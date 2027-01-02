@@ -49,6 +49,13 @@ function perPage<T>(make: (page: string, encoding: SingleByte) => T): Record<Sin
   ) as Record<SingleByte, T>;
 }
 
+/** The texts whose bytes are a byte order mark, such as "ÿþ" in Western Europe: see refuseBomLike. */
+const MARKS = perPage((page) =>
+  [BOM, [0xff, 0xfe], [0xfe, 0xff]]
+    .map((mark) => mark.map((byte) => page[byte - 0x80]).join(""))
+    .filter((text) => !text.includes(String.fromCharCode(NONE))),
+);
+
 /** Which encoding a file is often in when it holds a byte that one of ISO does not have. */
 const INSTEAD: Partial<Record<SingleByte, string>> = {
   "iso-8859-1": "windows-1252",
@@ -172,7 +179,7 @@ function decodeUtf16(bytes: Uint8Array, where: (offset: number) => Position): De
   // a file without one is in another encoding, and would be read as one long line of ideograms.
   if (start === 0 && bytes.length > 0 && !bytes.includes(0)) {
     throw new FormatError(
-      "is not in UTF-16: none of its characters is a letter of ASCII",
+      "is not in UTF-16: none of its characters is one of ASCII, such as a digit or a line end",
       where(0),
     );
   }
@@ -257,9 +264,7 @@ export function describeCharacter(text: string, index: number): string {
  * it in Unicode, and refuse the file in another encoding.
  */
 export function refuseBomLike(text: string, encoding: TextEncoding, where: Position): void {
-  const marks = isUnicode(encoding)
-    ? ["\uFEFF"]
-    : ["\u00EF\u00BB\u00BF", "\u00FF\u00FE", "\u00FE\u00FF"];
+  const marks = isUnicode(encoding) ? ["\uFEFF"] : MARKS[encoding];
   if (marks.some((mark) => text.startsWith(mark))) {
     throw new FormatError(
       "the file would start with a byte order mark, which a reader drops",
