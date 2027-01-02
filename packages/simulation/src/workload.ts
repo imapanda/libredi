@@ -7,6 +7,7 @@ import type { IntakeAnswer } from "./world/api.ts";
 import { dropKey, uploadKeys } from "./world/connectors.ts";
 import {
   confirmationFile,
+  mixed,
   ordersFile,
   partnerContrl,
   readInterchange,
@@ -35,7 +36,7 @@ export interface Sent {
 
 /** An interchange or an ERP file, however many times it is sent. */
 export interface Business {
-  readonly kind: "orders" | "damaged orders" | "confirmation" | "contrl";
+  readonly kind: "orders" | "damaged orders" | "confirmation" | "contrl" | "mixed";
   readonly partner: Partner;
   /** The control reference; for a confirmation, its number. */
   readonly reference: string;
@@ -46,7 +47,11 @@ export interface Business {
   readonly sent: Sent[];
   /** The replays a person asked for, by the key of each request. */
   readonly replays: Replay[];
+  /** A CONTRL: the interchange it answers (also in `numbers`), and what it says. */
+  readonly answer?: Answer;
 }
+
+export type Answer = "accepted" | "rejected";
 
 /** A message sent through again by a person, and the mapping versions they chose. */
 export interface Replay {
@@ -56,6 +61,7 @@ export interface Replay {
 
 /** What the connectors say of a server that refuses or closes their connections. */
 const SERVER_DOWN = /connection (refused|reset by peer)$/;
+/** The states a person can send a message through again from. */
 const ENDED = new Set(["failed", "delivered", "acknowledged"]);
 
 /** A worker keeps a flow for a minute at most, and a step of a message is short of ten seconds. */
@@ -104,9 +110,7 @@ export class Workload {
       const nameOf = (more: string) =>
         one.has(partner) ? `file.${extension}` : `${item.replace(" ", "-")}${more}.${extension}`;
       this.#send(business, folder, nameOf(""), bytes, at);
-      // A replay of an interchange that asks for a CONTRL gets a second one (#606).
-      const replayable = confirmation || !business.acknowledge;
-      if (replayable && dice.chance(`${item} replayed`, 0.3)) {
+      if (dice.chance(`${item} replayed`, 0.3)) {
         this.#later(at + dice.roll(`${item} replayed at`) * withinMs * 2, () =>
           this.#replay(business, item),
         );
@@ -335,34 +339,38 @@ export class Workload {
   }
 
   /**
-   * The partner's CONTRL for an interchange, sent once Libredi knows that the interchange was
-   * delivered: one that comes sooner is not matched (#607), and is not part of the model yet.
+   * The partner answers an interchange, as soon as it has it or later: once, most often; or twice,
+   * in the same file, in another one, or to say the contrary; or first in a file that holds orders
+   * too, which Libredi refuses whole.
    */
   #acknowledge(partner: Partner, reference: string, arrival: Arrival): void {
-    const known = [...this.#world.database.committed(messages).values()].find((message) =>
-      this.#world.sentAs(message.id, arrival.sha256),
-    );
-    if (known?.state !== "delivered") {
-      this.#later(1_000, () => this.#acknowledge(partner, reference, arrival));
-      return;
-    }
-    const business: Business = {
-      kind: "contrl",
-      partner,
-      reference: `C${reference}`,
-      numbers: [reference],
-      acknowledge: false,
-      sent: [],
-      replays: [],
+    const { dice } = this.#simulation;
+    const way = dice.roll(`answer ${reference}`);
+    const answer: Answer = dice.chance(`answer ${reference} no`, 0.2) ? "rejected" : "accepted";
+    const contrary: Answer = answer === "accepted" ? "rejected" : "accepted";
+    const send = (kind: "contrl" | "mixed", own: string, says: Answer, copies = 1) => {
+      const business: Business = {
+        kind,
+        partner,
+        reference: own,
+        numbers: [reference],
+        acknowledge: false,
+        sent: [],
+        replays: [],
+        answer: says,
+      };
+      this.businesses.push(business);
+      const contrl = partnerContrl(arrival.bytes, own, says === "rejected");
+      const bytes = kind === "contrl" ? contrl : mixed(contrl, partner.gln, `M${own}`);
+      for (let copy = 1; copy <= copies; copy++) {
+        const name = `contrl-${own}-${copy}.edi`;
+        const soon = dice.chance(`${name} at once`, 0.5) ? 20 : 10_000;
+        const at = this.#simulation.now + dice.roll(`${name} at`) * soon;
+        this.#send(business, partner.gateway, name, bytes, at);
+      }
     };
-    this.businesses.push(business);
-    const bytes = partnerContrl(arrival.bytes, business.reference);
-    this.#send(
-      business,
-      partner.gateway,
-      `contrl-${reference}.edi`,
-      bytes,
-      this.#simulation.now + this.#simulation.dice.roll(`contrl ${reference}`) * 5_000,
-    );
+    send(way > 0.9 ? "mixed" : "contrl", `C${reference}`, answer, way < 0.15 ? 2 : 1);
+    if (way > 0.9 || (way > 0.15 && way < 0.25)) send("contrl", `D${reference}`, answer);
+    if (way > 0.25 && way < 0.35) send("contrl", `D${reference}`, contrary);
   }
 }

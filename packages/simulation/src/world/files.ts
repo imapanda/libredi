@@ -202,11 +202,23 @@ export const ordersOfCsv = (bytes: Uint8Array): string[] =>
     .filter((columns) => columns[0] === "H")
     .map((columns) => columns[3] as string);
 
+/** A CONTRL followed by an interchange of orders, in one file. */
+export const mixed = (contrl: Uint8Array, sender: string, reference: string): Uint8Array =>
+  encoder.encode(
+    textOf(contrl) +
+      textOf(ordersFile({ sender, reference, numbers: [reference], acknowledge: false })),
+  );
+
 /** The CONTRL a partner sends back for an interchange it received. */
-export function partnerContrl(interchange: Uint8Array, reference: string): Uint8Array {
+export function partnerContrl(
+  interchange: Uint8Array,
+  reference: string,
+  rejected = false,
+): Uint8Array {
   const { interchanges } = acknowledge(interchange, {
     reference,
     always: true,
+    rejected,
     validate: { registries: [...registries] },
     now: new Date(),
   });
