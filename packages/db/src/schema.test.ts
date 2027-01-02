@@ -840,18 +840,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       }
     });
 
-    it("lets a sender update when its queue was last notified, and not the throttle", async () => {
-      for (const [role, queue] of SENDERS) {
-        expect(
-          await as(
-            role,
-            "UPDATE pgmq.notify_insert_throttle SET last_notified_at = now() WHERE queue_name = $1",
-            [queue],
-          ),
-        ).toBeNull();
-        expect(
-          await as(role, "UPDATE pgmq.notify_insert_throttle SET throttle_interval_ms = 600000"),
-        ).toBe("42501");
+    it("lets no sender write when a queue was last notified, nor how often: the trigger does", async () => {
+      for (const [role] of SENDERS) {
+        for (const change of ["last_notified_at = now()", "throttle_interval_ms = 600000"]) {
+          expect(await as(role, `UPDATE pgmq.notify_insert_throttle SET ${change}`), change).toBe(
+            "42501",
+          );
+        }
       }
     });
 

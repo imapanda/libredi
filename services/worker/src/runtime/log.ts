@@ -45,15 +45,33 @@ const LEVELS: Readonly<Record<Outcome["result"], "debug" | "info" | "warn" | "er
 /**
  * The log entries of what became of a job: a dead letter at error, a retry and a lost lease at
  * warn (#439), with the kind and the code of the error, never its text, which can quote the file
- * (a price, a GLN). The text goes to a debug entry of its own, and to the dead-letter row.
+ * (a price, a GLN). The text goes to a debug entry of its own, and to the dead-letter row. A job
+ * given up whose message could not be failed with it has a second error entry: that message says
+ * nothing of what happened.
  */
 export function outcomeEntries(queue: string, outcome: Outcome): LogEntry[] {
   if (outcome.result === "retry" || outcome.result === "dead") {
-    const { error, ...kind } = outcome;
-    return [
+    const { msgId } = outcome;
+    const { error, hookFailed, ...kind } = { hookFailed: undefined, ...outcome };
+    const entries: LogEntry[] = [
       { level: LEVELS[outcome.result], msg: "job", queue, ...kind },
-      { level: "debug", msg: "job error", queue, msgId: outcome.msgId, error },
+      { level: "debug", msg: "job error", queue, msgId, error },
     ];
+    if (hookFailed !== undefined) {
+      const { error: text, ...why } = hookFailed;
+      entries.push(
+        {
+          level: "error",
+          msg: "a job given up is not recorded on its message",
+          queue,
+          msgId,
+          ...("messageId" in kind ? { messageId: kind.messageId } : {}),
+          ...why,
+        },
+        { level: "debug", msg: "dead-letter hook error", queue, msgId, error: text },
+      );
+    }
+    return entries;
   }
   return [{ level: LEVELS[outcome.result], msg: "job", queue, ...outcome }];
 }

@@ -128,11 +128,9 @@ and its dead-letter queue (`api.grant_queue`), and a service that only sends to 
 [`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
 `worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
 msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
-sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
-updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
-column only: no service sets the throttle interval. The column is granted on every row, so a service
-can still move when another's queue was last notified, which delays its wake-ups (its consumer also
-polls), never its jobs.
+sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer runs
+with the rights of its owner ([`0043`](migrations/0043_queue_claims.sql)): no service writes when a
+queue was last notified, nor how often it may be.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -541,6 +539,24 @@ The api's role keeps what its code writes, and no other right. What it no longer
 `src/schema.test.ts` holds the whole list of what the api's role may write in the three schemas,
 with the code that needs each right, and of the functions that run as their owner for it. A grant
 that no code uses fails it, so a later migration adds its own line there.
+
+### The queues at volume ([`0043`](migrations/0043_queue_claims.sql))
+
+- **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
+  (`packages/queue/src/claims.ts` and the connectors): two partial indexes on
+  `(group, vt)`, one for the jobs never read (`last_read_at IS NULL`) and one for the jobs read
+  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in
+  the queue. **A migration that creates a queue calls it after `pgmq.create`**, except for a
+  dead-letter queue; `src/queues.test.ts` fails otherwise. It is the migrations' alone.
+- **`api.notify_queue_listeners()`** replaces pgmq's trigger function on the queues whose consumers
+  are woken (0013). pgmq's locked the one row of the queue in `pgmq.notify_insert_throttle` from the
+  first job sent to the end of the sender's transaction: with 8 senders whose transactions went on
+  for 200 ms after the send, 4.9 transactions per second instead of 39. It now runs at the end of the
+  transaction, and skips the row when another sender is committing with it. So a job whose
+  transaction lasted is notified when it commits, not when it was sent. The table is `UNLOGGED`, and
+  a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
+  one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
+  since its snapshot fails its commit, as it failed the send before.
 
 ## What the load test of PR #201 changed
 
