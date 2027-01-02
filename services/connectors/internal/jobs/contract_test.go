@@ -139,6 +139,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
 			t.Run("groups left out", func(t *testing.T) { contractLeaveOut(t, h(t)) })
+			t.Run("a deferred job keeps its turn", func(t *testing.T) { contractDeferredTurn(t, h(t)) })
 			t.Run("claimed before and new by turns", func(t *testing.T) { contractTurns(t, h(t)) })
 		})
 	}
@@ -490,14 +491,39 @@ func TestPostgresClaimWaitsNoLongerThanItsContext(t *testing.T) {
 	}
 }
 
+// A job deferred because its endpoint was busy comes back when its delay is over: it does not go
+// behind all those sent since, though its attempt is not counted.
+func contractDeferredTurn(t *testing.T, h harness) {
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 30)...)
+	first := claimFor(t, h, 1)[0]
+	if ok, err := h.q.Defer(t.Context(), first.Claim, 500*time.Millisecond); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	h.pass() // past its delay, and past the second between two looks for the jobs claimed before
+	again := claimFor(t, h, 2)
+	if again[0].ID != first.ID || again[0].Attempt != 1 || again[1].ID == first.ID {
+		t.Fatalf("claimed %+v then %+v; want the deferred job %s first, its attempt not counted", again[0].Claim, again[1].Claim, first.ID)
+	}
+}
+
+// claimFor claims n jobs, for a minute.
+func claimFor(t *testing.T, h harness, n int) []ClaimedJob {
+	t.Helper()
+	jobs, err := h.q.Claim(t.Context(), h.queue, n, time.Minute)
+	if err != nil || len(jobs) != n {
+		t.Fatalf("claim: %v, %v", jobs, err)
+	}
+	return jobs
+}
+
 // What a claim costs does not grow with the jobs that are not ready, with the plan PostgreSQL
 // keeps for a prepared statement, as pgx uses.
 func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 	h := postgresHarness(t)
 	p := h.q.(*Postgres)
 	table, _, _ := tables(h.queue)
-	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, read_ct, headers, message)
-		select now() + interval '1 hour', g % 2, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, read_ct, last_read_at, headers, message)
+		select now() + interval '1 hour', g % 2, case when g % 2 = 1 then now() end, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
 		t.Fatal(err)
 	}
 	// As many that are ready, for an endpoint that has all it takes at once.

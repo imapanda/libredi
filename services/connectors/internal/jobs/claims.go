@@ -23,6 +23,12 @@ import (
 // groupHeader is the header pgmq names the group of a job by.
 const groupHeader = "x-pgmq-group"
 
+// The two kinds of jobs, which each have an index. read_ct does not tell them: Defer lowers it.
+const (
+	neverClaimed  = "last_read_at is null"
+	claimedBefore = "last_read_at is not null"
+)
+
 const jobGroup = `(coalesce(headers->>'` + groupHeader + `', '') collate "C")`
 
 // claimStatement takes $1 the lease in seconds, $2 and $3 the stretches of groups to go through
@@ -41,19 +47,19 @@ func claimStatement(table string) string {
 			) as job limit 1`
 	}
 	return `with
-		read as materialized (` + ready("read_ct > 0", "$2", "$3", "$6") + `),
-		fresh as materialized (` + ready("read_ct = 0", "$4", "$5", "$7") + `),
+		read as materialized (` + ready(claimedBefore, "$2", "$3", "$6") + `),
+		fresh as materialized (` + ready(neverClaimed, "$4", "$5", "$7") + `),
 		picked as materialized (
-			select msg_id from read where $8::boolean or not exists (select from fresh)
+			select msg_id, true as again from read where $8::boolean or not exists (select from fresh)
 			union all
-			select msg_id from fresh where not $8::boolean or not exists (select from read)
+			select msg_id, false as again from fresh where not $8::boolean or not exists (select from read)
 		)
 		update ` + table + ` as job
 			set vt = clock_timestamp() + make_interval(secs => $1), read_ct = read_ct + 1,
 				last_read_at = clock_timestamp()
 			from picked where job.msg_id = picked.msg_id
 			returning job.msg_id, job.read_ct, job.enqueued_at, job.vt, job.message,
-				coalesce(job.headers->>'` + groupHeader + `', '')`
+				coalesce(job.headers->>'` + groupHeader + `', ''), picked.again`
 }
 
 // beyondAll comes after every group: more of the last character there is than a name can hold.
@@ -103,7 +109,7 @@ func boundsStatement(table string) string {
 			) as next
 		) select least(min(vt), clock_timestamp()) - interval '1 microsecond' from heads)::text`
 	}
-	return "select " + earliest("read_ct > 0") + ", " + earliest("read_ct = 0")
+	return "select " + earliest(claimedBefore) + ", " + earliest(neverClaimed)
 }
 
 const (
@@ -140,8 +146,7 @@ func (c *cursor) readFirst(now time.Time) bool {
 }
 
 // answered records what a claim took: nothing, or a job of a group, read before or not.
-func (c *cursor) answered(now time.Time, readFirst, took bool, attempt int, group string) {
-	wasRead := took && attempt > 1
+func (c *cursor) answered(now time.Time, readFirst, took, wasRead bool, group string) {
 	switch {
 	case wasRead:
 		c.readAfter = group
@@ -230,17 +235,18 @@ func takeOne(ctx context.Context, conn *pgxpool.Conn, queue string, at *cursor, 
 	}
 	var id int64
 	var msg []byte
+	var again bool
 	job := ClaimedJob{Claim: Claim{Queue: queue}}
 	readFrom, readTo := stretches(at.readAfter, leaveOut)
 	freshFrom, freshTo := stretches(at.freshAfter, leaveOut)
 	err := conn.QueryRow(ctx, at.statement, seconds(lease), readFrom, readTo, freshFrom, freshTo,
 		readAbove, freshAbove, readFirst).
-		Scan(&id, &job.Attempt, &job.EnqueuedAt, &job.LeaseEndsAt, &msg, &job.Group)
+		Scan(&id, &job.Attempt, &job.EnqueuedAt, &job.LeaseEndsAt, &msg, &job.Group, &again)
 	took := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ClaimedJob{}, false, err
 	}
-	at.answered(started, readFirst, took, job.Attempt, job.Group)
+	at.answered(started, readFirst, took, again, job.Group)
 	if !bounded && time.Since(started) > slowClaim && !started.Before(at.lookAgainAt) {
 		at.look(ctx, conn, started)
 	}
@@ -276,8 +282,8 @@ func headers(group string) (*string, error) {
 func indexes(queue, table string) []string {
 	name := func(suffix string) string { return pgx.Identifier{"q_" + queue + suffix}.Sanitize() }
 	return []string{
-		"create index if not exists " + name("_fresh_idx") + " on " + table + " (" + jobGroup + ", vt) where read_ct = 0",
-		"create index if not exists " + name("_read_idx") + " on " + table + " (" + jobGroup + ", vt) where read_ct > 0",
+		"create index if not exists " + name("_fresh_idx") + " on " + table + " (" + jobGroup + ", vt) where " + neverClaimed,
+		"create index if not exists " + name("_read_idx") + " on " + table + " (" + jobGroup + ", vt) where " + claimedBefore,
 		"drop index if exists pgmq." + name("_vt_idx"),
 	}
 }

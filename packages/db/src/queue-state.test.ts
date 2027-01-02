@@ -32,8 +32,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
   /** Sends `count` jobs of a group, ready since `minutes`, read `reads` times. */
   const fill = (group: string, count: number, minutes: number, reads = 0) =>
     owner.query(
-      `INSERT INTO pgmq.q_${QUEUE} (vt, read_ct, headers, message)
-        SELECT now() - make_interval(mins => $3), $4,
+      `INSERT INTO pgmq.q_${QUEUE} (vt, read_ct, last_read_at, headers, message)
+        SELECT now() - make_interval(mins => $3), $4::int, CASE WHEN $4::int > 0 THEN now() END,
           jsonb_build_object('x-pgmq-group', $1::text), '{}'
         FROM generate_series(1, $2::int)`,
       [group, count, minutes, reads],

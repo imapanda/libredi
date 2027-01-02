@@ -76,8 +76,9 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   whole queue or for one group. A producer reads it before it adds to a queue that does not
   drain, even one that may only send to it. It counts up to `cap` (10,000), then gives
   PostgreSQL's estimate and says so (`estimated`). A million jobs that wait cost it about 3,600
-  pages over 500 groups, and one group about 100: look at the partner first. Keep the answer a
-  second or more rather than ask for each file.
+  pages over 500 groups, and one group about 100: look at the partner first. The estimate is of
+  the whole table, jobs that wait for their time included: refuse a file on the count of its group or
+  on the age, never on an estimate. Keep the answer a second or more rather than ask for each file.
 - **The jobs read before have a line of their own**: a retry that is due, or the job of a worker that
   died, is taken by turns with the jobs never read, at the latest a second after it is ready. It
   does not wait behind a backlog again, and a storm of retries takes half of the claims at most.

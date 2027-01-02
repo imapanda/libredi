@@ -371,7 +371,8 @@ async function fencedDelay(
  */
 async function fencedRelease(client: SqlClient, queue: string, row: Row): Promise<boolean> {
   const { rows } = await client.query(
-    `UPDATE ${queueTable(queue)} SET vt = least(enqueued_at, clock_timestamp()), read_ct = read_ct - 1
+    `UPDATE ${queueTable(queue)} SET vt = least(enqueued_at, clock_timestamp()), read_ct = read_ct - 1,
+        last_read_at = CASE WHEN read_ct > 1 THEN last_read_at END
       WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
     [row.msg_id, row.read_ct],
   );

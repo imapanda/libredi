@@ -7,6 +7,7 @@ import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import type { ApiLimits } from "../limits.ts";
 import { ArchiveObjectGone, IdempotencyConflict, IntakeService } from "./intake.ts";
 import {
   type EndpointDirectory,
@@ -24,6 +25,8 @@ import {
 } from "./repository.ts";
 import {
   attachment,
+  CONCURRENT_DOWNLOADS,
+  CONCURRENT_DOWNLOADS_PER_TOKEN,
   CONCURRENT_UPLOADS,
   CONCURRENT_UPLOADS_PER_TOKEN,
   UPLOADS_PER_MINUTE,
@@ -210,7 +213,7 @@ describe("IntakeService", () => {
       put: async () => {
         throw new Error("disk full");
       },
-      get: async () => new Uint8Array(),
+      read: async function* () {},
       stat: async () => undefined,
     };
     const intake = new IntakeService({ archive: failing, messages });
@@ -605,7 +608,7 @@ describe("POST /messages/archived", () => {
     const { app, archive, record, testOnly } = await setup();
     await archive.put(FILE);
     const created = (await record(reference({ environment: "production" }))).json();
-    const read = vi.spyOn(archive, "get");
+    const read = vi.spyOn(archive, "read");
     const as = (url: string) =>
       app.inject({ url, headers: { authorization: `Bearer ${testOnly}` } });
     // The message is found and its environment checked first: the archive is not read for it.
@@ -1062,7 +1065,7 @@ describe("ids, cursors and uploads (#469)", () => {
         await gate;
         return inner.put(bytes, options);
       },
-      get: (sha256) => inner.get(sha256),
+      read: (sha256) => inner.read(sha256),
       stat: (sha256) => inner.stat(sha256),
     };
     return { archive, state };
@@ -1198,6 +1201,210 @@ describe("ids, cursors and uploads (#469)", () => {
       expect(sent.map((answer) => answer.statusCode)).toEqual(
         Array(CONCURRENT_UPLOADS_PER_TOKEN).fill(201),
       );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("gives back the place of an upload whose client left before the answer", async () => {
+    const { archive, state } = slowArchive();
+    const { app, call, secret } = await setup(archive);
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const { port } = app.server.address() as AddressInfo;
+      for (let n = 0; n < CONCURRENT_UPLOADS_PER_TOKEN; n++) {
+        const socket = connect(port, "127.0.0.1");
+        socket.on("error", () => {});
+        socket.write(
+          `POST /messages?environment=test&partnerId=p1 HTTP/1.1\r\nhost: api\r\n` +
+            `authorization: Bearer ${secret}\r\ncontent-type: application/octet-stream\r\n` +
+            `content-length: 4\r\n\r\nUNB${n}`,
+        );
+        // The whole file is received and is being archived when the client leaves.
+        await until(() => state.waiting > n);
+        await new Promise<void>((resolve) => socket.destroy() && socket.once("close", resolve));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      state.release();
+      const sent = await call(
+        "POST",
+        "/messages?environment=test&partnerId=p1",
+        new TextEncoder().encode("UNB+next'"),
+      );
+      expect(sent.statusCode).toBe(201);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("downloads", () => {
+  const PART = 1024 * 1024;
+
+  /** An archive whose objects are `parts` of 1 MiB, counting the parts read and the files open. */
+  function largeFiles(parts: number, damaged = false) {
+    const inner = new MemoryIntakeArchive();
+    const state = { read: 0, open: 0 };
+    const archive: IntakeArchive = {
+      put: (bytes, options) => inner.put(bytes, options),
+      stat: async () => ({ size: parts * PART }),
+      read: async function* () {
+        state.open += 1;
+        try {
+          for (let n = 1; n <= parts; n++) {
+            if (damaged && n === parts) throw new Error("the object is damaged");
+            state.read += 1;
+            yield new Uint8Array(PART).fill(n);
+          }
+        } finally {
+          state.open -= 1;
+        }
+      },
+    };
+    return { archive, state };
+  }
+
+  async function setup(archive: IntakeArchive, limits: Partial<ApiLimits> = {}) {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const secrets = await Promise.all(
+      ["first", "second", "third"].map(
+        async (name) => (await tokens.create({ name, role: "viewer" })).secret,
+      ),
+    );
+    const intake = new IntakeService({ archive, endpoints: PARTNERS });
+    const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
+    const app = buildApp({ tokens, intake, limits });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = app.server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/messages/${message.id}/content`;
+    const get = (as = 0) => fetch(url, { headers: { authorization: `Bearer ${secrets[as]}` } });
+    /** A client that reads the first bytes of the answer, then nothing until it leaves. */
+    const stalled = async (as = 0) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", () => {});
+      socket.write(
+        `GET /messages/${message.id}/content HTTP/1.1\r\nhost: api\r\n` +
+          `authorization: Bearer ${secrets[as]}\r\n\r\n`,
+      );
+      const start = await new Promise<Buffer>((resolve) => socket.once("data", resolve));
+      socket.pause();
+      return { socket, start: start.toString("latin1") };
+    };
+    return { app, get, stalled };
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+  it("reads a file as its client takes it, and closes it when the client leaves", async () => {
+    const { archive, state } = largeFiles(50);
+    const { app, stalled } = await setup(archive);
+    try {
+      const { socket, start } = await stalled();
+      expect(start).toContain("HTTP/1.1 200");
+      await settled();
+      // What fits in the buffers of the connection and a few parts, never the 50 MiB of the file.
+      expect(state.read).toBeLessThan(20);
+      expect(state.open).toBe(1);
+      socket.destroy();
+      await vi.waitFor(() => expect(state.open).toBe(0));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("sends the whole file, with its length", async () => {
+    const { archive, state } = largeFiles(3);
+    const { app, get } = await setup(archive);
+    try {
+      const response = await get();
+      expect(response.headers.get("content-length")).toBe(String(3 * PART));
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      expect([bytes.length, bytes[0], bytes.at(-1)]).toEqual([3 * PART, 1, 3]);
+      expect(state.open).toBe(0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("never ends a damaged file as if it were whole", async () => {
+    const small = await setup(largeFiles(1, true).archive);
+    const large = await setup(largeFiles(3, true).archive);
+    try {
+      // Damaged and small: an error, before anything is sent.
+      expect((await small.get()).status).toBe(500);
+      // Large: known at its end only, so the answer is cut short of its length.
+      const cut = await large.get();
+      expect(cut.status).toBe(200);
+      await expect(cut.arrayBuffer()).rejects.toThrow();
+    } finally {
+      await Promise.all([small.app.close(), large.app.close()]);
+    }
+  });
+
+  it("cuts a client that stops reading, which then keeps neither its place nor the file", async () => {
+    const { archive, state } = largeFiles(50);
+    const { app, stalled } = await setup(archive, { downloadTimeoutMs: 100 });
+    try {
+      const all = await Promise.all(
+        Array.from({ length: CONCURRENT_DOWNLOADS_PER_TOKEN }, () => stalled()),
+      );
+      await vi.waitFor(() => expect(state.open).toBe(0), { timeout: 5_000 });
+      // None of them left: the api did, and the token may download again.
+      const next = await stalled();
+      expect(next.start).toContain("HTTP/1.1 200");
+      for (const { socket } of [...all, next]) socket.destroy();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("closes a file opened after the route answered that it took too long", async () => {
+    const { archive, state } = largeFiles(3);
+    let letGo = () => {};
+    let gate: Promise<void> | undefined;
+    const stat = archive.stat;
+    const { app, get } = await setup(
+      {
+        ...archive,
+        // The file is open when its size is asked for, and the answer is slow to come.
+        stat: async (sha256) => {
+          await gate;
+          return stat(sha256);
+        },
+      },
+      { routeTimeoutMs: 100 },
+    );
+    try {
+      gate = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      expect((await get()).status).toBe(503);
+      expect(state.open).toBe(1);
+      letGo();
+      await vi.waitFor(() => expect(state.open).toBe(0));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("sends a few files at once to a token and from a replica", async () => {
+    const { archive } = largeFiles(50);
+    const { app, get, stalled } = await setup(archive);
+    try {
+      const sockets = [];
+      for (let n = 0; n < CONCURRENT_DOWNLOADS_PER_TOKEN; n++) sockets.push(await stalled(0));
+      const more = await get(0);
+      expect([more.status, more.headers.get("retry-after")]).toEqual([503, "5"]);
+      expect(((await more.json()) as { detail: string }).detail).toContain("A token receives");
+      for (let n = CONCURRENT_DOWNLOADS_PER_TOKEN; n < CONCURRENT_DOWNLOADS; n++) {
+        sockets.push(await stalled(1));
+      }
+      expect((await get(2)).status).toBe(503);
+      // Every client leaves without reading the rest: the places are back.
+      for (const { socket } of sockets) socket.destroy();
+      await settled();
+      const next = await stalled(0);
+      expect(next.start).toContain("HTTP/1.1 200");
+      next.socket.destroy();
     } finally {
       await app.close();
     }

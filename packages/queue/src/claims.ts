@@ -6,10 +6,11 @@ import type { SqlClient } from "./queue.ts";
  * it finds one that is, and it serves a partner's 100,000 files before the 3 of another. The
  * statement here costs a few index pages whatever the queue holds, and takes:
  *
- * - the jobs never read before (`read_ct = 0`), in turn between the groups of the queue (a partner,
- *   an endpoint: SendOptions.group), and in the order they became ready within a group;
- * - the jobs read before (`read_ct > 0`: a retry that is due, or a job whose worker died), apart,
- *   every other claim while there are any, so that neither kind waits for the whole of the other;
+ * - the jobs never read before (`last_read_at IS NULL`), in turn between the groups of the queue (a
+ *   partner, an endpoint: SendOptions.group), and in the order they became ready within a group;
+ * - the jobs read before (a retry that is due, a job whose worker died, one handed back for later
+ *   with no attempt counted), apart, every other claim while there are any, so that neither kind
+ *   waits for the whole of the other. `read_ct` does not tell them: handing a job back lowers it;
  * - a job read before **alone**, whatever the batch: when a job of a batch kills its worker, every
  *   job of the batch has been read once more. Taken together again, they would all run out of
  *   attempts with it.
@@ -30,18 +31,19 @@ export const queueTable = (queue: string): string => `pgmq."q_${queue}"`;
 
 const GROUP = `(coalesce(headers->>'${GROUP_HEADER}', '') COLLATE "C")`;
 
+/** The two kinds of jobs, which each have an index: never read, and read before. */
+const FRESH = "last_read_at IS NULL";
+const READ = "last_read_at IS NOT NULL";
+
 /**
  * The indexes the claims walk, in place of pgmq's own on `vt`: as many entries to write for each
  * change of a job, since a job is in one of the two. The same as api.prepare_queue (packages/db).
  */
 export const queueIndexes = (queue: string): readonly string[] => [
-  `CREATE INDEX IF NOT EXISTS "q_${queue}_fresh_idx" ON ${queueTable(queue)} (${GROUP}, vt) WHERE read_ct = 0`,
-  `CREATE INDEX IF NOT EXISTS "q_${queue}_read_idx" ON ${queueTable(queue)} (${GROUP}, vt) WHERE read_ct > 0`,
+  `CREATE INDEX IF NOT EXISTS "q_${queue}_fresh_idx" ON ${queueTable(queue)} (${GROUP}, vt) WHERE ${FRESH}`,
+  `CREATE INDEX IF NOT EXISTS "q_${queue}_read_idx" ON ${queueTable(queue)} (${GROUP}, vt) WHERE ${READ}`,
   `DROP INDEX IF EXISTS pgmq."q_${queue}_vt_idx"`,
 ];
-
-const FRESH = "read_ct = 0";
-const READ = "read_ct > 0";
 
 /** The first ready jobs of a kind, by group then readiness, after (`>`) or up to (`<=`) a group. */
 const ready = (table: string, kind: string, side: string, from: string, limit: string) =>
@@ -72,10 +74,10 @@ const claimStatement = (queue: string): string => {
       UNION ALL SELECT msg_id FROM fresh_first WHERE NOT EXISTS (SELECT FROM fresh_next)
     ),
     picked AS MATERIALIZED (
-      SELECT msg_id, row_number() OVER () AS place FROM (
-        SELECT msg_id FROM read WHERE $7::boolean OR NOT EXISTS (SELECT FROM fresh)
+      SELECT msg_id, again, row_number() OVER () AS place FROM (
+        SELECT msg_id, true AS again FROM read WHERE $7::boolean OR NOT EXISTS (SELECT FROM fresh)
         UNION ALL
-        SELECT msg_id FROM fresh WHERE NOT $7::boolean OR NOT EXISTS (SELECT FROM read)
+        SELECT msg_id, false AS again FROM fresh WHERE NOT $7::boolean OR NOT EXISTS (SELECT FROM read)
       ) AS either
     )
     UPDATE ${table} AS job
@@ -86,7 +88,7 @@ const claimStatement = (queue: string): string => {
         coalesce(job.headers->>'${GROUP_HEADER}', '') AS job_group,
         job.headers->>'${TIMEOUTS_HEADER}' AS timeouts,
         extract(epoch FROM clock_timestamp() - job.enqueued_at)::float8 AS age,
-        picked.place::int AS place`;
+        picked.again, picked.place::int AS place`;
 };
 
 /** The earliest `vt` of the jobs of a kind, or now when it is later: one index entry per group. */
@@ -176,6 +178,7 @@ export class Claims {
       job_group: string;
       timeouts: string | null;
       age: number;
+      again: boolean;
       place: number;
     }>(claimStatement(queue), [
       leaseSeconds,
@@ -187,20 +190,19 @@ export class Claims {
       readFirst,
     ]);
     const took = this.#clock() - started;
-    const jobs = rows
-      .sort((a, b) => a.place - b.place)
-      .map((row) => ({
-        msg_id: String(row.msg_id),
-        read_ct: row.read_ct,
-        message: row.message,
-        group: row.job_group,
-        timeouts: Number(row.timeouts ?? 0) || 0,
-        age: Math.max(0, row.age),
-      }));
-    const last = jobs.at(-1);
-    const wasRead = last !== undefined && last.read_ct > 1;
-    if (wasRead) this.#readAfter = last.group;
-    else if (last !== undefined) this.#freshAfter = last.group;
+    rows.sort((a, b) => a.place - b.place);
+    const jobs = rows.map((row) => ({
+      msg_id: String(row.msg_id),
+      read_ct: row.read_ct,
+      message: row.message,
+      group: row.job_group,
+      timeouts: Number(row.timeouts ?? 0) || 0,
+      age: Math.max(0, row.age),
+    }));
+    const last = rows.at(-1);
+    const wasRead = last?.again === true;
+    if (wasRead) this.#readAfter = last.job_group;
+    else if (last !== undefined) this.#freshAfter = last.job_group;
     if (readFirst) this.#lookedForReadAt = started;
     if (readFirst || wasRead) this.#foundRead = wasRead;
     this.#readCameFirst = readFirst;

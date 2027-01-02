@@ -44,8 +44,9 @@ describe("taking jobs", () => {
   /** Sends `count` jobs of a group at once, ready or hidden for an hour, read before or not. */
   const fill = (group: string, count: number, state: { hidden?: boolean; reads?: number } = {}) =>
     db.query(
-      `INSERT INTO pgmq.q_${QUEUE} (vt, read_ct, headers, message)
-        SELECT clock_timestamp() + make_interval(hours => $3), $4,
+      `INSERT INTO pgmq.q_${QUEUE} (vt, read_ct, last_read_at, headers, message)
+        SELECT clock_timestamp() + make_interval(hours => $3), $4::int,
+          CASE WHEN $4::int > 0 THEN now() END,
           jsonb_build_object('x-pgmq-group', $1::text), $5::jsonb
         FROM generate_series(1, $2::int)`,
       [group, count, state.hidden ? 1 : 0, state.reads ?? 0, JSON.stringify(job(0))],
@@ -100,6 +101,20 @@ describe("taking jobs", () => {
       reads.push((await claims.take(db, QUEUE, 60, 1))[0]?.read_ct ?? 0);
     }
     expect(reads).toEqual([2, 1, 2, 1, 2, 1, 2, 1]);
+  });
+
+  it("takes a job handed back for later when its time comes, before those sent since, its attempt not counted", async () => {
+    await fill("a", 1);
+    const claims = consumer();
+    const [first] = await claims.take(db, QUEUE, 60, 1);
+    await fill("a", 50);
+    // Handed back without counting the attempt, as the connectors do when an endpoint is busy.
+    await db.query(
+      `UPDATE pgmq.q_${QUEUE} SET vt = clock_timestamp(), read_ct = read_ct - 1 WHERE msg_id = $1`,
+      [first?.msg_id],
+    );
+    const next = await consumer().take(db, QUEUE, 60, 10);
+    expect(next.map((row) => [row.msg_id, row.read_ct])).toEqual([[first?.msg_id, 1]]);
   });
 
   it("does not let a job that kills its worker take the rest of its batch to the dead letters", async () => {
