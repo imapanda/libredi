@@ -406,8 +406,9 @@ within every limit, outlasted the 5 minutes of a job and began again from zero
 [#817](https://github.com/imapanda/libredi/pull/817) it goes through: in the ERP's folder 208 s
 after it was sent, in a run of 4 minutes with the same traffic around it
 (`E2E_LOAD_DESCRIPTIONS=1`, `main` at `e6890a68`, the machine as busy), the worker at 43 % of its
-memory. 1,703 messages, none lost, none twice. Meanwhile, though, 5 % of the other files waited 25
-to 30 s in the worker's queue: the cause is not found yet
+memory. 1,703 messages, none lost, none twice. Meanwhile 5 % of the other files waited 25 to 30 s
+in the worker's queue; with [#851](https://github.com/imapanda/libredi/pull/851), 0.8 s, and the
+large file took 66 s from recorded to delivered instead of 203 s
 ([#992](https://github.com/imapanda/libredi/issues/992)).
 
 **One partner sends 120 files a minute at most by default** (`LIBREDI_PARTNER_FILES_PER_MINUTE`), then
@@ -437,6 +438,21 @@ scripts/e2e-compose.sh` (`e2e/scale.sh`).
 
 The list of flows sends each flow whole
 ([#838](https://github.com/imapanda/libredi/issues/838)). With 7 flows it takes 2 ms.
+
+### Reception over SFTP
+
+Measured on 2027-01-02 with `LIBREDI_TEST_GATEWAY_LOAD=full scripts/test-sftp-intake.sh`: SFTPGo in
+one container with the limits of `compose.yaml` (1 CPU, 512 MiB), in front of the real hook and
+sweeper of the connectors, whose api is a stand-in that answers in 5 ms. The machine was shared and
+busy, so the times are an order of magnitude; the counts are checked by the test.
+
+| | Files | Taken |
+| --- | --- | --- |
+| 200 partners at once, 5 files each, while another sends 10,000, one call of the api in ten failing | 11,000 | All, once each: 9,700 to 9,900 by the hook as they came, the others by the sweeper, within 30 s |
+| After an outage in which a partner sent 10,000 files under one name and 200 others 3 each | 10,600 | All, in the order of each partner, in 40 s, with 4 calls of the api at once at most |
+
+The gateway took 309 MiB at most, and from 33 to 209 threads, one for each transfer that waits for
+the disk (`pids_limit` is 1024 for it).
 
 ### The database at a year of production (2027-01-01)
 
@@ -539,6 +555,10 @@ request, that a page reads a few pages of the tables.
 - The pilot's volume on a quiet machine of the size of the first production (the times of
   2027-01-02 are those of a saturated one), and for hours.
 - The SFTP gateway under load: the partners' files were polled from their servers.
+
+- Reception over SFTP with the real api behind it (the load of the chain goes through a polled
+  folder), and the outbound flows.
+
 - `pg_stat_statements` (not loaded in the image of `infra/postgres`).
 - The cost for the hosted offer beyond CPU: storage, disk and network.
 - Orders of a typical size (about 10 KB, 100 lines): the fixture is 793 bytes, which sets the
