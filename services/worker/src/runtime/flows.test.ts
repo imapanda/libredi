@@ -248,6 +248,18 @@ describe("a stored flow", () => {
     }
   });
 
+  it("takes what the partner marks as a test only when its settings say true, both ways (#848, #919)", async () => {
+    for (const name of ["orders-to-csv", "csv-to-desadv"]) {
+      const record = await example(name);
+      const read = (acceptTests: unknown) =>
+        flowOfRecord({ ...record, settings: { ...record.settings, acceptTests } }, []);
+      expect(read(true)).toMatchObject({ acceptTests: true });
+      for (const other of [undefined, false, "true", 1]) {
+        expect(read(other)).not.toHaveProperty("acceptTests");
+      }
+    }
+  });
+
   it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {
     const record = await example("csv-to-desadv");
     const envelope = { ...(record.settings["envelope"] as object), test: true };
