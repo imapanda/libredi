@@ -106,10 +106,6 @@ func (p *Postgres) table() string {
 // session runs fn with the replica's session, one caller at a time; it opens the session when
 // there is none and open says so. ctx only bounds the wait for the turn: pgx closes a connection
 // whose statement is cancelled, and one caller that gives up would lose the leases of all.
-//
-// A connection that PostgreSQL ended while nobody used it is only found by the next statement: with
-// open, fn then runs once more, on a new one, rather than fail a poll for a restart of the database.
-// Not after a database that stayed silent: the other pollers wait for their turn.
 func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.Context, conn *pgx.Conn) error) error {
 	p.once.Do(func() { p.busy = make(chan struct{}, 1) })
 	select {
@@ -118,16 +114,6 @@ func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.C
 		return ctx.Err()
 	}
 	defer func() { <-p.busy }()
-	used := p.conn != nil && !p.conn.IsClosed()
-	err := p.run(ctx, open, fn)
-	if err != nil && open && used && p.conn.IsClosed() && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		err = p.run(ctx, open, fn)
-	}
-	return err
-}
-
-// run runs fn once; the caller holds busy.
-func (p *Postgres) run(ctx context.Context, open bool, fn func(ctx context.Context, conn *pgx.Conn) error) error {
 	if p.conn != nil && p.conn.IsClosed() {
 		p.conn = nil
 	}
@@ -210,7 +196,6 @@ func (p *Postgres) Acquire(ctx context.Context, key, owner string, _ time.Durati
 	}
 	got := false
 	err := p.session(ctx, true, func(ctx context.Context, conn *pgx.Conn) error {
-		got = false
 		p.mu.Lock()
 		mine := p.leases[key]
 		p.mu.Unlock()

@@ -71,10 +71,8 @@ files it saw; another takes the endpoint over when it does not come:
   that looks takes the endpoint, within 30 seconds. A host that vanishes from the network is
   noticed in about a minute.
 - **The intake asked to wait** (a partner over its quota): every replica leaves the endpoint alone
-  until then.
-- **You restarted the connectors**, after a password or a limit was corrected: each endpoint is
-  polled within its interval and 30 seconds, whatever the wait before. It is not polled at once, as
-  a restart is not a turn.
+  until then. A replica that starts asks again within an interval, so a restart after a limit was
+  raised does not wait for the next day.
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT key, replica, ran_at, next_at FROM connectors.turns ORDER BY next_at;"

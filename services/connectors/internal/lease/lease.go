@@ -194,16 +194,15 @@ func Every(ctx context.Context, l Leaser, key, replica string, interval time.Dur
 		if retry.IsPermanent(err) && ctx.Err() == nil {
 			return err
 		}
-		// An interval at most, then it asks again: another replica may have hastened the work.
-		if !pause(ctx, l, key, replica, wait, interval, err) {
+		if !pause(ctx, l, key, replica, wait, err) {
 			return nil
 		}
 	}
 }
 
 // pause waits for the next turn of the work under key: wait after a turn of this replica, or else
-// (ErrHeld) the time the other replicas left; most at most. It reports false when ctx is done.
-func pause(ctx context.Context, l Leaser, key, replica string, wait, most time.Duration, err error) bool {
+// (ErrHeld) the time the other replicas left. It reports false when ctx is done.
+func pause(ctx context.Context, l Leaser, key, replica string, wait time.Duration, err error) bool {
 	if errors.Is(err, ErrHeld) {
 		due, dueErr := l.DueIn(ctx, key, replica)
 		if dueErr != nil || due <= 0 {
@@ -213,7 +212,7 @@ func pause(ctx context.Context, l Leaser, key, replica string, wait, most time.D
 		}
 		wait = due
 	}
-	timer := time.NewTimer(min(wait, most))
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
