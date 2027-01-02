@@ -103,25 +103,18 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
       { timeout: 10_000 },
     );
     service.child.kill("SIGTERM");
-    let back = 0;
-    await new Promise<void>((resolve) => {
-      for (const answer of answers) {
-        void answer.then((result) => {
-          if (typeof result === "string") return;
-          back += 1;
-          if (back === 6) resolve();
-        });
-      }
+    // Told at once, while the two others are still held: not cut with their connections, nor left to
+    // wait for their turn.
+    const refused =
+      'libredi_http_requests_total{method="POST",route="/v1/mappings/run",status="503"}';
+    await vi.waitFor(async () => expect(await service.metric(refused)).toBeGreaterThanOrEqual(6), {
+      timeout: 20_000,
     });
     release();
     const results = await Promise.all(answers);
-    const refused = results.filter((result) => typeof result !== "string");
-    expect(refused).toHaveLength(6);
-    for (const error of refused) {
-      mayBeSentAgain(error);
-      // Told by the service, not cut with their connections after 8 s, nor left to wait for their turn.
-      expect(String(error)).toContain("This replica is stopping");
-    }
+    const back = results.filter((result) => typeof result !== "string");
+    expect(back).toHaveLength(6);
+    for (const error of back) mayBeSentAgain(error);
     expect(await service.exit).toEqual({ code: 0, signal: null });
   });
 });
