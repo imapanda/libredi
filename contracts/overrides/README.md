@@ -76,10 +76,11 @@ the same tag at the same level of a message (the two `UNS` of a message): it cha
   is written from. The severity of the codes of a file that cannot be read (layer `tokenizer`: a
   bad UNA string, a cut-off file, a character the set does not allow, a message too large) cannot
   be changed, since a rule of a partner cannot make such a file readable: the schema refuses those
-  codes. The warnings of that layer, about values that were read, can be changed. Nor can those of
+  codes. The warnings of that layer, about values that were read, can be changed.
+- **Nor does one apply to a file of which a part would be lost**: the severity of
   `MISSING_ENVELOPE_SEGMENT`, which is how a file cut between two segments looks, and of
-  `UNEXPECTED_SEGMENT`, a segment outside any message, which is how an order without its UNH looks:
-  a part of the file would be read by no one, and no one told.
+  `UNEXPECTED_SEGMENT`, a segment outside any message, which is how an order without its UNH looks,
+  cannot be changed either. That part would be read by no one, and no one told.
 - **A lowered severity hides an error, it does not make room.** Where the tree of a message has no
   place for what the partner sends (a segment that comes again, an element the directory does not
   know), the message is not read, whatever its severity: nothing is left out in silence. To take
