@@ -13,10 +13,12 @@ on a copy of the machine.
 
 ### Upgrade notes
 
-Migrations 0022 to 0038 run at the start, all in one transaction (#773). If one fails, none is applied,
+Migrations 0022 to 0040 run at the start, all in one transaction (#773). If one fails, none is applied,
 and rc.1 can be started again on the same database. Once they are applied, going back is a restore of the
 backup that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)). The services are stopped meanwhile:
-an upgrade one service at a time is not supported.
+an upgrade one service at a time is not supported. With about two million messages, 0039 builds its indexes
+for a minute: `migrate` then refuses to start until `LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300`, in `.env`,
+accepts that time ([what the start does](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#what-the-start-does)).
 
 **Before**, while rc.1 still runs:
 
@@ -75,6 +77,7 @@ an upgrade one service at a time is not supported.
    - the limits of step 7 answer 429, with `Retry-After`;
    - the channels of `PUT .../alert-settings` name an `endpoint` of the connectors, and have no `secret`
      (#576);
+   - the search `q` of `GET /messages` finds the start of a message id, no longer any part of it (#801);
    - the settings of a flow hold no `envelope.test`, and no `fileNames` other than `per-message`: 400 (#604,
      #608).
 9. **Tell the people who receive your files** what changes for them:
@@ -215,6 +218,7 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **mapping:** receiving advices and order changes, each with its canonical document and its flows both ways (#740)
 * **mcp:** a tool for every operation an assistant may use, and the api refuses its changes of production (#722)
 * **ops:** an alert for each way a partner's files can stop, one message per incident, and none on a normal day (#823)
+* **infra:** a limit to the connections open at once on the reverse proxy, in all and per client address (#958)
 * **ops:** an installation runs only signed images, by digest, and what builds them is pinned (#763)
 * **worker:** a record of each acknowledgement, both ways, and a person told when ours does not reach the partner (#753)
 
@@ -235,6 +239,7 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **db:** each role does what its service does: send-only queues, no moves or numbers for the api (#563)
 * **db:** keep mapping versions as written, and run them so in the worker (migration 0033) (#577)
 * **db:** the api only reads the environments (#518)
+* **db:** the api's role keeps only the rights its code uses (#803)
 * deliver files under names partners' systems keep, with a bounded media type (#486)
 * **edifact:** contrl positions as the acknowledgement counts them, one table of error codes, and padding after the last unz (#549)
 * **mapping:** field order, impossible dates, padded numbers, frozen lookups and fixtures a message can give (#565)
@@ -265,6 +270,7 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 
 #### Performance
 
+* **api:** lists of messages and of the audit log that stay fast on a year of traffic (#801)
 * process a file of 10,000 messages in bounded jobs and memory, and read erp files in linear time (#817)
 * **ops:** restore.sh links the archive objects into place in one pass, and the backup key pair is made without Compose (#525)
 * read archived files into buffers of their size, and measure the stored flows and the translator alone (#561)
