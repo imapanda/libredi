@@ -246,8 +246,10 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   job in the same transaction, as at intake. The audit log keeps who asked and why. Only the api
   may replay, and a message may be replayed again.
 - A replay has the bytes of its original, so duplicate detection on content leaves replays out;
-  the inbound interchanges of a replay carry the partner's references again, so they are marked
-  (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
+  the inbound interchanges of a replay carry the partner's references again, so a trigger marks
+  them (`interchanges.replay`) and leaves them out of the reference key, when another message of
+  the file holds them or the replay repeats a duplicate. Otherwise the replay claims them
+  ([`0049`](migrations/0049_replays_claim.sql)).
   An outbound replay numbers its interchanges anew and stays under that key.
 
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
@@ -526,8 +528,9 @@ works in a database of its own, copied from a template.
 - **Replay**: outputs numbered and linked, a delivery retried with its key, a replay as a new
   message linked to its original with the versions chosen and its audit entry, the original
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
-  still in progress refused, the worker refused, a second replay, and the interchanges of an
-  inbound replay outside the reference key while an outbound one stays under it; the late
+  still in progress refused, the worker refused, a second replay, and the interchanges of the
+  replay of an original that holds them outside the reference key, while those of an outbound one
+  stay under it (the worker's tests have the replays that claim); the late
   delivery of a failed message, with its entry in the audit log; a replay asked twice with its
   key, also at the same moment, and the key refused for another message; a CONTRL acknowledged.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once

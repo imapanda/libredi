@@ -103,6 +103,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the interchanges of a replayed file",
     expect(await end(await received(await corrected("IC000904")))).toEqual(["duplicate", replay]);
   });
 
+  it("are not known in a copy under another control reference: both are orders", async () => {
+    // As a partner's system numbers a file it exports again. The documentation says to look first.
+    const first = await refused(await pipeline.order("IC000913"));
+    const replay = await replayed(first);
+    const copy = await received(await corrected("IC000914"));
+    expect([await end(replay), await end(copy)]).toEqual([
+      ["mapped", null],
+      ["mapped", null],
+    ]);
+  });
+
   it("are not processed by another replay either, when the first was a duplicate of a copy", async () => {
     const first = await refused(await pipeline.order("IC000908"));
     const copy = await received(await corrected("IC000908"));
