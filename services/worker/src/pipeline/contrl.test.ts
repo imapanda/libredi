@@ -262,10 +262,10 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     expect(store.messages.get(two.id)?.state).toBe("delivered");
     expect(await code(marked)).toBe("applied");
     expect(store.messages.get(two.id)?.state).toBe("acknowledged");
-    // For an interchange that production never sent.
+    // For an interchange that production never sent: no setting would change that.
     const unknown = new TextDecoder().decode(marked).replace("UCI+IC000901+", "UCI+IC000777+");
     expect(unknown).toContain("IC000777");
-    expect(await code(new TextEncoder().encode(unknown))).toBe("TEST_IN_PRODUCTION");
+    expect(await code(new TextEncoder().encode(unknown))).toBe("CONTRL_NOT_MATCHED");
   });
 
   it("recognises a CONTRL that comes with the first job of any received file, as the intake sends it", async () => {

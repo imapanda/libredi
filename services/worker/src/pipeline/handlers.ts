@@ -1017,8 +1017,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const [first] = repeated;
     if (first === undefined) return null;
     const positions = new Set(repeated.map((repeat) => repeat.position));
+    // One without a reference is not known to be a repeat: its order is not one either.
     const duplicate =
-      repeated.length === holding.length &&
+      interchanges.every((i) => i.messages.length === 0 || positions.has(i.index + 1)) &&
       repeated.every((repeat) => repeat.originalMessageId !== message.id);
     if (duplicate) {
       await moved(client, message.id, "received", "duplicate", {
@@ -1586,7 +1587,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return false;
       }
     }
-    return sent.length > 0;
+    return true;
   }
 
   /**
@@ -1723,12 +1724,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
       const answered = correlations.flatMap(({ sent }) =>
         sent === null ? [] : [bySent.get(sent) as StoredMessage],
       );
-      if (!(await takesTests(client, answered))) {
+      // Of one that answers nothing known, the match says so, below.
+      if (answered.length > 0 && !(await takesTests(client, answered))) {
         await moved(client, contrlMessage.id, "parsed", "failed", {
           component,
           error: {
             code: "TEST_IN_PRODUCTION",
-            message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production, which sends none: the CONTRL is not applied. It most likely answers an interchange of the test environment, which can have the number of one of production: ask the partner to send the CONTRLs of its tests there. If it leaves the indicator on by mistake, set acceptTests in the settings of the flow that sends to it, and replay the CONTRL.`,
+            message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production, which sends none: the CONTRL is not applied. It most likely answers an interchange of the test environment, which can have the number of one of production: ask the partner to send the CONTRLs of its tests there. If it leaves the indicator on by mistake, set acceptTests in the settings of the flow that sends to it, which must be enabled and able to run, and replay the CONTRL.`,
           },
         });
         return;

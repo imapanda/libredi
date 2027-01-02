@@ -565,7 +565,8 @@ another reference is a second order: nothing links the two, and the ERP would re
 sends no test, so it answers an interchange of the test environment, whose control reference one of
 production can have too. Ask the partner to send the CONTRLs of its tests to the test environment.
 For a partner that marks all it sends, `acceptTests: true` in the settings of the flow that sends
-to it takes them; then replay the CONTRL.
+to it takes them; then replay the CONTRL. One that the partner does not mark is applied as any
+other: nothing says that it answers a test.
 
 ### `MESSAGE_NOT_READ`
 

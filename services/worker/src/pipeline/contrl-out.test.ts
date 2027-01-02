@@ -388,6 +388,23 @@ describe("the CONTRL the worker sends back", () => {
     ]);
   });
 
+  it("does not throw away an order without a reference that comes beside a known one (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const severity = { MISSING_MANDATORY_ELEMENT: "warning" as const };
+    const received = async (content: string) => {
+      const id = await receive(new TextEncoder().encode(content), true, "01B", "production", {
+        overrides: [{ directory, severity }],
+      });
+      return store.transitions.get(id) ?? [];
+    };
+    const text = (await read(ASKS)).toString("latin1");
+    expect((await received(text)).some((move) => move.to === "validated")).toBe(true);
+    const una = /^UNA.{6}\s*/.exec(text)?.[0] ?? "";
+    const nameless = text.slice(una.length).replaceAll("IC000112", "").replaceAll("PO-", "QO-");
+    const end = (await received(`${text}${nameless}`)).at(-1);
+    expect([end?.to, end?.error?.code]).toEqual(["failed", "INTERCHANGE_RECEIVED_ALREADY"]);
+  });
+
   it("claims the interchanges that a partner's rules let go without a recipient (#921)", async () => {
     const directory = { agency: "UN", version: "D", release: "01B" };
     const severity = { MISSING_MANDATORY_ELEMENT: "warning" as const };

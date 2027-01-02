@@ -128,8 +128,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   rules](../contracts/flow/README.md#the-partners-rules)).
 - **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
   more processed there as a real order, and a CONTRL it marks so is no more applied to what
-  production sent (#919). If a partner leaves the indicator on, set `acceptTests` in the settings of
-  its flows, both ways, before you upgrade ([flow](../contracts/flow/README.md#in-the-database)).
+  production sent (#919). If a partner leaves the indicator on, set `acceptTests` in the settings
+  of its flows, both ways, before you upgrade: the last element of the UNB of its files is then `1`
+  (*Messages* in the console shows them) ([flow](../contracts/flow/README.md#in-the-database)).
 - **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
   no qualifier, or when their reference is longer than 14 characters. Those received before the
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
