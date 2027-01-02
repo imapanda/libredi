@@ -48,7 +48,7 @@ const FAMILIES: Record<string, { section: string; raised: string[] }> = {
         sources(`${connectors}/remote`) +
           sources(`${connectors}/dropfolder`) +
           sources(`${connectors}/email`),
-        /(?:\bcode(?:, \w+)? :?= |\bRefused\w+ += |Code\(\) string \{ return )"([A-Z_]+)"/g,
+        /(?:\bcode(?:, \w+)? :?= |\bRefused\w+ += |Code\(\) string \{ return |\bunreadable\{)"([A-Z_]+)"/g,
       ),
       // What the api answers the connectors, by its code in their log.
       ...codes(sources(`${connectors}/intake`), /\breturn "([A-Z_]+)"/g),
