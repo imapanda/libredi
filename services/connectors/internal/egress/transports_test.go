@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io/fs"
 	"net"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
 	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
@@ -129,6 +131,17 @@ func TestEveryTransportGoesThroughTheGuard(t *testing.T) {
 			_, err = s.Send(ctx, "key", "text/plain", []byte("test"))
 			return err
 		},
+		"as2": func(ctx context.Context) error {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/as2", nil)
+			if err != nil {
+				return err
+			}
+			resp, err := as2.NewClient().Do(req)
+			if err != nil {
+				return err
+			}
+			return resp.Body.Close()
+		},
 		"check of a certificate":       probe(certcheck.ProtoTLS),
 		"check of a certificate, FTP":  probe(certcheck.ProtoFTPExplicit),
 		"check of a certificate, SMTP": probe(certcheck.ProtoSMTPStartTLS),
@@ -152,6 +165,11 @@ func TestEveryTransportGoesThroughTheGuard(t *testing.T) {
 // The uses of a function that connects without the guard, by file, and where each goes: never an
 // address that an endpoint or a partner gives.
 var unguarded = map[string]map[string]string{
+	"internal/as2/relay.go": {
+		"http.Client":           "with the transport below",
+		"http.DefaultTransport": "copied, with a DialContext that is egress.Dial",
+		"http.Transport":        "the same",
+	},
 	"internal/certcheck/probe.go": {"ftp.Dial": "a connection that egress.Dial opened"},
 	"internal/conntest/configured.go": {
 		"http.Client": "the api, at the address of the service's configuration, without following a redirect",
@@ -198,15 +216,13 @@ var unguarded = map[string]map[string]string{
 	},
 }
 
-// What #934, #942, #967 and #982 add to the list above, or take from it: not asked for, whichever
-// merges first. Once the four are on main, empty this.
+// What #934, #967 and #982 add to the list above, or take from it: not asked for, whichever merges
+// first. Once the three are on main, empty this.
 var eitherWay = map[string][]string{
 	"internal/conntest/configured.go": {"http.Client"},
 	"internal/email/oauth.go":         {"http.Client", "http.DefaultTransport", "http.Transport"},
-	"internal/intake/calls.go":        {"http.Client"},
 	"internal/service/service.go":     {"http.Client"},
 	"internal/sftpgateway/sftpgo.go":  {"http.DefaultTransport", "http.Transport"},
-	"internal/startup/startup.go":     {"pgx.Connect"},
 }
 
 // connects says whether a name of a package connects by itself, or makes what does.
