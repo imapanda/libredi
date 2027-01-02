@@ -245,5 +245,5 @@ and each limit, in the evaluator and in both kinds of pool: values that share th
 recursion, a backtracking regular expression stopped by ending its worker while the next document
 goes on, a document that fails while another of its branches never ends, a worker over its heap. The
 functions and the forms that the runner replaces are compared with those of JSONata on random values,
-and a worker process that tries the file system, another process, the network and the environment is refused
-each.
+and a worker process that tries the file system, another process, the network and the environment is
+refused each.
