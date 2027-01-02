@@ -50,22 +50,33 @@ describe.skipIf(TEST_DATABASE_URL === "")("the login of the autoscaler, on Postg
       client.query(`SELECT pgmq.send('messages', '{"secret": true}'::jsonb)`),
     );
     // The query of infra/helm/libredi/templates/autoscaling.yaml.
-    const waiting = AUTOSCALER_QUEUES.map(
-      (queue) =>
-        `(SELECT vt FROM pgmq.q_${queue} WHERE vt <= statement_timestamp() ORDER BY vt LIMIT 400)`,
+    const waiting = AUTOSCALER_QUEUES.flatMap((queue) =>
+      ["IS NULL", "IS NOT NULL"].map(
+        (read) =>
+          `(SELECT vt FROM pgmq.q_${queue} WHERE last_read_at ${read} AND vt <= statement_timestamp() LIMIT 400)`,
+      ),
     ).join(" UNION ALL ");
     await withClient(url(), async (client) => {
       const { rows } = await client.query(
         `SELECT count(*)::int AS waiting FROM (${waiting}) AS waiting`,
       );
       expect(rows).toEqual([{ waiting: 1 }]);
-      // It can read the index on vt, and only it: no queue is read whole, whatever is in it.
-      await client.query("SET enable_seqscan = off");
-      await client.query("SET enable_bitmapscan = off");
-      const plan = await client.query(`EXPLAIN (COSTS OFF) ${waiting}`);
-      const nodes = plan.rows.map((row) => row["QUERY PLAN"] as string).join("\n");
-      expect(nodes.match(/Index (Only )?Scan using q_\w+_vt_idx/g)).toHaveLength(3);
-      expect(nodes).not.toMatch(/Seq Scan|Sort/);
+    });
+    // No queue is read whole, whatever is in it: 100,000 jobs wait for their time, half of them
+    // taken before, and PostgreSQL has not counted them since.
+    await withClient(database.url, (client) =>
+      client.query(
+        `INSERT INTO pgmq.q_messages (vt, last_read_at, headers, message)
+          SELECT now() + interval '1 hour', CASE WHEN g % 2 = 0 THEN now() END,
+            jsonb_build_object('x-pgmq-group', 'p' || g % 200), '{}' FROM generate_series(1, 100000) g`,
+      ),
+    );
+    await withClient(url(), async (client) => {
+      const { rows } = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${waiting}`);
+      const plan = rows[0]["QUERY PLAN"][0].Plan;
+      expect(JSON.stringify(plan).match(/"q_\w+_(fresh|read)_idx"/g)).toHaveLength(6);
+      expect(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]).toBeLessThan(1500);
+      expect(plan["Actual Rows"]).toBe(1);
     });
     for (const sql of [
       "SELECT message FROM pgmq.q_messages",

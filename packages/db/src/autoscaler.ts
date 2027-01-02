@@ -47,6 +47,9 @@ export async function ensureAutoscaler(
     // waits gives up. The role could change both settings for itself: what it may not do is below.
     await client.query(`ALTER ROLE ${name} CONNECTION LIMIT 8`);
     await client.query(`ALTER ROLE ${name} SET statement_timeout = '5s'`);
+    // By the indexes of the queues, whatever the statistics say: those of a queue are soon old.
+    await client.query(`ALTER ROLE ${name} SET enable_seqscan = off`);
+    await client.query(`ALTER ROLE ${name} SET enable_bitmapscan = off`);
     const { rows } = await client.query<{ name: string }>("SELECT current_database() AS name");
     // The migrations took the right to connect from everyone but the services (0001).
     await client.query(
@@ -57,7 +60,7 @@ export async function ensureAutoscaler(
     await client.query("SET LOCAL ROLE libredi_owner");
     for (const queue of AUTOSCALER_QUEUES) {
       await client.query(
-        `GRANT SELECT (vt) ON pgmq.${pg.escapeIdentifier(`q_${queue}`)} TO ${name}`,
+        `GRANT SELECT (vt, last_read_at) ON pgmq.${pg.escapeIdentifier(`q_${queue}`)} TO ${name}`,
       );
     }
     await client.query("COMMIT");

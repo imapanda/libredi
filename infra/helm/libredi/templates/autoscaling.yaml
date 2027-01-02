@@ -42,9 +42,10 @@ spec:
 {{- /*
 On the jobs that wait in the queues, which KEDA counts in PostgreSQL: the consumers. A job waits
 when it is visible: one that a replica is working on, or that is retried later, is not. The count
-stops at what the most replicas ask for, and takes the jobs in the order of `vt`, so that PostgreSQL
-reads the index and not the table (clock_timestamp(), which is volatile, would not let it): neither a
-long queue, nor a million jobs in hand, nor the room that a million jobs left costs more to look at.
+stops at what the most replicas ask for, and counts the jobs never taken and those taken before
+apart, so that PostgreSQL reads the index of each (migration 0043) and not the table
+(clock_timestamp(), which is volatile, would not let it): neither a long queue, nor a million jobs in
+hand, nor the room that a million jobs left costs more to look at.
 packages/db/src/autoscaler.ts creates the login, and says which queues it may read.
 */ -}}
 {{- $queues := dict "worker" (list "messages" "worker_events") "connectors" (list "connectors_deliver") }}
@@ -56,7 +57,10 @@ packages/db/src/autoscaler.ts creates the login, and says which queues it may re
 {{- $waiting := list }}
 {{- $most := mul .maxReplicas .jobsPerReplica }}
 {{- range index $queues $name }}
-{{- $waiting = append $waiting (printf "(SELECT vt FROM pgmq.q_%s WHERE vt <= statement_timestamp() ORDER BY vt LIMIT %d)" . $most) }}
+{{- $queue := . }}
+{{- range list "IS NULL" "IS NOT NULL" }}
+{{- $waiting = append $waiting (printf "(SELECT vt FROM pgmq.q_%s WHERE last_read_at %s AND vt <= statement_timestamp() LIMIT %d)" $queue . $most) }}
+{{- end }}
 {{- end }}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
