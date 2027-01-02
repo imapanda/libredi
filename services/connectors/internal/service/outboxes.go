@@ -143,6 +143,8 @@ func (s *Service) watchOutboxes(gateway string, api *sftpgateway.API, users map[
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, key, owner, untakenInterval, "sftp-gateway", func() {}, look)
+		s.every(ctx, leaser, key, owner, untakenInterval, func(ctx context.Context, err error) {
+			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+		}, look)
 	})
 }

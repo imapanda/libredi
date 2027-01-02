@@ -19,6 +19,13 @@ export type TestableKind = (typeof TESTABLE_KINDS)[number];
 export class EndpointTestUnavailable extends Error {
   override readonly name = "EndpointTestUnavailable";
   readonly statusCode = 503;
+  /** The connectors run as many tests as they can (their `OVERLOADED`): seconds until the next. */
+  readonly retryAfterSeconds: number | undefined;
+
+  constructor(message: string, retryAfterSeconds?: number) {
+    super(message);
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
 }
 
 /**
@@ -120,6 +127,14 @@ export class HttpEndpointTester implements EndpointTester {
       await response.body?.cancel();
       throw new EndpointTestUnavailable(
         "The connectors refused the api's service secret: CONNECTORS_API_SECRET must be the same in both.",
+      );
+    }
+    const retryAfter = response.headers.get("retry-after") ?? "";
+    if (response.status === 503 && /^[1-9]\d?$/.test(retryAfter)) {
+      await response.body?.cancel();
+      throw new EndpointTestUnavailable(
+        `The connectors run as many connection tests as they can at once. Retry in ${retryAfter} seconds.`,
+        Number(retryAfter),
       );
     }
     if (response.status !== 200) {

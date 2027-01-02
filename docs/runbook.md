@@ -95,7 +95,9 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose logs --since 15m <service> | grep '"statusCode":5'`; each line has
   its request id.
 - **Do**: PostgreSQL slow or down (the api's `/readyz`), a full disk, a bug (the same route every
-  time: report it with the request id).
+  time: report it with the request id). No such line, and `libredi_http_requests_refused_total`
+  grows: the replica is full, and refuses what it cannot take
+  ([when more comes than a replica can handle](operations.md#when-more-comes-than-a-replica-can-handle)).
 - **Resolved when**: errors fall under 5 %.
 
 ### LibrediApiTokenExpiring
@@ -497,7 +499,8 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediStorageAlmostFull
 
 - **Means**: a volume is more than 90 % full: it will be full soon, and a full database stops
-  every flow.
+  every flow. It stops the changes made in the console or with the api too, revoking a token
+  included ([when something leaks](security-operations.md#when-something-leaks)).
 - **Confirm** and **do**: as [LibrediStorageFilling](#libredistoragefilling), now.
 - **Resolved when**: under 90 %.
 

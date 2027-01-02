@@ -173,8 +173,7 @@ export class SpecificationService {
       );
     }
     if (input.partnerId !== undefined) {
-      const partners = await this.#configuration.listPartners(environment);
-      if (!partners.some((partner) => partner.id === input.partnerId)) {
+      if ((await this.#configuration.partner(key, input.partnerId)) === undefined) {
         throw new SpecificationError(404, "There is no such partner in this environment.");
       }
     }

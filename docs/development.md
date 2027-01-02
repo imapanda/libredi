@@ -89,6 +89,7 @@ containers have them.
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
+| `packages/simulation` | Deterministic simulation testing of the message pipeline: the real code of the worker and of the intake, in one process, under a seeded scheduler that decides every interleaving and every fault, with what Libredi promises checked on each run. A failure gives its seed. See its [README](../packages/simulation/README.md). |
 | `samples/edifact` | Fictitious EDIFACT interchanges with expected results, for the tokenizer, parser and validator. See its [README](../samples/edifact/README.md). |
 | `samples/x12` | Fictitious X12 interchanges with expected results, whose segments and codes are invented. See its [README](../samples/x12/README.md). |
 | `contracts/` | OpenAPI (`openapi/`), job JSON Schemas (`jobs/`), canonical documents (`canonical/`), the mapping format (`mapping/`), the ERP file formats (`erp-formats/`), the EDIFACT registry schema (`registry/`) and the partner overrides schema (`overrides/`), written before the code. See its [README](../contracts/README.md). |
@@ -147,6 +148,12 @@ records it the same way. Its `endpointId` gives the direction: a file from an en
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+A change of the configuration, of a token or of the alert settings and its entry in the audit log
+are written in one transaction (`audited` in `services/api/src/audit/log.ts`): a change that cannot
+be recorded is not made, and the caller is told that it failed. A PATCH of a partner, an endpoint or
+a flow may say what was read (`expectedUpdatedAt`, its `updatedAt`), and the PUT of the alert
+settings too (`expectedSavedAt`): when someone changed it since, the answer is 409 with the code
+`CHANGED_SINCE_READ`, and nothing changes.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -155,21 +162,23 @@ mapping version is checked against `contracts/mapping` and compiled when it is a
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner found
 there by name, the partner copied there when production has none of that name), or answers 422 with
-the report when a fixture fails or a field has low confidence. Fixtures run in the translator, over
-its REST interface, when `TRANSLATOR_URL` is set (such as `http://translator:8080`), and the api
-then runs no mapping itself: it puts the input of each fixture in the archive of `ARCHIVE_DIR`,
-which it must share with the translator, calls `POST /v1/mappings/run` with the mapping and the
-reference of the input, reads the output back from the archive and compares it with the expected
-document. A mapping that fails there (a runaway expression is stopped by the translator) fails its
-fixture, as before. A translator that does not answer (after three tries, `TRANSLATOR_TIMEOUT_MS`,
-10 s, each), is busy, or does not see the same archive makes the promotion, and its check, answer
-**503 with the reason** and promote nothing: it is never a pass and never a silent fall back.
-Without `TRANSLATOR_URL`, fixtures run in a worker process of `@libredi/mapping/pool` (one worker,
-1 s per fixture, 128 MiB, started when a mapping needs it), so a mapping that loops or fills its heap
-fails its fixture and the api keeps answering. Either way, the fixtures of a mapping have a minute
-together: those left after it fail. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would
-have to join the `work` network and share an archive volume with the translator. All of it is in
-memory until the M3 schema lands.
+the report when a fixture fails or a field has low confidence. The request names the report that was
+read, by the `digest` of `.../promotion/check` (`{"reviewed": "<digest>"}`): when the flow, its
+partner or production changed since, the answer is 409 and nothing changes. Fixtures run in the
+translator, over its REST interface, when `TRANSLATOR_URL` is set (such as
+`http://translator:8080`), and the api then runs no mapping itself: it puts the input of each
+fixture in the archive of `ARCHIVE_DIR`, which it must share with the translator, calls
+`POST /v1/mappings/run` with the mapping and the reference of the input, reads the output back from
+the archive and compares it with the expected document. A mapping that fails there (a runaway
+expression is stopped by the translator) fails its fixture, as before. A translator that does not
+answer (after three tries, `TRANSLATOR_TIMEOUT_MS`, 10 s, each), is busy, or does not see the same
+archive makes the promotion, and its check, answer **503 with the reason** and promote nothing: it
+is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures run in a worker
+process of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB, started when a mapping
+needs it), so a mapping that loops or fills its heap fails its fixture and the api keeps answering.
+Either way, the fixtures of a mapping have a minute together: those left after it fail.
+`compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the `work` network and
+share an archive volume with the translator. All of it is in memory until the M3 schema lands.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -186,9 +195,17 @@ reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) w
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
 `CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
 `GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
-and direction (files received and duplicates, bytes archived, and later messages delivered and
-failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
-only, in memory until the M3 schema has a table.
+and direction (files received and duplicates, bytes archived, messages of that day delivered and
+failed so far, and later translation time), with their totals, for the cost of 1,000 messages of
+ADR 10: counters only. They are read from the messages of the database, so they survive a restart
+and are the same on every replica; a message that retention removed is no longer counted. Without a
+database, they are in memory.
+
+Whatever its route, a request is refused (400, with where) when a text of its path, its query or its
+JSON body holds U+0000 or half of a surrogate pair, which PostgreSQL does not keep, or when its JSON
+nests deeper than 200 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
+bytes, is marked with `freeText` in `schemas.ts`.
+
 The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
 behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
 the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
@@ -362,7 +379,9 @@ directory.
 
 One image and one CI job per service, and no service importing another service's code, are
 decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code shared between
-services lives in `packages/*` and language-neutral interfaces in `contracts/`.
+services lives in `packages/*` and language-neutral interfaces in `contracts/`. One package reads
+the code of two services, and nothing of it ships: `packages/simulation`, which tests the worker and
+the intake together and would prove nothing on a copy of them.
 
 To add a service, copy `services/api` (or `services/connectors`), then:
 
