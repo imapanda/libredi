@@ -48,16 +48,20 @@ export const testConfig = (changes: Partial<Config> = {}): Config => ({
   poolSize: 2,
   timeoutMs: 300,
   memoryMb: 32,
+  archiveTimeoutMs: 5000,
   // Threads: quicker to start, for the many replicas of the tests. The bundle test runs processes.
   isolation: "thread",
   idleMs: 0,
   maxInFlight: 16,
+  maxWaitMs: 5000,
   maxInputBytes: 1_000_000,
   ...changes,
 });
 
 export interface Replica {
   readonly app: App;
+  /** Its metrics, which are its own. */
+  readonly registry: Registry;
   readonly base: string;
   stop(): Promise<void>;
 }
@@ -67,13 +71,15 @@ export async function startReplica(
   archive: Archive | undefined,
   changes: Partial<Config> = {},
 ): Promise<Replica> {
-  const app = createApp(testConfig(changes), archive);
+  const registry = new Registry();
+  const app = createApp(testConfig(changes), archive, registry);
   const server = createServer(app);
   // As `runService` does: each request runs in the trace of its call.
   instrumentServer(server, { registry: new Registry() });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     app,
+    registry,
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     stop: () =>
       new Promise<void>((resolve) => {
