@@ -395,6 +395,19 @@ What changed:
   with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
   0.2 to 0.4 second at each run.
 
+**Alerts** (migration 0051), on 473,000 messages, of which 15,700 in the nine days that alerts look
+back. Each minute and for each environment, the worker looks for what needs a person:
+
+| A sweep of production | Pages before | Pages after |
+| --- | --- | --- |
+| 313 messages to tell of | 30,512 | 3,476 |
+| 36 of them, without the failures | not measured | 595 |
+| the console's list, while 65,000 messages wait for an acknowledgement | 655,079 | 54,926 |
+
+Before, it read every message of these days, and the last move of each one sent: it cost more the more
+traffic, whatever was wrong. Now it starts from the rows that wait: the failed messages, those in
+progress, and the acknowledgements awaited. The list of alerts of the console asks the same function.
+
 **Retention** (migration 0041), on 473,000 messages of the same year, half of them past a
 retention of six months, invoices kept longer:
 
