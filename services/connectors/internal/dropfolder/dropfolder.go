@@ -271,11 +271,21 @@ type Watcher struct {
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
 	Owner  string
+	// Environment is the endpoint's: two deployments of the connectors, one per environment, may
+	// share a database and name their folders alike, each on its own machine.
+	Environment string
+	// Interval is how long every replica leaves the folder alone after a scan, or longer when the
+	// intake asked to wait; zero: they only scan it one at a time.
+	Interval time.Duration
 	// Name is the endpoint's identity, for Quarantine; the folder when empty.
 	Name string
 	// Quarantine, when set, counts the failures of each file and moves one that keeps failing,
 	// or that the intake refuses for good (#275), to the error folder, where a person sees it.
 	Quarantine *quarantine.Policy
+	// Polled, when set, is told of each scan that went through the whole folder, clean when every
+	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
+	// intake or the archive no longer answered.
+	Polled func(clean bool)
 
 	mu      sync.Mutex
 	seen    map[string]observation
@@ -287,10 +297,14 @@ type observation struct {
 	modTime time.Time
 }
 
+// LeaseKey names the lease a scan runs under.
+func (w *Watcher) LeaseKey() string { return "folder:" + w.Environment + ":" + w.Config.Dir }
+
 // Scan picks up complete files once. Delivered files move to the done folder; files the
 // archive refuses for good (too large) move to the error folder; a transient archive
 // failure or a failed delivery leaves the file for the next scan. Concurrent calls on one
-// Watcher run one after the other. It returns lease.ErrHeld when another replica holds the folder's lease.
+// Watcher run one after the other. It returns lease.ErrHeld when another replica holds the folder's lease,
+// or scanned it within the interval.
 func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 	if err := w.Config.Validate(); err != nil {
 		return nil, err
@@ -299,9 +313,12 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 		return w.scan(ctx, nil)
 	}
 	var got []Received
-	err := lease.Hold(ctx, w.Leases, "folder:"+w.Config.Dir, w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+	err := lease.Hold(ctx, w.Leases, w.LeaseKey(), w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		var err error
 		got, err = w.scan(ctx, h)
+		if w.Interval > 0 {
+			h.Rest(retry.Wait(err, w.Interval))
+		}
 		return err
 	})
 	return got, err
@@ -353,6 +370,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	var errs []error
 	endpoint := cmp.Or(w.Name, c.Dir)
 	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
+	cutShort := false
 	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
@@ -382,6 +400,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			w.observe(seen, entries[i+1:])
+			cutShort = true
 			break
 		}
 		key := quarantine.Key{Endpoint: endpoint, Name: name, Size: info.Size(), ModTime: info.ModTime()}
@@ -403,12 +422,14 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, err)
 			w.stopped[name] = true
 			w.observe(seen, entries[i+1:])
+			cutShort = true
 			break
 		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
 			// Delivered, then not moved to done (the intake knows it: taken again, it gives the
 			// same message), or the scan's problem: not a failure of the file.
 			errs = append(errs, err)
+			cutShort = cutShort || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		if _, statErr := root.Lstat(name); errors.Is(statErr, fs.ErrNotExist) {
@@ -418,6 +439,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
+	if w.Polled != nil && !cutShort {
+		w.Polled(len(errs) == 0)
+	}
 	return got, errors.Join(errs...)
 }
 
