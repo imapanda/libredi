@@ -194,6 +194,10 @@ function singleByte(code: number, encoding: SingleByte): number | undefined {
   return code >= 0xa0 && code <= 0xff && !DIFFERENT[encoding].has(code) ? code : undefined;
 }
 
+/** Where the line of a character starts. From -1, lastIndexOf would look at the first one. */
+export const lineStartOf = (text: string, index: number): number =>
+  index === 0 ? 0 : text.lastIndexOf("\n", index - 1) + 1;
+
 /** Characters of a part of a text, as people count them, without a copy of it. */
 export function charactersBetween(text: string, start: number, end: number): number {
   let count = 0;

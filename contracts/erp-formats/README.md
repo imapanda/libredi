@@ -415,7 +415,7 @@ format describes one value is an error.
 | `wrapper` | | Element around the documents, or a path of elements (`Envelope/Body/Orders`), so that a file holds several; without it a file holds exactly one. |
 | `namespace` | | Default namespace, on the outermost element: the one of every element without a prefix. An attribute without a prefix is in no namespace, as XML has it. |
 | `namespaces` | | The namespace of each prefix used in the paths. A reader compares namespaces, whatever prefixes the file uses. |
-| `encoding`, `bom`, `lineEnding` | `utf-8`, `false`, `lf` | See above. A character the encoding lacks is written as a character reference. A file that names another encoding than the format is refused, and so is one that names none and is in UTF-8 when the format says otherwise. |
+| `encoding`, `bom`, `lineEnding` | `utf-8`, `false`, `lf` | See above. A character the encoding lacks is written as a character reference. A file that names another encoding than the format is refused (`windows-1252` also takes the name `ISO-8859-1`, which many programs on Windows give it), and so is one that names none and is in UTF-8 when the format says otherwise. |
 | `declaration` | `true` | Writes `<?xml version="1.0" encoding="..."?>`; needed for any encoding but UTF-8. |
 | `indent` | `2` | Spaces per level; `0` writes the document on one line. |
 

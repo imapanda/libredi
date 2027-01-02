@@ -75,10 +75,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   `iso-8859-1` with a byte 0x80 to 0x9F (it is in `windows-1252`, where 0x80 is the euro sign: say
   so in the format), a file with a NUL character, or over one of the
   [limits](../contracts/erp-formats/README.md#limits) (200,000 records, for instance), a fixed-width
-  number with its sign among the zeros of its padding, and a fixed-width value that holds a line
-  break (a mapping replaces it with a space). A CSV value that holds `=`, `+`, `-` or `@` after a
-  comma, a semicolon, a bar, a tab or a line break now gets an apostrophe there, as it did at its
-  start ([formulas in cells](../contracts/erp-formats/README.md#csv)).
+  number with its sign among the zeros of its padding, a fixed-width value that holds a line break
+  (a mapping replaces it with a space), and a fixed-width file that ends with a carriage return
+  alone. A CSV value that holds `=`, `+`, `-` or `@` after a comma, a semicolon, a bar, a tab or a
+  line break now gets an apostrophe there, as it did at its start, and with `formulaGuard: reject`
+  its document is refused ([formulas in cells](../contracts/erp-formats/README.md#csv)).
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 

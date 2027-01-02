@@ -193,6 +193,11 @@ describe("reading a described XML file", () => {
     expect(message(() => small().read(content))).toContain(expected);
   });
 
+  it("says that the first character of a file is on its first line, whatever it is", () => {
+    expect(message(() => small().read("\n<Doc><A>1</A></Doc><Doc/>"))).toContain("line 2");
+    expect(message(() => small().read("\n"))).toContain("line 1, character 1, byte 0");
+  });
+
   it("says in a short message that the outermost element, with a long name, is another", () => {
     const long = "N".repeat(100_000);
     const said = message(() => small().read(`<${long} xmlns="urn:${long}"/>`));
@@ -372,6 +377,15 @@ describe("the encoding of an XML file", () => {
     expect(message(() => format.read("<Doc><A>é</A></Doc>"))).toBe(
       "file f.xml, line 1, character 1, byte 0: names no encoding, which means UTF-8 in XML, and its bytes agree; the format says windows-1252",
     );
+    // Many programs on Windows give the name of ISO-8859-1 to it, and write the euro sign.
+    for (const name of ["ISO-8859-1", "latin1"]) {
+      const said = new Uint8Array([
+        ...bytes(`<?xml version="1.0" encoding="${name}"?><Doc><A>12 `),
+        0x80,
+        ...bytes("</A></Doc>"),
+      ]);
+      expect(format.read(said)).toEqual([{ a: "12 €" }]);
+    }
     expect(small().read('<?xml version="1.0" encoding="us-ascii"?><Doc/>')).toEqual([{}]);
     expect(message(() => small().read(written))).toContain("byte 47: is not valid UTF-8");
     expect(message(() => small().read('<?xml version="1.1"?><Doc/>'))).toContain(

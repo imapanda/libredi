@@ -1,4 +1,4 @@
-import { charactersBetween, decode } from "./encoding.ts";
+import { charactersBetween, decode, lineStartOf } from "./encoding.ts";
 import { FormatError, type Position, shownName, TooLargeError } from "./errors.ts";
 import type { DescribedJson, JsonField, JsonFormat } from "./json.ts";
 import { MAX_NAMES, MAX_TEXT } from "./limits.ts";
@@ -411,7 +411,7 @@ class JsonReader {
 
   #position(index: number): Position {
     const text = this.#text;
-    const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+    const lineStart = lineStartOf(text, index);
     let line = 1;
     for (let i = text.indexOf("\n"); i >= 0 && i < lineStart; i = text.indexOf("\n", i + 1)) line++;
     return {

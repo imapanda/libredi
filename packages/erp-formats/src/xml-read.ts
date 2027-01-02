@@ -1,5 +1,5 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
-import { charactersBetween, decode, type TextEncoding } from "./encoding.ts";
+import { charactersBetween, decode, lineStartOf, type TextEncoding } from "./encoding.ts";
 import { FormatError, type Position, shown, shownName, TooLargeError } from "./errors.ts";
 import { MAX_TEXT, MAX_XML_TEXT } from "./limits.ts";
 import type { ReadLimits } from "./records.ts";
@@ -34,10 +34,14 @@ const PIECE = 64 * 1024;
 const XSI = "http://www.w3.org/2001/XMLSchema-instance";
 const XMLNS = "http://www.w3.org/2000/xmlns/";
 
-/** The names a file may give to each encoding, in lowercase. US-ASCII is a part of all. */
+/**
+ * The names a file may give to each encoding, in lowercase. US-ASCII is a part of all. Many programs
+ * on Windows say ISO-8859-1 and write Windows-1252, which is the same but for 27 characters that
+ * ISO-8859-1 does not have, the euro sign among them: browsers read the name so too.
+ */
 const ENCODING_NAMES: Readonly<Record<TextEncoding, readonly string[]>> = {
   "utf-8": ["utf-8", "utf8"],
-  "windows-1252": ["windows-1252", "cp1252"],
+  "windows-1252": ["windows-1252", "cp1252", "iso-8859-1", "latin1"],
   "iso-8859-1": ["iso-8859-1", "latin1"],
   "iso-8859-15": ["iso-8859-15", "latin-9"],
 };
@@ -75,7 +79,7 @@ export function readXml(
   const placeOf = (elements: readonly Open[], last = "") =>
     `${elements.map((element) => `/${shownName(element.name)}`).join("")}${last}`;
   const position = (index: number, node?: string): Position => {
-    const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+    const lineStart = lineStartOf(text, index);
     let line = 1;
     for (let i = text.indexOf("\n"); i >= 0 && i < lineStart; i = text.indexOf("\n", i + 1)) line++;
     return {
