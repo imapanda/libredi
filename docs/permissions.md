@@ -149,7 +149,7 @@ calls, and the api records each call in its audit log under that token.
 | `get_message_history` | `getMessageHistory` | viewer | Those of the messages read | No |
 | `read_message_file` | `getMessage`, `getMessageHistory`, `getMessageContent`, `getMessageFile` | viewer | Those of the messages read | No |
 | `message_statistics` | `getMessageCounts`, `listPartners` | viewer | The one the call names | No |
-| `replay_messages` | `getMessage`, `replayMessages` | operator | The one the call names | Replays messages, in a test environment only |
+| `replay_messages` | `getMessage`, `replayMessages`, `replayMessage` | operator | The one the call names | Replays messages, in a test environment only |
 | `send_test_file` | `listPartners`, `receiveMessage` | operator | The one the call names | Sends a file as a partner, in a test environment only |
 | `list_incidents` | `listAlertIncidents` | viewer | The one the call names | No |
 | `acknowledge_incident` | `listAlertIncidents`, `acknowledgeAlertIncident` | operator | The one the call names | Acknowledges an incident, in a test environment only |
@@ -225,7 +225,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `updateFlow` | `update_flow` | - |
 | `checkFlowPromotion` | `check_promotion` | - |
 | `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |
-| `replayMessage` | None | `replay_messages` replays one message as well as several. |
+| `replayMessage` | `replay_messages` | - |
 | `replayMessages` | `replay_messages` | - |
 | `listMessages` | `list_messages` | - |
 | `receiveMessage` | `send_test_file` | - |

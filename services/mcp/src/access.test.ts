@@ -121,6 +121,7 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   read_message_file: (of) => ({ id: of.messageId }),
   message_statistics: () => ({}),
   replay_messages: (of, n) => ({
+    ...(n % 2 === 0 ? { flowId: of.flowId } : {}),
     messageIds: [of.messageId],
     // Each token replays the same one.
     deliverAgain: [of.messageId],
@@ -169,7 +170,8 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   create_flow: (of, n) => ({
     partnerId: of.partnerId,
     name: `Flow ${n}`,
-    direction: "inbound",
+    // Of another direction than the flow that replays run: one flow handles them.
+    direction: "outbound",
     messageType: "ORDERS",
     messageVersion: "D.96A",
     associationCode: `A${n}`,

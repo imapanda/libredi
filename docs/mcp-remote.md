@@ -66,7 +66,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `get_message_history` | Read what happened to a message | **`id`**, `part`, `start`, `limit` |
 | `read_message_file` | Read the file of a message | **`id`**, `sha256`, `start` |
 | `message_statistics` | Count messages | **`environment`**, `days` |
-| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `deliverAgain`, `mappings`, `reason`, `dry_run` |
+| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `deliverAgain`, `flowId`, `mappings`, `reason`, `dry_run` |
 | `send_test_file` | Send a file as a partner, in test | **`partnerId`**, **`fileName`**, **`content`**, `environment`, `encoding`, `idempotency_key`, `dry_run` |
 | `list_incidents` | List what waits for a person | **`environment`**, `limit` |
 | `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
