@@ -18,6 +18,7 @@ import (
 	"github.com/emersion/go-smtp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -213,6 +214,7 @@ func (s *Sender) connect(ctx context.Context) (client *smtp.Client, release func
 	if err != nil {
 		return nil, nil, err
 	}
+	conn = replies.Limit(conn, replies.Reply) // one mail: a few replies
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	release = func() { stop(); _ = conn.Close() }
 	tlsConfig, err := c.tlsConfig()
