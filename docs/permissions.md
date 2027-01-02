@@ -74,6 +74,8 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `listPartners` | `GET /environments/{environment}/partners` | viewer | The one of the path |
 | `createPartner` | `POST /environments/{environment}/partners` | admin | The one of the path |
 | `updatePartner` | `PATCH /environments/{environment}/partners/{id}` | admin | The one of the path |
+| `getPartnerNumbering` | `GET /environments/{environment}/partners/{id}/numbering` | viewer | The one of the path |
+| `setPartnerNumbering` | `PUT /environments/{environment}/partners/{id}/numbering` | admin | The one of the path |
 | `listEndpoints` | `GET /environments/{environment}/endpoints` | viewer | The one of the path |
 | `createEndpoint` | `POST /environments/{environment}/endpoints` | admin | The one of the path |
 | `updateEndpoint` | `PATCH /environments/{environment}/endpoints/{id}` | admin | The one of the path |
@@ -159,6 +161,8 @@ calls, and the api records each call in its audit log under that token.
 | `list_partners` | `listPartners` | viewer | The one the call names | No |
 | `create_partner` | `listPartners`, `createPartner` | admin | The one the call names | Creates a partner, in a test environment only |
 | `update_partner` | `listPartners`, `updatePartner` | admin | The one the call names | Changes a partner, in a test environment only |
+| `get_partner_numbering` | `getPartnerNumbering` | viewer | The one the call names | No |
+| `set_partner_numbering` | `getPartnerNumbering`, `setPartnerNumbering` | admin | The one the call names | Sets the numbers of the interchanges to a partner, in a test environment only |
 | `list_endpoints` | `listEndpoints` | viewer | The one the call names | No |
 | `get_endpoint` | `listEndpoints`, `listEndpointSecrets` | viewer | The one the call names | No |
 | `create_endpoint` | `listEndpoints`, `listPartners`, `createEndpoint` | admin | The one the call names | Creates an endpoint, in a test environment only |
@@ -201,6 +205,8 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `listPartners` | `message_statistics`, `send_test_file`, `list_partners`, `create_partner`, `update_partner`, `create_endpoint`, `create_flow` | - |
 | `createPartner` | `create_partner` | - |
 | `updatePartner` | `update_partner` | - |
+| `getPartnerNumbering` | `get_partner_numbering`, `set_partner_numbering` | - |
+| `setPartnerNumbering` | `set_partner_numbering` | - |
 | `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` | - |
 | `createEndpoint` | `create_endpoint` | - |
 | `updateEndpoint` | `update_endpoint` | - |
