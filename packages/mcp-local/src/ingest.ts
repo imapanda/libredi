@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, extname, join } from "node:path";
+import { say } from "@libredi/mcp-text";
 import { checkDraftName, type Drafts, MAX_SPEC_BYTES } from "./drafts.ts";
 import { MAX_FILE_BYTES, readRegularFile, ToolProblem } from "./files.ts";
 
@@ -120,7 +121,7 @@ export async function pdfText(
   const deadline = performance.now() + timeoutMs;
   const tooSlow = () =>
     new ToolProblem(
-      `This PDF took more than ${timeoutMs / 1000} seconds to read and was dropped. Export it as text, or split it.`,
+      say`This PDF took more than ${timeoutMs / 1000} seconds to read and was dropped. Export it as text, or split it.`,
     );
   const task: PdfTask = pdfjs.getDocument({
     ...PDF_OPTIONS,
@@ -135,15 +136,15 @@ export async function pdfText(
     } catch (error) {
       const reason =
         (error as Error).name === "PasswordException"
-          ? "it is protected by a password"
-          : "it cannot be read";
+          ? say`it is protected by a password`
+          : say`it cannot be read`;
       throw new ToolProblem(
-        `This PDF cannot be taken in: ${reason}. Save it without protection, or export it as text.`,
+        say`This PDF cannot be taken in: ${reason}. Save it without protection, or export it as text.`,
       );
     }
     if (document.numPages > maxPages) {
       throw new ToolProblem(
-        `The PDF has ${document.numPages} pages: the most taken in is ${maxPages}.`,
+        say`The PDF has ${document.numPages} pages: the most taken in is ${maxPages}.`,
       );
     }
     const pages: string[] = [];
@@ -169,7 +170,7 @@ export async function pdfText(
           }
           if (chars + text.length > maxChars) {
             throw new ToolProblem(
-              `The text of this PDF is longer than ${maxChars} characters: it is not taken in. Take in the pages you need as a text file.`,
+              say`The text of this PDF is longer than ${maxChars} characters: it is not taken in. Take in the pages you need as a text file.`,
             );
           }
         }
@@ -178,7 +179,7 @@ export async function pdfText(
         if (error instanceof ToolProblem) throw error;
         // pdf.js messages come from the file: they are not repeated.
         throw new ToolProblem(
-          `This PDF cannot be taken in: page ${number} cannot be read. Export it as text.`,
+          say`This PDF cannot be taken in: page ${number} cannot be read. Export it as text.`,
         );
       }
       // A form feed inside a page would open another page and shift every citation after it.
@@ -240,7 +241,7 @@ async function readRecord(folder: string): Promise<SourcesRecord> {
   const bytes = await readRegularFile(
     join(folder, "SOURCES.json"),
     MAX_RECORD_BYTES,
-    "SOURCES.json",
+    say`SOURCES.json`,
   ).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -252,11 +253,11 @@ async function readRecord(folder: string): Promise<SourcesRecord> {
   } catch {
     // The parser's message quotes the start of the file: it is not repeated.
     throw new ToolProblem(
-      "SOURCES.json in this folder is not valid JSON: move it aside, and take the files in again.",
+      say`SOURCES.json in this folder is not valid JSON: move it aside, and take the files in again.`,
     );
   }
   if (typeof record !== "object" || record === null) {
-    throw new ToolProblem("SOURCES.json in this folder is not a record: move it aside.");
+    throw new ToolProblem(say`SOURCES.json in this folder is not a record: move it aside.`);
   }
   return { ...record, note: NOTE, samples: Array.isArray(record.samples) ? record.samples : [] };
 }
@@ -300,11 +301,11 @@ export async function takeSpecification(
 ): Promise<TakenSpecification> {
   checkDraftName(name);
   const { maxBytes } = { ...INGEST_LIMITS, ...limits };
-  const bytes = await readRegularFile(file, maxBytes, "The specification");
+  const bytes = await readRegularFile(file, maxBytes, say`The specification`);
   const isPdf = bytes.subarray(0, 5).toString("latin1") === "%PDF-";
   if (!isPdf && bytes.length > MAX_SPEC_BYTES) {
     throw new ToolProblem(
-      `The specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB: take in the pages you need.`,
+      say`The specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB: take in the pages you need.`,
     );
   }
   const { pages, empty } = isPdf
@@ -312,13 +313,13 @@ export async function takeSpecification(
     : { pages: textPages(bytes), empty: [] as number[] };
   if (pages.length === 0 || pages.every((page) => page.trim() === "")) {
     throw new ToolProblem(
-      "The specification has no text: a scanned PDF needs OCR first (for example `ocrmypdf`), then take it in again.",
+      say`The specification has no text: a scanned PDF needs OCR first (for example \`ocrmypdf\`), then take it in again.`,
     );
   }
   const text = `${pages.join("\f")}\f`;
   if (Buffer.byteLength(text) > MAX_SPEC_BYTES) {
     throw new ToolProblem(
-      `The text of the specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB, which read_specification would refuse: take in the pages you need.`,
+      say`The text of the specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB, which read_specification would refuse: take in the pages you need.`,
     );
   }
   const folder = await drafts.sources(name, true);
@@ -371,7 +372,7 @@ export async function takeSamples(
 ): Promise<SourceFile[]> {
   checkDraftName(name);
   if (files.length === 0 || files.length > MAX_SAMPLES) {
-    throw new ToolProblem(`Give 1 to ${MAX_SAMPLES} sample files at a time.`);
+    throw new ToolProblem(say`Give 1 to ${MAX_SAMPLES} sample files at a time.`);
   }
   const folder = await drafts.sources(name, true);
   return inTurn(folder, async () => {
@@ -380,7 +381,7 @@ export async function takeSamples(
     const taken: SourceFile[] = [];
     try {
       for (const file of files) {
-        const bytes = await readRegularFile(file, MAX_FILE_BYTES, `The sample ${basename(file)}`);
+        const bytes = await readRegularFile(file, MAX_FILE_BYTES, say`This sample`, basename(file));
         const digest = sha256(bytes);
         const known = record.samples.find((sample) => sample.sha256 === digest);
         if (known !== undefined) {

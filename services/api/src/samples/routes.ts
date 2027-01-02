@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import type { ConfigurationService } from "../configuration/service.ts";
@@ -47,6 +47,39 @@ const RunParams = z.strictObject({
   version: z.string().regex(/^[1-9][0-9]{0,8}$/),
 });
 
+/** Times a call may be made with one key for one count: as many as the client makes it. */
+const TRIES_COUNTED_ONCE = 3;
+/** Keys remembered by a replica: past them, the oldest is counted again. */
+const KEYS_REMEMBERED = 1_000;
+
+/**
+ * Counts the calls of a token against its limit, once for the tries of one call: those that come with
+ * the same Idempotency-Key, as the client of the api makes them when it was refused for a moment
+ * (packages/api-client/src/retry.ts). A few only: a key sent on and on is counted again. And only once
+ * the limit has let the first through: a call that it refused has no try that passes without it.
+ */
+export class CallCounter {
+  readonly #tries = new Map<string, number>();
+
+  /** Whether this call is to be counted. */
+  counts(token: string, key: string | undefined): boolean {
+    if (key === undefined) return true;
+    const id = `${token} ${key}`;
+    const tries = this.#tries.get(id) ?? 0;
+    this.#tries.delete(id); // the last seen goes last
+    this.#tries.set(id, tries + 1 === TRIES_COUNTED_ONCE ? 0 : tries + 1);
+    if (this.#tries.size > KEYS_REMEMBERED) {
+      this.#tries.delete(this.#tries.keys().next().value as string);
+    }
+    return tries === 0;
+  }
+
+  /** The call that was counted was refused by the limit: its next try asks the limit again. */
+  refused(token: string, key: string | undefined): void {
+    this.#tries.delete(`${token} ${key}`);
+  }
+}
+
 /**
  * Trying things in test (#141): validating a sample file, running a mapping version on an input.
  * Operators; a test environment only, nothing is written anywhere; each in the audit log with
@@ -74,6 +107,18 @@ export function registerSampleRoutes(
     timeWindow: 60_000,
     keyGenerator: (request) => `runs:${request.token?.id ?? ""}`,
   });
+  const counter = new CallCounter();
+  const countedOnce = async (
+    request: FastifyRequest,
+    limit: ReturnType<typeof app.createRateLimit>,
+  ) => {
+    const key = request.headers["idempotency-key"]?.toString();
+    const token = request.token?.id ?? "";
+    if (!counter.counts(token, key)) return { isAllowed: true as const };
+    const limited = await limit(request);
+    if (!limited.isAllowed && limited.isExceeded) counter.refused(token, key);
+    return limited;
+  };
   const testOnly = (environment: string) => !config.environment(environment).isProduction;
 
   // What a sample can be checked against: the console offers the overrides by name.
@@ -106,7 +151,7 @@ export function registerSampleRoutes(
   api.post(
     "/environments/:environment/samples/validate",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       // The base64 of a sample of MAX_SAMPLE_BYTES, and the rest of the request.
       bodyLimit: Math.ceil(MAX_SAMPLE_BYTES / 3) * 4 + 64 * 1024,
       schema: {
@@ -130,7 +175,7 @@ export function registerSampleRoutes(
         { environment, body: request.body },
         async () => {
           // A replay answers from the first result: it neither counts nor waits for the worker.
-          const limited = await perToken(request);
+          const limited = await countedOnce(request, perToken);
           if (!limited.isAllowed && limited.isExceeded) {
             reply.header("retry-after", String(limited.ttlInSeconds));
             throw new TooMany(
@@ -192,7 +237,7 @@ export function registerSampleRoutes(
     "/environments/:environment/mappings/:id/versions/:version/run",
     {
       // In the translator, which tries a run again when it does not answer.
-      config: { access: "operator", timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
+      config: { access: "operator", timeoutMs: SLOW_ROUTE_TIMEOUT_MS, assistant: true },
       schema: {
         params: RunParams,
         headers: IdempotencyHeaders,
@@ -208,7 +253,7 @@ export function registerSampleRoutes(
         { environment, id, version, body: request.body },
         async () => {
           // A replay answers from the first result: it neither counts nor takes a worker.
-          const limited = await runsPerToken(request);
+          const limited = await countedOnce(request, runsPerToken);
           if (!limited.isAllowed && limited.isExceeded) {
             reply.header("retry-after", String(limited.ttlInSeconds));
             throw new TooMany(

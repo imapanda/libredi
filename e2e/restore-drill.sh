@@ -19,6 +19,7 @@
 #     ERP;
 #   - the numbering goes on: a despatch from the ERP gets the next interchange number (IC000902
 #     after the end-to-end test), not one already sent;
+#   - scripts/check-archive.sh finds every file the database refers to in the archive, and intact;
 #   - scripts/check-stack.sh finds every service healthy, the queues drained and the backup.
 # The backup reads the archive as the caller, which the services run as (LIBREDI_UID).
 
@@ -83,7 +84,7 @@ echo "Destroyed every volume of the stack, the archive and the configuration but
 services up --detach --wait postgres sftp-gateway
 services stop sftp-gateway
 COMPOSE_PROJECT_NAME="$project" scripts/restore.sh "$drill/backup" --signer "$drill/keys/sign.pub" \
-  --identity "$drill/keys/identity.txt" --archive "$work/archive" --yes
+  --identity "$drill/keys/identity.txt" --archive "$work/archive" --no-advance --yes
 
 # 4. Row for row and byte for byte.
 fingerprint >"$drill/after"
@@ -93,6 +94,8 @@ if ! diff "$drill/before" "$drill/after" >&2; then
 fi
 echo "Restored, identical to what was backed up:"
 sed 's/^/  /' "$drill/after"
+COMPOSE_PROJECT_NAME="$project" LIBREDI_ARCHIVE_PATH="$work/archive" scripts/check-archive.sh --read \
+  2>"$drill/check-archive.log" || { cat "$drill/check-archive.log" >&2; exit 1; }
 
 # 5. The stack works again, with the same host key and the numbering where it was. Counted from
 # where they are, so that the drill also follows E2E_MEASURE or E2E_CHAOS.

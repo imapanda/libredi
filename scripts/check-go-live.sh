@@ -88,6 +88,12 @@ age_key='AGE-SECRET-KEY-1[02-9ACDEFGHJKLMNPQRSTUVWXYZ]{58}'
 # Every call to Docker or PostgreSQL has a time limit, as in check-stack.sh.
 limit=${CHECK_STACK_TIMEOUT:-20}
 compose() { timeout "$limit" docker compose "$@"; }
+# Whether a container of a service has the setting $2 with the value $3: compared there, since the
+# answer of `printenv` alone would be the same for a setting that is not there and a service down.
+has_setting() {
+  # shellcheck disable=SC2016 # expanded in the container
+  compose exec -T "$1" sh -c 'test "$(printenv "$1")" = "$2"' sh "$2" "$3" >/dev/null 2>&1
+}
 # A read-only query of a database of the stack's PostgreSQL (libredi by default), on its input:
 # one row per line, its columns separated by |. Rows come separated by NUL, so that a value with a
 # line break cannot pass for a row of its own.
@@ -368,6 +374,33 @@ else
   else
     problem "cannot read the flows (api.flows)"
   fi
+  # The numbers of the interchanges (UNB 0020): a partner that received some from another provider
+  # refuses a number again. Only a person knows whether it did; 1 set on the console says that it did not.
+  if numbers=$(query <<'SQL'
+SELECT CASE WHEN c.partner_id IS NULL THEN 'unset' ELSE 'full' END, c.next_value, p.name
+FROM api.partners p
+JOIN api.environments e ON e.id = p.environment_id AND e.key = 'production'
+LEFT JOIN api.reference_counters c
+  ON c.partner_id = p.id AND c.environment_id = p.environment_id AND c.kind = 'interchange'
+WHERE p.active AND EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id AND f.enabled)
+  AND (c.partner_id IS NULL OR (c.width > 0 AND length(c.next_value::text) > c.width)
+    OR length(c.prefix) + length(c.next_value::text) > 14)
+ORDER BY p.name
+SQL
+  ); then
+    printf '%s\n' "$numbers" | while IFS='|' read -r kind next partner; do
+      case "$kind" in
+        unset) printf '  note     %s\n' "production, $partner: nobody set the numbers of its interchanges, the first will be 1 (docs/console.md#numbers-of-the-interchanges)" ;;
+        full) printf '  PROBLEM  %s\n' "production, $partner: the next interchange, number $next, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)" ;;
+      esac
+    done
+    found=$(printf '%s\n' "$numbers" | grep -c '^full|' || true)
+    problems=$((problems + found))
+    [ -n "$numbers" ] || ok "the interchanges to each partner with a flow in production have numbers set or in use"
+    confirm "the numbers of the interchanges to each partner go on from the last one that another EDI provider sent it (docs/console.md#numbers-of-the-interchanges)"
+  else
+    problem "cannot read the numbers of the interchanges (api.reference_counters)"
+  fi
   # Tokens that stop working soon, admin tokens that last long, and the one install.sh made.
   if tokens=$(query <<'SQL'
 SELECT CASE WHEN expires_at < now() + interval '30 days' THEN 'soon'
@@ -420,6 +453,22 @@ else
     "" | 127.0.0.1:* | "[::1]":*) ok "the gateway's admin API is not published beyond this machine" ;;
     *) problem "the gateway's admin API is published on $(printf '%s' "$admin" | clean): keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)" ;;
   esac
+  # Its web admin gives the account of the administrator to the first who asks, while there is none.
+  if has_setting sftp-gateway SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN false; then
+    ok "the gateway's web admin is off"
+  else
+    problem "the gateway's web admin is not off (or the gateway does not run): while it has no administrator, whoever reaches it first can become it. Set SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN to \"false\" (docs/sftp-gateway.md#the-administrator)"
+  fi
+  if [ -n "$database" ] && admins=$(query sftpgo <<'SQL'
+SELECT string_agg(username, ', ' ORDER BY username) FROM admins
+SQL
+  ); then
+    if [ -n "$admins" ]; then
+      confirm "the gateway's administrators are yours, every one: $admins (docs/sftp-gateway.md#the-administrator)"
+    else
+      note "the gateway has no administrator yet (docs/install.md#first-partner-over-sftp)"
+    fi
+  fi
   [ -z "$(setting SFTPGO_ADMIN_PASSWORD)" ] ||
     note "SFTPGO_ADMIN_PASSWORD is still in .env: close the gateway's admin when you are done (docs/install.md#first-partner-over-sftp)"
   # A user with a password logs in with it over SSH unless it denies keyboard-interactive as well

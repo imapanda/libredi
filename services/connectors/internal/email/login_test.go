@@ -193,3 +193,15 @@ func TestIMAPLoginBackoff(t *testing.T) {
 		}
 	}
 }
+
+// A mailbox that refuses the login rests for every replica, and not only until the next interval.
+func TestARefusedLoginRestsTheMailbox(t *testing.T) {
+	p := &Poller{RefusedPause: time.Hour}
+	refused := retry.Permanent(errors.New("NO [AUTHENTICATIONFAILED]"))
+	if got := p.waitAfter(refused, 5*time.Minute); got != time.Hour {
+		t.Errorf("waits %v", got)
+	}
+	if got := p.waitAfter(refused, 24*time.Hour); got != 24*time.Hour {
+		t.Errorf("a mailbox read once a day waits %v", got)
+	}
+}

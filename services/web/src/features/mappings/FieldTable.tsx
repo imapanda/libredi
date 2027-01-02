@@ -25,6 +25,9 @@ export function Code({ source }: { source: string }) {
   );
 }
 
+/** The id of the filter of the fields: where the focus goes when the field edited is filtered out. */
+export const FILTER_ID = "fields-filter";
+
 /** The fields of the mapping, one row each, with a button to edit each one. */
 export function FieldTable({
   rows,
@@ -36,7 +39,7 @@ export function FieldTable({
   onSelect: (key: string) => void;
 }) {
   const mt = useMappingsText();
-  const filterId = useId();
+  const filterId = FILTER_ID;
   const [onlyLow, setOnlyLow] = useState(false);
   const shown = onlyLow ? rows.filter((row) => row.confidence === "low") : rows;
   return (
@@ -76,6 +79,7 @@ export function FieldTable({
                 <th scope="row" className={`depth-${Math.min(row.path.length - 1, 4)}`}>
                   <button
                     type="button"
+                    id={fieldButtonId(row.key)}
                     className="link-button"
                     aria-label={mt("mappings.edit", { field: row.key })}
                     onClick={() => onSelect(row.key)}
@@ -121,6 +125,9 @@ export function FieldTable({
     </section>
   );
 }
+
+/** The id of the button that opens a field, for the focus to come back to it. */
+export const fieldButtonId = (key: string) => `field-${key}`;
 
 /** The editor of one field: its expression, confidence, specification and note. */
 export function FieldPanel({

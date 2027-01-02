@@ -1,8 +1,23 @@
 import type { Components } from "@libredi/contracts/api";
 import type { ApiToken, Role } from "./session.tsx";
 
+// What the console loads when it is needed is loaded before the tests: a page then opens at once,
+// and a test does not wait for its modules to be compiled, which a busy machine makes slow.
+import.meta.glob(
+  [
+    "./routes/*Page.tsx",
+    "./features/mappings/MappingEditorPage.tsx",
+    "./features/first-run/FirstRunGuide.tsx",
+    "./features/errors/ErrorPanel.tsx",
+  ],
+  { eager: true },
+);
+
 type Message = Components["schemas"]["Message"];
 type Schemas = Components["schemas"];
+
+/** What names the promotion there is to review, until `config.reviewed` names another. */
+export const DIGEST = "d".repeat(64);
 
 /**
  * A fake api for the tests: the routes the console calls, with tokens checked like the real
@@ -21,7 +36,18 @@ export function fakeApi() {
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
+    /** Messages without a flow that several could handle. */
+    ambiguous: new Set<string>(),
+    /** Failed messages whose file went through by another replay, which the lists do not say. */
+    delivered: new Set<string>(),
+    /** The digest of the promotion there is to review. */
+    reviewed: DIGEST,
+    /** What is turned off in production, as the check says it. */
+    promotionWarnings: [] as string[],
     partners: [] as Schemas["Partner"][],
+    /** The numbering of the interchanges to a partner, by its id (#784), and the bodies of the PUTs. */
+    numbering: {} as Record<string, Omit<Schemas["InterchangeNumbering"], "nextReference">>,
+    numberingPuts: [] as unknown[],
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
@@ -48,6 +74,8 @@ export function fakeApi() {
     sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
     sampleReport: undefined as Schemas["SampleValidationResult"] | undefined,
     samples: [] as Record<string, unknown>[],
+    /** The bodies of the rotations of tokens. */
+    rotations: [] as Record<string, unknown>[],
     /** The rows GET /usage answers, whatever the period asked. */
     usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
@@ -62,13 +90,17 @@ export function fakeApi() {
       bytes: Uint8Array;
     }[],
   };
+  /** The message of each file sent to the intake, in the order of `config.intakes`. */
+  const intakeIds: string[] = [];
   /** The Libredi-Client header of each call. */
   const clients: (string | null)[] = [];
   let nextId = 100;
   /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
   const refusedReport = {
     passed: false,
+    digest: DIGEST,
     problems: [],
+    warnings: [],
     mappings: [
       {
         mappingId: "1",
@@ -97,6 +129,7 @@ export function fakeApi() {
     name: string,
     role: Role,
     environments: ApiToken["environments"] = ["test", "production"],
+    assistant = false,
   ): string => {
     counter += 1;
     const id = `00000000000000${String(counter).padStart(2, "0")}`;
@@ -105,6 +138,7 @@ export function fakeApi() {
       name,
       role,
       environments,
+      assistant,
       createdAt: "2026-11-01T10:00:00.000Z",
       expiresAt: null,
       revokedAt: null,
@@ -116,8 +150,15 @@ export function fakeApi() {
   const json = (status: number, body?: unknown) =>
     new Response(body === undefined ? null : JSON.stringify(body), {
       status,
-      headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" },
+      headers: {
+        "content-type": status >= 400 ? "application/problem+json" : "application/json",
+        "x-request-id": "fake-request",
+      },
     });
+  const numbering = (partner: string): Schemas["InterchangeNumbering"] => {
+    const it = config.numbering[partner] ?? { prefix: "", width: 0, next: 1, state: "unset" };
+    return { ...it, nextReference: it.prefix + String(it.next).padStart(it.width, "0") };
+  };
   const problem = (status: number, title: string) =>
     json(status, { type: "about:blank", title, status });
 
@@ -155,8 +196,27 @@ export function fakeApi() {
       if (replayRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
       const original = messages.find((m) => m.id === replayRoute[2]);
       if (original === undefined) return problem(404, "Not Found");
-      if (!["failed", "delivered", "acknowledged"].includes(original.state)) {
+      if (!["failed", "delivered", "acknowledged", "duplicate"].includes(original.state)) {
         return problem(409, "Conflict");
+      }
+      if (config.ambiguous.has(original.id) && !String(init?.body).includes('"flowId"')) {
+        return json(422, {
+          type: "about:blank",
+          title: "Unprocessable Content",
+          status: 422,
+          code: "FLOW_AMBIGUOUS",
+        });
+      }
+      if (
+        config.delivered.has(original.id) &&
+        !String(init?.body).includes('"deliverAgain":true')
+      ) {
+        return json(409, {
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          code: "WOULD_DELIVER_AGAIN",
+        });
       }
       const n = String(messages.length + 1).padStart(12, "0");
       const replay: Message = {
@@ -180,7 +240,10 @@ export function fakeApi() {
       if (me.role === "viewer") return problem(403, "Forbidden");
       if (bulkRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
       const key = new Headers(init?.headers).get("idempotency-key");
-      const body = JSON.parse(String(init?.body ?? "{}")) as { messageIds: string[] };
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messageIds: string[];
+        deliverAgain?: string[];
+      };
       bulkReplays.push({ environment: bulkRoute[1] ?? "", key, body });
       const items = body.messageIds.map((messageId) => {
         const original = messages.find((m) => m.id === messageId && m.environment === bulkRoute[1]);
@@ -197,6 +260,19 @@ export function fakeApi() {
               original === undefined
                 ? "There is no message with this id in this environment."
                 : `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
+          };
+        }
+        if (
+          (original.state !== "failed" || config.delivered.has(messageId)) &&
+          body.deliverAgain?.includes(messageId) !== true
+        ) {
+          return {
+            messageId,
+            outcome: "refused" as const,
+            replayId: null,
+            status: 409,
+            code: "WOULD_DELIVER_AGAIN",
+            detail: "Another message of the same file is delivered.",
           };
         }
         const n = String(messages.length + 1).padStart(12, "0");
@@ -257,6 +333,7 @@ export function fakeApi() {
         return json(200, {
           processedWith: null,
           replayedWith: found.replayOf === null ? null : [],
+          acknowledgements: { requested: null, awaitedSince: null, count: 0, items: [] },
           error: null,
           transitions: [],
           transitionsTruncated: false,
@@ -297,6 +374,14 @@ export function fakeApi() {
       const bytes = ArrayBuffer.isView(sent)
         ? new Uint8Array(sent.buffer.slice(sent.byteOffset, sent.byteOffset + sent.byteLength))
         : new TextEncoder().encode(String(sent ?? ""));
+      // As the api: the same bytes of the same partner again are a duplicate, not processed.
+      const first = config.intakes.findIndex(
+        (intake) =>
+          intake.environment === url.searchParams.get("environment") &&
+          intake.partnerId === url.searchParams.get("partnerId") &&
+          new TextDecoder().decode(intake.bytes) === new TextDecoder().decode(bytes),
+      );
+      const original = first === -1 ? undefined : intakeIds[first];
       config.intakes.push({
         environment: url.searchParams.get("environment"),
         partnerId: url.searchParams.get("partnerId"),
@@ -309,7 +394,9 @@ export function fakeApi() {
         partnerId: url.searchParams.get("partnerId"),
         fileName: url.searchParams.get("fileName") ?? "file",
         size: bytes.length,
+        ...(original === undefined ? {} : { state: "duplicate", duplicateOf: original }),
       });
+      intakeIds.push(id);
       return json(
         201,
         messages.find((m) => m.id === id),
@@ -322,6 +409,7 @@ export function fakeApi() {
       const matching = messages
         .filter((m) => m.environment === query.get("environment"))
         .filter((m) => !query.has("state") || m.state === query.get("state"))
+        .filter((m) => !query.has("partnerId") || m.partnerId === query.get("partnerId"))
         .filter((m) => cursor === null || m.id < cursor)
         .sort((a, b) => (a.id < b.id ? 1 : -1));
       const page = matching.slice(0, limit);
@@ -331,6 +419,8 @@ export function fakeApi() {
     const body = () => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     const environment = /^\/environments\/(\w+)\//.exec(path)?.[1];
     if (method === "GET") {
+      const numbered = /^\/environments\/\w+\/partners\/(\w+)\/numbering$/.exec(path)?.[1];
+      if (numbered !== undefined) return json(200, numbering(numbered));
       if (path.endsWith("/partners")) {
         return json(200, { items: config.partners.filter((p) => p.environment === environment) });
       }
@@ -514,7 +604,13 @@ export function fakeApi() {
         200,
         flow?.name.includes("broken")
           ? refusedReport
-          : { passed: true, mappings: [], problems: [] },
+          : {
+              passed: true,
+              digest: config.reviewed,
+              mappings: [],
+              problems: [],
+              warnings: config.promotionWarnings,
+            },
       );
     }
     if (path === "/mappings" && method === "POST") {
@@ -559,6 +655,22 @@ export function fakeApi() {
       config.partners.push(partner);
       return json(201, partner);
     }
+    const numbered = /^\/environments\/\w+\/partners\/(\w+)\/numbering$/.exec(path)?.[1];
+    if (numbered !== undefined && method === "PUT") {
+      config.numberingPuts.push(body());
+      const { next } = body() as { next?: number };
+      const before = numbering(numbered);
+      if (next !== undefined && before.state === "used" && next < before.next) {
+        const detail = `The next interchange to this partner is number ${before.next}.`;
+        return json(409, { type: "about:blank", title: "Conflict", status: 409, detail });
+      }
+      config.numbering[numbered] = {
+        ...before,
+        state: before.state === "used" ? "used" : "set",
+        ...body(),
+      };
+      return json(200, numbering(numbered));
+    }
     const partnerUpdate = /^\/environments\/\w+\/partners\/(\w+)$/.exec(path);
     if (partnerUpdate !== null && method === "PATCH") {
       const index = config.partners.findIndex((p) => p.id === partnerUpdate[1]);
@@ -577,6 +689,15 @@ export function fakeApi() {
       } as unknown as Schemas["Endpoint"];
       config.endpoints.push(endpoint);
       return json(201, endpoint);
+    }
+    const endpointUpdate = /^\/environments\/(\w+)\/endpoints\/(\w+)$/.exec(path);
+    if (endpointUpdate !== null && method === "PATCH") {
+      const endpoint = config.endpoints.find(
+        (e) => e.environment === endpointUpdate[1] && e.id === endpointUpdate[2],
+      );
+      if (endpoint === undefined) return problem(404, "Not Found");
+      Object.assign(endpoint, body());
+      return json(200, endpoint);
     }
     if (path.endsWith("/flows") && method === "POST") {
       const flow = {
@@ -601,6 +722,7 @@ export function fakeApi() {
       return json(200, flow);
     }
     if (path.endsWith("/promotion") && method === "POST") {
+      if (body()["reviewed"] !== config.reviewed) return problem(409, "Conflict");
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
       if (flow?.name.includes("broken")) {
         return json(422, {
@@ -616,7 +738,10 @@ export function fakeApi() {
         environment: "production",
       };
       config.flows.push(promoted);
-      return json(200, { flow: promoted, report: { passed: true, mappings: [], problems: [] } });
+      return json(200, {
+        flow: promoted,
+        report: { passed: true, digest: DIGEST, mappings: [], problems: [], warnings: [] },
+      });
     }
     if (path === "/tokens" && method === "GET") {
       return json(200, { items: [...tokens.values()] });
@@ -626,9 +751,20 @@ export function fakeApi() {
         name: string;
         role: Role;
         environments?: ApiToken["environments"];
+        assistant?: boolean;
       };
-      const secret = add(body.name, body.role, body.environments ?? ["test"]);
+      const secret = add(body.name, body.role, body.environments ?? ["test"], body.assistant);
       return json(201, { token: tokens.get(secret), secret });
+    }
+    const rotated = /^\/tokens\/(\w+)\/rotation$/.exec(path)?.[1];
+    if (rotated !== undefined && method === "POST") {
+      const [, old] = [...tokens].find(([, token]) => token.id === rotated) ?? [];
+      if (old === undefined) return problem(404, "Not Found");
+      if (old.revokedAt !== null || old.retiresAt !== null) return problem(409, "Conflict");
+      config.rotations.push(body());
+      Object.assign(old, { retiresAt: "2099-11-02T00:00:00.000Z" });
+      const secret = add(old.name, old.role, old.environments);
+      return json(201, { token: tokens.get(secret), secret, retiring: old });
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
     if (revoke !== null && method === "DELETE") {
@@ -636,7 +772,7 @@ export function fakeApi() {
       // also refuses the last admin of one environment, and counts retiring tokens apart: not
       // modelled here.
       const activeAdmins = [...tokens.values()].filter(
-        (token) => token.role === "admin" && token.revokedAt == null,
+        (token) => token.role === "admin" && !token.assistant && token.revokedAt == null,
       );
       if (activeAdmins.length === 1 && activeAdmins[0]?.id === revoke[1]) {
         return json(409, {

@@ -38,12 +38,15 @@ case "$*" in
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
+  "compose exec -T sftp-gateway sh -c "*" sh SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN false")
+    [ -z "\${STUB_WEB_ADMIN:-}" ] ;;
   *"--dbname=sftpgo"*)
     query=$(cat)
     [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1
     case "$query" in
       *libredi-clean-processed*) rows "\${STUB_SFTP_CLEANING:-1}" ;;
       *events_rules*) rows "\${STUB_SFTP_RULES:-2}" ;;
+      *"FROM admins"*) rows "\${STUB_SFTP_ADMINS-admin\n}" ;;
       *) rows "\${STUB_SFTP_USERS:-}" ;;
     esac ;;
   *"exec -T api node"*) [ -z "\${STUB_UNSWEPT:-}" ] || echo "$STUB_UNSWEPT" ;;
@@ -53,6 +56,7 @@ case "$*" in
       *"stand-in for senders.sql"*) rows "\${STUB_SENDERS:-}" ;;
       *worker.alert_sends*) rows "\${STUB_ALERTS:-2|2030-10-14|0}" ;;
       *api.alert_settings*) [ -z "\${STUB_SAVED_FAILS:-}" ] || exit 1; rows "\${STUB_SAVED_ALERTS:-}" ;;
+      *api.reference_counters*) [ -z "\${STUB_NUMBERS_FAIL:-}" ] || exit 1; rows "\${STUB_NUMBERS:-}" ;;
       *api.flows*) rows "\${STUB_FLOWS:-3|3}" ;;
       *api.tokens*) rows "\${STUB_TOKENS:-}" ;;
       *) echo "unexpected query: $query" >&2; exit 9 ;;
@@ -255,6 +259,10 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("ok       2 alerts were delivered, the last on 2030-10-14");
     expect(run.out).toContain("ok       every partner has its identifiers");
     expect(run.out).toContain("ok       3 flows are enabled in production");
+    expect(run.out).toContain(
+      "ok       the interchanges to each partner with a flow in production have numbers",
+    );
+    expect(run.out).toContain("[ ] the numbers of the interchanges to each partner go on from");
     expect(run.out).toContain("ok       the connectors record what they take in production");
     expect(run.out).toContain(
       "ok       2 active users log in with keys only, each with a session limit, and overwrite nothing in in/",
@@ -423,6 +431,25 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.status).toBe(1);
   });
 
+  it("names the partners whose interchanges start at 1, and those none can be sent to (#784)", () => {
+    const run = check({
+      STUB_NUMBERS: "full|10000|Sample\u001b[2J | Retail\nunset||Sample Wholesale\n",
+    });
+    expect(problems(run.out)).toEqual([
+      "production, Sample[2J | Retail: the next interchange, number 10000, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)",
+    ]);
+    expect(run.out).toContain(
+      "note     production, Sample Wholesale: nobody set the numbers of its interchanges, the first will be 1",
+    );
+    expect(run.status).toBe(1);
+  });
+
+  it("does not take numbers that it cannot read for numbers that are set", () => {
+    expect(problems(check({ STUB_NUMBERS_FAIL: "1" }).out)).toEqual([
+      "cannot read the numbers of the interchanges (api.reference_counters)",
+    ]);
+  });
+
   it("says when the alert settings or the connectors' file are missing or not valid", () => {
     rmSync(join(install, "config/alerts/alerts.json"));
     expect(problems(check().out)).toEqual([
@@ -471,6 +498,23 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(run.out)).toEqual([problem]);
     const file = "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)";
     expect(run.out.includes(file)).toBe("STUB_SAVED_FAILS" in env);
+  });
+
+  it("asks for a gateway whose web admin is off, and lists its administrators to confirm", () => {
+    const ready = check();
+    expect(ready.out).toContain("ok       the gateway's web admin is off");
+    expect(ready.out).toContain("[ ] the gateway's administrators are yours, every one: admin (");
+    const on = check({ STUB_WEB_ADMIN: "1", STUB_SFTP_ADMINS: "admin, someone\n" });
+    expect(problems(on.out)).toEqual([
+      expect.stringMatching(/^the gateway's web admin is not off .*whoever reaches it first/),
+    ]);
+    expect(on.status).toBe(1);
+    expect(on.out).toContain("are yours, every one: admin, someone (");
+    const none = check({ STUB_SFTP_ADMINS: "\n" });
+    expect(lines(none.out, "note")).toContainEqual(
+      expect.stringContaining("the gateway has no administrator yet"),
+    );
+    expect(none.out).not.toContain("administrators are yours");
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {

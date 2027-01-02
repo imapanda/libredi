@@ -270,19 +270,21 @@ describe("the audit log", () => {
     );
     expect(refused.statusCode).toBe(403);
     expect(refused.json().detail).toMatch(/An assistant changes nothing in production/);
-    for (const [method, url] of [
+    for (const [method, url, whose] of [
       ["PUT", "/environments/production/alert-settings"],
       ["POST", "/environments/production/alert-settings/test"],
       ["PATCH", "/environments/production/endpoints/1"],
       ["POST", "/environments/production/messages/replays"],
       ["DELETE", "/environments/production/specifications/1"],
       // From test, and into production: the promotion is a person's.
-      ["POST", "/environments/test/flows/1/promotion"],
+      ["POST", "/environments/test/flows/1/promotion", "person"],
       ["POST", "/messages?environment=production&partnerId=1"],
     ] as const) {
       const answer = await call(method, url, {}, undefined, mcp);
       expect(answer.statusCode, `${method} ${url}`).toBe(403);
-      expect(answer.json().detail, `${method} ${url}`).toMatch(/in production/);
+      expect(answer.json().detail, `${method} ${url}`).toMatch(
+        whose === "person" ? /This is a person's to do/ : /changes nothing in production/,
+      );
     }
     // Refused before the request is read, and recorded as refused, with the tool.
     const recorded = (await audit.list({ limit: 20 })).items;
@@ -301,7 +303,7 @@ describe("the audit log", () => {
     // The check of a promotion changes nothing: refused for the flow that is not there.
     const check = "/environments/test/flows/1/promotion/check";
     expect((await call("POST", check, undefined, undefined, mcp)).statusCode).toBe(404);
-    // An environment named in the body counts as one of the path.
+    // An environment named in the body counts as one of the path; this route is a service's.
     const archived = {
       environment: "production",
       archiveSha256: "a".repeat(64),
@@ -312,7 +314,7 @@ describe("the audit log", () => {
     };
     const body = await call("POST", "/messages/archived", archived, undefined, mcp);
     expect(body.statusCode).toBe(403);
-    expect(body.json().detail).toMatch(/An assistant changes nothing in production/);
+    expect(body.json().detail).toMatch(/This is a person's to do/);
     const person = await call("POST", "/environments/production/partners", partner);
     expect(person.statusCode).toBe(201);
   });

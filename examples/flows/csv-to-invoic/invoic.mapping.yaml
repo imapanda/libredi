@@ -18,6 +18,12 @@ flow:
     documentType: invoice
     schemaVersion: 1
 lookups:
+  adjustmentKinds:
+    allowance: A
+    charge: C
+  adjustmentAmounts:
+    allowance: "204"
+    charge: "23"
   documentNames:
     invoice: "380"
     creditNote: "381"
@@ -51,6 +57,9 @@ fields:
           ? {"e1": {"c1": "13", "c2": $replace(payment.dueDate, "-", ""), "c3": "102"}}
       ]
     note: Dates in format 102 (CCYYMMDD); 137 the invoice, 35 the delivery, 13 the due date.
+  FTX:
+    expression: 'notes.{"e1": "AAI", "e4": {"c1": $}}[]'
+    note: AAI, general information. A note longer than the message allows is refused, not cut.
   SG1:
     forEach: references
     fields:
@@ -87,6 +96,23 @@ fields:
   SG7:
     expression: '[{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "4"}}}]'
     note: Currency of the invoice (2, reference currency), for invoicing (4).
+  SG15:
+    forEach: adjustments
+    note: The discounts and charges on the whole invoice, which the amounts of the lines do not count.
+    fields:
+      ALC:
+        fields:
+          e1: { expression: '$lookup($lookups.adjustmentKinds, kind)' }
+          e5:
+            fields:
+              c4: { expression: reason }
+      SG19:
+        expression: '[{"MOA": {"e1": {"c1": $lookup($lookups.adjustmentAmounts, kind), "c2": amount}}}]'
+      SG21:
+        expression: >-
+          tax ? [{"TAX": {"e1": "7", "e2": {"c1": "VAT"}, "e5": {"c4": tax.rate},
+            "e6": $lookup($lookups.taxCategories, tax.category)
+              ?? $error("no code for the tax category " & tax.category)}}]
   SG25:
     forEach: lines
     fields:
@@ -107,11 +133,14 @@ fields:
         expression: '[{"MOA": {"e1": {"c1": "203", "c2": lineAmount}}}]'
         note: In D.96A the amount of a line is a group of its own, SG26, which MOA opens.
       SG28:
-        expression: 'unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount}}}]'
+        expression: >-
+          unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount, "c5": unitPrice.basisQuantity}}}]
+        note: The fifth component is how many units the price is for, when it is not one.
       SG33:
         expression: >-
           [{"TAX": {"e1": "7", "e2": {"c1": "VAT"}, "e5": {"c4": tax.rate},
-            "e6": $lookup($lookups.taxCategories, tax.category)}}]
+            "e6": $lookup($lookups.taxCategories, tax.category)
+              ?? $error("no code for the tax category " & tax.category)}}]
   UNS:
     fields:
       e1: { expression: '"S"' }
@@ -121,11 +150,18 @@ fields:
   SG48:
     expression: >-
       [
-        {"MOA": {"e1": {"c1": "79", "c2": totals.netTotal}}},
+        {"MOA": {"e1": {"c1": "79", "c2": adjustments
+          ? $formatNumber($sum(lines.$round($number(lineAmount) * 100)) / 100, "0.00")
+          : totals.netTotal}}},
+        adjustments ? {"MOA": {"e1": {"c1": "125", "c2": totals.netTotal}}},
         {"MOA": {"e1": {"c1": "176", "c2": totals.taxTotal}}},
         {"MOA": {"e1": {"c1": "77", "c2": totals.grossTotal}}},
+        totals.prepaidAmount ? {"MOA": {"e1": {"c1": "113", "c2": totals.prepaidAmount}}},
         {"MOA": {"e1": {"c1": "9", "c2": totals.payableAmount}}}
       ]
+    note: >-
+      79 is the total of the lines. With a discount or a charge on the invoice, that is not the net
+      total, which then goes in 125, the taxable amount; the lines are added in whole cents.
     specRef:
       source: UN/EDIFACT D.96A
       location: >-
@@ -143,7 +179,10 @@ fields:
           e5:
             fields:
               c4: { expression: rate }
-          e6: { expression: '$lookup($lookups.taxCategories, category)' }
+          e6:
+            expression: >-
+              $lookup($lookups.taxCategories, category)
+              ?? $error("no code for the tax category " & category)
       MOA:
         expression: >-
           [{"e1": {"c1": "125", "c2": taxableAmount}}, {"e1": {"c1": "124", "c2": taxAmount}}]

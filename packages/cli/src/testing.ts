@@ -28,6 +28,8 @@ export async function cli(
     env?: CliContext["env"];
     cwd?: string;
     fetch?: typeof fetch;
+    now?: () => Date;
+    wait?: CliContext["wait"];
   } = {},
 ): Promise<Ran> {
   let out = "";
@@ -46,7 +48,9 @@ export async function cli(
     },
     stdin: async () => options.stdin ?? new Uint8Array(),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.wait === undefined ? {} : { wait: options.wait }),
   });
   return { status, out, err, bytes: Buffer.concat(chunks) };
 }
@@ -123,6 +127,7 @@ export interface JsonInterchange {
   characterSet: string | null;
   una: boolean;
   acknowledgementRequest: boolean;
+  test: boolean;
   closed: boolean;
   errorCount: number;
   firstError: { code: string; tag: string | null } | null;
