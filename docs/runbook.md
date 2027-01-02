@@ -389,9 +389,11 @@ For an installation that [turned it on](point-in-time-recovery.md#turn-it-on). `
 - **Means**: the write-ahead log has not reached the repository for more than 5 minutes. Orders go on,
   what came in since is on the disk of the database only, and the log grows there.
 - **Confirm**: `docker compose logs --since 10m postgres | grep pitr`; `df -h` of `LIBREDI_PITR_PATH`.
-- **Do**: mount the folder again, or make room in it (`scripts/pitr-base.sh --prune --keep 3` removes
-  the older base backups and their log, and takes none). If its rights
-  changed: it belongs to `LIBREDI_UID`, mode 2770. PostgreSQL archives what waited by itself.
+- **Do**: mount the folder again (after a reboot without its disk, PostgreSQL holds an empty folder
+  instead: `docker compose up --detach --wait --force-recreate --no-deps postgres`), or make room in
+  it (`scripts/pitr-base.sh --prune --keep 3` removes the older base backups and their log, and takes
+  none). If its rights changed: it belongs to `LIBREDI_UID`, mode 2770. PostgreSQL archives what
+  waited by itself.
 - **Resolved when**: `scripts/pitr-check.sh` is quiet.
 
 ### LibrediPitrLogGivenUp
@@ -434,6 +436,15 @@ For an installation that [turned it on](point-in-time-recovery.md#turn-it-on). `
   (other system identifiers) are never removed by the scripts: remove them once you no longer need
   them.
 - **Resolved when**: it is under 85 %.
+
+### LibrediPitrKeysReplaced
+
+- **Means**: the recipients file (`LIBREDI_PITR_RECIPIENTS`) was replaced, and the container of
+  PostgreSQL still has the one of before: the log and the base backups are encrypted to the old keys.
+  Once the old private key is destroyed, nobody can recover from them.
+- **Do**: [a new key](point-in-time-recovery.md#a-new-key): make the container again, then a base
+  backup. Do not destroy the old private key before the older base backups are gone.
+- **Resolved when**: `scripts/pitr-check.sh` is quiet.
 
 ### LibrediPitrNotChecked
 

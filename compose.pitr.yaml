@@ -39,8 +39,10 @@ services:
       - type: bind
         source: ${LIBREDI_PITR_PATH:?LIBREDI_PITR_PATH is missing from .env - docs/point-in-time-recovery.md}
         target: /var/lib/libredi/pitr
+        # Not its disk, after a reboot: Docker makes an empty folder of root, PostgreSQL starts, cannot
+        # write there, keeps its log, and the alerts say so. The gateway does not wait for it.
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ${LIBREDI_PITR_RECIPIENTS:?LIBREDI_PITR_RECIPIENTS is missing from .env - docs/point-in-time-recovery.md}
         target: /etc/libredi/pitr-recipients.txt

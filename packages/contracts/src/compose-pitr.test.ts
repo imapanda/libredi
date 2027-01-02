@@ -64,11 +64,18 @@ describe("compose.pitr.yaml", () => {
     expect(given.get("archive_command")).toBe(`bash ${script?.target} archive %p %f`);
   });
 
-  it("writes in the repository only, and creates no folder that is missing", () => {
+  it("writes in the repository only", () => {
     expect(mounts.filter((mount) => !mount.read_only).map((mount) => mount.target)).toEqual([
       "/var/lib/libredi/pitr",
     ]);
-    for (const mount of mounts) expect(mount.bind?.create_host_path, mount.target).toBe(false);
+  });
+
+  it("starts PostgreSQL without the disk of the repository, and not without what it reads", () => {
+    for (const mount of mounts) {
+      expect(mount.bind?.create_host_path, mount.target).toBe(
+        mount.target === "/var/lib/libredi/pitr",
+      );
+    }
   });
 
   it("is documented in .env.example, setting by setting", () => {

@@ -30,6 +30,8 @@
 # --advance-numbering  every counter moves <n> further: more than any partner was sent since.
 # --no-advance  nothing was sent to a partner since.
 # --keep-numbering  (with --forget) the counters go on from those of the database in use.
+# --only-archive  with --archive: recover nothing, and only put those files back: after a recovery that
+#             could not.
 # --archive   adds to this archive folder the files that scripts/pitr-copy.sh --archive kept and it
 #             lacks: for a machine that is lost, after the restore of its last backup.
 # --system    which database of the repository, when it has several (the system identifier).
@@ -53,6 +55,7 @@ keep_numbering=""
 advance=""
 no_advance=""
 archive=""
+only_archive=""
 system=""
 timeline=""
 yes=""
@@ -78,6 +81,7 @@ while [ $# -gt 0 ]; do
     --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --no-advance) no_advance=1; shift ;;
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
+    --only-archive) only_archive=1; shift ;;
     --system) [ $# -ge 2 ] || usage; system=$2; shift 2 ;;
     --timeline) [ $# -ge 2 ] || usage; timeline=$2; shift 2 ;;
     --yes) yes=1; shift ;;
@@ -97,16 +101,17 @@ if [ -n "$to" ]; then
   epoch=$(date -u -d "$to" +%s 2>/dev/null) || fail "'$to' is not a time"
   target=$(date -u -d "$to" '+%Y-%m-%d %H:%M:%S.%6N+00')
   [ "$epoch" -le "$(date +%s)" ] || fail "$target is in the future"
-elif [ -z "$latest" ]; then
+elif [ -z "$latest$only_archive" ]; then
   usage
 fi
+[ -z "$only_archive" ] || { [ -n "$archive" ] && [ -z "$to$latest" ]; } || fail "--only-archive goes with --archive, and with no time"
 carry=""
 if [ -n "$target" ] && [ -z "$forget" ]; then carry=1; fi
 [ -z "$keep_numbering" ] || [ -z "$carry" ] || fail "--to keeps the counters of the database in use already: --keep-numbering goes with --forget"
 [ -z "$forget" ] || [ -n "$target" ] || fail "--forget goes with --to: after the end of the log, there is nothing to carry over"
 case "${keep_numbering:+1}${advance:+1}${no_advance:+1}" in
   1) ;;
-  "") [ -n "$carry" ] || fail "the references given to interchanges after that time would be given again, and a partner drops one it has seen: give $([ -z "$forget" ] || echo "--keep-numbering (the database in use still answers), ")--advance-numbering <n> (past what any partner was sent since), or --no-advance (nothing was sent since)" ;;
+  "") [ -n "$carry$only_archive" ] || fail "the references given to interchanges after that time would be given again, and a partner drops one it has seen: give $([ -z "$forget" ] || echo "--keep-numbering (the database in use still answers), ")--advance-numbering <n> (past what any partner was sent since), or --no-advance (nothing was sent since)" ;;
   *) fail "give one of --keep-numbering, --advance-numbering and --no-advance" ;;
 esac
 case "$advance" in
@@ -158,6 +163,48 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Puts back in the archive the files that scripts/pitr-copy.sh --archive kept and that it lacks, $added
+# of them. Each is named by its hash, which is checked: where it comes from does not matter.
+files_back() {
+  archive=$(absolute "$archive")
+  image=$(compose config --images postgres)
+  key=$(absolute "$identity")
+  staging=$(mktemp -d "$archive/.restore.XXXXXX")
+  for bundle in "$repository/files"/[0-9]*Z.tar.zst.age; do
+    [ -e "$bundle" ] || continue
+    docker run --rm --interactive --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" --volume "$staging:/staging" \
+      --volume "$key:/run/libredi/identity:ro" --entrypoint bash "$image" -c \
+      'set -o pipefail; age --decrypt --identity /run/libredi/identity | zstd --quiet --decompress --stdout | tar -x -C /staging -f -' \
+      <"$bundle" || fail "${said}the files of the archive are not back: $(basename "$bundle") cannot be read"
+  done
+  # Objects at their place only, named by the SHA-256 of their bytes; those the archive has stay.
+  if [ -d "$staging/objects" ]; then
+    odd=$(find "$staging" -mindepth 1 ! -type d ! -type f | head -n 3)
+    [ -z "$odd" ] || fail "${said}the files of the archive hold links or special files: $odd"
+    (cd "$staging/objects" && find . -type f -exec sha256sum -- {} +) |
+      awk '{ hash = $1 ""; if ($2 "" != "./" substr(hash, 1, 2) "/" substr(hash, 3, 2) "/" hash) print $2 }' >"$work/damaged"
+    [ ! -s "$work/damaged" ] || fail "${said}the files of the archive are damaged: $(head -n 3 "$work/damaged" | tr '\n' ' ')"
+    umask 027
+    mkdir -p "$archive/objects"
+    (cd "$staging/objects" && find . -type f) | while read -r file; do
+      [ ! -e "$archive/objects/$file" ] || continue
+      # `set -e` is off here, before an `||`.
+      mkdir -p "$(dirname "$archive/objects/$file")" || exit 1
+      chmod 0440 "$staging/objects/$file" || exit 1
+      mv "$staging/objects/$file" "$archive/objects/$file" || exit 1
+      echo "$file"
+    done >"$work/added" || fail "${said}the files of the archive are not all back: see to it, then run again with --only-archive"
+    added=$(wc -l <"$work/added" | tr -d ' ')
+  fi
+}
+if [ -n "$only_archive" ]; then
+  said=""
+  files_back
+  echo "$added files were put back in the archive $archive"
+  exit 0
+fi
 
 # Every container that runs or may start by itself: one that restarts in a loop, or is paused, counts.
 containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer in $repo"
@@ -569,6 +616,13 @@ ON CONFLICT DO NOTHING;
 SQL
     ;;
 esac
+# The roles went back with the rest, and .env did not: the passwords that compose.yaml gives PostgreSQL
+# are those of now. The other login roles get theirs at each start (the service migrate).
+# Read from the environment, never on a command line.
+sql <<<$'\\getenv password POSTGRES_PASSWORD\nALTER ROLE libredi PASSWORD :\'password\';' || fail "the password of the database could not be set"
+if [[ -n ${SFTPGO_DB_PASSWORD:-} && $(sql --command="SELECT count(*) FROM pg_roles WHERE rolname = 'sftpgo'") == 1 ]]; then
+  sql <<<$'\\getenv password SFTPGO_DB_PASSWORD\nALTER ROLE sftpgo PASSWORD :\'password\';' || fail "the password of the SFTP gateway's database could not be set"
+fi
 # One that is past its width, or past the 14 characters of a reference, refuses to number.
 full=$(sql --command="SELECT string_agg(format('%s of the partner %s in the environment %s', kind, partner_id, environment_id), ', ')
   FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14") ||
@@ -638,39 +692,8 @@ compose up --detach --wait --no-deps postgres >/dev/null 2>&1 ||
 
 # 6. The files the gateway archived after the last backup.
 added=0
-if [ -n "$archive" ]; then
-  archive=$(absolute "$archive")
-  image=$(compose config --images postgres)
-  key=$(absolute "$identity")
-  staging=$(mktemp -d "$archive/.restore.XXXXXX")
-  for bundle in "$repository/files"/[0-9]*Z.tar.zst.age; do
-    [ -e "$bundle" ] || continue
-    docker run --rm --interactive --network none --read-only --cap-drop ALL \
-      --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" --volume "$staging:/staging" \
-      --volume "$key:/run/libredi/identity:ro" --entrypoint bash "$image" -c \
-      'set -o pipefail; age --decrypt --identity /run/libredi/identity | zstd --quiet --decompress --stdout | tar -x -C /staging -f -' \
-      <"$bundle" || fail "the database is recovered; the files of the archive are not: $(basename "$bundle") cannot be read"
-  done
-  # Objects at their place only, named by the SHA-256 of their bytes; those the archive has stay.
-  if [ -d "$staging/objects" ]; then
-    odd=$(find "$staging" -mindepth 1 ! -type d ! -type f | head -n 3)
-    [ -z "$odd" ] || fail "the database is recovered; the files of the archive hold links or special files: $odd"
-    (cd "$staging/objects" && find . -type f -exec sha256sum -- {} +) |
-      awk '{ hash = $1 ""; if ($2 "" != "./" substr(hash, 1, 2) "/" substr(hash, 3, 2) "/" hash) print $2 }' >"$work/damaged"
-    [ ! -s "$work/damaged" ] || fail "the database is recovered; the files of the archive are damaged: $(head -n 3 "$work/damaged" | tr '\n' ' ')"
-    umask 027
-    mkdir -p "$archive/objects"
-    (cd "$staging/objects" && find . -type f) | while read -r file; do
-      [ ! -e "$archive/objects/$file" ] || continue
-      # `set -e` is off here, before an `||`.
-      mkdir -p "$(dirname "$archive/objects/$file")" || exit 1
-      chmod 0440 "$staging/objects/$file" || exit 1
-      mv "$staging/objects/$file" "$archive/objects/$file" || exit 1
-      echo "$file"
-    done >"$work/added" || fail "the database is recovered; the files of the archive are not all back: run again with --archive"
-    added=$(wc -l <"$work/added" | tr -d ' ')
-  fi
-fi
+said="the database is recovered; "
+if [ -n "$archive" ]; then files_back; fi
 
 # 7. The archive and the database, one against the other: the files that are missing, and those that
 # the database does not know. Received in the last minute of a machine that is lost, they have no

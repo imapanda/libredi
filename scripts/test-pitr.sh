@@ -97,6 +97,8 @@ close_log() {
   wait_for "$closed in the repository" test -e "$repository/$(system)/wal/$closed.zst.age"
 }
 system() { sql "SELECT system_identifier FROM pg_control_system()"; }
+waiting() { sql "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"; }
+none_waits() { [ "$(waiting)" -eq 0 ]; }
 
 # --- An installation, of which only the database runs ----------------------------------------------
 mkdir -p "$dir" "$repository" "$work/keys"
@@ -156,6 +158,32 @@ must scripts/pitr-check.sh --metrics "$work"
 grep -q '^libredi_pitr_gap 0$' "$work/libredi_pitr.prom" || die "the metrics of the check"
 ok "with one, the check is quiet"
 [ "$(find "$repository/$first_system/base" -name base.tar.zst.age | wc -l)" = 1 ] || die "one base backup"
+
+# --- Keys replaced, and a start without the disk of the repository ---------------------------------------------
+cp "$work/keys/recipients.txt" "$work/keys/recipients.new"
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$work/keys:/keys:ro" \
+  --entrypoint age-keygen "$image" -y /keys/wrong.txt >>"$work/keys/recipients.new"
+cp "$work/keys/recipients.txt" "$work/keys/recipients.old"
+mv "$work/keys/recipients.new" "$work/keys/recipients.txt"
+refused "still encrypted to the keys of before" scripts/pitr-check.sh --metrics "$work"
+grep -q '^libredi_pitr_recipients_current 0$' "$work/libredi_pitr.prom" || die "the metrics do not tell the keys replaced"
+mv "$work/keys/recipients.old" "$work/keys/recipients.txt"
+again() { must docker compose up --detach --wait --force-recreate --no-deps postgres; }
+again
+must scripts/pitr-check.sh
+ok "a recipients file that was replaced under a container that has the old one is said"
+must docker compose stop postgres
+mv "$repository" "$shm/away"
+again
+sql "CREATE TABLE started (id int); DROP TABLE started"
+refused "nowhere that can be seen" scripts/pitr-check.sh
+must docker compose stop postgres
+docker run --rm --network none --user 0:0 --volume "$shm:/shm" --entrypoint rmdir "$image" /shm/pitr
+mv "$shm/away" "$repository"
+again
+wait_for "the log that waited" none_waits
+must scripts/pitr-check.sh
+ok "PostgreSQL starts without the disk of the repository, says so, and archives what waited once it is back"
 
 # --- A mistake, and back to the second before it -----------------------------------------------------
 write 1 100
@@ -396,7 +424,9 @@ refused "the files of the archive are not all back" scripts/pitr-restore.sh --la
 chmod 0750 "$dir/data/archive/objects"
 ok "files that cannot be put back in the archive fail the recovery, which says so"
 # shellcheck disable=SC2086
-must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --archive ./data/archive --yes
+must scripts/pitr-restore.sh --only-archive --archive ./data/archive $signer $identity
+grep -q "^2 files were put back" "$work/out" || { cat "$work/out" >&2; die "the files of the archive, put back alone"; }
+ok "and are put back alone afterwards"
 expect_rows "$expected" "recovered from the bucket, on a machine that has nothing else"
 [ "$(find "$dir/data/archive/objects" -type f | wc -l)" = 2 ] || die "the two files of the archive"
 ok "the files archived since the last backup came back with it"
@@ -467,9 +497,7 @@ write 2001 2100
 sql "SELECT pg_switch_wal()" >/dev/null
 write 2101 2200
 sql "SELECT pg_switch_wal()" >/dev/null
-waiting() { sql "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"; }
 two_wait() { [ "$(waiting)" -ge 2 ]; }
-none_waits() { [ "$(waiting)" -eq 0 ]; }
 wait_for "files that wait" two_wait
 [ "$(sql "SELECT count(*) FROM probe WHERE id > 2000")" = 200 ] || die "orders are taken while the repository is gone"
 # As after 10 minutes of it. Its files belong to two users: the host's, and that of PostgreSQL.
@@ -610,6 +638,9 @@ audit token.create token t2
 sql "UPDATE api.tokens SET revoked_at = now() + interval '1 day' WHERE id = 't0'"
 sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id, details) VALUES ('user', 'sample-operator', 'token.rotate', 'token', 't0', '{\"replacedBy\": \"t3\"}')"
 sql "UPDATE api.tokens SET revoked_at = now() WHERE id = 't1'"
+# The password of the database was changed, here and in .env.
+sql "ALTER ROLE libredi PASSWORD 'a-new-fictitious-password'"
+sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=a-new-fictitious-password/' "$dir/.env"
 # The mistakes: messages deleted, and a state written by hand. The file of one was sent again.
 sql "DELETE FROM api.messages WHERE file_name = 'deleted-and-sent-again'"
 receive sent-again "Sample Retail" inbound "file deleted-and-sent-again"
@@ -644,6 +675,12 @@ ok "the configuration is what it was, and the report lists what was undone"
 ok "a token revoked since stays revoked, and one that replaced another is kept"
 grep -q "the delivery of under-way.edi to partner-in was tried (1)" "$work/report" || die "the report does not name the delivery that was under way"
 ok "a delivery that was under way is done again, and the report says so"
+# From its address, where a password is asked for.
+# shellcheck disable=SC2016 # expanded in the container
+in_dir docker compose exec -T --env PGPASSWORD=a-new-fictitious-password postgres sh -c \
+  'psql --host="$(hostname -i)" --username=libredi --dbname=libredi --command="SELECT 1"' >/dev/null 2>"$work/out" </dev/null ||
+  { cat "$work/out" >&2; die "the database has the password of before, and .env the one of now"; }
+ok "the database has the password that .env gives the services"
 [ "$(sql "SELECT count(*) FROM api.messages WHERE file_name IN ('deleted-and-sent-again', 'sent-again')")" = 1 ] || die "the file that was deleted and sent again is there twice"
 grep -q "is not carried over: its file is that of message" "$work/report" || die "the report does not name the file that was sent again"
 [ "$(sql "SELECT state || (error ->> 'code') || (SELECT count(*) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text) FROM api.messages m WHERE file_name = 'deleted-after-its-step'")" = failedRECOVERED0 ] ||

@@ -102,12 +102,21 @@ if [[ -s $gap || -s $gap.before ]]; then hole=1; fi
 echo "gap $hole"
 echo "repository_used_percent $(df -Pk "$repository" | awk 'NR == 2 && $3 + $4 > 0 { printf "%d", 100 * $3 / ($3 + $4) }')"
 if [[ $(stat -c %d "$repository") == $(stat -c %d "$PGDATA") ]]; then echo "same_volume 1"; else echo "same_volume 0"; fi
+echo "recipients $(sha256sum </etc/libredi/pitr-recipients.txt | cut -d' ' -f1)"
 echo "checked_timestamp_seconds $now"
 CHECK
   reason=$(tail -n 1 "$work.err")
   echo "pitr-check: ${reason:-no answer in 50 s: does the repository hang?}" >&2
   status=2
 fi
+# The keys the log is encrypted to are those of the file as it was when the container was made: Docker
+# mounts the file itself, and an editor, or a script, that puts a new one in its place leaves the old.
+recipients=${LIBREDI_PITR_RECIPIENTS:-$(sed -n 's/^LIBREDI_PITR_RECIPIENTS=//p' "$repo/.env" 2>/dev/null |
+  tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/")}
+case "$recipients" in /*) ;; *) recipients="$repo/$recipients" ;; esac
+seen=$(sed -n 's/^recipients \([0-9a-f]\{64\}\)$/\1/p' "$work")
+current=1
+[ -z "$seen" ] || [ "$seen" = "$(sha256sum <"$recipients" 2>/dev/null | cut -d' ' -f1)" ] || current=0
 # Only lines shaped like a figure: a warning of docker compose must not reach the metrics.
 grep -E '^[a-z_]+ [0-9]+$' "$work" >"$work.figures" || true
 value() {
@@ -132,6 +141,8 @@ if [ "$status" -eq 0 ]; then
     say "the volume of the repository is $(value repository_used_percent) % full: keep fewer base backups (pitr-base.sh --keep), or make it larger"
   [ "$(value same_volume)" -eq 0 ] ||
     say "the repository is on the same volume as the database: both are lost together. Put LIBREDI_PITR_PATH on another disk"
+  [ "$current" -eq 1 ] ||
+    say "the log is still encrypted to the keys of before: $recipients was replaced since PostgreSQL started. docker compose up --detach --force-recreate --no-deps postgres, then scripts/pitr-base.sh"
   [ -z "$verbose" ] || sed 's/^/pitr-check: /' "$work.figures"
 fi
 
@@ -151,6 +162,7 @@ if [ -n "$metrics" ]; then
       metric libredi_pitr_gap "1 when a part of the log was given up or is missing, until the next base backup." "$(value gap)"
       metric libredi_pitr_base_timestamp_seconds "When the newest base backup of this database ended." "$(value base_timestamp_seconds)"
       metric libredi_pitr_repository_used_ratio "How full the volume of the repository is." "$(awk -v p="$(value repository_used_percent)" 'BEGIN { printf "%.2f", p / 100 }')"
+      metric libredi_pitr_recipients_current "0 when the recipients file was replaced since PostgreSQL started: the log is encrypted to the keys of before." "$current"
       metric libredi_pitr_same_volume "1 when the repository is on the volume of the database." "$(value same_volume)"
     fi
     metric libredi_pitr_checked_timestamp_seconds "When scripts/pitr-check.sh last ran." "$(date +%s)"

@@ -67,8 +67,7 @@ These are measured, on the [figures](#measured) below; they hold while the three
    ```
 
    PostgreSQL reads the recipients file as a user of its own: it must be readable by all
-   (`chmod 644`; it holds public keys only). A new key is a new line in it, then
-   `docker compose up --detach`.
+   (`chmod 644`; it holds public keys only). To change it later: [a new key](#a-new-key).
 
 3. **Restart PostgreSQL** (a few seconds: the services reconnect), and take the first base backup.
    Without one, the log restores nothing:
@@ -93,7 +92,22 @@ Keep the nightly `backup.sh --archive`: the files the gateway received before th
 in it only.
 
 To turn it off, take `compose.pitr.yaml` out of `COMPOSE_FILE` and the lines out of the crontab, then
-`docker compose up --detach --wait`. The repository stays until you remove it.
+`docker compose up --detach --wait`, and remove the figures, which would alert for ever:
+`rm data/metrics/libredi_pitr*.prom`. The repository stays until you remove it.
+
+### A new key
+
+The container of PostgreSQL has the recipients file as it was when the container was made. After a
+change of that file (a [rotation of the backup keys](backup.md#the-keys)), make the container again,
+then take a base backup, which the new key opens with all that follows:
+
+```bash
+docker compose up --detach --wait --force-recreate --no-deps postgres
+scripts/pitr-base.sh --sign-key /etc/libredi/backup-signing.key
+```
+
+`scripts/pitr-check.sh` and `LibrediPitrKeysReplaced` say when it was forgotten. Keep the old private
+key as long as the base backups made before: it alone opens them and their log.
 
 ## Off the machine
 
@@ -143,6 +157,7 @@ With `--metrics`, [Prometheus](monitoring.md) watches the same figures
 | `LibrediPitrBaseMissing` (warning) | No base backup for 26 hours |
 | `LibrediPitrNotCopied` (warning) | `pitr-copy.sh` has not succeeded for 15 minutes |
 | `LibrediPitrRepositoryFilling` (warning) | The repository is more than 85 % full |
+| `LibrediPitrKeysReplaced` (warning) | The recipients file changed, and PostgreSQL has the old one ([a new key](#a-new-key)) |
 | `LibrediPitrNotChecked` (warning) | `pitr-check.sh` has not run for 10 minutes, or PostgreSQL does not answer it |
 
 ### When the repository is full or gone
@@ -158,6 +173,10 @@ With `--metrics`, [Prometheus](monitoring.md) watches the same figures
    the gateway (at once under a third of that). The gap is written down, `pitr-check.sh`
    and `LibrediPitrLogGivenUp` say so, and a recovery can no longer go past it. Make room, then run
    `scripts/pitr-base.sh`: recovery works again from that moment.
+
+After a reboot without the disk of the repository, it is the same: PostgreSQL starts, and cannot
+archive. Once the disk is mounted again, give it back to the container, which still has the empty folder:
+`docker compose up --detach --wait --force-recreate --no-deps postgres`.
 
 The third step is a choice: an optional protection must not stop the gateway it protects. Where
 losing the last minutes is worse than stopping, set `LIBREDI_PITR_MIN_FREE_PERCENT=0` in `.env`:
@@ -245,6 +264,7 @@ send it a second time, under another reference. So `--to` carries over, from the
 | Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone, but for one that replaced another (a rotation) |
 | The counters of references | Everything of PostgreSQL that is not Libredi's messages, the SFTP gateway's users included |
 | A token revoked, a file under legal hold: they stay so | What was deleted since: it is back |
+| The passwords of the database: those of `.env` | |
 | The entries of the audit log | |
 
 - **A change made by hand in the database** (a state written with SQL) is a mistake to undo: only the
