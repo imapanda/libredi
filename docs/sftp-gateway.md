@@ -465,6 +465,10 @@ these folders. Without it, the endpoint is no destination, and a delivery to it 
   interchange, as the reference flows do).
 - **`delivered` means that the file is in the folder**, as it means for a partner's own server, not
   that the partner took it: the acknowledgement that the flow waits for says that.
+- **A partner that stopped coming**: every hour, one replica counts the files of each `out/`.
+  `libredi_sftp_gateway_untaken_files` and `libredi_sftp_gateway_oldest_untaken_seconds` give them
+  by endpoint and environment, and a file that waits for 3 days is a line of the connectors' log,
+  once a day for each user. A user that does not delete what it takes looks the same.
 - **A user that takes its files without deleting them** sees them again each time, and fills the disk:
   `scripts/sftp-gateway.sh rules --keep-out 90` deletes, every night, those written more than 90 days
   ago, **taken or not**: give more days than a partner may stay away, and no more than the archive

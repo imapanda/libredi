@@ -194,6 +194,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
 	disabled, unswept, intakeRefusals, mailsRefused, uploads, waiting, oldestWaiting                  *obs.Metric
+	untaken, oldestUntaken                                                                            *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -215,6 +216,8 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
 		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record)", "outcome"),
 		waiting:        r.Gauge("libredi_sftp_gateway_waiting_files", "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep"),
+		untaken:        r.Gauge("libredi_sftp_gateway_untaken_files", "Files delivered into the out folder of a user of the SFTP gateway that it has not taken and deleted, at the last look, every hour", "endpoint", "environment"),
+		oldestUntaken:  r.Gauge("libredi_sftp_gateway_oldest_untaken_seconds", "Age of the oldest of them; 0 when none waits", "endpoint", "environment"),
 		oldestWaiting:  r.Gauge("libredi_sftp_gateway_oldest_waiting_seconds", "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does"),
 		tooLarge:       r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined:    r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
@@ -358,7 +361,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	// After serves: one production user on the gateway of a test deployment does not make it the one
 	// that fails production's other deliveries.
 	if gateway != nil {
-		s.addOutboxes(cfg, gateway)
+		s.addOutboxes(cfg, gateway, leaser, owner)
 	}
 	if err := errors.Join(errs...); err != nil {
 		s.Close()
@@ -1086,11 +1089,11 @@ func gatewayAPI(sw *SweepConfig, getenv func(string) string) (*sftpgateway.API, 
 // addOutboxes makes the out folder of each user of the SFTP gateway a destination, under the name of the
 // api endpoint its uploads are recorded through: an endpoint is the partner's account on the gateway,
 // where its files come from and where those for it go. It takes the connectors' own account there.
-func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API) {
+func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, leaser lease.Leaser, owner string) {
 	if api.Account == "" {
 		return // said when the sweeper starts
 	}
-	users := map[string][]string{}
+	users, delivered := map[string][]string{}, map[string]string{}
 	for user, endpoint := range cfg.SFTPGateway.Endpoints {
 		key := senderKey(cfg.GatewayEnvironment(user), endpoint)
 		users[key] = append(users[key], user)
@@ -1111,7 +1114,63 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API) {
 			_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
 			return err
 		}
+		delivered[of[0]] = key
 	}
+	if len(delivered) > 0 {
+		s.watchOutboxes(cfg.Intake.Environment+":"+api.URL, api, delivered, leaser, owner)
+	}
+}
+
+const (
+	// untakenInterval is how often the out folders of the gateway are looked at, and untakenFor how
+	// long a file waits there before the log says it, once a day: a weekend, and the Monday morning.
+	untakenInterval = time.Hour
+	untakenFor      = 3 * 24 * time.Hour
+)
+
+// watchOutboxes looks at the out folders of users, each with the key of its endpoint (senderKey), for the
+// files nobody takes: for Libredi they are delivered, and nothing else tells a partner that stopped
+// coming. One replica does it.
+func (s *Service) watchOutboxes(gateway string, api *sftpgateway.API, users map[string]string, leaser lease.Leaser, owner string) {
+	names := slices.Sorted(maps.Keys(users))
+	said := map[string]time.Time{}
+	set := func(user string, files int, age time.Duration) {
+		if s.metrics != nil {
+			environment, endpoint, _ := strings.Cut(users[user], "/")
+			s.metrics.untaken.Set(float64(files), endpoint, environment)
+			s.metrics.oldestUntaken.Set(age.Seconds(), endpoint, environment)
+		}
+	}
+	key := "sftp-gateway-out:" + gateway
+	look := func(ctx context.Context) ([]dropfolder.Received, error) {
+		err := lease.Hold(ctx, leaser, key, owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+			defer h.Rest(untakenInterval)
+			found, err := api.Untaken(ctx, names)
+			now := s.clock()
+			for _, u := range found {
+				age := time.Duration(0)
+				if u.Files > 0 {
+					age = max(now.Sub(u.Oldest), 0)
+				}
+				set(u.User, u.Files, age)
+				if age >= untakenFor && now.Sub(said[u.User]) >= 24*time.Hour {
+					said[u.User] = now
+					s.log.Warn("files wait in the out folder of a user of the SFTP gateway, which has not taken them, or does not delete what it takes: for Libredi they are delivered (docs/sftp-gateway.md#files-for-a-partner-the-out-folder)",
+						"user", u.User, "files", u.Files, "oldestSeconds", int(age.Seconds()))
+				}
+			}
+			return err
+		})
+		if errors.Is(err, lease.ErrHeld) { // the replica that looks says them
+			for _, user := range names {
+				set(user, 0, 0)
+			}
+		}
+		return nil, err
+	}
+	s.pollers = append(s.pollers, func(ctx context.Context) {
+		s.every(ctx, leaser, key, owner, untakenInterval, "sftp-gateway", look)
+	})
 }
 
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).

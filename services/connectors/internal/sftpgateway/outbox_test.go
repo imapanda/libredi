@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -231,6 +232,43 @@ func TestOutboxSaysWhyALargeFileIsRefused(t *testing.T) {
 		if coded := obs.Coder(nil); !errors.As(err, &coded) || coded.Code() != "SFTPGO_OUT_FOLDER" {
 			t.Fatalf("got %v, want no out folder", err)
 		}
+	}
+}
+
+// What waits in the out folders: the files, not those being written; a user without a folder is left out,
+// and an account without rights there, or refused, ends the look at the first user.
+func TestUntaken(t *testing.T) {
+	fake, api, _, _ := outboxSetup(t, "UNB'")
+	old := now.Add(-time.Hour)
+	maps.Copy(fake.files["libredi-sweeper"], map[string]fakeFile{
+		"/retail/out/1.edi": {body: "x", modified: now}, "/retail/out/2.edi": {body: "x", modified: old},
+		"/retail/out/.3.edi.part": {body: "x", modified: old.Add(-time.Hour)}, "/retail/out/sub": {dir: true},
+		"/globex": {dir: true}, "/globex/out": {dir: true}})
+	users := []string{"retail", "nobody", "globex"}
+	got, err := api.Untaken(t.Context(), users)
+	if want := []Untaken{{"retail", 2, old}, {User: "globex"}}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %+v, %v, want %+v", got, err, want)
+	}
+	for _, c := range []struct {
+		status     int
+		body, code string
+	}{
+		{http.StatusForbidden, `{"error":"permission denied"}`, "SFTPGO_OUT_FOLDER"},
+		{http.StatusBadRequest, `{"error":"the provided api key is not valid"}`, "SFTPGO_KEY_REFUSED"},
+	} {
+		calls := 0
+		api := &API{Key: []byte("id.secret"), Account: "libredi-sweeper", URL: serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		})}
+		_, err := api.Untaken(t.Context(), users)
+		if coded := obs.Coder(nil); !errors.As(err, &coded) || coded.Code() != c.code || calls != 1 {
+			t.Errorf("%d: %v after %d calls, want %s after one", c.status, err, calls, c.code)
+		}
+	}
+	if _, err := (&API{}).Untaken(t.Context(), users); !errors.Is(err, ErrNoAccount) {
+		t.Errorf("without an account: %v", err)
 	}
 }
 

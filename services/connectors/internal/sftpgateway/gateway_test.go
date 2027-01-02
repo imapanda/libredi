@@ -706,6 +706,10 @@ func TestGatewayDeliversIntoTheOutFolder(t *testing.T) {
 	if list := names(t, c, OutDir); len(list) != 3 {
 		t.Errorf("in the folder: %v", list)
 	}
+	untaken, err := (&API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}).Untaken(t.Context(), []string{"no-such-user", "collects"})
+	if err != nil || len(untaken) != 1 || untaken[0].Files != 3 || time.Since(untaken[0].Oldest).Abs() > time.Minute {
+		t.Errorf("what nobody took yet: %+v, %v; want 3 files of a moment ago", untaken, err)
+	}
 	if err := put(c, "/out/mine.edi", "UNB"); err == nil {
 		t.Error("the partner wrote into its out folder")
 	}

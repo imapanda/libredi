@@ -632,6 +632,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_waiting_files` | gauge | none: the files that wait to be sent again after the last sweep, of the users the sweeper looks at; 0 on the replicas that do not sweep |
 | `libredi_sftp_gateway_oldest_waiting_seconds` | gauge | none: the age of the oldest of them, 0 when none waits |
+| `libredi_sftp_gateway_untaken_files`, `libredi_sftp_gateway_oldest_untaken_seconds` | gauge | `endpoint`, `environment`: the files in the `out/` folder of a gateway user, and the age of the oldest ([a partner that stopped coming](sftp-gateway.md#files-for-a-partner-the-out-folder)) |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

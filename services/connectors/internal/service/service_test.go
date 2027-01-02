@@ -773,6 +773,9 @@ func TestTheGatewaysMetrics(t *testing.T) {
 		case "/retail/in/.waiting":
 			_, _ = fmt.Fprintf(w, `[{"name":"%d-a.edi","size":4,"mode":420},{"name":"%d-b.edi","size":4,"mode":420}]`,
 				uploaded.UnixNano(), time.Now().UnixNano())
+		case "/retail/out":
+			_, _ = fmt.Fprintf(w, `[{"name":"1.edi","mode":420,"last_modified":%q},{"name":"2.edi","mode":420,"last_modified":%q},{"name":".3.edi.part","mode":420}]`,
+				uploaded.Format(time.RFC3339), uploaded.Add(-untakenFor).Format(time.RFC3339))
 		default: // globex has no folder there
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -790,8 +793,9 @@ func TestTheGatewaysMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := obs.NewRegistry()
+	var logs strings.Builder
 	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-password", "API_KEY": "id.key"}
-	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.DiscardHandler), Options{Metrics: registry})
+	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.NewJSONHandler(&logs, nil)), Options{Metrics: registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,13 +823,21 @@ func TestTheGatewaysMetrics(t *testing.T) {
 		}
 		return m[1]
 	}
-	for deadline := time.Now().Add(20 * time.Second); value("libredi_sftp_gateway_unswept_users") != "1"; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); value("libredi_sftp_gateway_unswept_users") != "1" ||
+		value(`libredi_sftp_gateway_untaken_files{endpoint="retail-sftp",environment="test"}`) != "2"; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no sweep:\n%s", registry.Render())
 		}
 	}
 	stop()
 	<-over
+	if got, err := strconv.ParseFloat(value(`libredi_sftp_gateway_oldest_untaken_seconds{endpoint="retail-sftp",environment="test"}`), 64); err != nil ||
+		got < untakenFor.Seconds()+7199 || got > untakenFor.Seconds()+7300 {
+		t.Errorf("the oldest file nobody took is %v seconds old", got)
+	}
+	if n := strings.Count(logs.String(), "files wait in the out folder"); n != 1 || strings.Contains(logs.String(), "SFTPGO_OUT_FOLDER") {
+		t.Errorf("the files nobody takes are said %d times:\n%s", n, logs.String())
+	}
 	if got := value(`libredi_sftp_gateway_uploads_total{outcome="denied"}`); got != "1" {
 		t.Errorf("%s calls denied, want 1", got)
 	}
