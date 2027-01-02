@@ -92,6 +92,7 @@ the place, and the name of the rule. Amounts are added exactly, never as binary 
 
 | Document | Rule | What must hold |
 | --- | --- | --- |
+| Invoice | `creditNote` | The `grossTotal` of a credit note is not negative: `invoiceKind` says which way it goes |
 | Invoice | `netTotal` | The lines, less the discounts, plus the charges, make `totals.netTotal` |
 | Invoice | `oneSubtotalPerRate` | `taxSubtotals` has one entry per category and rate (`5.5` and `5.50` are one) |
 | Invoice | `taxableAmount` | The lines and the adjustments of a rate make the `taxableAmount` of its entry |

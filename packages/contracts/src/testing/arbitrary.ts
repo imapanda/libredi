@@ -12,8 +12,8 @@ type Json = Record<string, unknown>;
 export interface DocumentOptions {
   /**
    * `any`: every text and number the schemas allow, but control characters. `ordinary`: what
-   * business documents hold, which every format can write: capitals, digits and spaces, short, and
-   * numbers of two decimals at most.
+   * business documents hold, which every format can write: capitals, digits and spaces, short,
+   * numbers of two decimals at most, and the price of one unit.
    */
   readonly values?: "any" | "ordinary";
   /** Whether a document may have the properties its schema does not require. Default true. */
@@ -85,6 +85,8 @@ function arbitraryOf(
       });
     case "object": {
       const required = (schema["required"] as string[] | undefined) ?? [];
+      const arbitraryFor = (name: string, child: unknown) =>
+        ordinary && name === "basisQuantity" ? fc.constant("1") : next(child);
       const least = (schema["minProperties"] as number | undefined) ?? 0;
       // An object that requires nothing and may not be empty keeps its choice.
       const bare = options.optional === false && required.length >= least;
@@ -92,10 +94,13 @@ function arbitraryOf(
         ([name]) => required.includes(name) || (!bare && (name !== "packages" || depth < DEEPEST)),
       );
       return fc
-        .record(Object.fromEntries(properties.map(([name, child]) => [name, next(child)])), {
-          requiredKeys: required,
-          noNullPrototype: true,
-        })
+        .record(
+          Object.fromEntries(properties.map(([name, child]) => [name, arbitraryFor(name, child)])),
+          {
+            requiredKeys: required,
+            noNullPrototype: true,
+          },
+        )
         .filter((value) => Object.keys(value).length >= least);
     }
     default:
@@ -173,8 +178,11 @@ function addedUp(
   const { prepaidAmount, roundingAmount } = invoice["totals"] as Json;
   const paid = prepaidAmount === undefined ? undefined : BigInt(at(amounts, 3));
   const rounding = roundingAmount === undefined ? undefined : BigInt(at(amounts, 4) % 5);
+  // A credit note gives back a positive amount.
+  const invoiceKind = net + taxTotal < 0n ? "invoice" : invoice["invoiceKind"];
   return {
     ...invoice,
+    invoiceKind,
     currency,
     lines,
     ...(adjustments === undefined ? {} : { adjustments }),

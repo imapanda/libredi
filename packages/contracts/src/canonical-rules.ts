@@ -210,6 +210,13 @@ function refusedTax(
 /** The totals of an invoice against its lines, and its tax per rate against the lines' rates. */
 function invoiceDisagreement(invoice: Invoice): Disagreement | null {
   const { lines, adjustments = [], taxSubtotals, totals } = invoice;
+  if (invoice.invoiceKind === "creditNote" && exact(totals.grossTotal).units < 0n) {
+    return {
+      path: "totals.grossTotal",
+      rule: "creditNote",
+      message: `it is ${totals.grossTotal}, and the amounts of a credit note are positive: its kind says which way they go`,
+    };
+  }
   const decimals = decimalsOf(invoice);
   const net = new Sum(decimals);
   const taxed = new Map<string, Taxed>();

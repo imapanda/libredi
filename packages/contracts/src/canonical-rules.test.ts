@@ -320,6 +320,20 @@ describe("the rules between the fields of an invoice", () => {
     }
   });
 
+  it("refuses a credit note of a negative amount, which its kind would take off twice (#692)", () => {
+    const kind = { invoiceKind: "creditNote" };
+    const back = ofLines(["-24.00"], "-24.00", "-4.80", "-28.80");
+    expect(check({ ...back, ...kind })).toMatchObject({
+      path: "totals.grossTotal",
+      rule: "creditNote",
+      message:
+        "it is -28.80, and the amounts of a credit note are positive: its kind says which way they go",
+    });
+    // Goods taken back can make an invoice negative.
+    expect(check(back)).toBeNull();
+    expect(check({ ...ofLines(["24.00"], "24.00", "4.80", "28.80"), ...kind })).toBeNull();
+  });
+
   it("lets nothing be taxed at a rate of zero", () => {
     const { adjustments: _, ...bare } = invoice;
     const exempt = { category: "exempt" };
