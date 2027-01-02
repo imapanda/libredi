@@ -22,7 +22,7 @@ export const flowsEn = {
   "flowForm.removeStepLabel": "Remove mapping {number}",
   "flowForm.format": "ERP format (YAML or JSON)",
   "flowForm.formatHint":
-    "The layout of the ERP's file: CSV or fixed width, and for a file written to the ERP, JSON or XML too. It is the format file of a flow's folder (contracts/erp-formats).",
+    "The layout of the ERP's file: CSV, fixed width, JSON or XML. It is the format file of a flow's folder (contracts/erp-formats).",
   "flowForm.formatFile": "Take it from a file",
   "flowForm.envelope": "Envelope of the interchanges (UNB)",
   "flowForm.syntax": "Character set",
@@ -41,7 +41,8 @@ export const flowsEn = {
   "flowForm.need.mapping": "it has no mapping",
   "flowForm.need.version": "its message version is not a directory such as D.96A",
   "flowForm.need.format": "it has no ERP format",
-  "flowForm.need.formatRead": "it reads the ERP's files, which are CSV or fixed width only",
+  "flowForm.need.formatRead":
+    "it reads the ERP's files, and its JSON or XML format has no fields or records to say what they hold",
   "flowForm.need.source":
     "it has no source endpoint: a file of the ERP finds its flow by the endpoint it comes through",
   "flowForm.need.destination": "it has no destination endpoint",

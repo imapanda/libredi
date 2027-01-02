@@ -362,9 +362,11 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   reason a minute, so that a partner at its limit does not fill them. The codes are
   `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
   `PARTNER_DAILY_BYTES_REACHED`.
-- The counts come from the messages recorded, by the time the database recorded them (migration
-  0027), whatever time a connector gives, on an index of the partner's own. On the day of the
-  upgrade to it, the files recorded before the upgrade are not counted. The files of one
+- The counts come from the messages recorded, by the time the database recorded them, whatever time
+  a connector gives. The database keeps what each partner sent today in a row of
+  `api.partner_days`, so that a file costs the same whether it is the first of its day or the
+  twenty-thousandth. On the day of the upgrade that adds it, the files recorded before the upgrade
+  are not counted. The files of one
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
   waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
