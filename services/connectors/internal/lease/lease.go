@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -220,8 +221,10 @@ func pause(ctx context.Context, l Leaser, key, replica string, interval, wait ti
 		}
 		wait = due
 	case errors.Is(err, errAcquire):
-		// The database did not answer, and the work is not done: it does not wait a whole interval.
-		wait = min(wait, max(wait/10, heldRetry))
+		// The database did not answer, and the work is not done: it does not wait a whole interval. At
+		// random a little, as every endpoint of the replica found the same.
+		again := max(wait/10, heldRetry)
+		wait = min(wait, again+mathrand.N(again/5))
 	}
 	if interval > 0 && !errors.Is(err, errNotRested) {
 		wait = min(wait, interval) // the turn is refused (ErrHeld) when it is not due yet

@@ -103,9 +103,10 @@ func (p *Postgres) table() string {
 	return pgx.Identifier{cmp.Or(p.Schema, "connectors"), "turns"}.Sanitize()
 }
 
-// session runs fn with the replica's session, one caller at a time; it opens the session when
-// there is none and open says so, and then runs fn again when the one it had was broken. ctx only bounds the wait for the turn: pgx closes a connection
-// whose statement is cancelled, and one caller that gives up would lose the leases of all.
+// session runs fn with the replica's session, one caller at a time. It opens the session when there is
+// none and open says so, and then runs fn again when the one it had was broken. ctx only bounds the
+// wait for the turn: pgx closes a connection whose statement is cancelled, and one caller that gives up
+// would lose the leases of all.
 func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.Context, conn *pgx.Conn) error) error {
 	p.once.Do(func() { p.busy = make(chan struct{}, 1) })
 	select {
@@ -141,11 +142,13 @@ func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.C
 	}
 	// The session had ended since its last statement, as after a restart of PostgreSQL, which shows
 	// at the next one only. What it held is gone: fn starts again on a new one.
-	if p.conn, err = p.connect(bounded); err != nil {
+	again, cancelAgain := context.WithTimeout(context.WithoutCancel(ctx), p.timeout())
+	defer cancelAgain()
+	if p.conn, err = p.connect(again); err != nil {
 		p.conn, p.refused, p.failedAt = nil, err, time.Now()
 		return err
 	}
-	return fn(bounded, p.conn)
+	return fn(again, p.conn)
 }
 
 // freeOwed frees, on the session, the locks a release could not. A lock nobody knows of would keep

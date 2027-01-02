@@ -176,7 +176,7 @@ func TestAConsumerSaysWhetherItTakesJobs(t *testing.T) {
 	}
 	becomes := func(when string, want bool) {
 		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); c.Taking(200*time.Millisecond) != want; time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); c.Taking(time.Second) != want; time.Sleep(time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%s: taking jobs is not %v", when, want)
 			}
@@ -191,11 +191,9 @@ func TestAConsumerSaysWhetherItTakesJobs(t *testing.T) {
 	if _, err := q.Send(t.Context(), "deliver", json.RawMessage(`{"type":"transport.deliver","version":1}`), 0); err != nil {
 		t.Fatal(err)
 	}
-	for c.Running() == 0 {
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(300 * time.Millisecond) // no claim for longer than that, as the only worker is busy
-	if !c.Taking(200 * time.Millisecond) {
+	eventually(t, "the job to run", func() bool { return c.Running() == 1 })
+	time.Sleep(50 * time.Millisecond) // no claim for longer than that, as the only worker is busy
+	if !c.Taking(20 * time.Millisecond) {
 		t.Error("with every worker busy: not taking jobs")
 	}
 	close(release)
