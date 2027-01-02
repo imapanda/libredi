@@ -96,6 +96,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too |
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path |
+| `resendAcknowledgement` | `POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend` | operator; admin in production | The one of the path |
 | `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path |
 | `listMessages` | `GET /messages` | viewer | The one of the query |
 | `receiveMessage` | `POST /messages` | operator; admin in production as a partner | The one of the query |

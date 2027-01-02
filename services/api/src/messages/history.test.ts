@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
+import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { IntakeService } from "./intake.ts";
@@ -167,10 +168,38 @@ async function setup() {
     ],
   });
   const intake = new IntakeService({ messages, archive });
-  const app = buildApp({ tokens, intake });
+  const audit = new MemoryAuditLog();
+  const app = buildApp({ tokens, intake, audit });
+  const operator = (
+    await tokens.create({
+      name: "operator",
+      role: "operator",
+      environments: ["test", "production"],
+    })
+  ).secret;
+  const resend = (id: string, sha256: string, environment = "test", token = operator) =>
+    app.inject({
+      method: "POST",
+      url: `/environments/${environment}/messages/${id}/acknowledgements/${sha256}/resend`,
+      headers: { authorization: `Bearer ${token}` },
+    });
   const get = (url: string, token = viewer) =>
     app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
-  return { app, get, both, tree, canonical, csv, stranger, contrl, unnamed, messages };
+  return {
+    app,
+    get,
+    both,
+    viewer,
+    resend,
+    audit,
+    tree,
+    canonical,
+    csv,
+    stranger,
+    contrl,
+    unnamed,
+    messages,
+  };
 }
 
 describe("the history of a message", () => {
@@ -341,6 +370,55 @@ describe("the history of a message", () => {
     const { app } = await setup();
     const response = await app.inject({ method: "GET", url: `/messages/${ORIGINAL}/history` });
     expect(response.statusCode).toBe(401);
+  });
+});
+
+describe("sending an acknowledgement again (#684)", () => {
+  it("puts the delivery that was given up on its way again, and says so in the audit log", async () => {
+    const { resend, contrl, audit } = await setup();
+    const response = await resend(ORIGINAL, contrl.sha256);
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items[0]).toMatchObject({
+      reference: "CT1",
+      failedAt: null,
+      error: null,
+      deliveredAt: null,
+    });
+    // It is under way: a second request would send it twice.
+    const again = await resend(ORIGINAL, contrl.sha256);
+    expect(again.statusCode).toBe(409);
+    expect(again.json().detail).toContain("it is under way, or the partner has it");
+    const { items: entries } = await audit.list({ limit: 10 });
+    expect(entries.map((entry) => [entry.action, entry.outcome, entry.targetId])).toEqual([
+      ["message.resend-acknowledgement", "refused", ORIGINAL],
+      ["message.resend-acknowledgement", "success", ORIGINAL],
+    ]);
+  });
+
+  it("sends nothing but an acknowledgement of ours, of a message of the environment", async () => {
+    const { resend, contrl, unnamed, tree } = await setup();
+    // A document of the message, the partner's own CONTRL, another message, another environment.
+    for (const response of [
+      await resend(ORIGINAL, tree.sha256),
+      await resend(ORIGINAL, unnamed.sha256),
+      await resend(REPLAY, contrl.sha256),
+      await resend("nope", contrl.sha256),
+    ]) {
+      expect(response.statusCode).toBe(404);
+    }
+    expect((await resend(ORIGINAL, "x")).statusCode).toBe(400);
+  });
+
+  it("asks for an operator in test, and for an admin in production", async () => {
+    const { resend, contrl, viewer, audit } = await setup();
+    expect((await resend(ORIGINAL, contrl.sha256, "test", viewer)).statusCode).toBe(403);
+    const refused = await resend(PRODUCTION, contrl.sha256, "production");
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().detail).toBe(
+      "An acknowledgement of production is sent again by an admin of production; the token has the operator role.",
+    );
+    const { items: entries } = await audit.list({ limit: 10 });
+    expect(entries.map((entry) => entry.outcome)).toEqual(["refused"]);
   });
 });
 

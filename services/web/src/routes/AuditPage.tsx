@@ -34,6 +34,7 @@ export const AUDIT_ACTIONS: readonly Action[] = [
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.resend-acknowledgement",
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",

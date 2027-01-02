@@ -144,6 +144,11 @@ export interface MessageRepository {
    */
   history(id: string): Promise<MessageHistory | undefined>;
   /**
+   * Sends again a CONTRL of ours whose delivery was given up: the same job, so the same file
+   * (`api.resend_acknowledgement`).
+   */
+  resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome>;
+  /**
    * What a partner sent in an environment (#398): its inbound messages received since `day`,
    * duplicates included, the bytes of the originals among them, and its messages since `recent`.
    * Replays are a person's doing, not the partner's, and are left out. On PostgreSQL, "since" is
@@ -268,6 +273,12 @@ export interface StoredAcknowledgement {
   /** The partner's: false when it says the contrary of an answer the message had already. */
   readonly applied: boolean | null;
 }
+
+/**
+ * What became of a request to send a CONTRL again: `sent`; `not-failed`, its delivery is under way
+ * or done; `no-job`, its dead letter is gone; `unknown`, the message has no such CONTRL.
+ */
+export type ResendOutcome = "sent" | "not-failed" | "no-job" | "unknown";
 
 export interface StoredAcknowledgements {
   /** Whether the interchange sent asked for one: null for a message received, or when not known. */
@@ -497,6 +508,31 @@ export class MemoryMessageRepository implements MessageRepository {
       if (message.duplicateOf === null) bytes += message.size;
     }
     return { files, bytes, recentFiles };
+  }
+
+  /** As the function of the database, with a dead letter for each CONTRL that failed. */
+  async resendAcknowledgement(
+    environment: string,
+    id: string,
+    sha256: string,
+  ): Promise<ResendOutcome> {
+    const recorded = this.#histories.get(id);
+    const given = recorded?.acknowledgements;
+    const item = given?.items.find(
+      (other) => other.direction === "sent" && other.file.sha256 === sha256,
+    );
+    if (this.#messages.get(id)?.environment !== environment || item === undefined) return "unknown";
+    if (item.failedAt === null) return "not-failed";
+    this.#histories.set(id, {
+      ...recorded,
+      acknowledgements: {
+        ...(given as StoredAcknowledgements),
+        items: (given as StoredAcknowledgements).items.map((other) =>
+          other === item ? { ...item, failedAt: null, error: null } : other,
+        ),
+      },
+    });
+    return "sent";
   }
 
   async history(id: string): Promise<MessageHistory | undefined> {

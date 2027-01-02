@@ -25,6 +25,7 @@ import {
   type MessageRepository,
   ReplayRefused,
   type ReplayVersion,
+  type ResendOutcome,
   type StateCount,
   type StoredMessage,
 } from "./repository.ts";
@@ -658,6 +659,11 @@ export class IntakeService {
   /** What happened to a message since it was received (#122). */
   history(id: string): Promise<MessageHistory | undefined> {
     return this.#messages.history(id);
+  }
+
+  /** Sends again a CONTRL of ours whose delivery was given up: the same file, never a new one. */
+  resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome> {
+    return this.#messages.resendAcknowledgement(environment, id, sha256);
   }
 
   /**

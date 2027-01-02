@@ -1707,6 +1707,63 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend": {
+      "post": {
+        "operationId": "resendAcknowledgement",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Send an acknowledgement again",
+        "description": "Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in\nthe history of the message), once its cause is fixed: the same file, under the same name and\nreference, never a new one. Its delivery is then under way: the history says what becomes of\nit. One whose delivery was not given up, or whose job is no longer in the dead-letter queue\nof the connectors, is refused (409). Operators send again in test; in production, admins of\nproduction (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.\n",
+        "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
+        "x-libredi-audit": "message.resend-acknowledgement",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "description": "The SHA-256 of its file, as the history of the message gives it.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The acknowledgements of the message, this one on its way.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageAcknowledgements"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/messages/replays": {
       "post": {
         "operationId": "replayMessages",
@@ -5340,6 +5397,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "sample.validate",
           "mcp.call",
           "message.replay",
+          "message.resend-acknowledgement",
           "message.receive",
           "message.bulk-replay",
           "alert.acknowledge",

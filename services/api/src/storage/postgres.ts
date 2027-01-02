@@ -35,6 +35,7 @@ import {
   type MessageState,
   type ReplayRecord,
   ReplayRefused,
+  type ResendOutcome,
   type StateCount,
   type StoredAcknowledgement,
   type StoredIssue,
@@ -514,6 +515,18 @@ export class PgMessageRepository implements MessageRepository {
       bytes: Number(row?.bytes ?? 0),
       recentFiles: Number(row?.recent ?? 0),
     };
+  }
+
+  async resendAcknowledgement(
+    environment: string,
+    id: string,
+    sha256: string,
+  ): Promise<ResendOutcome> {
+    const { rows } = await this.#pool.query<{ outcome: ResendOutcome }>(
+      "SELECT api.resend_acknowledgement($1, $2, $3) AS outcome",
+      [environment, id, sha256],
+    );
+    return rows[0]?.outcome ?? "unknown";
   }
 
   /**

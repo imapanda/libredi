@@ -683,6 +683,86 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       }
     });
 
+    it("sends again a CONTRL whose delivery was given up: the same job, once (#684)", async () => {
+      const messages = new PgMessageRepository(api);
+      const order = message();
+      await messages.insert(order);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const sha256 = hex("a contrl to send again");
+      const job = {
+        type: "transport.deliver",
+        version: 1,
+        messageId: order.id,
+        environment: "test",
+        enqueuedAt: "2030-10-15T08:00:00.000Z",
+        payload: { endpoint: "partner-in", fileName: "13.contrl.edi", archiveSha256: sha256 },
+      };
+      const resend = (environment = "test") =>
+        messages.resendAcknowledgement(environment, order.id, sha256);
+      /** The jobs and the dead letters of the message, as the connectors see them. */
+      const queued = async (queue: string, path: string) =>
+        (
+          await owner.query(
+            `SELECT message FROM pgmq.q_${queue} WHERE message #>> $1 = $2 ORDER BY msg_id`,
+            [path, order.id],
+          )
+        ).rows.map((row) => row.message);
+      const jobs = () => queued("connectors_deliver", "{messageId}");
+      const letters = () => queued("connectors_deliver_dlq", "{message,messageId}");
+      const given = { sha256, at: new Date("2030-10-15T08:05:00Z") };
+      const error = { code: "REFUSED", message: "The server refused the password." };
+      try {
+        expect(await resend()).toBe("unknown");
+        await store.recordAcknowledgementsSent(worker, order.id, [
+          {
+            sha256,
+            size: 210,
+            name: "13.contrl.edi",
+            position: 1,
+            interchange: "IC000113",
+            outcome: "accepted",
+            reference: "13",
+          },
+        ]);
+        expect(await resend()).toBe("not-failed");
+        await store.acknowledgementResult(worker, order.id, { ...given, error });
+        // Its letter was sent again by hand, or removed.
+        expect(await resend()).toBe("no-job");
+        // The letter of the CONTRL, and that of another file of the message, which stays.
+        const other = { ...job, payload: { ...job.payload, archiveSha256: hex("orders.csv") } };
+        for (const message of [other, job]) {
+          await owner.query("SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb)", [
+            JSON.stringify({ id: "7", message, reason: "REFUSED", attempts: 5 }),
+          ]);
+        }
+        expect(await resend("production")).toBe("unknown");
+        // Two people at the same moment: it leaves once.
+        expect((await Promise.all([resend(), resend()])).sort()).toEqual(["not-failed", "sent"]);
+        expect(await jobs()).toEqual([job]);
+        expect((await letters()).map((letter) => letter.message)).toEqual([other]);
+        const read = async () => (await messages.history(order.id))?.acknowledgements.items[0];
+        expect(await read()).toMatchObject({ failedAt: null, error: null, deliveredAt: null });
+        // It fails again: the same way once more, or arrives.
+        await store.acknowledgementResult(worker, order.id, { ...given, error });
+        expect(await read()).toMatchObject({ failedAt: given.at, error });
+        await store.acknowledgementResult(worker, order.id, given);
+        expect(await resend()).toBe("not-failed");
+      } finally {
+        await worker.end();
+      }
+      // The worker has no right to it: sending again is a person's decision, audited by the api.
+      await expect(
+        owner.query(
+          "SET LOCAL ROLE libredi_worker; SELECT api.resend_acknowledgement('test', gen_random_uuid(), '')",
+        ),
+      ).rejects.toThrow(/permission denied/);
+    });
+
     it("names the flow and the mapping versions that mapped a message, made its output, and a replay was given (#452)", async () => {
       const messages = new PgMessageRepository(api);
       const value = message({ endpointId: await endpointId("partner-drop") });
