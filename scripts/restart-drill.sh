@@ -1,8 +1,8 @@
 #!/bin/sh
 # The restart drill: two replicas of the api and two of the worker, restarted one after the other
 # with SIGTERM while files come in, on a real PostgreSQL (the image of infra/postgres, in a container
-# of its own on a free port, removed with its data afterwards). Fails if a file is lost, recorded
-# twice, mapped twice or delivered twice, or if a service does not stop by itself. See
+# of its own on a free port, removed with its data afterwards). Fails if a file is lost, recorded or
+# mapped twice, or its delivery asked twice, or if a service does not stop by itself. See
 # docs/operations.md, "Stopping and starting", and e2e/restart-drill.mts.
 #
 #   scripts/restart-drill.sh            (LIBREDI_DRILL_FILES=240 LIBREDI_DRILL_ROUNDS=2 by default)

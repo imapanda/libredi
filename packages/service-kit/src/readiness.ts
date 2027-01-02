@@ -9,18 +9,31 @@ const CHECK_TIMEOUT_MS = 2_000;
 /** How long the results of the checks serve every caller. */
 const SHARED_MS = 1_000;
 
-/** Runs every check in parallel, each within the time limit, and reports failures to `onFailure`. */
-export async function runChecks(
+/**
+ * Runs every check in parallel, each within the time limit, and reports failures to `onFailure`. One
+ * that has not ended since the last time, which `unended` keeps, is waited for instead of being run
+ * again: what it asks hangs, and a statement more at every probe would take the connections that the
+ * work needs once it answers.
+ */
+async function runChecks(
   checks: Readonly<Record<string, ReadinessCheck>>,
   onFailure: (name: string, error: unknown) => void,
-  timeoutMs = CHECK_TIMEOUT_MS,
+  timeoutMs: number,
+  unended: Map<string, Promise<unknown>>,
 ): Promise<CheckResults> {
   const entries = await Promise.all(
     Object.entries(checks).map(async ([name, check]) => {
       const signal = AbortSignal.timeout(timeoutMs);
+      const asked =
+        unended.get(name) ??
+        // In a promise of its own: a check may throw before it gives one.
+        Promise.resolve(signal)
+          .then(check)
+          .finally(() => unended.delete(name));
+      unended.set(name, asked);
       try {
         await Promise.race([
-          check(signal),
+          asked,
           new Promise<never>((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(signal.reason), { once: true });
           }),
@@ -43,12 +56,14 @@ export function sharedChecks(
   checks: Readonly<Record<string, ReadinessCheck>>,
   onFailure: (name: string, error: unknown) => void,
   now: () => number = () => performance.now(),
+  timeoutMs = CHECK_TIMEOUT_MS,
 ): () => Promise<CheckResults> {
+  const unended = new Map<string, Promise<unknown>>();
   let running: Promise<CheckResults> | undefined;
   let last: { readonly at: number; readonly results: CheckResults } | undefined;
   return () => {
     if (last !== undefined && now() - last.at < SHARED_MS) return Promise.resolve(last.results);
-    running ??= runChecks(checks, onFailure)
+    running ??= runChecks(checks, onFailure, timeoutMs, unended)
       .then((results) => {
         last = { at: now(), results };
         return results;

@@ -6,8 +6,9 @@
 // replica when one refuses the connection. Clients send files and, as the connectors and any careful
 // client do, send again with the same Idempotency-Key what was not answered with 200 or 201.
 //
-// It fails when a file is lost, recorded twice, mapped twice or delivered twice, when a service does
-// not stop by itself with 0, or when a client gets an answer that does not tell it to try again.
+// It fails when a file is lost, recorded twice or mapped twice, when its delivery is asked of the
+// connectors twice (they are not part of it: their own tests stop them), when a service does not stop
+// by itself with 0, or when a client gets an answer that does not tell it to try again.
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
@@ -282,11 +283,11 @@ try {
   exact("messages mapped", mapped, FILES);
   exact("messages mapped once", mappings.filter(({ n }) => n === 1).length, FILES);
   exact(
-    "deliveries sent",
+    "deliveries asked of the connectors",
     deliveries.reduce((sum, { n }) => sum + n, 0),
     FILES,
   );
-  exact("messages delivered once", deliveries.filter(({ n }) => n === 1).length, FILES);
+  exact("messages with one delivery asked", deliveries.filter(({ n }) => n === 1).length, FILES);
   for (const replica of replicas) await stop(replica);
   await db.end();
 } catch (error) {

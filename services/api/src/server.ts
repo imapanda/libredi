@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { databaseFault } from "@libredi/db";
+import { databaseFault, databaseMayPass } from "@libredi/db";
 import {
   createLogger,
   FORWARDERS_VARIABLE,
@@ -130,7 +130,7 @@ export async function createApiServer(
       await waitFor(() => storage.ping(), {
         what: "database",
         logger: createLogger({ service: SERVICE }),
-        mayPass: (error) => databaseFault(error) !== undefined,
+        mayPass: databaseMayPass,
         signal,
       });
     } catch (error) {
