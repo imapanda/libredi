@@ -1,5 +1,6 @@
 import { flowFileNamesProblem } from "@libredi/contracts/delivery-name";
 import { partiesProblem } from "@libredi/edifact";
+import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
 import { MappingChecker } from "./document-checker.ts";
@@ -145,6 +146,38 @@ const undeliverable = ({ direction, settings }: Pick<NewFlowInput, "direction" |
 function checkNames(flow: Pick<NewFlowInput, "direction" | "settings">): void {
   const problem = namingProblem(flow) ?? undeliverable(flow);
   if (problem !== undefined) throw new ConfigurationError(400, problem);
+}
+
+/** Most documents of overrides of a flow: a partner's, and one of the flow, with room to split. */
+const MOST_OVERRIDES = 8;
+
+/**
+ * Refuses partner overrides the worker could not use (`settings.overrides`, #711): each is a
+ * document of contracts/overrides, for the directory of the flow's messages, or it would change
+ * nothing. What it names in the directory is checked by the worker, which has the directories.
+ */
+function checkOverrides(flow: {
+  readonly messageVersion: string;
+  readonly settings?: Readonly<Record<string, unknown>> | undefined;
+}): void {
+  const overrides = flow.settings?.["overrides"];
+  if (overrides === undefined) return;
+  const refuse = (text: string) => new ConfigurationError(400, `settings.overrides${text}`);
+  if (!Array.isArray(overrides) || overrides.length > MOST_OVERRIDES) {
+    throw refuse(` is a list of at most ${MOST_OVERRIDES} documents (contracts/overrides).`);
+  }
+  const message = flow.settings?.["message"];
+  const expected = isObject(message) && message["agency"] !== undefined ? message["agency"] : "UN";
+  for (const [i, document] of overrides.entries()) {
+    const [first] = validateOverrides(document);
+    if (first !== undefined) throw refuse(`[${i}]${first.path}: ${first.message}.`);
+    const { agency, version, release } = (document as Overrides).directory;
+    if (agency !== expected || `${version}${release}` !== flow.messageVersion.replace(".", "")) {
+      throw refuse(
+        `[${i}]/directory: the document is for ${version}.${release} (${agency}), and the flow's messages are of ${flow.messageVersion} (${expected}): it would change nothing.`,
+      );
+    }
+  }
 }
 
 /** The settings of a flow without the test indicator that an earlier version let in. */
@@ -618,6 +651,7 @@ export class ConfigurationService {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
     checkNames(input);
+    checkOverrides(input);
     return this.#repository.transaction(async () => {
       const now = this.#now();
       const flow: Flow = {
@@ -652,6 +686,7 @@ export class ConfigurationService {
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
+      if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated);
       // A flow saved before the rule can still be renamed or turned off, not turned on.

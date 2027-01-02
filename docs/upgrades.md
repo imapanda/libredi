@@ -79,6 +79,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([connectors](connectors.md#files-in)). Check too that the server removes the
   `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
+  counts the refused ones by reason, and the same page says what each reason asks for.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -90,12 +92,18 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow. The api answers 400
   when such a flow is created, turned on or given other settings, and its promotion is refused: a
   script that sends flow documents (`libredi flow import`) meets it too (#637).
-- **What goes to partners** (#604, #608): the test environment marks every
+- **Partner overrides** (#711): the worker now applies those in the settings of a flow
+  (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
+  test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
+  `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
+  api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
+- **What goes to partners** (#604, #608, migration 0036): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
   whose settings hold `envelope.test`, or a `fileNames` it does not know, which 1.0.0-rc.1 took:
-  remove them from the documents and scripts you send. The names of production do not
-  change. Tell a partner whose system reads the names of your test files.
+  remove them from the documents and scripts you send. In production the names change only where two
+  partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
+  reads the names of your test files.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -298,8 +306,8 @@ by the version before and after it ([contracts](../contracts/README.md)):
 
 Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
 `LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
-ignores those variables with a warning at start. Before upgrading, import each folder into its test
-environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+ignores those variables with a warning at start. Before upgrading, import each folder into its
+test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
 says:
 
 ```bash

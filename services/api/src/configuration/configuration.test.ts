@@ -381,6 +381,43 @@ export function describeConfigurationService(
       expect(updated.settings).toEqual({ envelope });
     });
 
+    it("keeps the partner's rules of a flow, promotes them, and refuses those that would change nothing (#711)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service); // of D96A
+      const document = (rules: Record<string, unknown>, release = "96A") => ({
+        schemaVersion: 1,
+        directory: { agency: "UN", version: "D", release },
+        ...rules,
+      });
+      const overrides = [
+        document({ dataElements: { "1004": { maxLength: 12 } } }),
+        document({ severity: { UNKNOWN_CODE: "warning" } }),
+      ];
+      const updated = await service.updateFlow("test", flow.id, { settings: { overrides } });
+      expect(updated.settings).toEqual({ overrides });
+      for (const [value, problem] of [
+        [{}, "settings.overrides is a list of at most 8 documents"],
+        [Array.from({ length: 9 }, () => document({})), "a list of at most 8 documents"],
+        [
+          [document({ dataElements: { "1004": { maxLen: 12 } } })],
+          "settings.overrides[0]/dataElements/1004: ",
+        ],
+        [
+          [...overrides, document({}, "01B")],
+          "settings.overrides[2]/directory: the document is for D.01B",
+        ],
+        [
+          [{ ...document({}), directory: { agency: "ZZ", version: "D", release: "96A" } }],
+          "settings.overrides[0]/directory: the document is for D.96A (ZZ)",
+        ],
+      ] as const) {
+        await expect(
+          service.updateFlow("test", flow.id, { settings: { overrides: value } }),
+        ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
+      }
+      expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual({ overrides });
+    });
+
     it("refuses a way to name files that the worker does not know (#608)", async () => {
       const service = await makeService();
       const { flow } = await testFlow(service); // inbound

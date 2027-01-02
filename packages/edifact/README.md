@@ -290,7 +290,9 @@ validate(bytes, { registries: [registry] }).valid;
   and the registries; the one that matches its UNH is used. Validate the message against it first:
   a segment that does not fit the structure stops it (`SEGMENT_OUT_OF_PLACE`), so does a value the
   registry has no place for (`UNEXPECTED_DATA`: an element, a component or a repetition too many),
-  which would otherwise be lost, and a segment repeated too often keeps its last occurrence.
+  and a segment that comes again where the document has room for one (`SEGMENT_OUT_OF_PLACE`): each
+  would otherwise be lost. Where the directory allows several, a list holds them all, past the most
+  it allows too.
   Numbers (data elements of type `n`) come with a point as decimal mark, whatever the UNA string
   declares, without the zeros before the integer part, with a `0` before a leading mark and
   without a trailing mark (`02.50` gives `2.50`, `24.` gives `24`, `.5` gives `0.5`, #534);

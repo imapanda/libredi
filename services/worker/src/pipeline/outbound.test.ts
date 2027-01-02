@@ -350,6 +350,33 @@ describe("the names of what leaves (#608)", () => {
   });
 });
 
+describe("the partner's rules, outbound (#711)", () => {
+  it("refuses, before it leaves, an interchange the partner would refuse", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    const input = new Uint8Array(await read("examples/flows/csv-to-desadv/fixtures/des-0001.csv"));
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const strict = {
+      ...flow,
+      overrides: [{ directory, dataElements: { "1004": { maxLength: 4 } } }],
+    };
+    const references = new MemoryReferences({ first: 901 });
+    const { id } = await run(strict, references, new Date(), input, "despatch.csv");
+    const last = store.transitions.get(id)?.at(-1);
+    expect([last?.from, last?.to, last?.error?.code]).toEqual([
+      "mapped",
+      "failed",
+      "VALUE_TOO_LONG",
+    ]);
+    expect(await deliveries()).toEqual([]);
+    const tolerant = {
+      ...strict,
+      overrides: [...strict.overrides, { directory, severity: { VALUE_TOO_LONG: "off" as const } }],
+    };
+    await run(tolerant, references, new Date(), input, "despatch.csv");
+    expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000901.edi"]);
+  });
+});
+
 describe("the flow's expected parties, outbound", () => {
   it("writes nothing to a party the flow does not expect, and spends no reference", async () => {
     const flow = await referenceFlow("csv-to-desadv", "DESADV");

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -59,6 +60,8 @@ async function example(name: string, overrides: Partial<FlowRecord> = {}): Promi
     },
     enabled: true,
     destinationEndpoint: "erp-orders",
+    destinationShared: false,
+    acknowledgementsShared: false,
     mappings,
     ...overrides,
   };
@@ -123,7 +126,7 @@ describe("a stored flow", () => {
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
   });
 
-  it("names what goes to a partner per message when its settings ask (#608)", async () => {
+  it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
     const outbound = await example("csv-to-desadv");
     const asked = (record: FlowRecord, fileNames: string) => ({
       ...record,
@@ -134,18 +137,22 @@ describe("a stored flow", () => {
     expect(flowOfRecord(asked(outbound, "per-message"), [])).toMatchObject({
       fileNames: "per-message",
     });
+    expect(
+      flowOfRecord(asked({ ...outbound, destinationShared: true }, "as-configured"), []),
+    ).toMatchObject({ fileNames: "per-message" });
 
     const inbound = await example("orders-to-csv", { acknowledgement: "contrl" });
-    const contrls = (fileNames?: string) => {
+    const contrls = (fileNames?: string, acknowledgementsShared = false) => {
       const acknowledgements = { endpoint: "partner-in", ...(fileNames ? { fileNames } : {}) };
       const settings = { ...inbound.settings, acknowledgements };
-      return flowOfRecord({ ...inbound, settings }, []);
+      return flowOfRecord({ ...inbound, settings, acknowledgementsShared }, []);
     };
     expect(contrls()).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
     expect(contrls()).not.toHaveProperty("acknowledgements.fileNames");
     expect(contrls("per-message")).toHaveProperty("acknowledgements.fileNames", "per-message");
+    expect(contrls(undefined, true)).toHaveProperty("acknowledgements.fileNames", "per-message");
     // The names of the ERP files are another setting.
-    expect(contrls("per-message")).not.toHaveProperty("fileNames");
+    expect(contrls(undefined, true)).not.toHaveProperty("fileNames");
   });
 
   it("is refused, before any file is accepted, when its files could not be delivered under their names (#654)", async () => {
@@ -166,6 +173,56 @@ describe("a stored flow", () => {
     expect(
       refusal({ ...record, settings: { format: json, outputName: "orders?.json" } }),
     ).toContain("a character Windows refuses");
+  });
+
+  it("takes the partner's rules of its settings, and refuses those that would change nothing (#711)", async () => {
+    const record = await example("orders-to-csv");
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const document = (rules: Record<string, unknown>, of = directory) => ({
+      schemaVersion: 1,
+      directory: of,
+      ...rules,
+    });
+    const ruled = (overrides: unknown) => ({
+      ...record,
+      settings: { ...record.settings, overrides },
+    });
+    expect(flowOfRecord(record, corpusRegistries)).not.toHaveProperty("overrides");
+    const rules = [
+      document({
+        codeLists: { "3035": { closed: true, add: { ZZ: { name: "A party of ours" } } } },
+      }),
+      // The second sees what the first added.
+      document({ codeLists: { "3035": { remove: ["ZZ"] } } }),
+    ];
+    expect(flowOfRecord(ruled(rules), corpusRegistries).overrides).toEqual(rules);
+    const refused = (overrides: unknown) => {
+      try {
+        flowOfRecord(ruled(overrides), corpusRegistries);
+      } catch (error) {
+        expect(error).toBeInstanceOf(FlowNotConfigured);
+        return (error as Error).message;
+      }
+      throw new Error("the flow was not refused");
+    };
+    expect(refused({})).toContain("they are a list of documents");
+    expect(refused([document({ dataElements: { "1004": { maxLen: 12 } } })])).toMatch(
+      /^Flow 7: its partner overrides \(settings\.overrides, contracts\/overrides\) cannot be used: document 1, \/dataElements\/1004: /,
+    );
+    expect(
+      refused([document({}), document({ dataElements: { "9999": { maxLength: 3 } } })]),
+    ).toContain(
+      'document 2, /dataElements/9999: data element "9999" does not exist in the registry',
+    );
+    expect(refused([null])).toContain("document 1, /: ");
+    for (const other of [
+      { ...directory, release: "01B" },
+      { ...directory, agency: "ZZ" },
+    ]) {
+      expect(
+        refused([document({}), document({ severity: { UNKNOWN_CODE: "off" } }, other)]),
+      ).toContain("document 2 is for");
+    }
   });
 
   it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {
@@ -311,7 +368,7 @@ describe("the stored flows of a worker", () => {
     const reads: (readonly string[] | undefined)[] = [];
     let now = 0;
     let onRead: (() => void) | undefined;
-    const flows = new StoredFlows([], {
+    const flows = new StoredFlows(corpusRegistries, {
       maxAgeMs: 1_000,
       maxEntries: 3,
       now: () => now,
@@ -412,6 +469,24 @@ describe("the stored flows of a worker", () => {
   it("is read on the connection of a job only", async () => {
     const { flows } = await counting();
     await expect(flows.get("7")).rejects.toThrow("connection of a job");
+  });
+});
+
+describe("a flow of a directory the worker has no registry of (#748)", () => {
+  it("fails its messages at once, and says what to build", async () => {
+    const record = await example("orders-to-csv");
+    const read = async () => record;
+    const client = { query: async () => ({ rows: [] }) };
+    for (const registries of [[], corpusRegistries.slice(1)]) {
+      const flows = new StoredFlows(registries, { read });
+      await expect(flows.get("7", { client })).rejects.toThrow(FlowNotConfigured);
+      await expect(flows.get("7", { client })).rejects.toThrow(
+        "the worker has no registry of the directory D.96A (UN)",
+      );
+    }
+    expect(await new StoredFlows(corpusRegistries, { read }).get("7", { client })).toMatchObject({
+      id: "7",
+    });
   });
 });
 
