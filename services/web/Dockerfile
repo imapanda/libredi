@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # web service: the console, built into static files and served by a small Node.js server on the
 # service kit (health, graceful shutdown), like the other services. Build from the repository
 # root, because the workspace packages are shared:
