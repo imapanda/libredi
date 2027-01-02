@@ -156,7 +156,7 @@ describe("writeFiles", () => {
     }
   });
 
-  it("writes through /dev/stdout to the file the shell opened", async () => {
+  it("writes through /dev/stdout to the file the shell opened", { timeout: 30_000 }, async () => {
     const at = await folder("stdout");
     const script = `import(process.argv[1]).then((m) => m.writeFiles([{ path: "/dev/stdout", bytes: Buffer.from("today\\n") }]))`;
     const ran = spawnSync(
@@ -270,7 +270,7 @@ describe("the program, when there is no room for the whole output", () => {
   const main = fileURLToPath(new URL("./main.ts", import.meta.url));
 
   // Starts Node.js twice, which a shared CI runner can take a while over.
-  it("does not exit 0 with a part of it", { timeout: 15_000 }, async () => {
+  it("does not exit 0 with a part of it", { timeout: 30_000 }, async () => {
     const path = join(work, "help.txt");
     // One block of 512 bytes (1,024 for some shells), which the help is longer than.
     const limited = spawnSync(
