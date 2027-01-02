@@ -17,6 +17,13 @@ import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { type ApiLimits, DEFAULT_LIMITS, SLOW_ROUTE_TIMEOUT_MS } from "./limits.ts";
 import { IntakeService, UnknownPartner } from "./messages/intake.ts";
+import {
+  MemoryDuplicateCheck,
+  MemoryIntakeArchive,
+  MemoryIntakeUnitOfWork,
+  MemoryProcessingQueue,
+} from "./messages/ports.ts";
+import { MemoryMessageRepository } from "./messages/repository.ts";
 import { createApiServer } from "./server.ts";
 
 const cleanups: (() => Promise<unknown> | undefined)[] = [];
@@ -113,7 +120,11 @@ describe("the places from the environment", () => {
 });
 
 /** The api on a real port, whose routes of the test end when the test says so. */
-async function setup(places: Partial<ApiPlaces>, limits: Partial<ApiLimits> = {}) {
+async function setup(
+  places: Partial<ApiPlaces>,
+  limits: Partial<ApiLimits> = {},
+  intake?: IntakeService,
+) {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const { secret } = await tokens.create({ name: "partner", role: "operator" });
   const running: { url: string; end: () => void }[] = [];
@@ -142,7 +153,7 @@ async function setup(places: Partial<ApiPlaces>, limits: Partial<ApiLimits> = {}
   const app = buildApp({
     tokens,
     limits: effective,
-    intake: new HeldIntake(),
+    intake: intake ?? new HeldIntake(),
     v1Routes: (scope) => {
       scope.get("/test/held", { config: { access: "viewer" } }, (request) => hold(request.url));
       scope.post("/test/echo", { config: { access: "viewer" } }, (request) => request.body);
@@ -285,6 +296,67 @@ describe("the api under a flood", () => {
     expect((await call("/messages?environment=test").answer).status).toBe(200);
     for (const { end } of running) end();
     for (const { answer } of flood) expect((await answer).status).toBe(422);
+  });
+
+  it("keeps no place for the files that wait for another of their partner", async () => {
+    const archive = new MemoryIntakeArchive();
+    const messages = new MemoryMessageRepository();
+    const memory = new MemoryIntakeUnitOfWork({
+      duplicates: new MemoryDuplicateCheck(),
+      messages,
+      queue: new MemoryProcessingQueue(),
+    });
+    /** The first file recorded, one of partner 1, takes as long as the test wants. */
+    let end: () => void = () => {};
+    const first = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    let recording = 0;
+    const intake = new IntakeService({
+      archive,
+      messages,
+      unitOfWork: {
+        run: async (work) => {
+          recording += 1;
+          if (recording === 1) await first;
+          return memory.run(work);
+        },
+      },
+    });
+    cleanups.push(async () => end());
+    const { call } = await setup({ intake: 2, maxWaitMs: 10_000 }, {}, intake);
+    const handOver = async (partnerId: string, name: string) => {
+      const { sha256, size } = await archive.put(Buffer.from(name));
+      return call("/messages/archived", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          environment: "test",
+          archiveSha256: sha256,
+          size,
+          receivedAt: new Date().toISOString(),
+          idempotencyKey: name,
+          partnerId,
+          remoteName: name,
+        }),
+      }).answer;
+    };
+    // Nine and one more: as many as the two places and the eight that may wait for one.
+    const flood = Array.from({ length: 9 }, (_, n) => handOver("1", `flood-${n}.edi`));
+    await until(async () => recording === 1);
+    // Eight wait for the first one, which has one of the two places: the other is for a partner
+    // with nothing else on its way.
+    for (let n = 0; n < 5; n++) {
+      expect((await handOver("2", `other-${n}.edi`)).status).toBe(201);
+    }
+    expect(recording).toBe(6);
+    end();
+    // A file whose turn takes more than five seconds to come, on a busy machine, is told to retry.
+    const answers = await Promise.all(flood);
+    expect(answers.some(({ status }) => status === 201)).toBe(true);
+    for (const { status, json } of answers) {
+      expect(status === 201 ? "recorded" : json["code"]).toMatch(/^(recorded|PARTNER_BUSY)$/);
+    }
   });
 
   it("goes on while clients send their requests slowly: they take no place meanwhile", async () => {
