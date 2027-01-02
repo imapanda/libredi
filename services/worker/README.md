@@ -180,7 +180,7 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed`, and so does one of more than 10,000 (`TOO_MANY_DOCUMENTS`) |
+| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV, fixed width, or an XML or JSON format that describes its file) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed`, and so does one of more than 10,000 (`TOO_MANY_DOCUMENTS`) |
 | `message.map` | `validated` → `mapped` | The mappings of the flow (the ERP mappings, then the partner's), through the translator |
 | `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it, and sends it to the connectors with `transport.deliver` as `<reference>.edi` ([names](#what-goes-to-a-partner)) |
 
@@ -376,6 +376,9 @@ up to three days (`UnavailableError` of `@libredi/queue`), so that an outage nee
 that the archive has lost is given up at the third attempt: the message fails with
 `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. What the worker does for each thing that can fail
 is in [failure modes](../../docs/failure-modes.md#the-worker).
+
+The transport results are tried for three days, every 5 minutes at most: one given up would leave
+its message `mapped`, though it was delivered.
 A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
 fails the message at once with `ERP_FILE_NOT_WRITTEN` (`EINVOICE_NOT_WRITTEN` for an electronic
 invoice): sending it again would fail the same way.

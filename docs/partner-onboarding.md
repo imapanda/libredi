@@ -169,6 +169,8 @@ The mapping produces a canonical document; the ERP reads a file. Describe that f
 [ERP format](../contracts/erp-formats/README.md) (CSV, fixed width, JSON or XML), with a mapping
 from the canonical document to its rows when the ERP needs another shape. One ERP format serves
 every partner whose mappings produce the same canonical document.
+[Describing an ERP file](erp-files.md) goes from a sample of the file to its description, with the
+draft that `libredi format propose` makes.
 
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
 envelope of outbound interchanges, and [`libredi
@@ -281,8 +283,8 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 ## Next
 
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
-  the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
-  milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
+  the connectors, and the console tests the connection to an endpoint (#349, #357);
+  [AS2](as2-gateway.md#adding-a-partner) has a page of its own.
 - **The same on a running instance**: an assistant connected to the
   [remote MCP server](mcp-remote.md#from-a-specification-to-a-flow) goes from the specification to a
   flow that runs in test, without files or a command line; a person promotes it.

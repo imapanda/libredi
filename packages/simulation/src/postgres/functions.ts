@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { canMove, type State } from "@libredi/lifecycle";
 import { HarnessError } from "../core/simulation.ts";
 import { DatabaseError, type Table, type Transaction } from "./engine.ts";
@@ -78,7 +79,12 @@ function recordTransition(
   to: State,
   component: string,
   detail: Record<string, unknown>,
-  more: { flowId?: string | null; error?: MessageRow["error"]; duplicateOf?: string | null } = {},
+  more: {
+    flowId?: string | null;
+    versions?: readonly string[] | null;
+    error?: MessageRow["error"];
+    duplicateOf?: string | null;
+  } = {},
 ): void {
   if (more.error != null && to !== "failed") {
     throw new DatabaseError("22023", `an error goes with a move to failed, not to ${to}`);
@@ -110,6 +116,7 @@ function recordTransition(
     to,
     at: tx.database.clock(),
     component,
+    versions: more.versions ?? null,
     detail,
   });
 }
@@ -240,12 +247,13 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       }));
   },
 
-  async try_transition(tx, [id, from, to, component, detail, flowId, , error]) {
+  async try_transition(tx, [id, from, to, component, detail, flowId, mappings, error]) {
     const message = await lockMessage(tx, text(id), text(from));
     if (message === undefined) return { value: false };
     await tx.between();
     recordTransition(tx, message, text(to) as State, text(component), json(detail), {
       flowId: optional(flowId),
+      versions: (mappings as string[] | null) ?? null,
       error: error == null ? null : json(error),
     });
     return { value: true };
@@ -269,6 +277,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
         sha256: file.sha256,
         fileName: file.fileName,
         deliveredAt: null,
+        receipt: null,
       })),
     });
     return { value: true };
@@ -286,6 +295,18 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     );
     tx.put(outputs, output.messageId, { ...output, files });
     return { value: files.every((file) => file.deliveredAt !== null) ? "all" : "some" };
+  },
+
+  /** In the transaction that marked the file delivered, which holds the message. */
+  async worker_record_receipt(tx, [id, sha256, given]) {
+    const output = tx.get(outputs, text(id));
+    if (output !== undefined) {
+      const files = output.files.map((file) =>
+        file.sha256 === sha256 && file.receipt === null ? { ...file, receipt: json(given) } : file,
+      );
+      tx.put(outputs, output.messageId, { ...output, files });
+    }
+    return nothing;
   },
 
   async worker_record_sent(tx, [id, sender, senderQualifier, recipient, recipientQualifier, ref]) {
@@ -340,6 +361,58 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       throw new DatabaseError("22003", `the counter of partner ${flow.partnerId} is full`);
     }
     return { value: `${prefix}${digits.padStart(width, "0")}` };
+  },
+
+  // 0033, for the versions of a run, which are all promoted
+  async replay_message(tx, [id, , chosen, , key]) {
+    const original = tx.get(messages, text(id));
+    if (original === undefined) throw new DatabaseError("23503", `no message ${text(id)}`);
+    await tx.lock(messages, original.id, "share");
+    const message = tx.get(messages, original.id) as MessageRow;
+    const earlier = () => {
+      const found = tx
+        .all(messages)
+        .find((row) => row.environment === message.environment && row.idempotencyKey === key);
+      if (found !== undefined && found.replayOf !== message.id) {
+        throw new DatabaseError("23505", `the key ${text(key)} was used for another message`);
+      }
+      return found;
+    };
+    const made = key == null ? undefined : earlier();
+    if (made !== undefined) return { value: made.id };
+    if (!["failed", "delivered", "acknowledged"].includes(message.state)) {
+      throw new DatabaseError("55000", `message ${message.id} is ${message.state}`);
+    }
+    const flow = message.flowId === null ? undefined : tx.get(flows, message.flowId);
+    if (flow === undefined) throw new DatabaseError("22023", "the message has no flow");
+    const mappingOf = (version: string) => tx.get(versions, version)?.mappingId;
+    const given = (chosen as string[] | null) ?? [];
+    const wanted = flow.versionIds.map(mappingOf);
+    if (given.map(mappingOf).join() !== wanted.join()) {
+      throw new DatabaseError("22023", "the versions are not those of the mappings of the flow");
+    }
+    await tx.between();
+    const replay: MessageRow = {
+      ...message,
+      id: randomUUID(),
+      state: "received",
+      duplicateOf: null,
+      error: null,
+      idempotencyKey: optional(key),
+      receivedAt: new Date(tx.startedAt),
+      recordedAt: tx.database.clock(),
+      replayOf: message.id,
+      replayVersions: given,
+    };
+    if (replay.idempotencyKey !== null) {
+      const index = JSON.stringify([replay.environment, replay.idempotencyKey]);
+      if ((await tx.unique(UNIQUE.idempotencyKey, index, replay.id)) !== undefined) {
+        return { value: earlier()?.id ?? null };
+      }
+    }
+    await tx.unique(UNIQUE.message, replay.id, replay.id);
+    tx.put(messages, replay.id, replay);
+    return { value: replay.id };
   },
 
   // 0015
@@ -482,8 +555,6 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     if (original === message.id || !claims) {
       throw new DatabaseError("22023", `message ${original} is not an original`);
     }
-    // The foreign key of duplicate_of keeps the original from going away.
-    await tx.lock(messages, original, "key share");
     // A duplicate leaves the unique index on content, which has originals only.
     const content: Table<string> = { name: UNIQUE.content };
     const key = contentKey(message);
@@ -499,10 +570,12 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       { ...json<Record<string, unknown>>(detail), duplicate: "interchange" },
       { duplicateOf: original },
     );
+    // Then the foreign key of duplicate_of, which keeps the original from going away.
+    await tx.lock(messages, original, "key share");
     return { value: true };
   },
 
-  // 0037 and 0038, which come with #798 and #753: nothing calls these functions before.
+  // 0037 and 0038
   async worker_sent_interchanges(tx, [environment, partnerId, references]) {
     const found = tx
       .all(messages)
@@ -598,6 +671,19 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
   async worker_record_acknowledgements_received(tx, [contrlId, given]) {
     const contrl = tx.get(messages, text(contrlId));
     const records = json<{ messageId: string; outcome: string; applied: boolean }[]>(given);
+    if (contrl?.direction === "inbound") {
+      // The file, of each message it answers, whether or not that was sent to this partner.
+      const fresh: string[] = [];
+      for (const messageId of new Set(records.map((record) => record.messageId))) {
+        const file = `${messageId} acknowledgement-received ${contrl.fileSha256}`;
+        const taken = await tx.unique(UNIQUE.messageFile, file, messageId);
+        if (taken === undefined) fresh.push(messageId);
+      }
+      for (const messageId of fresh) await tx.lock(messages, messageId, "key share");
+      if (fresh.some((messageId) => tx.get(messages, messageId) === undefined)) {
+        throw new DatabaseError("23503", "the CONTRL answers no message");
+      }
+    }
     for (const { messageId, outcome, applied } of records) {
       const message = tx.get(messages, messageId);
       const sent = lastInterchange(tx, messageId);
@@ -609,12 +695,11 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       ) {
         throw new DatabaseError("22023", "the CONTRL answers a message not sent to its partner");
       }
-      await tx.lock(messages, messageId, "key share");
-      await tx.lock(messages, contrl.id, "key share");
       const key = `${contrl.id} ${messageId}`;
       if ((await tx.unique(UNIQUE.acknowledgementReceived, key, key)) !== undefined) {
         throw new DatabaseError("23505", "recorded already", UNIQUE.acknowledgementReceived);
       }
+      await tx.lock(messages, contrl.id, "key share");
       const number = tx.database.serial();
       tx.put(acknowledgements, text(number), {
         id: number,

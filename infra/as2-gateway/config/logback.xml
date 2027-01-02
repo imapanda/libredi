@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE configuration>
+<!-- The container's output only, one JSON object a line, as the services of Libredi log. -->
+<configuration>
+  <import class="ch.qos.logback.classic.encoder.JsonEncoder"/>
+  <import class="ch.qos.logback.core.ConsoleAppender"/>
+  <appender name="CONSOLE" class="ConsoleAppender">
+    <encoder class="JsonEncoder">
+      <withSequenceNumber>false</withSequenceNumber>
+      <withThreadName>false</withThreadName>
+      <withContext>false</withContext>
+      <withMDC>false</withMDC>
+      <withNanoseconds>false</withNanoseconds>
+      <withArguments>false</withArguments>
+      <withMessage>false</withMessage>
+      <withFormattedMessage>true</withFormattedMessage>
+    </encoder>
+  </appender>
+  <root level="${LOG_LEVEL:-INFO}">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>

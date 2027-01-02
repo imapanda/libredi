@@ -1,9 +1,13 @@
 import {
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
+  type ListableArchive,
+  type ListedObject,
+  type ListOptions,
   mismatch,
   notFound,
   type PutOptions,
@@ -17,8 +21,10 @@ import {
  * An archive in memory, for the tests of the services that use one. It follows the same contract
  * as the filesystem backend and passes the same conformance suite.
  */
-export class MemoryArchive implements RemovableArchive {
+export class MemoryArchive implements RemovableArchive, ListableArchive {
   readonly #objects = new Map<Sha256, Uint8Array>();
+  readonly #storedAt = new Map<Sha256, Date>();
+  readonly #claims = new Set<string>();
 
   async put(content: Content, options: PutOptions = {}): Promise<PutResult> {
     if (options.expectedSha256 !== undefined) checkAddress(options.expectedSha256);
@@ -34,6 +40,7 @@ export class MemoryArchive implements RemovableArchive {
       throw mismatch(options.expectedSha256, sha256);
     }
     const existing = this.#objects.get(sha256);
+    this.#storedAt.set(sha256, new Date());
     if (existing && sha256Of(existing) === sha256) return { sha256, size, created: false };
     this.#objects.set(sha256, bytes);
     return { sha256, size, created: existing === undefined };
@@ -58,6 +65,23 @@ export class MemoryArchive implements RemovableArchive {
 
   async has(sha256: Sha256): Promise<boolean> {
     return (await this.stat(sha256)) !== undefined;
+  }
+
+  async *list(options: ListOptions = {}): AsyncIterable<ListedObject> {
+    const after = options.after === undefined ? "" : checkAddress(options.after);
+    for (const sha256 of [...this.#objects.keys()].sort()) {
+      const bytes = this.#objects.get(sha256);
+      if (sha256 <= after || !bytes) continue;
+      yield { sha256, size: bytes.length, storedAt: this.#storedAt.get(sha256) ?? new Date(0) };
+    }
+  }
+
+  async claim(database: string): Promise<string[]> {
+    return [...this.#claims.add(checkClaim(database))].sort();
+  }
+
+  async storedAt(sha256: Sha256): Promise<Date | undefined> {
+    return this.#objects.has(checkAddress(sha256)) ? this.#storedAt.get(sha256) : undefined;
   }
 
   async remove(sha256: Sha256): Promise<boolean> {

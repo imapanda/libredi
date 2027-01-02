@@ -1,4 +1,4 @@
-import type { Job } from "@libredi/queue";
+import { type DeadLetter, deadLetterQueue, type Job } from "@libredi/queue";
 import {
   DELIVER_QUEUE,
   EVENTS_QUEUE,
@@ -24,8 +24,9 @@ import {
 } from "../postgres/schema.ts";
 import { type IntakeAnswer, runApi, type SimApi } from "./api.ts";
 import { SimArchive } from "./archive.ts";
-import { type Connectors, runConnectors } from "./connectors.ts";
-import { confirmationsFlow, mappingVersions, ordersFlow } from "./files.ts";
+import { type Connectors, eventAt, runConnectors } from "./connectors.ts";
+import { confirmationsFlow, mappingVersions, ordersFlow, secondOrdersVersion } from "./files.ts";
+import { Leases } from "./leases.ts";
 import { type FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
 import { SimTranslator } from "./translator.ts";
 import { runWorker } from "./worker.ts";
@@ -67,30 +68,41 @@ export class World {
   readonly database: Database;
   readonly archive: SimArchive;
   translator: Translator;
+  /** The documents the translator fails on. */
+  readonly stopsOn: SimTranslator["stopsOn"];
   readonly partners: readonly Partner[];
   /** The folder of the ERP that receives the orders. */
   readonly erp: OutgoingFolder;
   /** The SFTP gateway's folders, the ERP's drop folders by endpoint, the destinations by endpoint. */
   readonly gateways = new Map<string, IncomingFolder>();
   readonly drops = new Map<string, IncomingFolder>();
+  /** The files a sweep asked the api about without an answer, by folder and key. */
+  readonly unanswered = new Set<string>();
   readonly destinations = new Map<string, OutgoingFolder>();
   /** The connectors that answer the hook of the SFTP gateway. */
   readonly hooks = new Map<SimProcess, Connectors>();
   /** What is still to come from outside: files to send, files to read, answers to give. */
   pending = 0;
-  onCommit: (changes: readonly Change[]) => void = () => {};
+  onCommit: (changes: readonly Change[], session: string) => void = () => {};
+  /** Told of each delivery that is given up: the id of its job in the queue, and its letter. */
+  onLetter: (id: number, letter: DeadLetter) => void = () => {};
   /** Told of each error a service met, as it reports it: one that stops it, or a job of it. */
   onError: (process: string, error: string) => void = () => {};
   readonly #apis = new Map<SimProcess, SimApi>();
-  readonly #leases = new Map<string, symbol>();
+  /** The leases of the connectors. */
+  readonly leases: Leases;
   readonly #jobWatchers = new Map<string, Set<() => void>>();
 
   constructor(simulation: Simulation, options: WorldOptions) {
     this.simulation = simulation;
     this.options = options;
     this.database = createDatabase(simulation);
+    this.leases = new Leases(simulation);
+    this.database.onRestart = () => this.leases.restart();
     this.archive = new SimArchive(simulation);
-    this.translator = new SimTranslator(simulation, this.archive);
+    const translator = new SimTranslator(simulation, this.archive);
+    this.translator = translator;
+    this.stopsOn = translator.stopsOn;
     this.erp = new OutgoingFolder(simulation, "erp");
     this.destinations.set("erp-orders", this.erp);
     this.partners = GLNS.map((gln, i) => {
@@ -161,6 +173,22 @@ export class World {
     }
   }
 
+  /** When the second version of the orders' mapping was promoted, if it was, in ms of the run. */
+  promotedAt: number | undefined;
+
+  /** The api promotes a version: the flows of the orders run it, and the workers are told. */
+  async promoteOrders(): Promise<void> {
+    await this.database.transact("promotion", async (tx) => {
+      tx.put(versions, secondOrdersVersion.id, secondOrdersVersion);
+      for (const flow of tx.all(flows).filter((row) => row.messageType === "ORDERS")) {
+        await tx.lock(flows, flow.id, "no key update");
+        tx.put(flows, flow.id, { ...flow, versionIds: [secondOrdersVersion.id] });
+      }
+      tx.notifications.push("libredi_configuration");
+    });
+    this.promotedAt = this.simulation.now;
+  }
+
   /** Starts the services. */
   start(): void {
     const { simulation, options } = this;
@@ -179,8 +207,9 @@ export class World {
     for (const name of replicas(options.connectors, "connectors")) {
       simulation.service(name, (process) => runConnectors(this, process));
     }
-    // The SFTP server runs its rule on each upload: the hook of the connectors, then, once it has
-    // answered 200, the move out of the folder. When it dies meanwhile, the file stays.
+    // The SFTP server runs its rule on each upload (infra/sftpgo/upload-rule.json): the hook of the
+    // connectors, then the move out of the folder, to where the sweeper looks when the hook did not
+    // answer 200. When the server dies meanwhile, the file stays.
     const gateway = simulation.service(
       "sftpgo",
       (process) =>
@@ -198,14 +227,24 @@ export class World {
   }
 
   async #uploadRule(folder: IncomingFolder, file: FileIn): Promise<void> {
+    const { name } = file;
+    const event = eventAt(file);
+    const notOurs = (error: unknown) => {
+      const own = error instanceof HarnessError || error instanceof TypeError;
+      if (own) this.simulation.break(error);
+    };
+    // It reads the file of that name when it makes the call, whichever it is by then.
+    const bytes = folder.files.get(name)?.bytes;
     try {
+      if (bytes === undefined) throw new Error(`no file ${name}`);
       const status = await this.#ask("hook", "upload", this.hooks, (connectors) =>
-        connectors.uploaded(folder, file.name, file.bytes),
+        connectors.uploaded(folder, name, event, bytes),
       );
-      if (status === 200) await folder.move(file.name, "processed");
+      if (status !== 200) throw new Error(`the hook answered ${status}`);
+      await folder.move({ dir: "in", name }, "processed");
     } catch (error) {
-      // The rule stops there: the sweeper of the connectors finds the file.
-      if (error instanceof HarnessError) this.simulation.break(error);
+      notOurs(error);
+      await folder.setWaiting(name, event).catch(notOurs);
     }
   }
 
@@ -239,51 +278,6 @@ export class World {
   }
 
   /**
-   * Runs `work` under a lease of its name, which one replica holds at a time: an advisory lock on a
-   * connection of its own (services/connectors/internal/lease). Nothing when another holds it. An
-   * error of the work ends it, and is for the next time.
-   */
-  async holdLease(
-    name: string,
-    process: SimProcess,
-    work: (confirm: () => Promise<void>) => Promise<void>,
-  ): Promise<void> {
-    const token = Symbol(name);
-    const release = () => {
-      if (this.#leases.get(name) === token) this.#leases.delete(name);
-    };
-    const ask = (what: string) =>
-      this.simulation.call({
-        to: "database",
-        what,
-        faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause"],
-        lost: () => new Error("the connection of the lease failed"),
-        onLost: release,
-        run: () => {
-          // The lock is the connection's, which is closed when its process is dead.
-          if (!process.alive) return false;
-          if (!this.#leases.has(name)) this.#leases.set(name, token);
-          return this.#leases.get(name) === token;
-        },
-      });
-    const unwatch = process.onExit(release);
-    try {
-      if (!(await ask("lease"))) return;
-      await work(async () => {
-        if (this.#leases.get(name) !== token || !(await ask("confirm lease"))) {
-          throw new Error("the lease is lost");
-        }
-      });
-    } catch (error) {
-      if (error instanceof HarnessError) this.simulation.break(error);
-      this.simulation.note(process.name, () => `${name}: ${String(error)}`);
-    } finally {
-      unwatch();
-      release();
-    }
-  }
-
-  /**
    * Waits until a queue has a job to read, then up to `pollMs`: what a consumer that looks at it
    * again and again comes to, without the looks that find nothing.
    */
@@ -312,12 +306,16 @@ export class World {
       this.simulation.note(session, () => describe(change));
       if (!change.table.startsWith("pgmq.q_")) continue;
       const queue = change.table.slice("pgmq.q_".length);
+      if (queue === deadLetterQueue(DELIVER_QUEUE) && change.before === undefined) {
+        const { id, message } = change.after as JobRow;
+        this.onLetter(id, message as DeadLetter);
+      }
       const watchers = this.#jobWatchers.get(queue);
       if (watchers === undefined) continue;
       this.#jobWatchers.delete(queue);
       for (const wake of watchers) wake();
     }
-    this.onCommit(changes);
+    this.onCommit(changes, session);
   }
 
   jobs(queue: string): JobRow[] {
@@ -329,7 +327,8 @@ export class World {
     const left: string[] = [];
     if (this.pending > 0) left.push(`${this.pending} things to come from outside`);
     for (const folder of [...this.gateways.values(), ...this.drops.values()]) {
-      if (folder.files.size > 0) left.push(`${folder.files.size} files in ${folder.name}`);
+      if (!folder.empty)
+        left.push(`${folder.files.size + folder.waiting.size} files in ${folder.name}`);
     }
     for (const folder of this.destinations.values()) {
       if (folder.files.size > 0) left.push(`${folder.files.size} files in ${folder.name}`);

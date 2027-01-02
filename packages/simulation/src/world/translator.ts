@@ -33,6 +33,11 @@ async function evaluate(mapping: Mapping, sha256: string, input: Uint8Array): Pr
  * fail, be slow or go unanswered, and that the worker gives up after 30 s.
  */
 export class SimTranslator implements Translator {
+  /**
+   * The documents it fails on, each time, by something they hold, until someone mends it: with an
+   * error, or by the end of the worker that asks, as one that runs out of memory on them.
+   */
+  readonly stopsOn = new Map<string, "error" | "end">();
   readonly #simulation: Simulation;
   readonly #archive: SimArchive;
 
@@ -41,7 +46,18 @@ export class SimTranslator implements Translator {
     this.#archive = archive;
   }
 
+  #stop(inputSha256: string): "error" | "end" | undefined {
+    if (this.stopsOn.size === 0) return undefined;
+    const text = textOf(this.#archive.peek(inputSha256));
+    return [...this.stopsOn].find(([mark]) => text.includes(mark))?.[1];
+  }
+
   runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string> {
+    if (this.#stop(inputSha256) === "end") {
+      this.#simulation.count("workers ended by a document");
+      this.#simulation.current.kill();
+      return new Promise(() => {});
+    }
     if (signal?.aborted === true) return Promise.reject(signal.reason);
     const answer = this.#simulation.call({
       to: "translator",
@@ -53,6 +69,9 @@ export class SimTranslator implements Translator {
       run: async () => {
         try {
           const input = this.#archive.peek(inputSha256);
+          if (this.#stop(inputSha256) === "error") {
+            throw this.#simulation.inject(new Error("the translator answered 500"));
+          }
           const output = await evaluate(mapping, inputSha256, input);
           const sha256 = sha256Of(output);
           this.#archive.objects.set(sha256, output);
