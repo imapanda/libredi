@@ -68,9 +68,10 @@ The figures of the messages are those of the in-app alerts of `@libredi/alerts` 
 acknowledged): they reach the operator through Alertmanager when the worker or the connectors, which
 send the in-app alerts, are down.
 
-Each figure reads what is outstanding and no more, whatever the size of `api.messages`: the messages in
-progress (`api.messages_in_progress`), those that failed and the acknowledgements awaited, by indexes
-that hold nothing else. So the messages that are done with (`delivered`, `acknowledged`, `duplicate`)
+Each figure reads what it counts and no more: the messages in progress (`api.messages_in_progress`),
+those that failed and the acknowledgements awaited, by indexes that hold nothing else. On a year of
+traffic that is a few milliseconds a minute, and a tenth of a second with 100,000 messages in progress
+after an outage. So the messages that are done with (`delivered`, `acknowledged`, `duplicate`)
 have no gauge: the console counts them, and `GET /messages/counts` of the api.
 
 ## Checks

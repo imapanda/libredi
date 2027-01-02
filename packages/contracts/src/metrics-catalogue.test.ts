@@ -118,8 +118,10 @@ describe("contracts/metrics/metrics.json", () => {
     expect([...new Set(jobs.map((match) => match[1])), "unknown"].sort()).toEqual(
       [...valuesOf("type")].sort(),
     );
+    // Those of the messages are states of the api's contract.
     const states = /enum: \[(received, .+)\]/.exec(read("contracts/openapi/api.yaml"))?.[1];
-    expect(valuesOf("state")).toEqual(expect.arrayContaining(states?.split(", ") ?? ["none"]));
+    const counted = metrics.find(({ name }) => name === "libredi_messages_in_state")?.values;
+    expect(states?.split(", ")).toEqual(expect.arrayContaining([...(counted?.["state"] ?? [])]));
     const connectors = ["service/metrics.go", "email/auth.go"]
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");

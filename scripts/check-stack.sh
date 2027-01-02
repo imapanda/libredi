@@ -194,7 +194,7 @@ EOF
         AND NOT EXISTS (SELECT FROM api.alert_acknowledgements a
           WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
             'failed' || chr(10) || m.id || chr(10) || to_char(
-              (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id), m.received_at)
                 AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
             'UTF8')), 'hex'))),
       (SELECT count(*) FROM api.messages_in_progress p JOIN api.messages m ON m.id = p.message_id

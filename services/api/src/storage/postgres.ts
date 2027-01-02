@@ -852,22 +852,9 @@ export class PgDuplicateCheck implements DuplicateCheck {
 const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
 
 /**
- * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
- * environment are in each state, how long the oldest in a step of processing has been there, and
- * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; the failed
- * messages that wait for a person (#668), which are those of the last ALERT_WINDOW_DAYS that no
- * message replays and whose alert nobody acknowledged: a failure that a person took on, or that the
- * partner corrected with another file, stops alerting once its alert is acknowledged. None in an
- * environment whose saved alert settings turn the alerts on failed messages off: nothing could be
- * acknowledged there. And when the next API token expires.
- *
- * One statement, so one snapshot and one pass over api.messages: no index has `state`
- * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
- * api. `updated_at` is when a message entered its state, to the length of a transaction:
- * api.apply_transition alone writes it, with the transition (with 2 million messages, looking the
- * transition up instead was 13 of the 17 seconds of a count). The incident of a failed message needs
- * the transition itself: looked up for the failed messages of the last days only.
+ * The figures of metrics.ts, each from a query of its own that reads what it counts and no more. Not
+ * one snapshot: a message that moves between two queries may be in both figures, or in neither, until
+ * the next count, a minute later.
  */
 export class PgMessageFigures implements MessageFiguresSource {
   readonly #pool: pg.Pool;
@@ -877,8 +864,8 @@ export class PgMessageFigures implements MessageFiguresSource {
   }
 
   /**
-   * Each figure is a query of its own, which reads what is outstanding and no more: a few rows,
-   * whatever the size of api.messages. Every environment and step comes back, those at zero too.
+   * Every environment comes back, and every step, those at zero too. One query that fails fails the
+   * count: the figures of before stay, with their time.
    */
   async read(): Promise<MessageFigures> {
     const steps = await this.#steps();
@@ -891,7 +878,10 @@ export class PgMessageFigures implements MessageFiguresSource {
     };
   }
 
-  /** The messages in each step, and since when the oldest is in it (api.messages_in_progress). */
+  /**
+   * The messages in each step, and since when the oldest is in it (api.messages_in_progress).
+   * `updated_at` is when a message entered its state: api.apply_transition alone writes it.
+   */
   async #steps(): Promise<(StateFigure & InProgress)[]> {
     const { rows } = await this.#pool.query<{
       environment: string;
@@ -938,6 +928,8 @@ export class PgMessageFigures implements MessageFiguresSource {
    * The failed messages that wait for a person, among those the in-app alerts look back at. One that
    * was replayed waits for nobody: its replay carries it on. Nor does one whose alert a person
    * acknowledged: the incident is incidentId of @libredi/alerts, whose times are in milliseconds.
+   * None where the saved alert settings turn the alerts on failed messages off: nothing could be
+   * acknowledged there (#668).
    */
   async #failedUnhandled(): Promise<FailedUnhandled[]> {
     const { rows } = await this.#pool.query<{ environment: string; count: string }>(
@@ -950,7 +942,7 @@ export class PgMessageFigures implements MessageFiguresSource {
               SELECT FROM api.alert_acknowledgements k
               WHERE k.environment_id = m.environment_id AND k.incident = encode(sha256(convert_to(
                 'failed' || chr(10) || m.id || chr(10) || to_char(
-                  (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+                  coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id), m.received_at)
                     AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                 'UTF8')), 'hex')
             )
@@ -964,7 +956,8 @@ export class PgMessageFigures implements MessageFiguresSource {
 
   /**
    * The messages whose interchange asked its partner for a CONTRL that has not come (#653), from the
-   * index of those that are awaited alone. As the in-app alerts, not past the days they look back.
+   * index of those that are awaited alone. Not past the days the in-app alerts look back, and not one
+   * sent before the api kept whether it asked: a partner that was asked nothing would be told late.
    */
   async #acknowledgements(): Promise<AwaitedAcknowledgements[]> {
     const { rows } = await this.#pool.query<{
@@ -976,7 +969,7 @@ export class PgMessageFigures implements MessageFiguresSource {
           coalesce(extract(epoch FROM now() - min(i.acknowledgement_awaited_since)), 0)::float8
             AS oldest_seconds
         FROM api.environments e
-        LEFT JOIN api.interchanges i ON i.environment_id = e.id
+        LEFT JOIN api.interchanges i ON i.environment_id = e.id AND i.acknowledgement_requested
           AND i.acknowledgement_awaited_since >= now() - make_interval(hours => $1)
         GROUP BY e.key`,
       [ALERT_WINDOW_DAYS * 24],

@@ -308,7 +308,7 @@ names the endpoint and its environment, as `connectors.json` does.
   that never sends a CONTRL should not be asked for one: leave `acknowledgementRequest` out of the
   envelope of its flows ([starting flows](starting-flows.md)).
 - **Resolved when**: the CONTRL arrives (the message becomes `acknowledged`, or `failed` when it
-  refuses the file), or nine days after the delivery, as the in-app alert.
+  refuses the file), or nine days after the delivery.
 
 ### LibrediMessageFiguresStale
 

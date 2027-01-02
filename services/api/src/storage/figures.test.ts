@@ -115,6 +115,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     // Nothing is awaited once it came, or refused the message; nor by an interchange that did not ask
     // for it (#653), nor by one recorded before the api knew.
     await sent("1002", true, ["acknowledged"]);
+    await sent("1005", true, ["failed"]);
     await sent("1003", false);
     await sent("1004", null);
 
@@ -122,12 +123,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     const count = (environment: string, state: string) =>
       figures.states.find((f) => f.environment === environment && f.state === state)?.count;
     expect(count("test", "received")).toBe(1);
-    expect(count("test", "failed")).toBe(2);
+    expect(count("test", "failed")).toBe(3);
     expect(count("production", "failed")).toBe(0);
     // What is done with is not counted: millions of messages, which the console and SQL can count.
     expect(count("test", "delivered")).toBeUndefined();
-    // Two failed, neither replayed: both wait for a person.
-    expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
+    // Three failed, the one its partner refused among them, none replayed: all wait for a person.
+    expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(3);
     // One replayed: its replay carries it on, it no longer waits.
     const replay = uuidv7(Date.now());
     await owner.query(
@@ -136,7 +137,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
       [replay, replayed],
     );
     const after = await new PgMessageFigures(api).read();
-    expect(after.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(1);
+    expect(after.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
     // The replay fails in turn: it waits for a person, its original still does not.
     let from = "received";
     for (const to of ["parsed", "failed"]) {
@@ -147,7 +148,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
       from = to;
     }
     const chain = await new PgMessageFigures(api).read();
-    expect(chain.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
+    expect(chain.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(3);
 
     // The message still `received`, a moment ago.
     const inStep = (environment: string, state: string) =>
@@ -218,6 +219,60 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
       awaited: 0,
       oldestSeconds: 0,
     });
+  });
+
+  it("counts a message once, whatever its interchanges, and from its delivery", async () => {
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('late', 'Late')");
+    const id = await message("outbound", ["parsed", "validated", "mapped"], "late");
+    await interchange(id, "3001");
+    await owner.query(
+      `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
+          recipient_id, control_reference, acknowledgement_requested)
+        SELECT id, 2, environment_id, direction, 'SENDER', 'RECIPIENT', '3002', true
+        FROM api.messages WHERE id = $1`,
+      [id],
+    );
+    await owner.query("SELECT api.record_transition($1, 'mapped', 'delivered', 'worker')", [id]);
+    // Received long ago, and delivered now: its partner has just got it.
+    await owner.query(
+      "UPDATE api.messages SET received_at = now() - interval '20 days' WHERE id = $1",
+      [id],
+    );
+    const { acknowledgements } = await new PgMessageFigures(api).read();
+    expect(acknowledgements.find((f) => f.environment === "late")).toMatchObject({ awaited: 1 });
+  });
+
+  it("reads no table whole that grows with the traffic", async () => {
+    // The statements themselves, each explained where PostgreSQL scans a table only for want of an
+    // index: on the few rows of a test, it would choose to.
+    const client = await api.connect();
+    const scanned: string[] = [];
+    const explain = {
+      query: async (text: string, values?: unknown[]) => {
+        const { rows } = await client.query<{ "QUERY PLAN": unknown }>(
+          `EXPLAIN (FORMAT JSON) ${text}`,
+          values,
+        );
+        JSON.stringify(rows[0]?.["QUERY PLAN"], (_, value: unknown) => {
+          const node = value as { "Node Type"?: string; "Relation Name"?: string } | null;
+          if (node?.["Node Type"] === "Seq Scan") scanned.push(node["Relation Name"] ?? "?");
+          return value;
+        });
+        return client.query(text, values);
+      },
+    };
+    try {
+      await client.query("SET enable_seqscan = off");
+      await new PgMessageFigures(explain as unknown as pg.Pool).read();
+      const growing = ["messages", "interchanges", "transitions", "alert_acknowledgements"];
+      expect(scanned.filter((table) => growing.includes(table))).toEqual([]);
+      // What would be seen: a question that no index answers.
+      await explain.query("SELECT count(*) FROM api.messages WHERE state = 'mapped'");
+      expect(scanned).toContain("messages");
+    } finally {
+      await client.query("RESET enable_seqscan");
+      client.release();
+    }
   });
 
   it("no longer counts a failed message once its alert is acknowledged, or after nine days (#668)", async () => {
