@@ -61,7 +61,8 @@ These change in any release, without a note:
 - **What the services say to each other**: the jobs of the queues, and the interfaces of
   [the connectors](../contracts/openapi/connectors.yaml) and
   [the translator](../contracts/openapi/translator.yaml). They stay compatible from one version to
-  the next only, for [rolling upgrades](upgrades.md#contracts-between-services).
+  the next only, so that the new version takes the jobs that the one before left in the queues
+  ([contracts between services](upgrades.md#contracts-between-services)).
 - **The console**: its pages, its addresses and its words. Automate with the api.
 - **The logs**: their messages and fields ([observability](observability.md)). Alert on metrics.
 - **The packages and modules of this repository** (`@libredi/...`, the Go code): they are parts of
