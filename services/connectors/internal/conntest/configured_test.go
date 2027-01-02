@@ -71,7 +71,7 @@ func byName(t *testing.T, cfg *service.Config, opener Opener) map[string]Check {
 	t.Helper()
 	found := map[string]Check{}
 	// Not under a lock: the race detector fails the test if two are reported at once.
-	CheckConfigured(t.Context(), cfg, env, opener, func(c Check) {
+	CheckConfigured(t.Context(), cfg, env, opener, false, func(c Check) {
 		if _, twice := found[c.Name]; twice {
 			t.Errorf("two checks for %s", c.Name)
 		}

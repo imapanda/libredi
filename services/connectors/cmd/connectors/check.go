@@ -37,10 +37,19 @@ func checkEndpoints(getenv func(string) string, stdout io.Writer) int {
 	if err != nil {
 		return refuse(err.Error())
 	}
+	shadow, err := service.ShadowDir(getenv)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	if err := cfg.CheckShadow(shadow); err != nil {
+		return refuse(err.Error())
+	}
 	policy, err := cfg.EgressPolicy()
 	if err != nil {
 		return refuse(err.Error())
 	}
+	// In shadow mode nothing is reached, by this command no more than by the service.
+	policy.RefuseAll = shadow != ""
 	egress.SetDefault(policy)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -57,7 +66,7 @@ func checkEndpoints(getenv func(string) string, stdout io.Writer) int {
 			opener = store
 		}
 	}
-	conntest.CheckConfigured(ctx, cfg, getenv, opener, func(c conntest.Check) {
+	conntest.CheckConfigured(ctx, cfg, getenv, opener, shadow != "", func(c conntest.Check) {
 		write(c)
 		if c.Level == conntest.Fail {
 			code = 1
