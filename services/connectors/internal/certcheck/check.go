@@ -149,7 +149,7 @@ func (c *Checker) key(t Target) string { return c.env(t) + "/" + t.Endpoint }
 // checkOne checks one target under a lease of its own.
 func (c *Checker) checkOne(ctx context.Context, t Target) error {
 	return lease.Hold(ctx, c.Leases, "certcheck:"+c.key(t), c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
-		return c.check(ctx, t)
+		return c.guarded(ctx, t)
 	})
 }
 
@@ -203,7 +203,7 @@ func (c *Checker) CheckOnce(ctx context.Context) error {
 	err := lease.Hold(ctx, c.Leases, c.leaseKey(), c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
 		var errs []error
 		for _, t := range c.Targets {
-			if err := c.check(ctx, t); err != nil {
+			if err := c.guarded(ctx, t); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", t.Endpoint, err))
 			}
 		}
@@ -217,6 +217,12 @@ func (c *Checker) CheckOnce(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+// guarded is check, a panic on what a server answers being the failure of its endpoint.
+func (c *Checker) guarded(ctx context.Context, t Target) (err error) {
+	defer obs.Recovered(&err)
+	return c.check(ctx, t)
 }
 
 func (c *Checker) now() time.Time {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -149,6 +150,10 @@ type Poller struct {
 	// SetAside, when set, is told of each message that holds no file to take (none, too many, or not a
 	// mail that can be read) or a file refused for good, once it is in the error mailbox.
 	SetAside func()
+	// RefusedPause, when set, is how long every replica leaves the mailbox alone once it refused the login, or
+	// this poller for another reason that trying again could make worse: Run goes on after it, where it
+	// ends without.
+	RefusedPause time.Duration
 	// Polled, when set, is told of each poll that went through every unseen message, clean when none
 	// failed. Not of one that stopped on the way: the server or the intake no longer answered.
 	Polled   func(clean bool)
@@ -191,6 +196,8 @@ func (p *Poller) leaseKey() string { return "imap:" + p.Endpoint }
 // pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
 // leaves the mailbox alone until then.
 func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Received, wait time.Duration, err error) {
+	// What a server or a mail holds, a library parses: a panic there is the failure of this mailbox.
+	defer obs.Recovered(&err)
 	wait = interval
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
 		return nil, wait, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
@@ -219,6 +226,9 @@ func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
 		p.failedLogins = 0
 	}
 	wait := retry.Wait(err, interval)
+	if retry.IsPermanent(err) {
+		return max(wait, p.RefusedPause)
+	}
 	if p.failedLogins > 1 {
 		wait = max(wait, loginBackoff(interval, p.failedLogins))
 	}
@@ -805,13 +815,17 @@ func safeName(name string) string {
 // Run polls every interval until ctx is done: one poll an interval for all the replicas of a
 // database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
 // other errors go to onError, which may be nil. A login refused for its
-// credentials stops Run after reporting it; after other login failures in a row, Run waits
+// credentials stops Run after reporting it, or with RefusedPause makes every replica wait that long;
+// after other login failures in a row, Run waits
 // longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, wait, err := p.pollOnce(ctx, interval)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
 			onError(err)
+		}
+		if p.RefusedPause > 0 {
+			err = retry.NotPermanent(err)
 		}
 		return wait, err
 	})

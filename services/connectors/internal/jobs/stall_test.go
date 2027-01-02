@@ -86,30 +86,38 @@ func (q *silent) Commit(ctx context.Context, c Claim, lease time.Duration) (bool
 // A statement that never answers ends by itself, and the consumer goes on: it claims again, and
 // the slot of a job it could not give back is free for the next one.
 func TestConsumerGoesOnAfterAStatementThatNeverAnswers(t *testing.T) {
-	for statement, failure := range map[string]error{
-		"claim":       nil,
-		"release":     errors.New("partner down"),
-		"defer":       retry.After(ErrBusy, time.Millisecond),
-		"dead letter": retry.Permanent(errors.New("refused")),
+	for name, tc := range map[string]struct {
+		statement string
+		failure   error
+		retryFor  time.Duration
+	}{
+		"claim":                        {"claim", nil, 0},
+		"release":                      {"release", errors.New("partner down"), 0},
+		"defer":                        {"defer", retry.After(ErrBusy, time.Millisecond), 0},
+		"defer, in a partner's outage": {"defer", errors.New("partner down"), time.Hour},
+		"dead letter":                  {"dead letter", retry.Permanent(errors.New("refused")), 0},
 	} {
-		t.Run(statement, func(t *testing.T) {
-			q := &silent{Memory: &Memory{}, times: map[string]int{statement: 1}}
+		t.Run(name, func(t *testing.T) {
+			q := &silent{Memory: &Memory{}, times: map[string]int{tc.statement: 1}}
 			send(t, q, `"first"`)
 			send(t, q, `"second"`)
 			second := make(chan struct{})
 			c := consumer(t, q, func(_ context.Context, j ClaimedJob, _ JobContext) error {
 				if string(j.Message) == `"first"` {
-					return failure
+					return tc.failure
 				}
 				close(second)
 				return nil
-			}, func(o *Options) { o.Concurrency, o.Lease, o.Heartbeat = 1, 3*time.Second, -1 }) // a statement takes a third of the lease at most
+			}, func(o *Options) {
+				o.Concurrency, o.RetryFor = 1, tc.retryFor
+				o.Lease, o.Heartbeat = 3*time.Second, -1 // a statement takes a third of the lease at most
+			})
 			c.Start()
 			defer c.Stop(time.Second)
 			select {
 			case <-second:
 			case <-time.After(30 * time.Second):
-				t.Fatalf("the second job never ran: the %s that never answered holds the consumer", statement)
+				t.Fatalf("the second job never ran: the %s that never answered holds the consumer", tc.statement)
 			}
 		})
 	}

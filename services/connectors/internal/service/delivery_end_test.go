@@ -125,7 +125,8 @@ func TestADeliveryGivenUpFailsItsMessageOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var clock atomic.Int64
 			clock.Store(time.Now().UnixNano())
-			q := &jobs.Memory{Now: func() time.Time { return time.Unix(0, clock.Load()) }}
+			now := func() time.Time { return time.Unix(0, clock.Load()) }
+			q := &jobs.Memory{Now: now}
 			job := envelope(t, message, map[string]any{"endpoint": "partner", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})
 			if _, err := q.Send(t.Context(), DefaultQueue, job, 0); err != nil {
 				t.Fatal(err)
@@ -137,19 +138,23 @@ func TestADeliveryGivenUpFailsItsMessageOnce(t *testing.T) {
 				clock.Add(int64(2 * time.Second))
 			}
 			var sends atomic.Int32
-			s := &Service{log: noLog, now: time.Now, senders: map[string]sender{
+			s := &Service{log: noLog, now: now, senders: map[string]sender{
 				senderKey("test", "partner"): func(context.Context, Delivery) error {
 					sends.Add(1)
 					return errors.New("connection refused")
 				}}}
 			c, err := jobs.NewConsumer(jobs.Options{Queue: q, Queues: []string{DefaultQueue}, Handler: s.handle, Result: s.result,
-				MaxAttempts: 3, Poll: 5 * time.Millisecond, Backoff: func(int) time.Duration { return 0 }, Logger: noLog})
+				MaxAttempts: 3, Poll: 5 * time.Millisecond, Backoff: func(int) time.Duration { return 0 }, Logger: noLog,
+				Lease: 24 * time.Hour}) // the time below goes by while a job runs too
 			if err != nil {
 				t.Fatal(err)
 			}
 			c.Start()
 			defer c.Stop(time.Second)
-			eventually(t, "the dead letter", func() bool { return len(q.Dead(DefaultQueue)) == 1 })
+			eventually(t, "the dead letter", func() bool {
+				clock.Add(int64(time.Minute)) // a delivery waits for an endpoint that is down between two tries
+				return len(q.Dead(DefaultQueue)) == 1
+			})
 			if int(sends.Load()) != tc.sends {
 				t.Errorf("sent %d times, want %d", sends.Load(), tc.sends)
 			}

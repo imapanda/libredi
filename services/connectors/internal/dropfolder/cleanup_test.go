@@ -73,7 +73,8 @@ func TestAFileWrittenAgainWhileTheIntakeRecordedItIsNotLost(t *testing.T) {
 			} else if _, err := w.Scan(t.Context()); err != nil { // first sighting
 				t.Fatal(err)
 			}
-			if got, err := w.Scan(t.Context()); err == nil || !strings.Contains(err.Error(), "changed after it was taken") || len(got) != 1 {
+			got, err := w.Scan(t.Context())
+			if said := err != nil && strings.Contains(err.Error(), "until its marker"); len(got) != 1 || said != (pickup == PickupMarker) || said != (err != nil) {
 				t.Fatalf("took %v, %v; want the first export, and the second one left", got, err)
 			}
 			if !slices.Contains(files(t, dir), "despatch.csv") {
@@ -150,7 +151,7 @@ func TestTheMarkerOfAFileWrittenAgainStays(t *testing.T) {
 				}}
 			writeAt(t, p, "first export", t0)
 			writeAt(t, p+".ok", "", t0)
-			if got, err := w.Scan(t.Context()); err == nil || len(got) != 1 {
+			if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 {
 				t.Fatalf("took %v, %v; want the first export, and the second one left", got, err)
 			}
 			if _, err := w.Scan(t.Context()); err != nil {
