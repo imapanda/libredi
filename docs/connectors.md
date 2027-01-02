@@ -226,9 +226,8 @@ fails every time is not downloaded, archived and offered for ever (#275), the co
 its failures in a row, for every replica and across restarts (the table
 `connectors.file_failures`), and set it aside:
 
-- at once when the intake refuses it for good (a 4xx that retrying cannot change, such as 413,
-  over what its partner may send), code `REFUSED`, or when a drop folder's file is over the
-  archive's limit, code `TOO_LARGE`;
+- at once when the intake refuses it for good (413, over what its partner may send), code `REFUSED`,
+  or when a drop folder's file is over the archive's limit, code `TOO_LARGE`;
 - after `poll.maxFailures` failures in a row (5 by default), code `FAILED`.
 
 A file set aside moves to `poll.quarantineDir` on an SFTP or FTP server (left in place when
@@ -372,12 +371,15 @@ an hour; a poll that does not fail at the login goes back to the interval.
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
-reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
-will not change (422: the object is missing or of another size; 413: over what the partner may
-send, #398), anything else is tried again (429: a rate or a quota of the partner, later). A file
-of a remote server refused for good (413 or 422) is [set aside](#files-that-keep-failing) until a
-person releases it or it changes; it does not stop the polling of its endpoint. Any other refusal (a
-token refused, a role missing) is the endpoint's, and stops its poller, which says why.
+reading of the answers are written once:
+
+- **413** refuses the file, for good: it is over what the partner may send (#398). It is
+  [set aside](#files-that-keep-failing) until a person releases it or it changes, and the polling of
+  its endpoint goes on.
+- **Another 4xx but 408 and 429** refuses the connectors or their configuration, not the file: their
+  token, its role, an endpoint the api does not have (422). Every file stays at its source, each
+  poll stops at the first one, and the alert `LibrediIntakeRefused` fires.
+- **429** (a rate or a quota of the partner) and anything else are tried again later.
 
 ## Files out
 

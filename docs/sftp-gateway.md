@@ -264,9 +264,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    later). See [what a partner may send](operations.md#what-a-partner-may-send). SFTPGo can also
    stop a large upload before it ends: the `max_upload_file_size` filter of the user.
 
-The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
-handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file
-over 50 MiB is refused (413) as soon as it passes the limit, and the archive keeps nothing of it.
+The hook writes the uploaded file to the archive as it reads it, never holding it whole, and handles
+8 uploads at once; the others wait up to 50 seconds for their turn, then get a 503, and the sweeper
+sends them again. A file over 50 MiB is refused (413) as soon as it passes the limit, and the
+archive keeps nothing of it.
 
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
@@ -305,14 +306,14 @@ is removed, whatever its name.
 ### Files left in in
 
 SFTPGo calls the hook once per upload. When the call fails (the api or the connectors restarting,
-PostgreSQL unavailable, an api slower than SFTPGo's timeout), the file waits in `in/.waiting/`, while
-the partner believes it delivered. The **sweeper** of the connectors (`sftpGateway.sweep`, under a
-lease so that one replica sweeps) lists that folder for each user every `interval` (5 minutes by
-default), and sends each file through the steps of the hook, the oldest first: the archive, then the
-intake. The file is then moved to `in/.processed/`, as the rule would have moved it. An empty file,
-one over what its partner may send, or one over 50 MiB, goes to `in/.rejected/` for a person to look
-at. `libredi_sftp_gateway_swept_total` counts what the sweeper did by `outcome`: `recorded`,
-`rejected`, or `failed` (left for the next sweep).
+PostgreSQL unavailable, an api slower than SFTPGo's timeout), the file waits in `in/.waiting/`,
+while the partner believes it delivered. The **sweeper** of the connectors (`sftpGateway.sweep`,
+under a lease so that one replica sweeps) lists that folder for each user every `interval` (5
+minutes by default), and sends each file through the steps of the hook, those that failed least
+first, then the oldest: the archive, then the intake. The file is then moved to `in/.processed/`, as
+the rule would have moved it. An empty file, one over what its partner may send, or one over 50 MiB,
+goes to `in/.rejected/` for a person to look at. `libredi_sftp_gateway_swept_total` counts what the
+sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
 
 A file can also stay in `in/` itself: with the rules of an earlier version, which move nothing when
 the call fails, or when SFTPGo stopped between the end of the upload and the call. The sweeper takes
