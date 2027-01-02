@@ -14,8 +14,9 @@ senders. It does no I/O of its own: email and webhooks are sent by the connector
 | `stuck` | The message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` | `stuckAfterMinutes`, or `null` for never |
 | `missing-acknowledgement` | The message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN moved it to `acknowledged`; the worker gives this rule outbound messages only (an inbound one goes to the ERP, which sends none), and leaves out a message whose interchange asked its partner for no CONTRL (UNB 0031 not `1`: `acknowledgementRequest` of the flow's envelope), as the database recorded it when it was sent (#653), or else as the file it sent says (#572) | `acknowledgementWithinMinutes`, or `null` for never |
 
-The connectors also report problems of an **endpoint**, which has no message and no state (#329):
-they build the incident with `endpointIncident(kind, endpoint)` and hand it to `sendAlerts`.
+There are also incidents of an **endpoint**, which has no message and no state (#329), built with
+`endpointIncident(kind, endpoint)`. No service sends them yet: the connectors, in Go, log theirs,
+and Prometheus alerts on their metrics ([health dashboards](../../docs/health-dashboards.md)).
 
 | Kind | When |
 | --- | --- |
@@ -87,8 +88,7 @@ This package makes no network call. Only the `connectors` service reaches the In
 A sender resolves once the job is sent, and throws if it could not be: the alert is then tried
 again. The job is `transport.deliver` of [`contracts/jobs`](../../contracts/jobs) (#311): the worker
 archives the event (webhook) or the email text, and the job names the archived file and the
-outbound endpoint of the connectors that the channel stands for. How a channel names that endpoint
-is [#315](https://github.com/imapanda/libredi/issues/315).
+outbound endpoint of the connectors that the channel names (`endpoint`).
 
 ## Email
 
@@ -105,7 +105,3 @@ speak SMTP.
   nothing (#572).
 - A digest (one email for many incidents at once) would help on a bad day; today each incident is
   one email.
-- Where the settings live: the worker reads them from `alerts/alerts.json` of the configuration
-  folder (#420, [operations](../../docs/operations.md#alerts)); a table of the api, edited in the
-  console's alert screen, is [#135](https://github.com/imapanda/libredi/issues/135). The SMTP and
-  webhook credentials are those of the connectors' endpoints.

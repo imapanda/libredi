@@ -136,7 +136,8 @@ specification to a draft mapping with its fixtures, and the flow around it (#143
 | `draft_flow` | Saves `<drafts>/<name>/flow.yaml` around the draft mapping, with a copy of the ERP format named (one in use, in a folder of the server). It checks the flow as `libredi convert` does, converts the samples given through it (the ERP files in `converted/`, only their count reported), and adds a Flow section to `REVIEW.md`. Then a person imports it into test with [`libredi flow import`](../packages/cli/README.md#libredi-flow-import) |
 
 ```sh
-libredi-mcp --drafts ~/libredi-drafts ~/partner-guides
+mkdir -p ~/libredi-drafts      # it must exist
+node /path/to/libredi/packages/mcp-local/src/main.ts --drafts ~/libredi-drafts ~/partner-guides
 ```
 
 - **Every field that reads the input cites the specification.** `draft_mapping` refuses a draft
@@ -224,5 +225,5 @@ The server keeps no log of its own and makes no network connection.
 
 - The tools that act on an instance (partners, flows, test files, replay in test) are those of the
   [remote MCP server](mcp-remote.md).
-- No tool converts to a file, promotes or sends anything to a partner; the only writes are the
-  drafts above, in their folder. `libredi convert` will get a tool once it exists.
+- No tool promotes or sends anything to a partner; the only writes are the drafts above, in their
+  folder (`draft_flow` also converts the samples of its draft there).

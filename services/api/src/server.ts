@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { databaseFault, databaseMayPass } from "@libredi/db";
 import {
   createLogger,
+  errorFields,
   FORWARDERS_VARIABLE,
+  readLogLevel,
   readMetricsPort,
   trustedForwarders,
   waitFor,
@@ -32,7 +34,7 @@ import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
-export { SERVICE } from "./app.ts";
+export { SERVICE };
 
 export interface ApiServer {
   readonly server: Server;
@@ -88,9 +90,15 @@ const requestOfLog = (request: FastifyRequest) => ({
   remoteAddress: request.ip,
 });
 
-/** How the api logs, unless a test says otherwise. */
+/**
+ * How the api logs, unless a test says otherwise: the fields of every service
+ * (docs/observability.md), so that one search finds the lines of all of them.
+ */
 export const logOptions = (env: NodeJS.ProcessEnv) => ({
-  level: env["LOG_LEVEL"] || "info",
+  level: readLogLevel(env),
+  base: { service: SERVICE },
+  timestamp: () => `,"time":"${new Date().toISOString()}"`,
+  formatters: { level: (label: string) => ({ level: label }) },
   // Never write a credential to the logs, whatever a serializer decides to include.
   redact: ["req.headers.authorization", "req.headers.cookie"],
   serializers: { req: requestOfLog },
@@ -201,6 +209,10 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
+  let unusable: string | undefined;
+  const library = await loadSampleLibrary(env, (problem) => {
+    unusable = problem;
+  });
   // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
   const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
   // The settings and the incidents are in the database when there is one: the worker's sweeps
@@ -222,7 +234,7 @@ export async function createApiServer(
     shutdown,
     tokens,
     endpointTester: endpointTesterFromEnv(env),
-    samples: new SampleValidator(await loadSampleLibrary(env), {
+    samples: new SampleValidator(library, {
       ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
     }),
     // A statement on the api's own connections (#705): a port that answers says nothing of a wrong
@@ -241,6 +253,10 @@ export async function createApiServer(
   });
   app.addHook("onClose", async () => forwarders.close());
   await app.ready();
+  if (unusable !== undefined) {
+    // A file of the configuration, not one of a partner: its name and its fault can be told.
+    app.log.error({ reason: unusable }, "no sample can be checked: the registries cannot be used");
+  }
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
   }
@@ -251,7 +267,7 @@ export async function createApiServer(
       : startMessageMetrics({
           source: storage.figures,
           onError: (error) =>
-            app.log.warn({ err: error }, "cannot count the messages for the metrics"),
+            app.log.warn(errorFields(error), "cannot count the messages for the metrics"),
         });
   // Ahead of Fastify: past what this replica can handle, a request is refused before anything of it
   // is read or looked up.

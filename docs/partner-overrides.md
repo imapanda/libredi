@@ -23,17 +23,17 @@ is reported, not how it is described.
 | Accept a code the directory does not have | `codeLists`: `add` |
 | Refuse a code the directory has | `codeLists`: `remove` |
 | Stop treating a list as complete, or start | `codeLists`: `closed` |
+| Require a segment or a group, limit how often it may occur | `messages`: `nodes` |
+| Make an issue a warning, an error, or ignore it | `severity` |
 
 A code list only judges a value when it is **closed** (every valid value is in it). On an open list
 (`"closed": false`, which the directory uses for lists kept by someone else) a code that is not in
 the list is not an error, so `add` and `remove` change nothing there unless the document also sets
 `"closed": true`, or the validator is asked to look at all the lists (`codeLists: "all"`), where
 the code is a warning. The registries the generator writes mark every list closed.
-| Require a segment or a group, limit how often it may occur | `messages`: `nodes` |
-| Make an issue a warning, an error, or ignore it | `severity` |
 
-For example, a retailer that sends orders with a 12-character order number, always dates them, uses
-its own code `AG` for agents, refuses the code `SU` and may repeat a quantity at most twice (`SG25`
+For example, a retailer that sends orders with a 12-character order number, adds the code `ZAG` for
+its agents, refuses the code `SU` and may repeat a quantity at most twice (`SG25`
 is the line group of ORDERS in D.96A; group identifiers change from one directory to another,
 so look them up in the registry of yours):
 
@@ -43,8 +43,8 @@ so look them up in the registry of yours):
   "name": "Orders from Retailer",
   "directory": { "agency": "UN", "version": "D", "release": "96A" },
   "dataElements": { "1004": { "maxLength": 12 } },
-  "codeLists": { "3035": { "add": { "AG": { "name": "Agent" } }, "remove": ["SU"] } },
-  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG25/QTY": { "maxOccurs": 2 } } } }
+  "codeLists": { "3035": { "add": { "ZAG": { "name": "Agent" } }, "remove": ["SU"] } },
+  "messages": { "ORDERS": { "nodes": { "SG25/QTY": { "maxOccurs": 2 } } } }
 }
 ```
 

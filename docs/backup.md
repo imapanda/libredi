@@ -25,15 +25,16 @@ Make a key pair once, **on another machine than the server** (your laptop, the b
 clone of Libredi (no `.env` is needed: the image is built alone, not by Compose):
 
 ```bash
-docker build --quiet --tag libredi-postgres infra/postgres
+image=libredi-postgres
+docker build --quiet --tag "$image" infra/postgres
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
   --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
   --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
 ```
 
-Without a clone, the published image of your release does the same: replace `libredi-postgres`
-with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the server's `.env`).
+Without a clone, the published image of your release does the same: skip the build, and set
+`image=ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the server's `.env`).
 
 - **`libredi-backup.pub`** (`age1...`) goes to the server, for example in
   `/etc/libredi/backup-recipients.txt`. Several lines are several keys, any of which opens the
@@ -86,7 +87,7 @@ exists, and removes what it wrote if it fails half-way:
 | `database.dump.age` | `pg_dump` of the database, in its custom format (compressed, restored object by object), with the owner of each object |
 | `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`), which Libredi's roles do not use, are not, nor is `ALTER ROLE ... SET`, which `migrate` sets again at the next start |
 | `sftpgo.dump.age`, `sftpgo-keys.tar.age`, `sftpgo-folders.tar.age` | The SFTP gateway, when the stack has one (profile `sftp`): its database (the partners' users, their keys, the upload rule); its host keys, which partners pin (a server restored with new host keys would be refused by every partner); and the folders of its files, without the files, because SFTPGo refuses a partner whose home folder is missing |
-| `config.tar.age` | The configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default, or `--config`): `connectors.json` with every endpoint and the SFTP gateway's users, the registries and the alert settings that the worker reads (the flows are in the database, #452). Without `secrets/` and `alertmanager/`, which hold passwords and keys (below), unless `--config-secrets`. `--no-config` leaves the folder out |
+| `config.tar.age` | The configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default, or `--config`): `connectors.json` with every endpoint and the SFTP gateway's users, the registries, the alert settings and the retention policy that the worker reads (the flows are in the database, #452). Without `secrets/` and `alertmanager/`, which hold passwords and keys (below), unless `--config-secrets`. `--no-config` leaves the folder out |
 | `archive.tar.age` | The objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes: the script checks every one first and refuses to back up a damaged archive |
 | `backup.txt` | When, the version of PostgreSQL, the latest migration, the number of objects, the public keys it is encrypted to, and the fingerprint of the key that signed it |
 | `SHA256SUMS` | The checksums of the files above as written, so a backup is checked without its key |
@@ -264,9 +265,9 @@ is wrong or done:
 ```cron
 MAILTO=ops@example.org
 # Every night: back up, then copy off the machine with your usual tool.
-15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive ./data/archive --metrics /var/lib/node_exporter/textfile >/dev/null
+15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive ./data/archive --metrics ./data/metrics >/dev/null
 # Every 10 minutes: how full the volumes are.
-*/10 * * * * cd /srv/libredi && scripts/check-storage.sh --archive ./data/archive --backups /backups --metrics /var/lib/node_exporter/textfile
+*/10 * * * * cd /srv/libredi && scripts/check-storage.sh --archive ./data/archive --backups /backups --metrics ./data/metrics
 ```
 
 And, every week, **on the machine that holds the private key** (with a clone of Libredi for the
@@ -294,9 +295,10 @@ Two ways, which work together:
 - **Prometheus**: with `--metrics`, the scripts write their figures for the textfile collector of
   [node_exporter](https://github.com/prometheus/node_exporter)
   (`--collector.textfile.directory`), which the job `libredi-host` of
-  [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) scrapes (its target is
-  `node-exporter:9100`, that of [`compose.monitoring.yaml`](monitoring.md); put the address of your
-  own if you run one elsewhere). The rules of
+  [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) scrapes (its target is the
+  `node-exporter` of [`compose.monitoring.yaml`](../compose.monitoring.yaml), which reads
+  `LIBREDI_METRICS_PATH` of `.env`, `./data/metrics` by default, the folder that the crontab above
+  gives to `--metrics`; for a node_exporter of your own, change both). The rules of
   [`alerts.yml`](../infra/observability/prometheus/alerts.yml), tested by
   [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml):
 

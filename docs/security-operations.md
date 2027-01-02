@@ -22,7 +22,7 @@ in a ticket.
 | Backup public keys (`backup-recipients.txt`) | The server, `/etc/libredi/` | Not a secret | | Copied again from the private key |
 | Backup signing key (`backup-signing.key`, SSH) | The server, `/etc/libredi/` | The server only | Its public part beside the backup private key | Make a new one; older backups keep the old public key |
 | API tokens | The program that uses each (an ERP integration, a person's password manager); only their SHA-256 in the database | The token's user | No: a lost token is revoked and replaced | Revoke it, create another |
-| Bootstrap token `LIBREDI_ADMIN_TOKEN` | `.env`, until the first admin token is created with it (24 h at most) | The installer | No | `scripts/new-admin-token.sh` |
+| Bootstrap token `LIBREDI_ADMIN_TOKEN` | `.env`, until the first admin token is created with it (24 h at most) | The installer | No | `scripts/new-admin-token.sh`, then `docker compose up --detach api` |
 | Service secret `CONNECTORS_API_SECRET` | `.env`; the api and the connectors read it | The operators | Password manager | Set a new one |
 | Database passwords (`POSTGRES_PASSWORD`, `LIBREDI_*_DB_PASSWORD`, `SFTPGO_DB_PASSWORD`) | `.env` | The operators | Password manager | Set new ones |
 | Files of `config/secrets/` (the intake token, the SFTP gateway's hook password, the sweeper's API key, endpoint passwords given by file) | The server, mounted read-only into the services | The operators | Password manager | Make new ones, as [install](install.md) does |
@@ -93,8 +93,10 @@ ssh-keygen -t ed25519 -N '' -C libredi-backup -f /etc/libredi/backup-signing.key
 
 In every case: **cut first, look second, tell third**. Write down what you saw and did, with the
 times, somewhere off the server. The audit log is the api's, on the console's *Audit log* page or
-`GET /api/audit` (admin): it is kept in the database, shared by the replicas, and nothing but the
-api writes to it (#484). A change that cannot be recorded there is not made, the revocation of a
+`GET /api/audit` (admin): it is kept in the database, shared by the replicas, and lists what the
+api recorded (#484). The worker and the database write entries of their own in the same table
+(`retention.apply`, `message.legal-hold`, `message.duplicate-interchange`), which only a query
+of `api.audit_log` shows. A change that cannot be recorded there is not made, the revocation of a
 token and the turning off of a partner included. When the database refuses to write (a full disk),
 the api answers with an error: cut by stopping what lets them in instead
 (`docker compose stop proxy` for the api and the console, `sftp-gateway` and `connectors` for the
@@ -103,21 +105,26 @@ partners), or disable the partner's gateway user.
 Data-protection law may oblige you to notify a breach of personal data within a short time: involve
 whoever is responsible for that in your organisation as soon as personal data may be involved.
 
+The commands below read your admin token from `.auth`, a file only you can read (`rm .auth` at the
+end): on a command line, every user of the machine would see it.
+
 ```bash
+(umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
 # The audit log, newest first, a page at a time (nextCursor), as JSON lines:
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl -s -H @.auth \
   "http://127.0.0.1:8080/api/audit?limit=100" | jq -c '.items[]'
 ```
 
 ### A leaked API token
 
-1. **Revoke it**, or rotate it with no grace period when a program must go on with a new secret:
+1. **Revoke it**, or rotate it with no grace period when a program must go on with a new secret (the
+   new one lasts `expiresInDays`, 90 when it is not given; the connectors' own takes 365):
 
    ```bash
-   curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" \
+   curl -s -X DELETE -H @.auth \
      http://127.0.0.1:8080/api/tokens/<id>
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-     -d '{"graceHours":0}' http://127.0.0.1:8080/api/tokens/<id>/rotation
+   curl -s -H @.auth -H 'content-type: application/json' \
+     -d '{"graceHours":0,"expiresInDays":90}' http://127.0.0.1:8080/api/tokens/<id>/rotation
    ```
 
    The revocation takes effect at once on every api replica.
@@ -125,7 +132,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 2. **See what it did**: every entry it made, with `tokenId`:
 
    ```bash
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+   curl -s -H @.auth \
      "http://127.0.0.1:8080/api/audit?tokenId=<id>&limit=100" |
      jq -r '.items[] | "\(.at) \(.action) \(.environment) \(.targetId) \(.outcome)"'
    ```
@@ -158,7 +165,7 @@ you do not expect):
 2. List what came in under its name since the leak, and check each file with the partner:
 
    ```bash
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -G http://127.0.0.1:8080/api/messages \
+   curl -s -H @.auth -G http://127.0.0.1:8080/api/messages \
      --data-urlencode environment=production --data-urlencode partnerId=<id> \
      --data-urlencode receivedFrom=2026-12-01T00:00:00Z --data-urlencode limit=100 |
      jq -r '.items[] | "\(.receivedAt) \(.id) \(.state) \(.fileName)"'
@@ -195,7 +202,10 @@ Rotating the key alone is not enough: a copy taken before still opens with the o
 
 **The age private key**: whoever has it and a backup reads the database (configuration, messages,
 token hashes, the gateway's users) and the archive (partner files). Stored endpoint secrets stay
-sealed unless the private sealing key leaked too.
+sealed unless the private sealing key leaked too. The backup also holds the gateway's private
+SSH host keys (make new ones, and tell the partners first), the password verifiers of the
+database roles (set new passwords, above), and, in a backup made with `--config-secrets`, the
+files of `config/secrets/` and `config/alertmanager/`: change those too.
 
 1. Make a new key pair on another machine than the server, put the new public key in
    `backup-recipients.txt` and remove the old one ([backup](backup.md#the-keys)).
@@ -217,8 +227,9 @@ Someone sends as the partner, or the partner's own system is compromised.
    are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
    To stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
    Over the SFTP gateway, disable its gateway user too (above), which also closes its open sessions:
-   nobody uploads or reads there with its credentials. To stop reaching its servers or its mailbox,
-   remove the `poll` of their endpoints from `config/connectors/connectors.json` and restart the
+   nobody uploads or reads there with its credentials. To stop reaching its servers, remove
+   the `poll` of their endpoints from `config/connectors/connectors.json`, and for a mailbox its
+   whole entry (a mailbox without `poll` keeps the connectors from starting), then restart the
    connectors (`docker compose restart connectors`).
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints
    from `connectors.json` and restart the connectors. A delivery for an endpoint they no longer have

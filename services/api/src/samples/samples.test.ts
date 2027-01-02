@@ -2,14 +2,19 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { FixturesBusy } from "../configuration/mappings.ts";
 import { ConfigurationService } from "../configuration/service.ts";
-import { EMPTY_LIBRARY, loadSampleLibrary, type SampleLibrary } from "./library.ts";
+import {
+  EMPTY_LIBRARY,
+  loadSampleLibrary,
+  readSampleLibrary,
+  type SampleLibrary,
+} from "./library.ts";
 import { CallCounter, RUNS_PER_MINUTE, SAMPLES_PER_MINUTE } from "./routes.ts";
 import { SampleValidator, type SampleValidatorOptions } from "./validator.ts";
 
@@ -108,7 +113,8 @@ async function setup(library?: SampleLibrary, options: SampleValidatorOptions = 
   return { app, configuration, audit, post, get, viewer };
 }
 
-describe("validating a sample in test", () => {
+// Each starts a worker thread, some several.
+describe("validating a sample in test", { timeout: 30_000 }, () => {
   const apps: { close(): Promise<unknown> }[] = [];
   afterAll(async () => {
     for (const app of apps) await app.close();
@@ -132,7 +138,7 @@ describe("validating a sample in test", () => {
   });
 
   it("uses the registry configured, and the partner overrides named", async () => {
-    const library = await loadSampleLibrary(exampleFolders());
+    const library = await readSampleLibrary(exampleFolders());
     const { app, post, get, audit } = await setup(library);
     apps.push(app);
     expect((await get("/environments/test/samples/library")).json()).toEqual({
@@ -235,12 +241,60 @@ describe("validating a sample in test", () => {
     }
   });
 
-  it("stops the start-up on a document that is not a registry", async () => {
-    const folder = mkdtempSync(join(tmpdir(), "libredi-registries-"));
+  it("checks no sample when a registry cannot be used, and says which: the api itself starts", async () => {
+    const { LIBREDI_REGISTRY_DIR: folder } = exampleFolders();
     writeFileSync(join(folder, "broken.json"), JSON.stringify({ schemaVersion: 1 }));
-    await expect(loadSampleLibrary({ LIBREDI_REGISTRY_DIR: folder })).rejects.toThrow(
-      /registry broken.json/,
+    const problems: string[] = [];
+    const library = await loadSampleLibrary({ LIBREDI_REGISTRY_DIR: folder }, (problem) =>
+      problems.push(problem),
     );
+    expect(problems).toEqual([expect.stringMatching(/^registry broken\.json: /)]);
+    const { app, get, post } = await setup(library);
+    apps.push(app);
+    // Not "valid, as far as its envelopes go", nor "no registry": a person must look.
+    for (const answer of [
+      await get("/environments/test/samples/library"),
+      await post("/environments/test/samples/validate", { content: sample(SOUND) }),
+    ]) {
+      expect(answer.statusCode).toBe(503);
+      expect(answer.json().detail).toMatch(/registry broken\.json: .* restart the api/);
+    }
+  });
+
+  it("says to try again when more samples wait than it takes", async () => {
+    const { app, post } = await setup(undefined, { maxPending: 0 });
+    apps.push(app);
+    const busy = await post("/environments/test/samples/validate", { content: sample(SOUND) });
+    expect(busy.statusCode).toBe(503);
+    expect(busy.headers["retry-after"]).toMatch(/^[1-3]$/);
+    expect(busy.json()).toMatchObject({
+      code: "OVERLOADED",
+      detail: "Too many samples are being validated: try again in a moment.",
+    });
+  });
+
+  it("reads the folder as the worker does: a hidden file is one being written", async () => {
+    const { LIBREDI_REGISTRY_DIR: folder } = exampleFolders();
+    writeFileSync(join(folder, ".d96a.json"), "{");
+    const library = await readSampleLibrary({ LIBREDI_REGISTRY_DIR: folder });
+    expect(library.registries).toHaveLength(1);
+  });
+
+  it("stops its worker when no sample comes for a while, and starts another for the next", async () => {
+    const worker = `import { parentPort, threadId } from "node:worker_threads";
+      parentPort.on("message", ({ id }) => parentPort.postMessage({ id, report: { threadId } }));`;
+    const validator = new SampleValidator(EMPTY_LIBRARY, {
+      idleMs: 50,
+      workerUrl: new URL(`data:text/javascript,${encodeURIComponent(worker)}`),
+    });
+    const thread = async () => JSON.stringify(await validator.validate(new Uint8Array([1]), []));
+    try {
+      const first = await thread();
+      expect(await thread()).toBe(first);
+      await vi.waitFor(async () => expect(await thread()).not.toBe(first), { interval: 200 });
+    } finally {
+      await validator.close();
+    }
   });
 });
 

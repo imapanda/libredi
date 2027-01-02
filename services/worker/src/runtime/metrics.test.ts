@@ -1,6 +1,6 @@
 import { getEventListeners } from "node:events";
 import type { Delivery, Job, SqlClient } from "@libredi/queue";
-import { Registry } from "@libredi/service-kit";
+import { currentContext, Registry } from "@libredi/service-kit";
 import { describe, expect, it } from "vitest";
 import { countJobs, watchQueues } from "./metrics.ts";
 
@@ -105,6 +105,40 @@ describe("countJobs", () => {
         'libredi_job_wait_seconds_bucket{queue="messages",type="message.parse",le="2.5"}',
       ),
     ).toBe(1);
+  });
+
+  it("runs the handler, and tells its outcome, in the trace of the job and with its message", async () => {
+    const counter = countJobs("messages", new Registry());
+    const sent = {
+      ...job("message.parse"),
+      traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa09a902b7-01",
+      correlationId: "0190f4a0-0000-7000-8000-00000000000c",
+    };
+    const seen: unknown[] = [];
+    await counter.handler(async () => void seen.push(currentContext()))(
+      sent,
+      client,
+      delivery("7"),
+    );
+    expect(currentContext()).toBeUndefined();
+    // What is done with a job given up, before its outcome is told: the line that says so.
+    counter.within("7", () => seen.push(currentContext()));
+    counter.outcome({ msgId: "7", result: "done" }, () => seen.push(currentContext()));
+    // The same span for all: the one of the job, a child of the one that sent it.
+    expect(seen[1]).toBe(seen[0]);
+    expect(seen[2]).toBe(seen[0]);
+    expect(seen[0]).toMatchObject({
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      messageId: sent.messageId,
+      correlationId: sent.correlationId,
+    });
+    expect(seen[0]).not.toMatchObject({ spanId: "00f067aa09a902b7" });
+
+    // A job that no handler took is told too, without a trace.
+    counter.outcome({ msgId: "8", result: "lost" }, () => seen.push(currentContext()));
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toBeUndefined();
+    expect(counter.within("7", () => currentContext())).toBeUndefined();
   });
 
   it("registers the metrics as the job tracker of service-kit does, so both can share a registry", async () => {

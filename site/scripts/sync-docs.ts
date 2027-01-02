@@ -54,6 +54,7 @@ const GUIDE_ORDER = [
   "mcp-remote",
   "console",
   "operations",
+  "day-2",
   "runbook",
   "security-operations",
   "troubleshooting",

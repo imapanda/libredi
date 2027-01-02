@@ -83,6 +83,22 @@ describe("the api service over HTTP, through the generated client", () => {
       /LIBREDI_ADMIN_TOKEN is invalid/,
     );
   });
+
+  it("starts with registries that it cannot use, and says so: the intake does not need them (#713)", async () => {
+    const lines: string[] = [];
+    const started = await createApiServer(
+      { LIBREDI_REGISTRY_DIR: "/nowhere/registries" },
+      { ...logOptions({}), stream: { write: (line: string) => lines.push(line) } },
+    );
+    await started.close();
+    const errors = lines.map((line) => JSON.parse(line)).filter((line) => line.level === "error");
+    expect(errors).toEqual([
+      expect.objectContaining({
+        msg: "no sample can be checked: the registries cannot be used",
+        reason: expect.stringContaining("/nowhere/registries"),
+      }),
+    ]);
+  });
 });
 
 describe("the request log", () => {

@@ -192,7 +192,7 @@ post() { curl -sf -H @.auth -H 'content-type: application/json' -d "$2" "$api/$1
 ```bash
 libredi registry build --out /srv/pilot/registries
 cp /srv/pilot/registries/*.json /srv/pilot/libredi/config/registries/
-(cd /srv/pilot/libredi && docker compose restart worker)
+(cd /srv/pilot/libredi && docker compose restart worker api)
 ```
 
 **Each partner, in production.** In the pilot, Libredi runs the flows of the **production**

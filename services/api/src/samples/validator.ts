@@ -18,13 +18,31 @@ export class SamplesBusy extends Busy {
   }
 }
 
+/** The registries or the overrides of the deployment cannot be used (HTTP 503): a person must look. */
+export class SampleLibraryUnusable extends Error {
+  override readonly name = "SampleLibraryUnusable";
+  readonly statusCode = 503;
+  readonly expose = true;
+  constructor(problem: string) {
+    super(
+      `No sample can be checked: the registries of this installation cannot be used (${problem}). Build them again, or remove the file, then restart the api.`,
+    );
+  }
+}
+
 export interface SampleValidatorOptions {
   /** The worker's module; the bundle of the image places it next to main.js. */
   readonly workerUrl?: URL;
   /** Longest a validation may take, in milliseconds. Default 5 000. */
   readonly timeoutMs?: number;
-  /** Most heap of the worker, in MiB. Default 384: the registries are there too. */
+  /**
+   * Most heap of the worker, in MiB. Default 192: two registries of whole directories take about 20,
+   * and the heaviest sample about 100. With the api's own memory it stays under the limit of the
+   * container (768 MiB in compose.yaml), so that a sample ends its worker, never the api.
+   */
   readonly memoryMb?: number;
+  /** How long the worker waits for another sample before it is stopped, in ms. Default a minute. */
+  readonly idleMs?: number;
   /** Samples that may wait for the worker. Default 2. */
   readonly maxPending?: number;
 }
@@ -47,6 +65,7 @@ export class SampleValidator {
   readonly #options: SampleValidatorOptions;
   #worker: Worker | undefined;
   #running: { job: Pending; timer: NodeJS.Timeout } | undefined;
+  #idle: NodeJS.Timeout | undefined;
   readonly #queue: Pending[] = [];
   #nextId = 1;
 
@@ -56,6 +75,9 @@ export class SampleValidator {
   }
 
   validate(bytes: Uint8Array, named: readonly string[]): Promise<ValidationReport> {
+    if (this.library.problem !== undefined) {
+      return Promise.reject(new SampleLibraryUnusable(this.library.problem));
+    }
     const missing = named.filter((name) => !this.library.overrides.has(name));
     if (missing.length > 0) {
       // The names the deployment has are not listed: GET …/samples/library gives them to operators.
@@ -79,7 +101,11 @@ export class SampleValidator {
         overrides: [...this.library.overrides],
         maxIssues: MAX_SAMPLE_ISSUES,
       },
-      resourceLimits: { maxOldGenerationSizeMb: this.#options.memoryMb ?? 384 },
+      resourceLimits: {
+        maxOldGenerationSizeMb: this.#options.memoryMb ?? 192,
+        // V8's default takes 100 MiB more for a large sample, and gives none of it back.
+        maxYoungGenerationSizeMb: 16,
+      },
     });
     worker.unref();
     worker.on("message", (message: { id: number; report?: ValidationReport; error?: string }) => {
@@ -104,7 +130,11 @@ export class SampleValidator {
   #next(): void {
     if (this.#running !== undefined) return;
     const job = this.#queue.shift();
-    if (job === undefined) return;
+    if (job === undefined) {
+      this.#rest();
+      return;
+    }
+    clearTimeout(this.#idle);
     this.#worker ??= this.#start();
     const timer = setTimeout(() => {
       const worker = this.#worker;
@@ -116,6 +146,17 @@ export class SampleValidator {
     }, this.#options.timeoutMs ?? 5000);
     this.#running = { job, timer };
     this.#worker.postMessage({ id: job.id, bytes: job.bytes, named: job.named });
+  }
+
+  /** Stops the worker once it has had nothing to do for a while: it holds the registries. */
+  #rest(): void {
+    clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => {
+      const worker = this.#worker;
+      this.#worker = undefined;
+      void worker?.terminate();
+    }, this.#options.idleMs ?? 60_000);
+    this.#idle.unref();
   }
 
   #finish(): void {
@@ -132,6 +173,7 @@ export class SampleValidator {
   }
 
   async close(): Promise<void> {
+    clearTimeout(this.#idle);
     const worker = this.#worker;
     this.#worker = undefined;
     for (const job of this.#queue.splice(0)) job.reject(new SamplesBusy());

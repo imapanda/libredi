@@ -12,6 +12,10 @@ Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next
 provider it would replace, on the same traffic, while the provider stays the one the business
 relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes after the pilot.
 
+This page is the one of `main`, and some of its steps are newer than the last release. For the
+release you install, follow its own copy: `docs/install.md` in the folder `install.sh` makes, or
+[the page of 1.0.0-rc.1](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/install.md).
+
 <!-- x-release-please-end -->
 
 | Step | Section |
@@ -228,9 +232,9 @@ itself, and promoting the flow to production, are in [partner onboarding](partne
 port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
 machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
 port in the cloud's security group to your partners' addresses only, when you know them: as for
-HTTPS, the host firewall does not filter it. The gateway takes keys only and bans an address whose
-logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give
-partners the fingerprint of its host key, which they pin:
+HTTPS, the host firewall does not filter it. The gateway takes keys only, and bans an address whose
+logins fail ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give partners the
+fingerprints of its host keys, one per type of key, which they pin:
 `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
@@ -358,6 +362,12 @@ mkdir -p data/erp/in
 docker compose up --detach --wait connectors && docker compose logs --tail 20 connectors
 ```
 
+The connectors write the ERP's files as your user, readable by its group (mode 640), in a folder
+that only you may open after the `umask` above: an ERP that reads it as another user needs access
+to both (`chmod 750 data/erp data/erp/in`, and that user in your group). After a crash, a file can
+come again, the same under the same name: an ERP that deletes what it imports must not book it twice
+([why](connectors.md#files-out)).
+
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
 rules that hand every file uploaded under `in/`, or renamed into it, to the connectors, and then
 move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`):
@@ -420,11 +430,10 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
    Replace `2` with `echo $second_partner`, then `docker compose restart connectors`. For a user
    in production, create the same partner and endpoints in the production environment, and add
    `"environments": { "globex": "production" }`. Every user of the gateway must then be in
-   `endpoints`: a user it does not name is refused, its files left in its `in/` with an error
-   line naming it, until it is named. An endpoint name the api does not know, a
-   partner other than its endpoint's, or a partner on the ERP's endpoint (a partner's user mapped
-   to `erp-sftp` by mistake) is a refusal for good too: the file goes to the user's
-   `in/.rejected/`, logged at the `error` level.
+   `endpoints`. The files of a user it does not name wait in the user's `in/.waiting/`, with an
+   `error` line of the connectors, until it is named. So do those of an endpoint name the api does
+   not know, of a partner other than its endpoint's, or of a partner on the ERP's endpoint (a
+   partner's user mapped to `erp-sftp` by mistake).
 
    The ERP's user can make Libredi send EDI to partners: give it the ERP's addresses only
    (`--address`), or keep the ERP on a folder endpoint
@@ -438,12 +447,13 @@ endpoint, where the worker delivers the results: the connectors' endpoint of the
 post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' | jq -r .id
 ```
 
-Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has several to start from, listed in [starting flows](starting-flows.md)) into test with the
-command line, on a workstation with Node.js and a
-checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
-versions, and the flow of the partner, with the endpoint its files come through and the one it
-delivers to ([partner onboarding](partner-onboarding.md), step 7):
+Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows` has
+some to start from, listed in [starting flows](starting-flows.md)) into test with the command line,
+on a workstation with Node.js and a checkout of Libredi, through a tunnel to the machine's proxy. It
+creates the mappings and their versions, and the flow of the partner, with the endpoint its files
+come through and the one it delivers to ([partner onboarding](partner-onboarding.md), step 7).
+The flows of what a partner sends may share its endpoint; each flow from the ERP needs one of its own
+([which flow a file runs](starting-flows.md#which-flow-a-file-runs)):
 
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 you@edi.example.org &     # the api, on the workstation
@@ -459,11 +469,12 @@ next message, without a restart. A mapping alone can also be sent from the machi
 [partner onboarding](partner-onboarding.md), step 7).
 
 Last, the **registries** of the UN/EDIFACT directories your partners use (D.96A, D.01B), without
-which the worker cannot read their files. On the machine, in the folder of the installation:
+which the worker cannot read their files, nor the console check a sample. On the machine, in the
+folder of the installation:
 
 ```bash
 scripts/build-registries.sh            # or --offline <folder>, below
-docker compose restart worker          # it reads them when it starts
+docker compose restart worker api      # they read them when they start
 ```
 
 It runs `libredi registry build` in the Node.js image of the services, so the machine needs no
@@ -488,22 +499,19 @@ another machine, from the addresses of the [registry generator](registry-generat
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
 **7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
-`in/`. The first connection asks to accept the host key: compare it with the fingerprint of step 1,
-answer `yes`, then leave with `bye`:
+`in/`, here the fictitious order of the reference flow, sent by the GLN of step 3. The first
+connection asks to accept the host key: compare it with the fingerprints of step 1.
 
 ```bash
-sftp -P 2022 -i ~/retail retail@edi.example.org
+echo 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
+  sftp -P 2022 -o IdentitiesOnly=yes -i ~/retail retail@edi.example.org
 ```
 
-Then the file, here the fictitious order of the reference flow, sent by the GLN of step 3, without
-a question (`-b` never asks, and refuses a server it does not know). It moves to `in/.processed/`,
-the console's **Messages** page shows its message, from `received` to `delivered`, and the ERP's
-file is in `data/erp/in/`:
+The file moves to `in/.processed/`, the console's **Messages** page shows its message, from
+`received` to `delivered`, and the ERP's file is in `data/erp/in/`. A few seconds later:
 
 ```bash
-printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
-  sftp -b - -P 2022 -i ~/retail retail@edi.example.org
-curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
+curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'    # delivered
 ```
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
@@ -554,7 +562,7 @@ endpoint](connectors.md#testing-an-endpoint)).
   [backup and restore](backup.md)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
-  ([connectors](connectors.md#in-compose)); `registries/` for the worker, and
+  ([connectors](connectors.md#in-compose)); `registries/` for the worker and the api, and
   `alerts/alerts.json`, who the worker tells of a failed or stuck message
   ([alerts](operations.md#alerts)); and `retention/retention.json`, how long each environment keeps
   its messages and files ([retention](operations.md#retention), Libredi's defaults without it).
@@ -733,9 +741,11 @@ Then delete the folder, after keeping what you need of `data/` (the archive) and
 
 ## Not in this release
 
-- **AS2** (M8), **French e-invoicing** through a *plateforme agréée* (M9), and **several machines**
-  with Kubernetes and Helm, a managed PostgreSQL or an S3 archive (M10): see the
-  [roadmap](roadmap.md). Libredi is not a *plateforme agréée* and does not act as one.
+- **AS2** is planned for v1.1. It is there, off by default, and no partner in production has used
+  it yet ([AS2](as2-gateway.md)).
+- **French e-invoicing** through a *plateforme agréée* (M9), and **several machines** with
+  Kubernetes and Helm, a managed PostgreSQL or an S3 archive (M10): see the [roadmap](roadmap.md).
+  Libredi is not a *plateforme agréée* and does not act as one.
 - **Receiving webhooks**: partners send files over SFTP, FTP or email.
 - **The SFTP gateway's users from the console**: through SFTPGo's REST API, as above.
 - **A hosted offer**: not available.

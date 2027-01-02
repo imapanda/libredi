@@ -48,11 +48,13 @@ CodeQL, OpenSSF Scorecard, release-please, Dependabot with SHA-pinned actions,
 `CONTRIBUTING.md`, `SECURITY.md`, issue forms, PR template, `CODEOWNERS`, rulesets on `main`
 and release tags ([CI/CD](ci-cd.md)).
 
-Remaining:
+Remaining when this page was written (most of it is done since; the one open issue of the
+milestone is #16, the container image pipeline):
 
 - **Project governance**: code of conduct, support and governance files, DCO sign-off,
   labels, milestones, project board, Discussions categories and forms.
-- **Architecture decisions** recorded as ADRs 1–10 (done in #3 and the ADR 10 pull request).
+- **Architecture decisions** recorded as ADRs 1–14 so far (1–10 done in #3 and the ADR 10 pull
+  request).
 - **Repository skeleton**: monorepo with one folder per service (`services/*`: TypeScript,
   and Go for `connectors`), shared packages (`packages/*`), language-neutral contracts
   (`contracts/`: OpenAPI, JSON Schema), shared tooling (strict TypeScript, Vitest,

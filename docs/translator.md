@@ -47,8 +47,9 @@ limit, and cannot reach the network, the clock or the file system.
 | 503 | `overloaded`, `worker-failed`, `archive-unavailable`, `archive-not-configured` | Not now: `Retry-After` says when | Yes, on another replica if there is one |
 
 Nothing partial is written when a mapping fails. A failure of the replica itself (status 500 or
-503) is logged as one JSON line on the standard error, with the `traceparent` of the call when it
-sent a valid one; the answer never says more than the table does.
+503) is logged as one JSON line on the standard error, with the `traceId` of the call (its own when
+it sent no valid `traceparent`) and the `messageId` of its `baggage`; the answer never says more
+than the table does.
 
 ## Who calls it
 
@@ -259,8 +260,8 @@ throughput against the number of replicas is the work of the scaling and failure
 - The archive is a directory, read and written with the `FilesystemArchive` of
   [`@libredi/archive`](../packages/archive/README.md) (`services/translator/src/archive.ts`
   opens it at the first call), so that one volume serves the translator, the api, the worker and the
-  connectors. The S3 backend of the package cannot be chosen here yet, and Compose does not give
-  the translator its volume yet.
+  connectors. The S3 backend of the package cannot be chosen here yet. Compose gives the translator
+  the shared archive volume, with `ARCHIVE_DIR` set.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
 - A volume that hangs is answered with a 503 after `TRANSLATOR_ARCHIVE_TIMEOUT_MS`, but Node.js
   cannot give up a call to a disk: it counts in `TRANSLATOR_MAX_IN_FLIGHT` until it ends, calls

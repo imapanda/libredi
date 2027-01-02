@@ -14,7 +14,7 @@ import {
 import type { ZodTypeProvider } from "../zod.ts";
 import { IdempotentResults } from "./idempotency.ts";
 import { decodeSample, MAX_SAMPLE_BYTES } from "./validate.ts";
-import type { SampleValidator } from "./validator.ts";
+import { SampleLibraryUnusable, type SampleValidator } from "./validator.ts";
 
 const EnvironmentParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -134,6 +134,7 @@ export function registerSampleRoutes(
           detail: "Samples are validated in a test environment only.",
         });
       }
+      if (library.problem !== undefined) throw new SampleLibraryUnusable(library.problem);
       const directory = (view: {
         directory: { agency: string; version: string; release: string };
       }) => `${view.directory.version}.${view.directory.release} (${view.directory.agency})`;

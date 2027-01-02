@@ -225,7 +225,7 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
-  it("puts the form the data comes from first: outbound, the canonical document", async () => {
+  it("puts the form the data comes from first: outbound, the document of the ERP file", async () => {
     const { user } = await open("outbound");
     await user.click(screen.getByRole("tab", { name: "Documents" }));
     const panel = screen.getByRole("tabpanel", { name: "Documents" });
@@ -233,10 +233,7 @@ describe("the detail page of a message", () => {
       within(panel)
         .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent),
-    ).toEqual([
-      "Canonical document, read from the ERP file",
-      "EDIFACT message, written by the mappings",
-    ]);
+    ).toEqual(["Document read from the ERP file", "EDIFACT message, written by the mappings"]);
   });
 
   it("lists the outputs with their files, shows one and downloads it", async () => {

@@ -2,7 +2,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { canonicalSide } from "@libredi/contracts/canonical-check";
 import type { Mapping } from "@libredi/mapping";
 import { Outage, PermanentError, UnavailableError } from "@libredi/queue";
-import { Circuit, CircuitOpenError, type CircuitOptions, type Verdict } from "@libredi/service-kit";
+import {
+  Circuit,
+  CircuitOpenError,
+  type CircuitOptions,
+  propagationHeaders,
+  type Verdict,
+} from "@libredi/service-kit";
 import { unlessAborted, withinTime } from "../pipeline/in-parallel.ts";
 import { MappingFailed, MappingInputUnreadable, type Translator } from "../pipeline/ports.ts";
 
@@ -212,7 +218,8 @@ export class HttpTranslator implements Translator {
         });
         const answer = await fetch(this.#url, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          // With the trace and the message of the job, which the translator's log lines then carry.
+          headers: { "content-type": "application/json", ...propagationHeaders() },
           body: request,
           signal: limited,
         });

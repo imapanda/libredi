@@ -58,7 +58,7 @@ In Claude Code, for example:
 
 ```bash
 claude mcp add --transport http libredi https://edi.example.com/mcp/ \
-  --header "Authorization: Bearer $LIBREDI_TOKEN"
+  --header "Authorization: Bearer $LIBREDI_API_TOKEN"
 ```
 
 ## Tools

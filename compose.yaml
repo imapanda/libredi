@@ -165,6 +165,11 @@ services:
   api:
     <<: *service
     user: *archive-user
+    # About 150 MiB at work, and at most, all at once: 192 for the sample it checks, 256 for the
+    # mapping document it checks, 128 for the fixture it runs, each of which ends alone past its own
+    # limit.
+    mem_limit: 768m
+    memswap_limit: 768m
     networks: [edge, db]
     build:
       context: .
@@ -202,8 +207,16 @@ services:
       LIBREDI_PARTNER_BYTES_PER_DAY: ${LIBREDI_PARTNER_BYTES_PER_DAY:-}
       # The api's pool of PostgreSQL connections, per replica; empty: 10.
       LIBREDI_API_DATABASE_CONNECTIONS: ${LIBREDI_API_DATABASE_CONNECTIONS:-}
+      # The registries of the worker: what "Validate a sample" checks a file against.
+      LIBREDI_REGISTRY_DIR: /etc/libredi/registries
     volumes:
       - *archive
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/registries
+        target: /etc/libredi/registries
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       migrate:
         condition: service_completed_successfully

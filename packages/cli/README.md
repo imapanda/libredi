@@ -1,6 +1,6 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has five commands:
+The `libredi` command line program. Its commands:
 
 | Command | What it does |
 | --- | --- |
@@ -9,6 +9,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
+| `libredi recheck --api <url>` | Runs the fixtures of every promoted and retired mapping version of an instance on this release's engine, before an upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
@@ -39,8 +40,7 @@ A package of its own, `packages/cli`, and not the registry generator or the EDIF
 - `@libredi/erp-formats` reads and writes the files of the ERP. `libredi convert` chains it with
   the EDIFACT engine and the mappings (`src/pipeline.ts`, bytes in and bytes out, which the
   translator service can take over), and reads the flow file (`src/flow.ts`).
-- This package depends on them, reads files, and is where the next commands (`validate` against a
-  partner's rules, `ack`, `translate`) will go, one file for each.
+- This package depends on them and reads files; each command has its own file.
 
 `run(argv, context)` returns the exit status instead of exiting, and takes what it touches
 (environment, output, standard input) in `context`, so the tests run the program in memory.
@@ -333,8 +333,8 @@ libredi convert despatch.csv --flow examples/flows/csv-to-desadv/flow.yaml \
 | 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid, or the mappings and the format of the flow do not fit (checked when the flow is loaded: see [`contracts/flow`](../../contracts/flow/README.md#the-chain)) |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
 
-The interchange reference is given each time: allocating it without gaps, per partner and
-environment, is the numbering of M3.
+The interchange reference is given each time. On a running installation, the worker allocates it
+without gaps, per partner and environment.
 
 ## `libredi compare`
 
@@ -473,7 +473,7 @@ a usage error, 3 when the flow cannot be read, 4 on another failure.
 - `test`: the examples of `contracts/mapping`, a wrong expected value, missing and unexpected
   values, an expression that fails, a runaway expression stopped by `--timeout`, `$eval`, files that
   are not YAML or not valid mappings, the usage errors, and the program as a process;
-- the three reference flows of `examples/flows`: each mapping passes its own fixtures, and each
+- the reference flows of `examples/flows`: each mapping passes its own fixtures, and each
   fixture of a flow gives its expected files byte for byte, the expected EDIFACT files being valid;
 - `convert`: both directions, standard output and files, a format of two files written to a
   folder, the time of preparation by default, an invalid input or another message, a failing

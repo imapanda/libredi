@@ -1,4 +1,4 @@
-import { currentContext } from "./context.ts";
+import { currentContext, type TraceContext } from "./context.ts";
 import { describeError } from "./error-info.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -64,6 +64,22 @@ export function errorDetails(error: unknown): Record<string, unknown> {
 }
 
 /**
+ * The ids that a log line carries: those of the work that is running, if it has a trace context.
+ * A service that writes its lines without {@link createLogger} adds them itself.
+ */
+export function contextFields(
+  context: TraceContext | undefined = currentContext(),
+): Record<string, string> {
+  if (context === undefined) return {};
+  return {
+    traceId: context.traceId,
+    spanId: context.spanId,
+    ...(context.messageId === undefined ? {} : { messageId: context.messageId }),
+    ...(context.correlationId === undefined ? {} : { correlationId: context.correlationId }),
+  };
+}
+
+/**
  * Structured logs: one JSON object per line on the standard output, which a container runtime
  * collects. The fields of a call come after the standard ones and cannot replace them; when the
  * work has a trace context, the line carries its `traceId`, `spanId`, `messageId` and
@@ -73,23 +89,13 @@ export function createLogger(options: LoggerOptions): Logger {
   const threshold = RANK[options.level ?? readLogLevel()];
   const write = (level: LogLevel, msg: string, fields: Record<string, unknown> = {}): void => {
     if (RANK[level] < threshold) return;
-    const context = currentContext();
     console.info(
       JSON.stringify({
         time: new Date().toISOString(),
         level,
         msg,
         service: options.service,
-        ...(context === undefined
-          ? {}
-          : {
-              traceId: context.traceId,
-              spanId: context.spanId,
-              ...(context.messageId === undefined ? {} : { messageId: context.messageId }),
-              ...(context.correlationId === undefined
-                ? {}
-                : { correlationId: context.correlationId }),
-            }),
+        ...contextFields(),
         ...Object.fromEntries(Object.entries(fields).filter(([key]) => !RESERVED.has(key))),
       }),
     );

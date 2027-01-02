@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the registries of the UN/EDIFACT directories (D.96A, D.01B) into the configuration folder
-# of an installation, where the worker reads them (config/registries), on the machine itself:
+# of an installation, where the services read them (config/registries), on the machine itself:
 # `libredi registry build` runs in the Node.js image the services are built from, so the machine
 # needs neither Node.js nor pnpm, nor a clone of Libredi. See docs/install.md (step 6) and
 # docs/registry-generator.md.
@@ -16,7 +16,7 @@
 # registries folder, the cache of the archives (~/.cache/libredi/registry) and the offline folder.
 # Never .env, config/secrets, data or backups. It needs the npm registry (registry.npmjs.org) for
 # the packages of the command line, and UN/ECE (unece.org) unless --offline. Then restart the
-# worker, which reads the registries when it starts: docker compose restart worker.
+# worker and the api, which read the registries when they start: docker compose restart worker api.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -97,4 +97,4 @@ echo "The registries in $out:"
 for file in "$out"/*.json; do
   [ -e "$file" ] && echo "  $(basename "$file")"
 done
-echo "Restart the worker, which reads them when it starts: docker compose restart worker"
+echo "Restart the worker and the api, which read them when they start: docker compose restart worker api"

@@ -125,7 +125,7 @@ delivered is a problem of its channel's endpoint.
 is the box to tick. With settings saved on the console, *Send a test alert* on the *Alerts* page of
 `production`: within a minute the worker sends it to each channel and logs `test alert sent` (a
 test alert is not counted in `worker.alert_sends`). With the file, give `test` the same channels in
-`alerts.json`, restart the worker (`docker compose up --detach worker`), and make one message of
+`alerts.json`, restart the worker (`docker compose restart worker`), and make one message of
 `test` fail, for example a file that is not EDIFACT sent the way the test partner's files come.
 Within two minutes each channel receives the alert, and the command then counts it as delivered.
 Take the channels of `test` out again if you want no alert from test.
@@ -158,6 +158,9 @@ own.
   next number no longer fits is a problem: nothing leaves for it.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
+- **An ERP that takes a file once** (by hand): drop a file of test again in its folder, the same
+  under the same name, once the ERP has taken the first. A crash can do that
+  ([why](connectors.md#files-out)), and the ERP must not book the order twice.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note
   (when the connectors' intake token expires, the files wait at their source, and
   `LibrediIntakeRefused` fires); so is an admin token that lasts
@@ -174,18 +177,18 @@ database, read-only):
   a key cannot; partners log in with their public key
   ([first partner over SFTP](install.md#first-partner-over-sftp)). A user with a password logs in
   with it over SFTP unless `filters.denied_login_methods` denies `keyboard-interactive`, which asks
-  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo v2.7.6. A
+  for the same password, as well as `password-over-SSH` (or `password`): checked on SFTPGo v2.8.0. A
   partner that truly cannot stays a problem here: write the exception and its reason in the
   record of the go-live.
 - **A session limit**: `max_sessions` of each user (2 is enough for most partners); none is a
   problem. A user without `filters.allowed_ip` is a note: set the partner's addresses when it
-  gives them. A user allowed `*`, `delete`, `create_symlinks`, `chmod`, `chown` or `chtimes` is a
-  note: no more than the partner needs
+  gives them. A user allowed `*`, `delete`, `delete_files`, `delete_dirs`, `create_symlinks`,
+  `chmod`, `chown` or `chtimes` is a note: no more than the partner needs
   ([partners kept apart](sftp-gateway.md#partners-kept-apart)).
 - **No file replaced**: a user that may `overwrite` in `in/` is a problem: its next file of the same
   name replaces one that nobody took yet, and that order is lost (#661). `scripts/sftp-gateway.sh
-  user <name>` gives the user its permissions again. A user that may make folders in `in/` is a note:
-  nothing looks for files there.
+  user <name>` gives the user its permissions again. Once the sweeper has its account, a user that may
+  make folders in `in/` is a note: nothing looks for files there.
 - **The rules** of the gateway are in SFTPGo's database, which an upgrade does not change: when they
   are not those of this version, it is a problem, and `scripts/sftp-gateway.sh rules` updates them.
 - **The disk**: a user without a quota, or that may send files of any size, and files of

@@ -57,8 +57,8 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 The worker counts its jobs on the same `libredi_jobs_total`, `libredi_job_wait_seconds` and
 `libredi_job_duration_seconds`, and reads `libredi_queue_depth` and
 `libredi_queue_oldest_message_age_seconds` every 30 seconds, for its queues `messages`,
-`worker_events`, `worker_schedules` and `worker_retention`; the connectors, in Go, for theirs. A
-job dead-lettered before its handler ran (unreadable, or read too often) is counted with
+`worker_events`, `worker_schedules` and `worker_retention`; the connectors, in Go, for theirs. A job
+dead-lettered before its handler ran (unreadable, or read too often) is counted with
 `type="unknown"`.
 
 From the api, counted in the database every minute while `METRICS_PORT` is set

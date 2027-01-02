@@ -12,7 +12,7 @@ depend on its **role**.
 | Role | In the console |
 | --- | --- |
 | **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms. Only an administrator reads the path of a web address in an endpoint's or an alert's settings (often its credential) and the addresses an alert's email goes to |
-| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
+| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, the connection test of an endpoint, and *Validate a sample* |
 | **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 
 The API checks the same role on every call ([development guide](development.md)): a page hidden
@@ -215,8 +215,9 @@ Four tabs follow; the arrow keys, Home and End move between them.
     be read, its character set, and its envelopes.
 - **Documents**: each document of the file in its two forms, side by side, as trees to unfold,
   each with *Download*. Inbound, the EDIFACT message read from the file and the canonical
-  document the mappings gave; outbound, the canonical document read from the ERP file and the
-  EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
+  document the mappings gave; outbound, what the ERP format read from the ERP file (its rows, or a
+  canonical document when the file holds one: the one that a mapping makes on the way is not kept)
+  and the EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
   when opened.
 - **Outputs**: each run of the mappings, with its files, their size and when each was
   delivered; *Show* displays a file as text, *Download* saves it.
@@ -411,9 +412,10 @@ nothing on the server.
 Administrators only. The tokens of people and programs, with their role, their creation and
 expiry dates, and whether they are revoked.
 
-- **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
-  empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
-  it*. Only a hash of it is kept.
+- **Create a token**: a name (who or what uses it), a role, its environments (test only by default;
+  production is needed to promote a flow), and how many days it lasts (90 if left empty). The token
+  is shown **once**: *Copy the token*, give it to its user, then *I have copied it*. Only a hash of
+  it is kept.
 - **For an AI assistant**: tick the box. Whatever its role, such a token changes nothing in
   production, promotes nothing, and manages no token and no secret; its calls are in the audit log
   ([remote MCP server](mcp-remote.md)). It is an assistant's for good: a token made without the box
@@ -501,7 +503,10 @@ file of 1 MiB at most as Libredi would on reception, against the directories ins
 chosen, a partner's overrides ([partner overrides](partner-overrides.md)), without keeping it:
 nothing is recorded, sent or processed. The result lists each problem with its line, column and
 segment, in plain words ([validation errors](validation-errors.md)), and says what was checked
-(the envelopes only when no directory is installed).
+(the envelopes only when no directory is installed). The directories are the registries of
+`config/registries` ([install](install.md#first-partner-over-sftp), step 6), which the api reads when
+it starts. Compose gives it no overrides, so the list of them is empty: try a file with the
+partner's rules with `libredi convert`, which reads those that the flow names.
 
 ## Usage
 

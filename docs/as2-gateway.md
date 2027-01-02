@@ -72,13 +72,13 @@ openssl req -x509 -newkey rsa:3072 -nodes -days 730 -subj '/CN=LIBREDI AS2' \
   -keyout as2.key -out as2.pem
 ```
 
-Add it, as an admin of the environment (`$LIBREDI_API` is the address of your api, such as
+Add it, as an admin of the environment (`$API` is the address of your api, such as
 `https://edi.example.org/api`, and `$TOKEN` an admin token):
 
 ```sh
 jq -n --rawfile c as2.pem --rawfile k as2.key \
   '{as2Id: "LIBREDI", certificate: $c, privateKey: $k}' |
-  curl --fail-with-body -X POST "$LIBREDI_API/environments/production/as2-certificates" \
+  curl --fail-with-body -X POST "$API/environments/production/as2-certificates" \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @-
 ```
 
@@ -101,14 +101,14 @@ than the one that carried them:
 
    ```sh
    jq -n --rawfile c acme.pem '{as2Id: "ACME", certificate: $c}' |
-     curl --fail-with-body -X POST "$LIBREDI_API/environments/production/as2-certificates" \
+     curl --fail-with-body -X POST "$API/environments/production/as2-certificates" \
        -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @-
    ```
 
 2. Create the endpoint. Its name is the one your flows give, in lower case:
 
    ```sh
-   curl --fail-with-body -X POST "$LIBREDI_API/environments/production/endpoints" \
+   curl --fail-with-body -X POST "$API/environments/production/endpoints" \
      -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data '{
        "partnerId": "12", "name": "acme-as2", "kind": "as2",
        "settings": { "url": "https://as2.acme.example/in", "as2From": "LIBREDI", "as2To": "ACME" }
@@ -152,7 +152,7 @@ once, so messages go on while each side changes at its own pace.
 
    ```sh
    curl --fail-with-body -X POST -H "Authorization: Bearer $TOKEN" \
-     "$LIBREDI_API/environments/production/as2-certificates/$ID/promotion"
+     "$API/environments/production/as2-certificates/$ID/promotion"
    ```
 
 4. Delete the previous one once every partner uses the new one. An identifier has two at most, so
@@ -161,7 +161,7 @@ once, so messages go on while each side changes at its own pace.
 
    ```sh
    curl --fail-with-body -X DELETE -H "Authorization: Bearer $TOKEN" \
-     "$LIBREDI_API/environments/production/as2-certificates/$ID"
+     "$API/environments/production/as2-certificates/$ID"
    ```
 
 **A partner's:** first check its fingerprint by another channel than the mail that carried it, such

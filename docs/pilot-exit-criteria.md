@@ -28,7 +28,7 @@ All of them must hold at the same time, at the end of the pilot.
 | 3 | **Partners** | Every partner active during the pilot has sent or received at least **one message of each type** it exchanges; a partner with fewer than **10 messages** is listed by name in the private log |
 | 4 | **Same files** | Every file the provider delivered to the ERP has its counterpart from Libredi, and the other way round: no file in one folder only |
 | 5 | **Zero unexplained differences** | Every difference that `libredi compare` reported during the pilot is **fixed** or **explained and accepted** (see below), and the last **10 working days** have no difference at all apart from the accepted rules |
-| 6 | **Nothing lost** | Every message the provider received was received by Libredi, and every acknowledgement (CONTRL, APERAK) that Libredi would have sent matches the one sent |
+| 6 | **Nothing lost** | Every message the provider received was received by Libredi, and every acknowledgement (CONTRL; APERAK once Libredi writes it, not yet) that Libredi would have sent matches the one sent |
 
 The figures are sized for a small business with a few partners. For more traffic, the duration
 stays and the volume grows; for less, the duration grows until the volume is reached.
@@ -154,8 +154,8 @@ founder from it.
 - **The figures**: 4 weeks, 500 messages, 50 per type, 10 clean working days, as in the table.
 - **What is in scope**: every message type Libredi handles when the pilot starts, for the partners
   the founder names then. Their names stay in the private environment.
-- **The acknowledgements are compared** (criterion 6), CONTRL and APERAK as much as the ERP files:
-  they are what a partner sees of Libredi.
+- **The acknowledgements are compared** (criterion 6), CONTRL (and APERAK, once Libredi writes it)
+  as much as the ERP files: they are what a partner sees of Libredi.
 - **Who agrees with an explanation**: someone other than the person who wrote it. When the founder
   works alone, the founder agrees; a difference that changes a file the business reads is also
   agreed by the business that uses it.

@@ -11,7 +11,7 @@
 
 | Concept | What it is |
 | --- | --- |
-| **Instance** | One deployment of Libredi, for example the Compose stack on your own server. In a future hosted offer (milestone 10, which does not exist today), it would be the space of one customer. |
+| **Instance** | One deployment of Libredi, for example the Compose stack on your own server. In a future hosted offer (milestone 10, not built), it would be the space of one customer. |
 | **Environment** | `test` or `production` inside an instance. Each has its own partners' endpoints, mapping versions, numbering counters, archive and messages. Configuration is promoted from test to production, never edited live in production. |
 | **Partner** | A trading partner and its identifiers (GLN, SIRET, EDIFACT/X12 interchange IDs and qualifiers). |
 | **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder of the gateway, a remote SFTP or FTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |
@@ -224,8 +224,8 @@ sequenceDiagram
 ## Where it runs
 
 - **One machine**: Docker Compose ([install guide](install.md)), every container with limits on
-  memory, CPU and processes (#306), only the proxy on a host port, on `127.0.0.1`; a `tls` profile
-  adds HTTPS with a certificate from Let's Encrypt (#309).
+  memory, CPU and processes (#306), only the proxy (and the SFTP gateway, with `--sftp`) on a host
+  port, on `127.0.0.1`; a `tls` profile adds HTTPS with a certificate from Let's Encrypt (#309).
   `docker compose up --scale worker=5 --scale translator=2` adds replicas, each with its
   PostgreSQL connections, in a budget the [operations](operations.md#connections) page counts.
 - **Several machines** (hosted offer, large installations): the same images, with a shared archive

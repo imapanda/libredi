@@ -1,8 +1,8 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError, UnavailableError } from "@libredi/queue";
-import { Registry } from "@libredi/service-kit";
+import { Registry, runWithContext } from "@libredi/service-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MappingFailed, MappingInputUnreadable } from "../pipeline/ports.ts";
 import { HttpTranslator, TranslatorUnavailable } from "./translator.ts";
@@ -14,6 +14,8 @@ let server: Server;
 let base = "";
 /** The status the next request gets. */
 let status = 200;
+/** The headers of the last request. */
+let headers: IncomingHttpHeaders = {};
 /** The problem type and the reference of the output it gives, when a test says. */
 let type: string | undefined;
 let sha256 = "b".repeat(64);
@@ -24,7 +26,8 @@ beforeEach(() => {
 });
 
 beforeAll(async () => {
-  server = createServer((_request, response) => {
+  server = createServer((request, response) => {
+    headers = request.headers;
     response.writeHead(status, { "content-type": "application/json" });
     response.end(
       JSON.stringify(
@@ -45,6 +48,18 @@ describe("the translator client", () => {
   it("gives the reference of the output", async () => {
     status = 200;
     await expect(run()).resolves.toBe("b".repeat(64));
+  });
+
+  it("sends the trace and the message of the job, which the lines of the translator carry", async () => {
+    status = 200;
+    const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const messageId = "0190f4a0-0000-7000-8000-000000000001";
+    await runWithContext({ traceId, spanId: "00f067aa09a902b7", sampled: true, messageId }, run);
+    expect(headers).toMatchObject({
+      traceparent: `00-${traceId}-00f067aa09a902b7-01`,
+      baggage: `libredi.message_id=${messageId}`,
+      "content-type": "application/json",
+    });
   });
 
   it("fails the message on a 422: the mapping fails on this document", async () => {

@@ -239,9 +239,8 @@ fails every time is not downloaded, archived and offered for ever (#275), the co
 its failures in a row, for every replica and across restarts (the table
 `connectors.file_failures`), and set it aside:
 
-- at once when the intake refuses it for good (a 4xx that retrying cannot change, such as 413,
-  over what its partner may send), code `REFUSED`, or when a drop folder's file is over the
-  archive's limit, code `TOO_LARGE`;
+- at once when the intake refuses it for good (413, over what its partner may send), code `REFUSED`,
+  or when a drop folder's file is over the archive's limit, code `TOO_LARGE`;
 - after `poll.maxFailures` failures in a row (5 by default), code `FAILED`.
 
 A file set aside moves to `poll.quarantineDir` on an SFTP or FTP server (left in place when
@@ -292,6 +291,8 @@ endpoint.
   name: no file name holds a `/`.
 - **Releasing a file moved aside:** move it back to where it was, under the name it had. It is taken
   at the next polls, and counted from scratch too.
+- **Taking a mail again:** it has no row in that table. Move it from the error mailbox back to the one
+  that is polled, **and mark it as unread**: only unread mails are read.
 - **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
   file set aside is forgotten after 90 days: still at its source then, it is tried again. An
   endpoint keeps 10,000 rows at most, the oldest go first. A poll reads the files set aside
@@ -519,8 +520,8 @@ its messages are `failed` with `FLOW_NOT_CONFIGURED` before they are accepted, w
 name breaks, never the name. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
-Retries do not duplicate: the SFTP and FTP pushes and the drop
-folder find the same bytes already there (and a drop folder in the marker mode gets the
+Retries do not duplicate while the first copy is where it was put: the SFTP and FTP pushes and the
+drop folder find the same bytes already there (and a drop folder in the marker mode gets the
 marker a stopped try did not write); webhooks carry a key of the delivery as
 `Idempotency-Key`, and mails a Message-ID made of it. The key is the SHA-256 of the message
 id, the endpoint, the file name and the archive reference: the same on every retry of one
@@ -538,6 +539,19 @@ claim, every 200 ms up to every 5 s, and keep renewing the job's lease: the job 
 again, and its file not sent again, unless the replica stops or another one takes the job
 meanwhile. A stopping replica leaves such a job to its lease rather than giving it back at once. The
 log line `job done but not completed` says which jobs wait.
+
+**A file can arrive twice after a crash**
+([#867](https://github.com/imapanda/libredi/issues/867)). When the connectors die between a delivery
+and its record, the file is sent again once they are back. If the receiver has taken the first copy
+meanwhile, nothing is there to show that it was sent, and it gets the same bytes again, **under the
+same name**. No transaction covers a partner's server and our database, so this cannot be ruled out,
+and nothing says so on the message yet. A receiver must be ready for it:
+
+- **A partner** knows an interchange by its sender and its reference (UNB 0020), the same in both.
+- **An ERP** that deletes the files it imports has to remember their names, or refuse an order number
+  that it has: unless the flow says otherwise (`fileNames`), the names that Libredi gives end with
+  the id of the message (`orders-<id>.csv`).
+- **A webhook** gets the same `Idempotency-Key`, and a mail the same Message-ID.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
 which suits EDI files: the subject is the endpoint's `subject`, or else the file name.
@@ -946,14 +960,16 @@ A secret by environment variable (`{"env": "NAME"}`) or by file (`{"file": "/run
 that an endpoint of the loaded configuration uses is read only for a test of that endpoint: the
 request names the endpoint's `id` (the api always does) and connects where, and as, it does,
 with the same kind, host, port and user, the same TLS mode and CA file, and for SFTP the same
-host key settings. Testing an existing endpoint needs no setting, and a test cannot send its
-secret anywhere else. The configuration holds the endpoints of every environment, and an id
-belongs to one: a test uses the secrets of its own endpoint, never those of another endpoint
-that connects to the same place, in its environment or another. An endpoint without an `id`
-cannot be tested with its secrets. A file is the same under any of its names, compared when
-the test runs: another spelling, a link, a hard link or another mount of it. The drop folder of
-a `folder` endpoint is listed, and written to, only by a test of that endpoint. A variable no
-endpoint uses is read if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
+host key settings. Testing an existing endpoint needs no setting for a secret that is stored or in
+a variable; one by file must lie under `allowedDirs` too, which those of Compose do not
+([above](#in-compose)). A test cannot send its secret anywhere else. The configuration holds the
+endpoints of every environment, and an id belongs to one: a test uses the secrets of its own
+endpoint, never those of another endpoint that connects to the same place, in its environment or
+another. An endpoint without an `id` cannot be tested with its secrets. A file is the same under any
+of its names, compared when the test runs: another spelling, a link, a hard link or another mount of
+it. The drop folder of a `folder` endpoint is listed, and written to, only by a test of that
+endpoint. A variable no endpoint uses is read if it starts with one of
+`connectionTest.allowedEnvPrefixes` (none by
 default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`:
 give the prefixes to such variables only.
 

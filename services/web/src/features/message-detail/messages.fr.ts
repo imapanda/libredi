@@ -55,7 +55,7 @@ export const detailFr: DetailMessages = {
   "detail.documents.heading": "Document {position}",
   "detail.documents.edifactIn": "Message EDIFACT, lu dans le fichier",
   "detail.documents.canonicalIn": "Document canonique, donné par les mappings",
-  "detail.documents.canonicalOut": "Document canonique, lu dans le fichier de l’ERP",
+  "detail.documents.canonicalOut": "Document lu dans le fichier de l’ERP",
   "detail.documents.edifactOut": "Message EDIFACT, écrit par les mappings",
   "detail.documents.reference": "référence {reference}",
   "detail.documents.missing":

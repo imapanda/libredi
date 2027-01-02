@@ -121,11 +121,11 @@ On `main`:
   rebinding. The `tls` profile (#309) obtains and renews a Let's Encrypt certificate and redirects
   HTTP to HTTPS; it is bound to `127.0.0.1` unless the operator says otherwise, and sends HSTS for
   a real domain, never for `localhost` (#396).
-- **Limits ahead of the api** (#396): the proxy limits requests per client address (IPv6 per
-  /56), the time to send headers, a body or nothing (idle), and the size of headers and bodies;
-  the api limits requests per address and per checked token, the time each route takes, and the
-  time of each SQL statement. `scripts/check-proxy.sh` checks the proxy's in CI, and
-  `docs/operations.md` lists what to check before exposing the stack.
+- **Limits ahead of the api** (#396): the proxy limits requests per client address (IPv6 per /56),
+  the connections open at once, the time to send headers, a body or nothing (idle), and the size
+  of headers and bodies; the api limits requests per address and per checked token, the time each
+  route takes, and the time of each SQL statement. `scripts/check-proxy.sh` checks the proxy's in
+  CI, and `docs/operations.md` lists what to check before exposing the stack.
 - **API tokens and roles** (#264): every route but the health checks and the published contract
   (`/openapi.json`) needs a token, the role the contract names for it (viewer < operator < admin),
   and a route without an access rule stops the service at start-up. Tokens are stored as SHA-256

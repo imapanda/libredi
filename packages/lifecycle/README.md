@@ -24,7 +24,7 @@ canMove(row.state, "parsed"); // for a state read from the database, checked at 
 | `failed` | `delivered` (a delivery resent by hand from the dead-letter queue succeeds after all) |
 | `acknowledged`, `duplicate` | nothing: final |
 
-A replay is not a move: it is a new message, linked to the one it repeats (`replay_of`, PR #271).
+A replay is not a move: it is a new message, linked to the one it repeats (`replay_of`).
 
 - **`MOVES` is the single source**: the `State` and `Next<From>` types derive from it, so
   `move(from, to)` only compiles for a move the lifecycle has, when `from` is known at compile
@@ -34,8 +34,8 @@ A replay is not a move: it is a new message, linked to the one it repeats (`repl
   flow and its mapping versions), as reliability rule 1 asks; a move to `failed` needs its error,
   a move to `duplicate` the message it repeats, and no other move takes either.
 - **`replay(start, history)`** checks a stored history move by move and gives the state it ends in.
-- The states and moves are those of `api.message_states` and `api.state_moves` in the data model
-  (PR #237), which enforces the same lifecycle in the database.
+- The states and moves are those of `api.message_states` and `api.state_moves` in the data model,
+  which enforces the same lifecycle in the database.
 
 `pnpm --filter @libredi/lifecycle test` checks every pair of states against the moves written out
 on their own, the details each move needs, random walks along the moves (fast-check) and that every

@@ -27,8 +27,8 @@ stay in their own file, which can be versioned, reviewed and removed on their ow
   "dataElements": { "1004": { "maxLength": 12 } },
   "composites": { "C507": { "components": { "2": { "status": "M" } } } },
   "segments": { "NAD": { "elements": { "3": { "status": "M" } } } },
-  "codeLists": { "3035": { "add": { "AG": { "name": "Agent" } }, "remove": ["SU"] } },
-  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG25/QTY": { "maxOccurs": 2 } } } },
+  "codeLists": { "3035": { "add": { "ZAG": { "name": "Agent" } }, "remove": ["SU"] } },
+  "messages": { "ORDERS": { "nodes": { "SG25/QTY": { "maxOccurs": 2 } } } },
   "severity": { "UNKNOWN_CODE": "warning", "VALUE_TOO_SHORT": "off" }
 }
 ```

@@ -75,6 +75,16 @@ describe("libredi registry build", () => {
     expect((await readdir(out)).sort()).toEqual(["z01b.json", "z96a.json"]);
   });
 
+  it("starts from the folder the command was run in for relative paths", async () => {
+    const result = await run(
+      ["registry", "build", "--directory", "Z96A", "--out", "built", "--offline", "archives"],
+      { cwd: dir },
+    );
+    expect(result.stdout).toEqual([
+      `Z96A: 1 messages written to ${join(dir, "built", "z96a.json")} (archive from offline)`,
+    ]);
+  });
+
   it("writes registries that follow the schema and whose references resolve", async () => {
     await run(build());
     for (const name of ["z01b.json", "z96a.json"]) {
