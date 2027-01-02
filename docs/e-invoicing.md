@@ -104,6 +104,9 @@ MISSING_DELIVERY_ADDRESS at parties.shipTo.address: ...
 | `TOTALS_MISMATCH`, `LINE_AMOUNT_MISMATCH`, `AMOUNT_PRECISION` | The amounts of the message do not agree. Libredi computes none of them: correct them in the system that sends the message, or the mapping when it reads the wrong one (a price for a hundred, a discount the price already counts) |
 | `CORRECTED_INVOICES_NOT_WRITABLE` | CII has a place for one corrected invoice: use UBL for a credit note that corrects several |
 
+An invoice of several thousand lines may instead fail with `TIMEOUT`: reading it takes longer than one
+document may. The limit is a [setting of the translator](translator.md#settings).
+
 The [package](../packages/einvoice/README.md#what-is-checked-before-writing) explains every code and
 gives its source.
 

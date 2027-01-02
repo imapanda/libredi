@@ -318,7 +318,7 @@ const CASES: Record<string, Facts> = {
 };
 
 describe("the cases of invoic-to-einvoice", () => {
-  // The long invoice takes more than the second a document has by default when the machine is busy.
+  // The long invoice may need more than the second a document has by default, on a slow machine.
   const pool = createMappingPool({ size: 1, limits: { timeoutMs: 60_000 } });
   afterAll(() => pool.close());
 
