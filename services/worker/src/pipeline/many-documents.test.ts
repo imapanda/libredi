@@ -127,6 +127,7 @@ describe("a file of many orders", () => {
     const silent: Translator = {
       runMapping: (_mapping, _input, signal) =>
         new Promise((_resolve, reject) => {
+          signal?.throwIfAborted();
           signal?.addEventListener("abort", () => reject(signal.reason));
         }),
     };

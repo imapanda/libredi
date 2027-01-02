@@ -114,35 +114,46 @@ describe("places shared by several jobs", () => {
     await expect(work(8)).resolves.toBe(8);
   });
 
-  it("are not waited for past a signal, and none is lost to those that left", async () => {
+  it("are not waited for past a signal, and none is lost or given twice", async () => {
     const take = places(1);
-    let end = () => {};
-    const held = take(
-      () =>
-        new Promise<void>((resolve) => {
-          end = resolve;
-        }),
-    );
-    const leaves = new AbortController();
     const ran: string[] = [];
-    const left = take(async () => void ran.push("left"), leaves.signal);
-    const stays = take(async () => void ran.push("stays"));
+    let now = 0;
+    let most = 0;
+    const work =
+      (name: string, during: () => Promise<void> = pause) =>
+      async () => {
+        most = Math.max(most, ++now);
+        ran.push(name);
+        await during();
+        now--;
+      };
+    const leaves = new AbortController();
+    const late = new AbortController();
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const held = take(
+      work("held", async () => {
+        await ended;
+        // The next in line leaves as the place is about to be handed to it.
+        late.abort(new Error("too late"));
+      }),
+    );
+    const left = take(work("left"), leaves.signal);
+    const handed = take(work("handed"), late.signal);
+    const others = [take(work("first")), take(work("second"))];
     leaves.abort(new Error("the job has no more time"));
     await expect(left).rejects.toThrow("the job has no more time");
-    // One that leaves at the moment a place is handed to it gives it to the next.
-    const late = new AbortController();
-    const handed = take(async () => void ran.push("handed"), late.signal);
-    const after = take(async () => void ran.push("after"));
     end();
-    await held;
-    late.abort(new Error("too late"));
-    await Promise.all([stays, after, handed.catch(() => undefined)]);
-    expect(ran).toContain("stays");
-    expect(ran.at(-1)).toBe("after");
-    await expect(take(async () => "free again")).resolves.toBe("free again");
-    await expect(take(async () => "never", AbortSignal.abort(new Error("over")))).rejects.toThrow(
-      "over",
-    );
+    await expect(handed).rejects.toThrow("too late");
+    await Promise.all([held, ...others]);
+    await Promise.all([take(work("third")), take(work("fourth"))]);
+    expect(ran).toEqual(["held", "first", "second", "third", "fourth"]);
+    expect(most).toBe(1);
+    await expect(
+      take(work("never"), AbortSignal.abort(new Error("over before it began"))),
+    ).rejects.toThrow("over before it began");
   });
 });
 
