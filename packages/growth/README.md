@@ -17,8 +17,8 @@ What this does not see:
 
 - **A square that is less than about a sixth of the cost** at the largest size measured (64,000 of a
   thing, for most tests). One that matters at a million only needs a test of its own.
-- **Work that costs less than 20 ms at the largest size**: there is no growth to measure. The square of
-  that size would cost far more.
+- **Work that costs less than 20 ms at the largest size**: there is no growth to measure. The square
+  of that size would cost far more.
 - **What a function refuses.** Past a limit of its own, it gives its input back at once: the largest
   inputs it takes are measured.
 
