@@ -19,7 +19,7 @@ var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
 const notAllowed = "sender_not_allowed"
 
 // refusalReasons are the reasons a mail is refused for its sender (docs/connectors.md, files in).
-var refusalReasons = []string{notAllowed, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
+var refusalReasons = []string{notAllowed, email.ReasonNoSender, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
 	email.ReasonNotChecked, email.ReasonAmbiguous, email.ReasonOtherDomain, email.ReasonNoSignature,
 	email.ReasonOddSignature, email.ReasonSeveralSenders, "result_none", "result_fail", "result_policy",
 	"result_neutral", "result_temperror", "result_permerror", "result_other"}
@@ -39,6 +39,8 @@ type serviceMetrics struct {
 
 	// Of the sweeper of the SFTP gateway.
 	swept, sweepErrors, lastSweep, lastCleanSweep, sweepInterval, filesLeft, unswept *obs.Metric
+	waiting, oldestWaiting                                                           *obs.Metric
+	uploads                                                                          *obs.Metric // the calls of its hook
 }
 
 func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
@@ -63,7 +65,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		tooLarge:       byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
 		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL)", "endpoint", "environment", "code")),
 		refused:        r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
-		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
+		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment")),
 		intakeRefusals: byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
 		certExpiry:     byEndpoint(r.Gauge("libredi_connector_certificate_expiry_timestamp_seconds", "When the TLS certificate of an endpoint expires, as the last check that reached it read", "endpoint", "environment")),
 		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days that were left, at the last check, before the TLS certificate of an endpoint expires", "endpoint", "environment")),
@@ -76,6 +78,9 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		sweepInterval:  r.Gauge("libredi_sftp_gateway_sweep_interval_seconds", "How often the SFTP gateway is swept, as configured"),
 		filesLeft:      r.Gauge("libredi_sftp_gateway_files_left", "Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there"),
 		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
+		waiting:        r.Gauge("libredi_sftp_gateway_waiting_files", "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep"),
+		oldestWaiting:  r.Gauge("libredi_sftp_gateway_oldest_waiting_seconds", "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does"),
+		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record)", "outcome"),
 	}
 }
 
@@ -176,6 +181,8 @@ func (m *serviceMetrics) sweptElsewhere() {
 	if m != nil {
 		m.filesLeft.Set(0)
 		m.unswept.Set(0)
+		m.waiting.Set(0)
+		m.oldestWaiting.Set(0)
 	}
 }
 
@@ -196,6 +203,21 @@ func (m *serviceMetrics) sweep(report sftpgateway.SweepReport, folders sftpgatew
 	m.filesLeft.Set(float64(folders.Left))
 	if err == nil {
 		m.lastCleanSweep.Set(float64(now.Unix()))
+	}
+}
+
+// wait tells what a sweep left for the next one: the files of failed hook calls, and the age of the oldest.
+func (m *serviceMetrics) wait(files int, oldest time.Duration) {
+	if m != nil {
+		m.waiting.Set(float64(files))
+		m.oldestWaiting.Set(oldest.Seconds())
+	}
+}
+
+// hooked counts a call of the gateway's hook, by how it ended.
+func (m *serviceMetrics) hooked(outcome string) {
+	if m != nil {
+		m.uploads.Inc(outcome)
 	}
 }
 

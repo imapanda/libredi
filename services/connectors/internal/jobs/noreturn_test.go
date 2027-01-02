@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -196,6 +197,32 @@ func TestAJobInterruptedPastNoReturnIsNotRunAgain(t *testing.T) {
 	}
 }
 
+// A step refused for now, such as a mail answered 451 at its end, is taken again when its job is tried
+// again for hours too (RetryFor).
+func TestAJobPutOffPastNoReturnRunsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := &Memory{}
+		send(t, q, `{}`)
+		var got outcomes
+		runs := 0
+		c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+			if err := NoReturn(ctx); err != nil {
+				return err
+			}
+			if runs++; runs < 8 { // more than MaxAttempts
+				return errors.New("451 try again")
+			}
+			return nil
+		}, func(o *Options) { got.option(o); o.RetryFor = 24 * time.Hour })
+		c.Start()
+		time.Sleep(time.Hour)
+		c.Stop(time.Second)
+		if results := got.all(); runs != 8 || len(results) != 1 || results[0] != nil || len(q.Dead("deliver")) != 0 {
+			t.Errorf("%d runs, results %v, %d dead letters; want the job done at its eighth run", runs, results, len(q.Dead("deliver")))
+		}
+	})
+}
+
 // racing is a queue that gives the job back while the statement of Commit is on its way.
 type racing struct {
 	*Memory
@@ -342,5 +369,27 @@ func TestStopWaitsForTheAnswerOfAJobPastNoReturn(t *testing.T) {
 	}
 	if errs := got.all(); len(errs) != 1 || errs[0] != nil || len(q.Dead("deliver")) != 0 {
 		t.Fatalf("results %v, want the job done", errs)
+	}
+}
+
+// A bug past the point of no return says nothing of the step: it may have been taken. The job is given
+// up with ErrInterrupted, as after a crash, and not run again.
+func TestABugPastNoReturnDoesNotRunTheJobAgain(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	var got outcomes
+	var runs atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		runs.Add(1)
+		if err := NoReturn(ctx); err != nil {
+			return err
+		}
+		panic("the answer of the server")
+	}, got.option)
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the job given up", func() bool { return len(q.Dead("deliver")) == 1 })
+	if errs := got.all(); runs.Load() != 1 || len(errs) != 1 || !errors.Is(errs[0], ErrInterrupted) {
+		t.Fatalf("%d runs, results %v; want one run, and ErrInterrupted", runs.Load(), errs)
 	}
 }

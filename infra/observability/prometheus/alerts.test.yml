@@ -229,7 +229,7 @@ tests:
           - exp_labels: { severity: critical, endpoint: old-mailbox, environment: production }
             exp_annotations:
               summary: "The endpoint old-mailbox of production is off: no file goes through it"
-              description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
+              description: "The connectors' log says why (endpoint disabled, or polling paused): fix the endpoint and restart the connectors."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
   - name: the api refusing the connectors' token is critical once it lasts, and ends by itself
@@ -889,7 +889,7 @@ tests:
         values: '0x59 3600x120'
       - series: 'libredi_connector_poll_interval_seconds{endpoint="hourly", environment="production", instance="10.0.0.5:9464"}'
         values: '3600x180'
-      # Its polling stopped on a refused login: LibrediEndpointDisabled says so, and only it.
+      # Its polling is paused on a refused login: LibrediEndpointDisabled says so, and only it.
       - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
         values: '0x180'
       - series: 'libredi_connector_poll_interval_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
@@ -915,7 +915,7 @@ tests:
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
               summary: "The endpoint partner-b of production is off: no file goes through it"
-              description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
+              description: "The connectors' log says why (endpoint disabled, or polling paused): fix the endpoint and restart the connectors."
 
   - name: an endpoint that answers while its files fail at every poll is told apart from one that does not answer
     interval: 1m

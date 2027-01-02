@@ -291,6 +291,33 @@ describe("queues on pgmq", () => {
     expect(await count(deadLetterQueue(QUEUE))).toBe(2);
   });
 
+  it.each([
+    ["a character jsonb refuses", "cell \u0000 is empty", "cell \ufffd is empty"],
+    ["half of a pair", "cell \ud83d ends here", "cell \ufffd ends here"],
+    [
+      "a pair where its text is cut",
+      `${"x".repeat(1999)}\u{1f4e6} and more`,
+      `${"x".repeat(1999)}\ufffd`,
+    ],
+    ["a name no error should have", "quoted", "quoted", "Odd\u0000Name"],
+  ])(
+    "writes the letter of a job whose error holds %s",
+    async (_what, text, kept, name?: string) => {
+      await sendJob(db, types, QUEUE, job(4));
+      const outcomes = await processJobs(db, types, QUEUE, async () => {
+        const error = new PermanentError(text);
+        if (name !== undefined) Object.defineProperty(error, "name", { value: name });
+        throw error;
+      });
+      expect(outcomes).toMatchObject([{ result: "dead" }]);
+      const letters = await db.query<{ message: DeadLetter }>(
+        `SELECT message FROM pgmq.q_${deadLetterQueue(QUEUE)}`,
+      );
+      const prefix = name === undefined ? "PermanentError" : "Odd\ufffdName";
+      expect(letters.rows[0]?.message.reason).toBe(`${prefix}: ${kept}`);
+    },
+  );
+
   describe("the hook of a dead letter", () => {
     beforeEach(() => db.query("CREATE TABLE given_up (id text, reason text)"));
     const record = (calls: DeadLetter[]) => async (client: SqlClient, letter: DeadLetter) => {
@@ -373,7 +400,7 @@ describe("queues on pgmq", () => {
       expect(await given()).toHaveLength(2);
     });
 
-    it("rolls back what a hook that throws wrote, and dead-letters the job all the same", async () => {
+    it("rolls back what a hook that throws wrote, dead-letters the job all the same, and says so", async () => {
       await sendJob(db, types, QUEUE, job(8));
       const outcomes = await processJobs(
         db,
@@ -389,7 +416,13 @@ describe("queues on pgmq", () => {
           },
         },
       );
-      expect(outcomes).toMatchObject([{ result: "dead" }]);
+      expect(outcomes).toMatchObject([
+        {
+          result: "dead",
+          error: "PermanentError: refused",
+          hookFailed: { errorName: "Error", error: "Error: the hook failed" },
+        },
+      ]);
       expect(await given()).toEqual([]);
       expect(await count(QUEUE)).toBe(0);
       expect(await count(deadLetterQueue(QUEUE))).toBe(1);

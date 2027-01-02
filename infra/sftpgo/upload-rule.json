@@ -38,7 +38,8 @@
           "renames": [
             {
               "key": "{{.VirtualPath}}",
-              "value": "{{.VirtualDirPath}}/.processed/{{.Timestamp}}-{{.ObjectName}}"
+              "value": "{{.VirtualDirPath}}/.processed/{{.Timestamp}}-{{.ObjectName}}",
+              "update_modtime": true
             }
           ]
         }
@@ -82,7 +83,8 @@
           "renames": [
             {
               "key": "{{.VirtualTargetPath}}",
-              "value": "{{.VirtualTargetDirPath}}/.processed/{{.Timestamp}}-{{.TargetName}}"
+              "value": "{{.VirtualTargetDirPath}}/.processed/{{.Timestamp}}-{{.TargetName}}",
+              "update_modtime": true
             }
           ]
         }

@@ -115,6 +115,7 @@ destination endpoint.
 | Production runs promoted versions only: a flow whose chain holds a draft or a retired version fails its messages; a replay may run a retired version it was given | Only a promotion, after the fixtures pass, freezes versions for production; a version is retired, not deleted, to be replayed with |
 | A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
 | A flow that lists expected parties for its environment checks the NAD segments of each message: `MISSING_PARTY` or `UNEXPECTED_PARTY`, inbound before mapping, outbound before the interchange takes a reference | A message to or from the wrong party stops, by position only, with an entry in the audit log (migration `0025`) ([contracts/flow](../../contracts/flow/README.md#the-expected-parties)) |
+| A flow with an [e-invoice format](../../contracts/erp-formats/README.md#e-invoice) writes one XML file per invoice, completed with the data of the format; an invoice that fails a check of [`packages/einvoice`](../../packages/einvoice/README.md#what-is-checked-before-writing) fails the message with `EINVOICE_NOT_WRITTEN`, the first problems by code and place, and their count. All are checked before the first is written; then they are written and archived one at a time, and sent once the last one is | An invoice that fails one of these checks is not sent, nor are the others of its file, and a file of thousands of invoices never has them all in memory |
 | Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
 
 **Behind a connection pooler in transaction mode** (PgBouncer with `pool_mode = transaction`, the
@@ -372,7 +373,8 @@ that the archive has lost is given up at the third attempt: the message fails wi
 `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. What the worker does for each thing that can fail
 is in [failure modes](../../docs/failure-modes.md#the-worker).
 A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
-fails the message at once with `ERP_FILE_NOT_WRITTEN`: sending it again would fail the same way.
+fails the message at once with `ERP_FILE_NOT_WRITTEN` (`EINVOICE_NOT_WRITTEN` for an electronic
+invoice): sending it again would fail the same way.
 Also given up at once: a request the translator refuses (a 4xx but 404, 408 and 429), and a step
 that finds its message moved on by another attempt.
 

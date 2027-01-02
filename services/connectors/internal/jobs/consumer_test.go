@@ -632,3 +632,124 @@ func TestConsumerDefersABusyJobWithoutCountingItsAttempts(t *testing.T) {
 		t.Fatalf("dead letters %v, attempt %d: a busy job ran out of attempts", q.Dead("deliver"), attempt.Load())
 	}
 }
+
+// #664: a job that fails for what may pass is tried again for RetryFor, whatever the number of
+// its attempts, less and less often; after that, its attempts count, and it is given up on.
+func TestRetryForOutlastsAnOutage(t *testing.T) {
+	for age, want := range map[time.Duration][2]time.Duration{
+		0:                {2 * time.Second, 4 * time.Second},
+		20 * time.Second: {4 * time.Second, 8 * time.Second},
+		10 * time.Minute: {2 * time.Minute, 4 * time.Minute},
+		12 * time.Hour:   {5 * time.Minute, 10 * time.Minute},
+	} {
+		for range 50 {
+			if d := RetryDelay(age); d < want[0] || d > want[1] {
+				t.Fatalf("a job sent %v ago waits %v, want %v to %v", age, d, want[0], want[1])
+			}
+		}
+	}
+
+	// What the job needs may ask for longer, an hour at most.
+	for asked, want := range map[time.Duration][2]time.Duration{
+		0:                {2 * time.Second, 4 * time.Second},
+		20 * time.Minute: {20 * time.Minute, 20 * time.Minute},
+		24 * time.Hour:   {time.Hour, time.Hour},
+	} {
+		if d := RetryDelayFor(fmt.Errorf("webhook: %w", retry.After(errors.New("429"), asked)), 0); d < want[0] || d > want[1] {
+			t.Errorf("asked to wait %v: %v, want %v to %v", asked, d, want[0], want[1])
+		}
+	}
+
+	down := errors.New("connection refused")
+	for name, c := range map[string]struct {
+		age     time.Duration
+		err     error
+		counted bool // the attempt counts: the job is dead-lettered after MaxAttempts
+	}{
+		"just sent":                   {0, down, false},
+		"after a night":               {14 * time.Hour, down, false},
+		"after RetryFor":              {25 * time.Hour, down, true},
+		"refused for good, just sent": {0, retry.Permanent(errors.New("conflict")), true},
+		"past the timeout of a run":   {0, errTimeout, true},
+	} {
+		q := &recordingQueue{}
+		c2, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 1, RetryFor: 24 * time.Hour, Logger: quiet,
+			Handler: func(context.Context, ClaimedJob, JobContext) error { return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := ClaimedJob{Claim: Claim{Queue: "deliver", ID: "1", Attempt: 1}, EnqueuedAt: time.Now().Add(-c.age)}
+		c2.fail(t.Context(), job, "transport.deliver", quiet, c.err)
+		if c.counted && (q.deferred != 0 || q.dead != 1) || !c.counted && (q.deferred != 1 || q.dead != 0) {
+			t.Errorf("%s: deferred %d, dead-lettered %d", name, q.deferred, q.dead)
+		}
+	}
+	// A queue that does not say when the job was sent: its attempts count, as without RetryFor.
+	q := &recordingQueue{}
+	c, _ := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 1, RetryFor: time.Hour, Logger: quiet,
+		Handler: func(context.Context, ClaimedJob, JobContext) error { return nil }})
+	c.fail(t.Context(), ClaimedJob{Claim: Claim{Queue: "deliver", ID: "1", Attempt: 1}}, "transport.deliver", quiet, down)
+	if q.dead != 1 {
+		t.Errorf("a job without its time of sending: deferred %d, dead-lettered %d", q.deferred, q.dead)
+	}
+}
+
+// recordingQueue counts how jobs end.
+type recordingQueue struct {
+	Queue
+	deferred, dead int
+}
+
+func (q *recordingQueue) Defer(context.Context, Claim, time.Duration) (bool, error) {
+	q.deferred++
+	return true, nil
+}
+
+func (q *recordingQueue) DeadLetter(context.Context, Claim, string, ...Outgoing) (bool, error) {
+	q.dead++
+	return true, nil
+}
+
+// A panic while one job is handled is that job's failure: it is given up on after its attempts, the
+// others go on, and so does the service.
+func TestAPanicIsTheFailureOfItsJob(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"type":"transport.deliver","odd":true}`)
+	send(t, q, `{"type":"transport.deliver"}`)
+	var failed error
+	c, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, MaxAttempts: 2, RetryFor: time.Hour, Logger: quiet,
+		Poll: time.Millisecond, Backoff: func(int) time.Duration { return 0 },
+		Result: func(_ ClaimedJob, err error) []Outgoing {
+			if err != nil {
+				failed = err
+			}
+			return nil
+		},
+		Handler: func(_ context.Context, job ClaimedJob, _ JobContext) error {
+			if strings.Contains(string(job.Message), "odd") {
+				answer, start, end := []byte("227 )("), 6, 4
+				_ = answer[start:end] // as a library that parses an odd answer does
+			}
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Start()
+	deadline := time.Now().Add(10 * time.Second)
+	for s, _ := q.Stats(t.Context(), "deliver"); (s.DeadLettered != 1 || s.Depth+s.InFlight != 0) && time.Now().Before(deadline); s, _ = q.Stats(t.Context(), "deliver") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.Stop(time.Second)
+	dead := q.Dead("deliver")
+	if len(dead) != 1 || !strings.Contains(string(dead[0].Message), "odd") {
+		t.Fatalf("dead letters %+v, want the odd job alone", dead)
+	}
+	var panicked *obs.PanicError
+	if !errors.As(failed, &panicked) || panicked.Code() != "PANIC" {
+		t.Fatalf("the result says %v", failed)
+	}
+	if n := len([]rune(dead[0].Reason)); n > maxReason {
+		t.Errorf("a reason of %d characters", n)
+	}
+}
