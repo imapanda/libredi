@@ -83,7 +83,7 @@ containers have them.
 | `packages/einvoice` | A format writer: canonical invoices to EN 16931 electronic invoices in UBL 2.1 and UN/CEFACT CII, checked against the official EN 16931 validation artefacts. Libredi is not a French *plateforme agréée* (PA) and this package does not transmit invoices to any network. See its [README](../packages/einvoice/README.md). |
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
-| `examples/flows` | The reference flows (ORDERS to CSV, CSV to ORDRSP, CSV to DESADV): mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
+| `examples/flows` | The reference flows, such as ORDERS to CSV and CSV to DESADV: mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads or processes that sandboxes it with limits on time, memory and the size of what it builds. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
@@ -191,9 +191,10 @@ service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
 only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: tools over the api, behind an API token, that read,
-try things in test, or keep partner specifications ([Remote MCP server](mcp-remote.md)). The
-`worker`, `translator`, `connectors` and `web` services are real services too: see the
+The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
+behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
+the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
+other. The `worker`, `translator`, `connectors` and `web` services are real services too: see the
 [architecture](architecture.md).
 
 ### Who may send a file as a partner

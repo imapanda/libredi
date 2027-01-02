@@ -1,0 +1,24 @@
+# A reference flow: the receiving advices a fictitious retailer sends once it has counted a
+# delivery, in EDIFACT, to the receipts file of the supplier's ERP. Run it with
+#   libredi convert examples/flows/recadv-to-csv/fixtures/rec-0001.edi \
+#     --flow examples/flows/recadv-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Retailer receiving advices to the ERP
+description: >-
+  Reads the RECADV D.96A messages of a fictitious retailer, turns each into a canonical receiving
+  advice (the retailer's mapping), then into the customer receipts of the ERP (an ERP mapping):
+  one H row per receipt, one R row per order or despatch it answers, one L row per line and one D
+  row per discrepancy, so that the ERP sees what was short or damaged before it invoices.
+mappings:
+  - recadv.mapping.yaml
+  - receiving-advice-to-erp.mapping.yaml
+format: customer-receipts.csv.yaml
+fixtures:
+  - name: two lines, one damaged in part and one short
+    input: fixtures/rec-0001.edi
+    expected:
+      customer-receipts.csv: fixtures/rec-0001.customer-receipts.csv
+  - name: two receipts, one on two pallets and one with goods nobody announced
+    input: fixtures/rec-0002.edi
+    expected:
+      customer-receipts.csv: fixtures/rec-0002.customer-receipts.csv

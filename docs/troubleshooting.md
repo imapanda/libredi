@@ -134,6 +134,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `MAPPING_FAILED`, and the codes of [`libredi test`](#libredi-test-testing-a-mapping) | The mapping failed on this document, in the field the sentence names | Add the document to the fixtures, fix the mapping, import it again, promote |
 | `ERP_FILE_NOT_WRITTEN` | The ERP format requires what the mapping did not give | The mapping, or the format; if the partner left the value out, the partner |
 | `ERP_FILE_INVALID`, `ERP_FILE_EMPTY` | Outbound: the file of the ERP does not follow its format, or holds no document | The export of the ERP, which sends a new file |
+| `TOO_MANY_DOCUMENTS` | Outbound: one file of the ERP gives more than 10,000 documents | Have the ERP write several files |
 | `DOCUMENT_NOT_EDIFACT`, `EDIFACT_NOT_WRITTEN` | Outbound: the mapping gave something that is no EDIFACT message, or the envelope of the flow cannot be written | The mapping (`libredi test`), or `envelope` in the flow. No interchange number was spent |
 | `CONTRL_REJECTED` | The partner's CONTRL rejected what was sent; the sentence says why | Fix the mapping or the envelope, then replay: the partner gets a new interchange |
 | `CONTRL_NOT_MATCHED` | A CONTRL names an interchange that was not sent, or not delivered yet | If it came before the delivery ended, replay the CONTRL; else ask the partner which interchange it means |
