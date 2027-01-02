@@ -252,6 +252,23 @@ export const canonicalSchemas: {
         ],
         "additionalProperties": false
       },
+      "unsignedQuantity": {
+        "title": "UnsignedQuantity",
+        "description": "A quantity that cannot be negative: what was counted or asked for.",
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/$defs/unsignedDecimal"
+          },
+          "unit": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false
+      },
       "unitPrice": {
         "title": "UnitPrice",
         "description": "Net price of `basisQuantity` units (one unit when absent), in the currency of the document.",
@@ -758,6 +775,18 @@ export const canonicalSchemas: {
         "currency": {
           "$ref": "common.schema.json#/$defs/currency"
         },
+        "operationCategory": {
+          "description": "What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.",
+          "enum": [
+            "goods",
+            "services",
+            "mixed"
+          ]
+        },
+        "vatOnDebits": {
+          "description": "Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.",
+          "type": "boolean"
+        },
         "parties": {
           "type": "object",
           "properties": {
@@ -937,6 +966,420 @@ export const canonicalSchemas: {
             "lineAmount",
             "tax"
           ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "receivingAdvice": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/receiving-advice.schema.json",
+      "title": "ReceivingAdvice",
+      "description": "What the receiver of a delivery tells its supplier: what was received, what was accepted, and what differs from the despatch advice or the order (canonical document, version 1).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "receivingAdvice"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "receivedDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "parties": {
+          "description": "The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.",
+          "type": "object",
+          "properties": {
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipFrom": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipTo": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "buyer",
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Includes the despatch advices and the orders that were delivered.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "What was received, line by line, a line that is missing included.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "parties",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "ReceivingLine",
+          "description": "`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "despatchedQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "receivedQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "acceptedQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "discrepancies": {
+              "description": "Why the line differs from what was announced, one entry per reason.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/discrepancy"
+              }
+            },
+            "sscc": {
+              "description": "The logistic units the goods of the line arrived on.",
+              "type": "array",
+              "items": {
+                "$ref": "common.schema.json#/$defs/sscc"
+              }
+            },
+            "batchNumber": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "receivedQuantity"
+          ],
+          "if": {
+            "properties": {
+              "discrepancies": {
+                "type": "array",
+                "contains": {
+                  "type": "object",
+                  "properties": {
+                    "reason": {
+                      "enum": [
+                        "damaged",
+                        "expired",
+                        "wrongProduct"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "reason"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "discrepancies"
+            ]
+          },
+          "then": {
+            "properties": {
+              "acceptedQuantity": {}
+            },
+            "required": [
+              "acceptedQuantity"
+            ]
+          },
+          "additionalProperties": false
+        },
+        "discrepancy": {
+          "title": "ReceivingDiscrepancy",
+          "description": "A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "description": "What differs, seen from the receiver.",
+              "enum": [
+                "missing",
+                "excess",
+                "damaged",
+                "expired",
+                "notAnnounced",
+                "wrongProduct",
+                "late",
+                "other"
+              ]
+            },
+            "quantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "note": {
+              "$ref": "common.schema.json#/$defs/text"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "orderChange": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order-change.schema.json",
+      "title": "OrderChange",
+      "description": "A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "orderChange"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "changeKind": {
+          "description": "`change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.",
+          "enum": [
+            "change",
+            "replacement",
+            "cancellation"
+          ]
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "requestedDeliveryDate": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "description": "The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.",
+          "type": "object",
+          "properties": {
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipTo": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "invoicee": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "buyer",
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Includes the order that is changed: at least one reference of type `order`.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          },
+          "contains": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "order"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "changeKind",
+        "documentNumber",
+        "issueDate",
+        "parties",
+        "references"
+      ],
+      "if": {
+        "properties": {
+          "changeKind": {
+            "const": "cancellation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lines": false
+        }
+      },
+      "else": {
+        "if": {
+          "properties": {
+            "changeKind": {
+              "const": "replacement"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "action": false,
+                  "quantity": {}
+                },
+                "required": [
+                  "quantity"
+                ]
+              }
+            }
+          },
+          "required": [
+            "lines"
+          ]
+        },
+        "else": {
+          "properties": {
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "action": {}
+                },
+                "required": [
+                  "action"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "OrderChangeLine",
+          "description": "`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "action": {
+              "description": "What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.",
+              "enum": [
+                "added",
+                "changed",
+                "cancelled",
+                "unchanged"
+              ]
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "quantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "previousQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "unitPrice": {
+              "$ref": "common.schema.json#/$defs/unitPrice"
+            },
+            "requestedDeliveryDate": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product"
+          ],
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "changed",
+                  "cancelled",
+                  "unchanged"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "else": {
+            "properties": {
+              "quantity": {}
+            },
+            "required": [
+              "quantity"
+            ]
+          },
           "additionalProperties": false
         }
       }
