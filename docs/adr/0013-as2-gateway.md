@@ -145,16 +145,20 @@ hold.
 
 #### At volume
 
-Measured on 2027-01-02 on a shared machine with 16 vCPUs under a load of about 50, so the times are
-upper bounds. The heap is 768 MiB, in a container of 1,536 MiB.
+Measured on 2027-01-02 on the image, in Docker, on a shared machine with 16 vCPUs under a load of
+about 50, so the times are upper bounds. The heap is 768 MiB, in a container of 1,536 MiB.
 
 | Situation | Result |
 | --- | --- |
-| 500 partners, at rest | 340 MiB, 3 % of a vCPU |
-| 2,000 deliveries over 500 partners | all delivered in 36 s, 940 MiB |
+| 500 partners, at rest | 229 MiB, 2 % of a vCPU |
+| 2,000 deliveries over 500 partners | all delivered in 35 s, 686 MiB at the end |
+| 8 files of 68 MB received and 8 sent, all at once | all acknowledged, 1,110 MiB at most |
 | 10 files of 50 MB received at once, then 10 sent at once | all acknowledged, no restart |
 | 200 connections that stay open and send nothing | the other messages are taken |
 | The disk full for 25 s under 20 deliveries | they wait, and all are delivered once there is room again |
+
+The disk was filled outside Docker. Of the 2,000 deliveries, 232 went through at a second try: the
+partner of that test is one small process, which resets connections when 500 come at once.
 
 Without the turns, ten files of 50 MB at once were more than the gateway could hold, and it stopped.
 
