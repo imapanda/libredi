@@ -78,6 +78,9 @@ export interface InterchangeData {
   readonly bom?: boolean;
 }
 
+/** How an interchange is written, whatever its segments. */
+export type InterchangeSettings = Omit<InterchangeData, "segments">;
+
 export interface SerializeOptions {
   /** Check text and bytes against the character set, as the parser does. Default true. */
   readonly checkCharacters?: boolean;
@@ -235,7 +238,7 @@ function readerSeesSyntax4(unb: SegmentData | undefined): boolean {
   return announcesSyntax4(Uint8Array.from(bytes), 0);
 }
 
-function characterSetOfData(data: InterchangeData, name: string | null): CharacterSet {
+function characterSetOfData(data: InterchangeSettings, name: string | null): CharacterSet {
   if (data.characterSet !== undefined) {
     return data.characterSet;
   }
@@ -411,6 +414,18 @@ class Writer {
  * separator.
  */
 export function serializeData(data: InterchangeData, options: SerializeOptions = {}): Uint8Array {
+  return serializeSegments(data, data.segments, options);
+}
+
+/**
+ * {@link serializeData} for segments that are made as they are written, so that an interchange of
+ * many messages is never whole in memory as objects: it takes one segment at a time and keeps none.
+ */
+export function serializeSegments(
+  data: InterchangeSettings,
+  segments: Iterable<SegmentData>,
+  options: SerializeOptions = {},
+): Uint8Array {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   if (!Number.isInteger(maxBytes) || maxBytes < 1) {
     throw new RangeError(`maxBytes must be a positive integer, not ${maxBytes}`);
@@ -424,7 +439,9 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     );
   }
 
-  const unb = data.segments[0]?.tag === "UNB" ? data.segments[0] : undefined;
+  const source = segments[Symbol.iterator]();
+  let step = source.next();
+  const unb = step.done !== true && step.value.tag === "UNB" ? step.value : undefined;
   const announced = {
     set: componentText(unb?.elements?.[0], 0),
     version: componentText(unb?.elements?.[0], 1),
@@ -485,9 +502,8 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
   }
 
   const { component, element: elementSeparator, repetition, terminator } = separators;
-  for (let s = 0; s < data.segments.length; s++) {
-    const segment = data.segments[s] as SegmentData;
-    const number = s + 1;
+  for (let number = 1; step.done !== true; number++, step = source.next()) {
+    const segment = step.value;
     out.at(number, null, null, null);
     if (!TAG.test(segment.tag) || segment.tag === UNA_TAG) {
       throw out.error(

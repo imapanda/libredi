@@ -61,7 +61,7 @@ shown message by message; nothing is written or sent.
 | `--overrides <path>` | A document of [partner overrides](../../docs/partner-overrides.md) ([`contracts/overrides`](../../contracts/overrides/README.md)): the rules a partner changes, applied on top of the registry of its directory, which a `--registry` must give. Repeat for several, the last one winning. Each is checked against its schema and against the registry as the documents before it leave it; one that is not valid, or names what that registry does not have, is refused (exit status 3, up to three problems shown). Rules about a directory need its `--registry`; a document of severities alone does not. A file named twice is applied twice, where it was named |
 | `--no-tree` | Leave out the segments; the interchanges and messages are still listed |
 | `--max-issues <n>` | Most issues to list; all are counted. Default 1000 |
-| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 64 MiB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
+| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 16 MiB, a message of about 4 MB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
 | `--code-lists <mode>` | `closed` (default: the lists that hold every valid value), `all` (open lists too, as warnings) or `off` |
 | `-h`, `--help` | Show the help |
 
