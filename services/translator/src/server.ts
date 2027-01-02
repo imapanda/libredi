@@ -6,6 +6,7 @@ import {
   type MappingPool,
   type MappingSource,
   mappingSource,
+  timeFor,
 } from "@libredi/mapping/pool";
 import {
   createHealthServer,
@@ -67,7 +68,7 @@ export function createApp(
   const pool = createMappingPool({
     size: config.poolSize,
     limits: { timeoutMs: config.timeoutMs },
-    longestMs: Math.min(config.timeoutMs * 10, LONGEST_MS),
+    longestMs: LONGEST_MS,
     memoryMb: config.memoryMb,
     isolation: config.isolation,
     idleMs: config.idleMs,
@@ -128,6 +129,11 @@ export function createApp(
 
 /** A document of this size takes about 100 ms of a worker, where most take a few. */
 const LARGE_BYTES = 512 * 1024;
+/**
+ * The longest a document may have, whatever its size: a second less than its call, so that one that
+ * uses it all is told so, and not given back to be sent again.
+ */
+const LONGEST_DOCUMENT_MS = LONGEST_MS - 1000;
 /** What a document costs a worker, in milliseconds, as far as its size says (ADR 11). */
 const costOf = (bytes: number): number => 2 + bytes * 0.00018;
 
@@ -309,15 +315,20 @@ class Refusal extends Error {
 
 /** Maps a document, and says what it took of a worker, and which limit stopped it, if one did. */
 async function runMeasured(
-  { pool, metrics }: App,
+  { pool, metrics, config }: App,
   mapping: MappingSource,
   bytes: Uint8Array,
+  until: number,
   spent: (workerMs: number) => void,
 ): Promise<Uint8Array> {
   let started: number | undefined;
   try {
-    return await pool.runJson(mapping, bytes, () => {
-      started ??= performance.now();
+    return await pool.runJson(mapping, bytes, {
+      timeoutMs: Math.min(LONGEST_DOCUMENT_MS, timeFor(bytes.length, config.timeoutMs)),
+      until,
+      onStart() {
+        started ??= performance.now();
+      },
     });
   } catch (error) {
     if (error instanceof MappingError && error.limit !== undefined) metrics.limited(error.limit);
@@ -374,7 +385,8 @@ async function runMapping(
   }
   const { mapping, input } = parsed.value;
   const { maxInputBytes, archiveTimeoutMs } = app.config;
-  // All its steps together: past that, the caller gives the call up and sends it again.
+  // All its steps together, its turn and its mapping included: past that, the caller gives the call up
+  // and sends it again.
   const until = performance.now() + LONGEST_MS;
   const archiveMs = () => Math.max(1, Math.min(archiveTimeoutMs, until - performance.now()));
   // Its size first: what it may cost decides its turn, and nothing is read before that.
@@ -393,7 +405,7 @@ async function runMapping(
       readInput(archive, input.sha256, maxInputBytes, signal),
     );
     if (left.aborted) throw new CallerLeftError();
-    const output = await runMeasured(app, mapping, bytes, (ms) => {
+    const output = await runMeasured(app, mapping, bytes, until, (ms) => {
       workerMs = ms;
     });
     return await withinTime(archiveMs(), held, () => storeOutput(archive, output));

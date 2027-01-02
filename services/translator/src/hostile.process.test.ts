@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { type BundledService, hasProcessList, startBundle } from "./bundled.ts";
 
 /*
@@ -11,6 +12,7 @@ import { type BundledService, hasProcessList, startBundle } from "./bundled.ts";
  */
 
 const POOL = 2;
+const examples = new URL("../../../contracts/mapping/examples/", import.meta.url);
 /** What the process of a worker may take, in MiB, with the default limits (`residentMb`). */
 const WORKER_MB = 288;
 const MIB = 1024 * 1024;
@@ -131,6 +133,19 @@ describe("a document that goes past a limit", () => {
     // A worker goes past its limit for the 25 ms between two looks at it, longer on a machine that
     // is busy: far from the gigabytes it takes in the second it has.
     if (linux) expect(highest).toBeLessThan(WORKER_MB * 3);
+  });
+
+  it("is not one that is only long: it has the time that its size asks for", {
+    timeout: 60_000,
+  }, async () => {
+    // An order of 20,000 lines, 2.6 MiB: about a second of a worker, and it has 2.6.
+    const mapping = parse(readFileSync(new URL("order-to-csv.mapping.yaml", examples), "utf8")) as {
+      fixtures: { input: { lines: object[] } }[];
+    };
+    const order = mapping.fixtures[0]?.input ?? { lines: [] };
+    const lines = Array.from({ length: 20_000 }, (_, i) => order.lines[i % order.lines.length]);
+    const response = await service.run(mapping, JSON.stringify({ ...order, lines }));
+    expect([response.status, await response.json()]).toMatchObject([200, { output: {} }]);
   });
 
   it("does not take a place of the pool with it", async () => {

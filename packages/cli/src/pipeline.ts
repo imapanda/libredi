@@ -21,7 +21,7 @@ import {
   renderXml,
 } from "@libredi/erp-formats";
 import { MappingError } from "@libredi/mapping";
-import type { MappingPool } from "@libredi/mapping/pool";
+import { type MappingPool, mappingSource, timeFor } from "@libredi/mapping/pool";
 import type { Flow } from "./flow.ts";
 
 /*
@@ -93,7 +93,11 @@ async function mapped(flow: Flow, pool: MappingPool, documents: readonly unknown
     let current = document;
     for (const mapping of flow.mappings) {
       try {
-        current = await pool.run(mapping, current);
+        // As the translator does: a file, which has the time that its size asks for.
+        const file = new TextEncoder().encode(JSON.stringify(current));
+        const time = { timeoutMs: timeFor(file.length) };
+        const output = await pool.runJson(mappingSource(mapping), file, time);
+        current = JSON.parse(new TextDecoder().decode(output));
       } catch (error) {
         if (!(error instanceof MappingError)) throw error;
         const which = documents.length === 1 ? "" : ` (document ${i + 1})`;

@@ -29,8 +29,11 @@ interface CompiledNode {
 export interface CompiledMapping {
   /** The output for one input document, as JSON data. Throws a {@link MappingError}. */
   run(input: unknown): Promise<Record<string, unknown>>;
-  /** The same output as JSON text, for a caller that writes it to a file. */
-  runToJson(input: unknown): Promise<string>;
+  /**
+   * The same output as JSON text, for a caller that writes it to a file. `timeoutMs`: the time of
+   * this document, when it is not that of the limits.
+   */
+  runToJson(input: unknown, timeoutMs?: number): Promise<string>;
   /** How many expressions it holds, which is what it weighs. */
   readonly expressions: number;
 }
@@ -231,9 +234,9 @@ export function compileMapping(
       return JSON.parse(await this.runToJson(input)) as Record<string, unknown>;
     },
 
-    async runToJson(input) {
+    async runToJson(input, timeoutMs = limits.timeoutMs) {
       const run: Run = {
-        time: new Allowance(limits.timeoutMs, spent),
+        time: new Allowance(timeoutMs, spent),
         scale: new Scale(limits),
         over: false,
         last: undefined,

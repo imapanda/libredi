@@ -43,9 +43,9 @@ export interface PoolOptions {
   /**
    * Longest a document may be in a worker by the clock, in milliseconds. `timeoutMs` counts the time
    * the processor gives to a document, where the system says it (a process, on Linux), so that a
-   * machine with too much to do does not fail the documents it is slow on. Past this, the document
-   * fails with `WORKER_FAILED`, to be sent again when the machine is free. Default: 10 times
-   * `timeoutMs`.
+   * machine with too much to do does not fail the documents it is slow on. Past ten times its
+   * `timeoutMs` (5 s at least), or this if it is less, the document fails with `WORKER_FAILED`, to be sent again
+   * when the machine is free. Default: no more than the ten times.
    */
   readonly longestMs?: number;
   /**
@@ -106,6 +106,12 @@ const SEMI_SPACE_MB = 16;
 /** The most a worker process of a pool takes, in MiB, for a heap of `memoryMb`: to size a service. */
 export const processMemoryMb = (memoryMb: number): number => memoryMb + OUTSIDE_THE_HEAP_MB;
 
+/**
+ * The least the clock gives a document, whatever its time: a machine may stop for a second, and a
+ * document that was given 50 ms is not to be blamed for it, nor given back.
+ */
+const LEAST_PATIENCE_MS = 5_000;
+
 /** A document this quick is not worth a look at its memory: most end within a few milliseconds. */
 const WATCH_EVERY_MS = 25;
 
@@ -141,6 +147,29 @@ export interface WorkerCounts {
   readonly stopping: number;
 }
 
+/** What a limit of time is given for: most documents are smaller, and have it whole. */
+const TIMED_BYTES = 1024 * 1024;
+
+/**
+ * The time of a document of so many bytes: `timeoutMs` for each MiB, and for one at least. Mapping
+ * takes as long as the document is long. With one limit for all, either an honest file of 20,000
+ * lines fails for good, or a small one may loop for as long as that takes.
+ */
+export const timeFor = (bytes: number, timeoutMs: number = DEFAULT_LIMITS.timeoutMs): number =>
+  Math.ceil(timeoutMs * Math.max(1, bytes / TIMED_BYTES));
+
+export interface DocumentOptions {
+  /** The time of this document, in milliseconds, when it is not that of the limits of the pool. */
+  readonly timeoutMs?: number;
+  /**
+   * When the caller stops waiting for it, as `performance.now()` gives it: a document still in a worker
+   * then is given back with `WORKER_FAILED`.
+   */
+  readonly until?: number;
+  /** Called when a worker takes the document: what it waited is not what it cost. */
+  readonly onStart?: () => void;
+}
+
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
 export interface MappingPool {
   /**
@@ -153,9 +182,12 @@ export interface MappingPool {
    * The worker reads the one and writes the other, within the limits of the document, so that the
    * process of the pool never holds more of a document than its bytes, whatever they say: a few
    * megabytes of brackets are gigabytes of lists. Bytes that are not JSON fail with `INVALID_INPUT`.
-   * `onStart` is called when a worker takes the document: what it waited is not what it cost.
    */
-  runJson(mapping: MappingSource, input: Uint8Array, onStart?: () => void): Promise<Uint8Array>;
+  runJson(
+    mapping: MappingSource,
+    input: Uint8Array,
+    options?: DocumentOptions,
+  ): Promise<Uint8Array>;
   /**
    * Stops every worker, and resolves once each has exited. The documents not mapped yet fail with
    * `WORKER_FAILED`. Called again, it gives the same promise: every caller waits for the workers.
@@ -178,6 +210,7 @@ interface Pending {
   alone?: true;
   readonly resolve: (output: Output) => void;
   readonly reject: (error: MappingError) => void;
+  readonly until: number;
   readonly onStart: (() => void) | undefined;
 }
 
@@ -316,7 +349,6 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const memoryMb = options.memoryMb ?? 128;
   const residentMb = options.residentMb ?? processMemoryMb(memoryMb);
   const graceMs = options.graceMs ?? 100;
-  const longestMs = options.longestMs ?? limits.timeoutMs * 10;
   const maxQueue = options.maxQueue ?? Number.POSITIVE_INFINITY;
   const isolation = options.isolation ?? "thread";
   const idleMs = options.idleMs ?? (isolation === "process" ? 30_000 : 0);
@@ -597,24 +629,32 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   /** The worker has loaded its code and has a document: its time and its memory count from now. */
   const arm = (slot: Slot): void => {
     slot.current?.onStart?.();
+    const timeoutMs = slot.current?.job.timeoutMs ?? limits.timeoutMs;
     const since = performance.now();
+    const longestMs = Math.min(
+      Math.max(timeoutMs * 10, LEAST_PATIENCE_MS),
+      options.longestMs ?? Number.POSITIVE_INFINITY,
+      Math.max(0, (slot.current?.until ?? Number.POSITIVE_INFINITY) - since),
+    );
     const before = slot.worker.processorMs?.();
     const look = () => {
       const now = slot.worker.processorMs?.();
       // Known before and not now: the process is gone, and its end, which says why, comes next.
-      const used = before === undefined ? limits.timeoutMs : (now ?? before) - before;
-      const left = limits.timeoutMs - used;
-      const clock = longestMs - (performance.now() - since);
+      // Not known at all (a thread, or not Linux): the clock is all there is.
+      const clocked = performance.now() - since;
+      const used = before === undefined ? clocked : (now ?? before) - before;
+      const left = timeoutMs - used;
+      const clock = longestMs - clocked;
       if (left <= 0) {
-        discard(slot, overLimit("timeoutMs", limits), "time");
+        discard(slot, overLimit("timeoutMs", { ...limits, timeoutMs }), "time");
       } else if (clock > 0) {
         slot.timer = setTimeout(look, Math.min(now === undefined ? 0 : left, clock) + graceMs);
       } else {
-        const message = `The machine did not give the document its time within ${longestMs} ms.`;
+        const message = `The machine did not give the document its time within ${Math.round(longestMs)} ms.`;
         discard(slot, failure("WORKER_FAILED", message), "time");
       }
     };
-    slot.timer = setTimeout(look, limits.timeoutMs + graceMs);
+    slot.timer = setTimeout(look, Math.min(timeoutMs + graceMs, longestMs));
     if (slot.worker.residentBytes === undefined) return;
     slot.watch = setInterval(() => {
       if ((slot.worker.residentBytes?.() ?? 0) > residentMb * 1024 * 1024) {
@@ -646,6 +686,14 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const dispatch = (): void => {
     for (let i = 0; i < queue.length; ) {
       const pending = queue[i] as Pending;
+      if (pending.until <= performance.now()) {
+        // Nobody waits for it any more: a worker would be stopped for it, and have to start again.
+        queue.splice(i, 1);
+        pending.reject(
+          failure("WORKER_FAILED", "No worker was free before the document was given up."),
+        );
+        continue;
+      }
       let slot = [...slots].find(
         ({ current, given }) => current === undefined && (given === 0 || !pending.alone),
       );
@@ -680,9 +728,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     return failure("BUSY", `${queue.length} documents are already waiting.`);
   };
 
-  const enqueue = (job: DistributiveOmit<Job, "id">, onStart?: () => void): Promise<Output> =>
+  const enqueue = (
+    job: DistributiveOmit<Job, "id">,
+    { until = Number.POSITIVE_INFINITY, onStart }: DocumentOptions = {},
+  ): Promise<Output> =>
     new Promise((resolve, reject) => {
-      queue.push({ job: { ...job, id: nextJob++ }, resolve, reject, onStart });
+      queue.push({ job: { ...job, id: nextJob++ }, resolve, reject, until, onStart });
       dispatch();
     });
 
@@ -702,10 +753,19 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       return (await enqueue({ ...known, input })) as Record<string, unknown>;
     },
 
-    async runJson({ key, source }, json, onStart) {
+    async runJson({ key, source }, json, options = {}) {
       const refused = refusal();
       if (refused !== undefined) throw refused;
-      return (await enqueue({ key, source, json }, onStart)) as Uint8Array;
+      const { timeoutMs } = options;
+      if (timeoutMs === undefined) {
+        return (await enqueue({ key, source, json }, options)) as Uint8Array;
+      }
+      if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
+        throw new RangeError(
+          `The time of a document is a number of milliseconds, not ${timeoutMs}`,
+        );
+      }
+      return (await enqueue({ key, source, json, timeoutMs }, options)) as Uint8Array;
     },
 
     workers() {

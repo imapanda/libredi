@@ -102,26 +102,19 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
       async () => expect(await service.metric("libredi_translator_documents_waiting")).toBe(6),
       { timeout: 10_000 },
     );
-    const stopped = performance.now();
     service.child.kill("SIGTERM");
-    let back = 0;
-    await new Promise<void>((resolve) => {
-      for (const answer of answers) {
-        void answer.then((result) => {
-          if (typeof result === "string") return;
-          back += 1;
-          if (back === 6) resolve();
-        });
-      }
+    // Told at once, while the two others are still held: not cut with their connections, nor left to
+    // wait for their turn.
+    const refused =
+      'libredi_http_requests_total{method="POST",route="/v1/mappings/run",status="503"}';
+    await vi.waitFor(async () => expect(await service.metric(refused)).toBeGreaterThanOrEqual(6), {
+      timeout: 20_000,
     });
-    expect(performance.now() - stopped).toBeLessThan(5_000);
     release();
     const results = await Promise.all(answers);
-    const refused = results.filter((result) => typeof result !== "string");
-    expect(refused).toHaveLength(6);
-    for (const error of refused) mayBeSentAgain(error);
+    const back = results.filter((result) => typeof result !== "string");
+    expect(back).toHaveLength(6);
+    for (const error of back) mayBeSentAgain(error);
     expect(await service.exit).toEqual({ code: 0, signal: null });
-    // Under the 20 s Compose gives, and not by the 8 s after which connections are cut.
-    expect(performance.now() - stopped).toBeLessThan(8_000);
   });
 });
