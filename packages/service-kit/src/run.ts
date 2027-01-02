@@ -104,6 +104,14 @@ export interface RunningService {
   close(): Promise<StopReport>;
 }
 
+/**
+ * Requests a client sends on one connection before the server closes it. A client keeps its
+ * connections for as long as it is busy, and looks the service's name up, which the DNS of
+ * Compose answers with every replica in turn, only when it opens one: without a limit, a replica
+ * added under load never gets a request, and four connections may all stay with one of two.
+ */
+export const REQUESTS_PER_CONNECTION = 100;
+
 function listeningPort(server: Server): number {
   const address = server.address();
   if (typeof address !== "object" || address === null) {
@@ -190,6 +198,8 @@ export async function startService(
   instrumentServer(server, { routes: options.routes ?? [] });
   const answers = trackAnswers(server);
   server.maxConnections = options.maxConnections ?? MAX_CONNECTIONS;
+  // A server that sets its own limit keeps it.
+  server.maxRequestsPerSocket ||= REQUESTS_PER_CONNECTION;
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
 
