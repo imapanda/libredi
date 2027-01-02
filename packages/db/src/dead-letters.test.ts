@@ -52,9 +52,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     await owner.query("BEGIN");
     await owner.query("SET LOCAL session_replication_role = replica");
     await owner.query(
-      `INSERT INTO api.messages (id, environment_id, direction, state, duplicate_of, replay_of)
-        SELECT $1, e.id, 'outbound', $2, $3, $4 FROM api.environments e WHERE e.key = 'test'`,
-      [id, state, state === "duplicate" ? randomUUID() : null, replayOf],
+      `INSERT INTO api.messages (id, environment_id, direction, state, duplicate_of, replay_of, error)
+        SELECT $1, e.id, 'outbound', $2, $3, $4, $5 FROM api.environments e WHERE e.key = 'test'`,
+      [
+        id,
+        state,
+        state === "duplicate" ? randomUUID() : null,
+        replayOf,
+        state === "failed" ? { code: "UNREACHABLE", message: "refused" } : null,
+      ],
     );
     await owner.query("COMMIT");
     return id;
@@ -359,7 +365,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
       await outputs(id, [erp, second], [erp]);
       await owner.query("BEGIN");
       await owner.query("SET LOCAL session_replication_role = replica");
-      await owner.query("UPDATE api.messages SET state = 'failed' WHERE id = $1", [id]);
+      await owner.query("UPDATE api.messages SET state = 'failed', error = $2 WHERE id = $1", [
+        id,
+        { code: "UNREACHABLE", message: "refused" },
+      ]);
       await owner.query("COMMIT");
       expect(await of(id, erp)).toBe("done");
       expect(await of(id, second)).toBe("waits");
