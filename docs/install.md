@@ -590,14 +590,15 @@ sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
 It follows the order of [upgrades](upgrades.md), and the flows stop only from the backup to the
 start:
 
-1. **The new release**: it downloads and checks its files, puts them in place (your `.env`,
-   `config/`, `data/` and `compose.override.yaml` stay), and adds to `.env` the settings the new
-   version needs. The old version keeps running.
-2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
-   on the database of the running stack, reading only. When one lists something, it stops there,
-   with what to fix, and the old version keeps running: fix it, then run the same command again
-   (`--accept-checks` goes on when all of it is past and cannot be fixed).
-3. **Its images**: pulled while the old version runs.
+1. **The checks before an upgrade** of the new release, which it downloads and checks
+   ([upgrades](upgrades.md#checks-before-an-upgrade)), on the database of the running stack, reading
+   only. When one lists something, it stops there, with what to fix, and nothing of the installation
+   has changed: fix it, then run the same command again (`--accept-checks` goes on when all of it is
+   past and cannot be fixed).
+2. **Its files**: put in place (your `.env`, `config/`, `data/` and `compose.override.yaml` stay), with
+   the settings the new version needs added to `.env`. The old version keeps running.
+3. **Its images**: pulled while the old version runs. The new connectors then read your configuration
+   and say what would keep them from starting: it stops there when something would.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
    encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`

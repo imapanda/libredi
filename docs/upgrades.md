@@ -86,19 +86,26 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 ```
 
-It gets and checks the files of the new version and puts them in place, keeping `.env`, `config/`,
-`data/` and `compose.override.yaml`. It stops there, while the old version runs, when Docker Compose
-refuses the result (an override that names what the new version no longer has), and says why. Then
-it runs the [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running
-stack: when one lists something, it stops there and the old version keeps running; fix it, then run
-the same command again. When all that is listed is past and cannot be fixed (a test file received
-from no partner stays in the list for 90 days), `--accept-checks` goes on all the same. It does not
-recheck the mappings: do it first, from a checkout of the new version (step 2 of a git checkout).
-Then it pulls the new images while the old version runs, asks them how long their migrations would
-hold the large tables, and stops there when that is over the limit
-(`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it), stops the services that take files, backs
-up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
-install](install.md#upgrades)).
+In this order, and the old version runs until the fifth:
+
+1. It gets the files of the new version, checks them, and runs the [checks before an
+   upgrade](#checks-before-an-upgrade) of that version on the running stack. When one lists
+   something, it stops, and no file of the installation has changed: fix it, then run the same
+   command again. When all that is listed is past and cannot be fixed (a test file received from
+   no partner stays in the list for 90 days), `--accept-checks` goes on all the same. It does not
+   recheck the mappings: do it first, from a checkout of the new version (step 2 of a git
+   checkout).
+2. It puts the files in place, keeping `.env`, `config/`, `data/` and `compose.override.yaml`, and
+   stops when Docker Compose refuses the result (an override that names what the new version no longer
+   has).
+3. It pulls the new images and asks them how long their migrations would hold the large tables: over
+   the limit, it stops (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it).
+4. It asks the new connectors whether they would start with your configuration
+   ([`check-config`](connectors.md#checking-a-configuration)): a value that the old version took
+   and the new one refuses, a secret that is not there. They call no partner. When they say
+   something, it stops: fix it in the configuration, then run the same command again.
+5. It stops the services that take files, backs up and checks the backup, and starts the new version,
+   whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -129,7 +136,9 @@ the folder of the stack:
    the new version, and run the check again. The versions that no flow runs any more are listed
    apart, as warnings: only the replay of an old message runs them. A release that changes the
    engine is best upgraded all at once, not one service at a time.
-3. **Build its images**: `docker compose build`. Nothing restarts yet.
+3. **Build its images**: `docker compose build`. Nothing restarts yet. Then ask the new connectors
+   whether they would start with your configuration: `docker compose run --rm --no-deps connectors
+   check-config`.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
    to the start, so nothing is lost if you roll back ([backup](backup.md)):
