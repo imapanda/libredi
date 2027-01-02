@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -213,7 +214,7 @@ func TestIMAPPollKeepsAllowedAttachmentsOnce(t *testing.T) {
 	}
 	p.Archive, p.Leases, p.Owner = a, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(reason, from, _ string) { rejected = append(rejected, reason+" "+from) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.Code+" "+r.From) }
 
 	// The third mail, from an allowed sender whatever the case, holds no file: an error, not a
 	// silent success.
@@ -366,6 +367,9 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 		t.Error("nothing should be delivered")
 		return nil
 	}
+	setAside, polled := 0, []bool{}
+	p.SetAside = func() { setAside++ }
+	p.Polled = func(clean bool) { polled = append(polled, clean) }
 	got, err := p.PollOnce(t.Context())
 	if len(got) != 0 || err == nil {
 		t.Fatalf("got %+v, %v", got, err)
@@ -381,6 +385,14 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 	}
 	if n := mailboxCount(t, user, "INBOX"); n != 0 {
 		t.Fatalf("%d messages left in INBOX", n)
+	}
+	// Each is told of, for the alert on files set aside; the mailbox was read to its end, with errors,
+	// then without any.
+	if setAside != 5 || !slices.Equal(polled, []bool{false}) {
+		t.Fatalf("%d told of, polls %v; want 5, and one that is not clean", setAside, polled)
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil || !slices.Equal(polled, []bool{false, true}) {
+		t.Fatalf("the next poll: %v, %v", polled, err)
 	}
 }
 
@@ -638,14 +650,14 @@ func TestIMAPRequiresADMARCPassByDefault(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(reason, _, id string) { rejected = append(rejected, reason+" "+id) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.Code+" "+r.Reason+" "+r.MessageID) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "6@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	want := []string{RefusedAuthentication + " 1@partner.test", RefusedAuthentication + " 2@partner.test",
-		RefusedAuthentication + " 3@partner.test", RefusedAuthentication + " 4@partner.test",
-		RefusedAuthentication + " 5@other.test", RefusedAuthentication + " 8@partner.test"}
+	want := []string{RefusedAuthentication + " no_verdict 1@partner.test", RefusedAuthentication + " other_server 2@partner.test",
+		RefusedAuthentication + " result_fail 3@partner.test", RefusedAuthentication + " not_checked 4@partner.test",
+		RefusedAuthentication + " other_domain 5@other.test", RefusedAuthentication + " several_senders 8@partner.test"}
 	if strings.Join(rejected, ",") != strings.Join(want, ",") {
 		t.Fatalf("rejected %v, want %v", rejected, want)
 	}
