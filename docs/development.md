@@ -31,6 +31,11 @@ docker compose up --wait --scale worker=5 # five workers; --scale translator=2 w
 docker compose down                       # add --volumes to also delete the database
 ```
 
+With a stack that is up, stop the services (`docker compose stop api worker connectors`) before you
+start a branch that adds a migration: `migrate` refuses to change the database under them. It also
+refuses the database of a branch that had more migrations: go back to that branch, or start from an
+empty one (`docker compose down --volumes`).
+
 The proxy is the only container with a host port (`LIBREDI_PORT`, default `8080`, bound to
 `127.0.0.1`). Services have none, so any number of replicas can run. The proxy routes
 `/api/*` to `api` and `/mcp/*` to `mcp`, strips the prefix, and spreads requests over every
@@ -184,9 +189,11 @@ service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
 only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
+behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
+the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
+other. The other services are stubs that answer `GET /healthz` only. Business logic comes with the
+milestones of the [roadmap](roadmap.md).
 
 ### Who may send a file as a partner
 
@@ -339,7 +346,9 @@ directory.
 - Multi-stage builds; the TypeScript images ship one bundled `dist/main.js` on
   `node:26.15.1-alpine`, the Go image one static binary on distroless.
 - Non-root user, no write access needed (Compose runs them read-only, without capabilities).
-- Base images are pinned by tag **and digest**; Dependabot proposes updates. The runtime stage
+- Base images are pinned by tag **and digest**; Dependabot proposes updates. No `# syntax=` line: the
+  frontend is that of BuildKit, itself pinned in the published builds
+  ([CI/CD](ci-cd.md#publishing)). The runtime stage
   upgrades the Alpine packages (`apk upgrade`) and the Node.js images drop npm.
 - Every image is scanned for vulnerabilities in CI and every week (`scripts/scan-image.sh`,
   see [CI and release](ci-cd.md)); a new service adds its image to that script.

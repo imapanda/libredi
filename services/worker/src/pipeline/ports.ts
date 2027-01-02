@@ -186,6 +186,8 @@ export interface Archive {
   get(sha256: string): Promise<Uint8Array>;
   /** Whether the archive holds the object, without reading it; optional. */
   has?(sha256: string): Promise<boolean>;
+  /** The size of the object in bytes, without reading it, undefined without it; optional. */
+  size?(sha256: string): Promise<number | undefined>;
 }
 
 /** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */
@@ -204,10 +206,11 @@ export class MappingFailed extends Error {
 /**
  * The translator service (#254): runs a mapping on a JSON document of the archive and answers the
  * reference of the output. Throws MappingFailed when the mapping fails on the document; any other
- * error (503, a network failure) is retried.
+ * error (503, a network failure) is retried. `signal` ends the call, and any wait for a translator
+ * that is busy.
  */
 export interface Translator {
-  runMapping(mapping: Mapping, inputSha256: string): Promise<string>;
+  runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
 }
 
 export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat | EInvoiceFormat;

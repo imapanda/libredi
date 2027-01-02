@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # connectors service (Go). Build from its own directory:
 #   docker build --tag libredi/connectors services/connectors
 

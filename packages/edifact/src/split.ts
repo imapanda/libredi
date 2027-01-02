@@ -6,6 +6,7 @@ import {
   explainInvalidCharacter,
 } from "./charset.ts";
 import { ParseError, ParseErrorCode } from "./errors.ts";
+import { MAX_RUN_SEGMENTS, MAX_SEGMENT_BYTES, MAX_UNITS } from "./limits.ts";
 import { type LineColumn, LineCursor } from "./line-index.ts";
 import type { Separators } from "./separators.ts";
 import { Source } from "./source.ts";
@@ -175,6 +176,8 @@ export class Splitter {
   unitStart = 0;
   unitSegment = 0;
   unitTag = 0;
+  /** With a tree: the units handed out so far. */
+  #units = 0;
   /** With a tree: an interchange that has started and has not been handed out yet. */
   created: InterchangeFacts | null = null;
 
@@ -334,6 +337,9 @@ export class Splitter {
   }
 
   terminator(end: number): Unit | null {
+    if (end - this.segmentStart > MAX_SEGMENT_BYTES) {
+      throw this.segmentTooLong(end);
+    }
     let done: Unit | null = null;
     if (this.inMessage) {
       this.messageSegments++;
@@ -355,6 +361,10 @@ export class Splitter {
       this.node = null;
       this.ung = null;
       this.segmentNumber = 0;
+    }
+    // Last, so that the UNG or the UNB that ends the part is the segment of the tree and not a span.
+    if (!this.inMessage && (this.#builder?.segments ?? 0) >= MAX_RUN_SEGMENTS) {
+      done = this.finishUnit(false) ?? done;
     }
     return done;
   }
@@ -457,6 +467,9 @@ export class Splitter {
     if (!this.unitOpen) {
       return null;
     }
+    if (++this.#units > MAX_UNITS) {
+      throw this.tooManyUnits();
+    }
     const node = this.node as InterchangeFacts;
     const store = tree.builder.finish();
     tree.builder.reset();
@@ -486,6 +499,36 @@ export class Splitter {
       }
     }
     return { kind: "run", interchange: node, store };
+  }
+
+  /** The error for a segment that is longer than one may be, placed where it starts. */
+  segmentTooLong(end: number): ParseError {
+    const { line, column } = this.source.locate(this.segmentStart);
+    return new ParseError(
+      ParseErrorCode.SegmentTooLong,
+      `The segment that starts here has ${end - this.segmentStart} bytes, and a segment may have ${MAX_SEGMENT_BYTES}; look for a segment terminator that is missing, or that another character stands for`,
+      {
+        offset: this.segmentStart,
+        line,
+        column,
+        segment: this.segmentNumber,
+        tag: tagName(this.tagCode),
+      },
+    );
+  }
+
+  /** The error for a file of too many units, placed at the first that is not read. */
+  tooManyUnits(): ParseError {
+    return new ParseError(
+      ParseErrorCode.TooManyRecords,
+      `The file holds more than ${MAX_UNITS} messages and runs of segments between messages, the most that are read of one file`,
+      {
+        offset: this.unitStart,
+        ...this.source.locate(this.unitStart),
+        segment: this.unitSegment,
+        tag: tagName(this.unitTag),
+      },
+    );
   }
 
   /** The error for a unit that the arrays cannot hold, placed where that unit starts. */

@@ -1,32 +1,72 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { ArchiveFileGone, guardArchive } from "./archive-guard.ts";
+import { ArchiveFilesGone, guardArchive } from "./archive-guard.ts";
 import { MemoryArchive } from "./memory.ts";
 import type { Archive } from "./ports.ts";
 
 /*
- * The files of a job, stored again before its transaction commits when retention removed them
- * between the job's write and its row (packages/db 0021).
+ * The files of a job, looked for before its transaction commits: a job whose files retention
+ * removed between its write and its row (packages/db 0021) is tried again.
  */
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 describe("the archive guard of a job", () => {
-  it("stores again a file the job stored or read, when it went before the job ended", async () => {
+  it("fails a job whose file went before it ended, so that it is tried again", async () => {
     const archive = new MemoryArchive();
     const read = await archive.put(
       bytes("UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+1'"),
     );
     const guard = guardArchive(archive);
-    let stored = "";
-    await guard.run(async () => {
-      stored = await guard.archive.put(bytes("order;line;quantity\n1000;1;12\n"));
+    let attempt = 0;
+    const job = async () => {
+      const stored = await guard.archive.put(bytes("order;line;quantity\n1000;1;12\n"));
       await guard.archive.get(read);
-      // Retention removes both, after the job's write and before its commit.
-      archive.objects.delete(stored);
-      archive.objects.delete(read);
+      // Retention removes the file, after the job's write and before its commit, once.
+      if (++attempt === 1) archive.objects.delete(stored);
+      return stored;
+    };
+    await expect(guard.run(job)).rejects.toThrow(ArchiveFilesGone);
+    await expect(guard.run(job)).resolves.toMatch(/^[0-9a-f]{64}$/);
+
+    // A file that was only read, or only looked at.
+    for (const touch of [guard.archive.get, guard.archive.size] as const) {
+      const sha256 = await archive.put(bytes("read or looked at"));
+      await expect(
+        guard.run(async () => {
+          await touch?.(sha256);
+          archive.objects.delete(sha256);
+        }),
+      ).rejects.toThrow("1 of the 1 files of the job left the archive");
+    }
+  });
+
+  it("holds none of the bytes of a job's files while the job goes on", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    // An archive that keeps none itself.
+    const archive: Archive = {
+      put: async (content) => String(content.length),
+      get: async (sha256) => new Uint8Array(Number(sha256)),
+      has: async () => true,
+    };
+    const guard = guardArchive(archive);
+    const held: WeakRef<Uint8Array>[] = [];
+    await guard.run(async () => {
+      for (let i = 1; i <= 20; i++) {
+        const content = new Uint8Array(1000 + i);
+        held.push(new WeakRef(content));
+        await guard.archive.put(content);
+        held.push(new WeakRef(await guard.archive.get(String(2000 + i))));
+      }
+      // A WeakRef holds its target until the end of the turn that made or read it.
+      await new Promise((resolve) => setTimeout(resolve));
+      collect();
+      const left = held.filter((reference) => reference.deref() !== undefined);
+      // The last one may still be on the stack of this function.
+      expect(left.length).toBeLessThanOrEqual(2);
     });
-    expect(archive.objects.has(stored)).toBe(true);
-    expect(archive.objects.has(read)).toBe(true);
   });
 
   it("writes nothing more when the files are there, and follows no file outside a job", async () => {
@@ -49,27 +89,6 @@ describe("the archive guard of a job", () => {
     expect(archive.objects.has(outside)).toBe(false);
   });
 
-  it("keeps the bytes of the first files only, and fails the job when one of the others is gone", async () => {
-    const archive = new MemoryArchive();
-    const files = ["first", "other", "third"].map((name) => bytes(`${name}: twenty-odd bytes`));
-    const size = (files[0] as Uint8Array).byteLength;
-    const guard = guardArchive(archive, size * 2);
-    const hashes: string[] = [];
-    const job = (gone: number) => async () => {
-      hashes.length = 0;
-      for (const file of files) hashes.push(await guard.archive.put(file));
-      archive.objects.delete(hashes[gone] as string);
-    };
-    await guard.run(job(1));
-    expect(archive.objects.has(hashes[1] as string)).toBe(true);
-    await expect(guard.run(job(2))).rejects.toBeInstanceOf(ArchiveFileGone);
-    // The next attempt stores it again.
-    await guard.run(async () => {
-      for (const file of files) await guard.archive.put(file);
-    });
-    expect(hashes.every((sha256) => archive.objects.has(sha256))).toBe(true);
-  });
-
   it("keeps the files of jobs that run at once apart", async () => {
     const archive = new MemoryArchive();
     const guard = guardArchive(archive);
@@ -86,12 +105,10 @@ describe("the archive guard of a job", () => {
     await guard.run(async () => {
       second = await guard.archive.put(bytes("the second job's file"));
     });
-    // The second job ended: only its file was its own to look after.
-    archive.objects.delete(first);
+    // The second job ended: its file is no longer the concern of any.
     archive.objects.delete(second);
     release();
     await one;
     expect(archive.objects.has(first)).toBe(true);
-    expect(archive.objects.has(second)).toBe(false);
   });
 });
