@@ -19,12 +19,12 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | Metric | Type | Labels | Meaning | From |
 | --- | --- | --- | --- | --- |
 | `libredi_acknowledgement_oldest_wait_seconds` | gauge | `environment` | Seconds since the oldest delivered outbound message still waiting for its acknowledgement was delivered, by environment; 0 when none waits. | api |
-| `libredi_acknowledgements_awaited` | gauge | `environment` | Delivered outbound messages that wait for an acknowledgement (CONTRL), by environment. | api |
+| `libredi_acknowledgements_awaited` | gauge | `environment` | Messages delivered to a partner in the last 9 days that asked for an acknowledgement (CONTRL) and wait for it, by environment. | api |
 | `libredi_api_token_next_expiry_timestamp_seconds` | gauge | none | When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does. | api |
 | `libredi_message_figures_timestamp_seconds` | gauge | none | When the api last counted the messages of the database for its gauges; when it started, until its first count. | api |
 | `libredi_message_oldest_in_progress_seconds` | gauge | `environment`, `state` | Seconds since the oldest message in a step of processing entered it, by environment and step (received, parsed, validated, mapped); 0 when none is. | api |
 | `libredi_messages_failed_unhandled` | gauge | `environment` | Failed messages of the last 9 days that wait for a person, by environment: not those that were replayed, nor those whose alert was acknowledged. | api |
-| `libredi_messages_in_state` | gauge | `environment`, `state` | Messages in each state now, by environment and state, counted from the database by the api. | api |
+| `libredi_messages_in_state` | gauge | `environment`, `state` | Messages in each step of processing now, and those that failed, by environment and state. | api |
 
 ## Jobs and queues
 
