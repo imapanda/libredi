@@ -69,6 +69,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([connectors](connectors.md#files-in)). Check too that the server removes the
   `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
+  counts the refused ones by reason, and the same page says what each reason asks for.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
