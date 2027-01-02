@@ -316,19 +316,32 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
-| `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
-| `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
-| `LibrediMessagesStuck` | A message has been in a step of processing (received to mapped) for an hour | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
+| `LibrediReplicaNotAnswering` | A replica of a service has not answered for 10 minutes, while another one does | `docker compose ps <service>`, the logs of the one that hangs, then `docker restart` it |
+| `LibrediServiceRestarting` | A service keeps crashing and starting again, though it answers in between | The last lines of its logs before each start; `OOMKilled` in `docker inspect` |
+| `LibrediQueueStuck` (critical) | A job has been ready for more than 10 minutes and nobody took it | [A queue that does not drain](#a-queue-that-does-not-drain) |
+| `LibrediMessagesFailed` | Messages of the last 9 days are `failed`, were not replayed, and nobody acknowledged their alert | [A failed message](#a-failed-message-and-replay): replay it, or acknowledge its alert (console, *Alerts*) when nothing is left to do |
+| `LibrediMessagesStuck` | A message has been in a step of processing for an hour: the alert names the step (received, parsed, validated, mapped) | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
-| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
+| `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its polling stopped on a refused login or host key | The line `endpoint disabled` or `polling stopped` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
+| `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
+| `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
+| `LibrediSftpGatewayFailing` (critical) | Our SFTP gateway has given no folder to the connectors for 30 minutes | `docker compose ps sftp-gateway`, then the connectors' log (`scan failed`) |
+| `LibrediSftpGatewayFilesLeft` | Files have been in an `in/` folder of the gateway for a day, or its sweeps fail for a user | The connectors' log (`sftp-gateway-sweep`) ([files left in `in`](sftp-gateway.md#files-left-in-in)) |
+| `LibrediDeliveriesFailing` | Every attempt to deliver to an endpoint failed in the last three hours | The connectors' log; call the partner, then send again the letters of [the dead-letter queue](#the-dead-letter-queue) |
+| `LibrediFilesSetAside` | Files were set aside in the last day: too large, refused, failed too often, or a mail without a file | [Files that keep failing](connectors.md#files-that-keep-failing) |
+| `LibrediMailsRefused` | Mails in the name of an allowed sender had no valid DMARC or DKIM | The error mailbox; ask the partner, by another channel, whether it sent them |
+| `LibrediCertificateExpiring` | The certificate of an endpoint expires within 10 days | Tell the partner ([a certificate or a host key](#a-certificate-or-a-host-key)) |
+| `LibrediEndpointUntrusted` (critical) | The host key or the certificate of an endpoint is refused | [A certificate or a host key](#a-certificate-or-a-host-key) |
 | `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
 | `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
+| `LibrediRulesFailing` | Prometheus cannot evaluate some rules: their alerts may be blind | `docker compose logs prometheus`; `scripts/check-observability.sh` for a rule you changed |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
 
 The storage and backups have alerts of their own (`LibrediStorageFilling`,
@@ -396,7 +409,10 @@ The file:
   the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
   the connectors reach the Internet.
 - `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
-  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). `"failed": false`, saved in the
+  console or through the API, also silences the Prometheus alert
+  [LibrediMessagesFailed](runbook.md#libredimessagesfailed) in that environment: nobody is told of
+  a failed message any more. The worker refuses to start on
   a file it cannot use, and says every problem at once. The API refuses settings the same way
   (400, every problem); a saved row the worker cannot use (edited by hand) is logged at each sweep
   (`the alert settings saved through the api cannot be used`), and the file's entry is used.
@@ -422,7 +438,8 @@ The file:
 The console's *Alerts* page lists the incidents that wait now (found as the sweeps find them, with
 the thresholds saved through the API, or else the defaults: failed, or in a step for 60 minutes,
 no acknowledgement check) and their acknowledgements (`api.alert_acknowledgements`).
-Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. The page
+Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. A failed
+message whose alert is acknowledged no longer counts in `LibrediMessagesFailed`. The page
 shows and changes the settings saved through the API, and says where the alerts are set; it does
 not read or write the file.
 
@@ -441,21 +458,24 @@ once, and sends an alert of kind `test` through the connectors, like any alert.
   is going to take it: a new request replaces it, and the worker drops it rather than send a test
   nobody is waiting for.
 
-The certificate and host key alerts of the connectors (#329) are in their logs and their
-gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
-these emails yet.
+The certificate and host key alerts of the connectors (#329) are in their logs and in the gauge
+`libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not
+in these emails yet.
 
 ## A queue that does not drain
 
 On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
 `connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
-`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
+`scripts/check-postgres.sh` says when a job of one has been ready for more than 10 minutes, and
 `LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
 scripts/check-postgres.sh --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
 ```
+
+`oldest_msg_age_sec` is since the oldest job was sent: a job tried again while a partner's server is
+down is old too. The alert and the script count since a job was ready to be taken.
 
 | The queue | Likely cause | What to do |
 | --- | --- | --- |
@@ -927,7 +947,8 @@ earlier version again ([rolling back](upgrades.md#rolling-back)).
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
+the gauge `libredi_connector_certificate_expiry_timestamp_seconds{endpoint,environment}` gives the time
+of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days before.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.
