@@ -310,7 +310,8 @@ the pods are replaced one by one while the others serve.
 If the job fails, `helm` stops there: the services stay as they were, running or stopped, and its logs
 are kept (`kubectl --namespace libredi logs job/libredi-migrate`). The migrations are applied all or
 none, and the logs say which: as long as they say that nothing was changed, the version before can
-start again (`helm rollback libredi <revision>`, the one before `maintenance`). Two limits can stop it:
+start again (`helm rollback libredi <revision>`, the one before `maintenance`). Two limits can stop
+it:
 
 - **`migrate.maxWaitSeconds`**, 60: the migrations would hold large tables for longer than that. The
   job says how long: set it to accept that time, and upgrade again.
