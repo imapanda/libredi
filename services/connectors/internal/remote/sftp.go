@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -339,29 +340,83 @@ func (s *sftpSession) keepAlive(interval time.Duration) {
 	}
 }
 
+// How long the SFTP server may take to answer one request, and to give a listing or 1 MiB of a file. Its
+// sshd answers the keepalives while its sftp process hangs, so that the connection is never idle: the
+// session would otherwise hold a poll or a delivery until their own limit, ten minutes.
+var (
+	requestLimit  = 2 * time.Minute
+	transferLimit = 5 * time.Minute
+)
+
+// within closes the connection unless what it returns is called before limit.
+func (s *sftpSession) within(limit time.Duration) (answered func() bool) {
+	return time.AfterFunc(limit, func() { _ = s.conn.Close() }).Stop
+}
+
+// patientReader reads a file whose server answers within transferLimit.
+type patientReader struct {
+	f *sftp.File
+	s *sftpSession
+}
+
+func (r patientReader) Read(b []byte) (int, error) {
+	defer r.s.within(transferLimit)()
+	return r.f.Read(b)
+}
+
+// patientWriter writes a file whose server answers each request within requestLimit.
+type patientWriter struct {
+	f *sftp.File
+	s *sftpSession
+}
+
+func (w patientWriter) Write(b []byte) (int, error) {
+	defer w.s.within(requestLimit)()
+	return w.f.Write(b)
+}
+
+func (w patientWriter) Close() error {
+	defer w.s.within(requestLimit)()
+	return w.f.Close()
+}
+
 func (s *sftpSession) List(dir string) ([]Entry, error) {
-	// ReadDir holds every entry the server sends.
-	s.conn.Allow(replies.Listing)
-	infos, err := s.c.ReadDir(dir)
+	defer s.within(transferLimit)()
+	// ReadDir holds every entry the server sends. Once there are enough, it asks for no more, and
+	// gives those it has.
+	enough, cut := context.WithCancel(context.Background())
+	defer cut()
+	s.conn.AllowUntil(replies.Listing, replies.ListingHard, cut)
+	infos, err := s.c.ReadDirContext(enough, dir)
 	s.conn.Allow(replies.Unlimited)
-	if s.conn.Exceeded() || len(infos) > replies.Entries {
-		return nil, fmt.Errorf("listing: %w (%d MiB or %d entries)", replies.ErrTooLong, replies.Listing>>20, replies.Entries)
+	if s.conn.Exceeded() {
+		return nil, errListing
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		return nil, err
+	}
+	if len(infos) > replies.Entries {
+		infos, err = infos[:replies.Entries], context.Canceled
 	}
 	entries := make([]Entry, 0, len(infos))
 	for _, fi := range infos {
 		entries = append(entries, entryOf(fi))
 	}
+	if err != nil {
+		return entries, errListing
+	}
 	return entries, nil
 }
+
+// errListing is the error of a listing that was cut (Session.List).
+var errListing = fmt.Errorf("listing: %w (%d MiB or %d entries)", replies.ErrTooLong, replies.Listing>>20, replies.Entries)
 
 func entryOf(fi os.FileInfo) Entry {
 	return Entry{Name: fi.Name(), Size: fi.Size(), ModTime: fi.ModTime(), Dir: !fi.Mode().IsRegular()}
 }
 
 func (s *sftpSession) Stat(p string) (Entry, error) {
+	defer s.within(requestLimit)()
 	fi, err := s.c.Stat(p)
 	if err != nil {
 		return Entry{}, err // pkg/sftp maps "no such file" to os.ErrNotExist
@@ -369,18 +424,44 @@ func (s *sftpSession) Stat(p string) (Entry, error) {
 	return entryOf(fi), nil
 }
 
-func (s *sftpSession) Open(p string) (io.ReadCloser, error) { return s.c.Open(p) }
+// readAhead is how much of a file is asked for at once, in requests of 32 KiB sent together: one
+// at a time, a server 200 ms away would give 160 KB a second whatever its bandwidth, and a file of
+// 100 MiB would never end within a poll (#725).
+const readAhead = 1 << 20
+
+func (s *sftpSession) Open(p string) (io.ReadCloser, error) {
+	defer s.within(requestLimit)()
+	f, err := s.c.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{bufio.NewReaderSize(patientReader{f, s}, readAhead), f}, nil
+}
 
 // Create opens a new file exclusively: it fails if the name exists.
 func (s *sftpSession) Create(p string) (io.WriteCloser, error) {
-	return s.c.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	defer s.within(requestLimit)()
+	f, err := s.c.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return nil, err
+	}
+	return patientWriter{f, s}, nil
 }
 
 // Rename is the plain SFTP rename, which fails when the target exists: a file never
 // silently replaces another one.
-func (s *sftpSession) Rename(from, to string) error { return s.c.Rename(from, to) }
+func (s *sftpSession) Rename(from, to string) error {
+	defer s.within(requestLimit)()
+	return s.c.Rename(from, to)
+}
 
-func (s *sftpSession) Remove(p string) error { return s.c.Remove(p) }
+func (s *sftpSession) Remove(p string) error {
+	defer s.within(requestLimit)()
+	return s.c.Remove(p)
+}
 
 func (s *sftpSession) Close() error {
 	var err error

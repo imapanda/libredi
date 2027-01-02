@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   FIXTURE_INVALID,
   fixtureProblems,
@@ -34,22 +33,6 @@ export interface Fixture {
 const ajv = new Ajv2020({ strict: true, allErrors: false });
 addFormats(ajv);
 const validateSchema = ajv.compile(mappingSchema);
-
-/** JSON text with sorted keys: the same document always gives the same SHA-256. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-export function documentSha256(document: unknown): string {
-  return createHash("sha256").update(canonicalJson(document), "utf8").digest("hex");
-}
 
 /** Most lists and objects one inside the other in a mapping document, its fixtures included. */
 const MOST_LEVELS = 200;
@@ -135,6 +118,8 @@ export type MappingRun =
         readonly code: string;
         readonly field: string | null;
         readonly message: string;
+        /** The limit that the run reached, by its name, when that is why it stopped. */
+        readonly limit?: string;
       };
     };
 
@@ -318,9 +303,10 @@ export class PooledFixtureRunner implements FixtureRunner {
       return { ok: true, output };
     } catch (error) {
       if (!(error instanceof MappingError)) throw error;
+      const { code, field, message, limit } = error;
       return {
         ok: false,
-        error: { code: error.code, field: error.field, message: error.message },
+        error: { code, field, message, ...(limit === undefined ? {} : { limit }) },
       };
     } finally {
       this.#pending -= 1;

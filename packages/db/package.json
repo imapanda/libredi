@@ -7,7 +7,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./testing/faults": "./src/testing-faults.ts"
   },
   "scripts": {
     "migrate": "node src/main.ts",

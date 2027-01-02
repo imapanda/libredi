@@ -1,7 +1,7 @@
 # @libredi/edifact
 
 The UN/EDIFACT engine of Libredi. Today it holds the **tokenizer** (bytes in, a flat stream of
-tokens out), **character sets** (UNOA, UNOB, UNOC, UNOW), the **splitter**, which finds the
+tokens out), **character sets** (UNOA to UNOL, and UNOW), the **splitter**, which finds the
 messages of a file in constant memory, the **tree**, which reads one message at a time into
 segments, elements and components with their positions, within a memory budget, and the
 **serializer**, which writes a tree back: byte for byte when it was parsed, or from data that was
@@ -39,12 +39,13 @@ for (const batch of new Tokenizer(bytes)) {
   batches of up to 4096 that reuse the same arrays (36 KiB), so memory does not depend on the
   size of the file. Read a batch before asking for the next one, and run one loop at a time:
   they share the batch, and a second loop that starts too early is refused.
-- **Nothing is decoded by the tokenizer.** `Text` is a run of bytes; see "Character sets" for
-  what reads them. All four character sets of the roadmap, UNOA, UNOB, UNOC and UNOW (UTF-8), keep
+- **Nothing is decoded by the tokenizer.** `Text` is a run of bytes; see
+  [Character sets](#character-sets) for what reads them. All the character sets that are read keep
   the separators in the ASCII range, so scanning byte by byte is correct for them.
-- **Positions**: every token has its byte offsets. Between two tokens, only line breaks and a
-  leading UTF-8 byte order mark are skipped, and after the last UNZ of the file, padding up to the
-  end (spaces, tabs, NUL bytes, 0x1A: #544); such a byte anywhere else is still an error.
+- **Positions**: every token has its byte offsets. Between two tokens, only filler is skipped: line
+  breaks, spaces and tabs between segments, a leading UTF-8 byte order mark, and after a UNZ also
+  NUL bytes, 0x1A and another byte order mark, which files put end to end bring along (#544). Such
+  a byte anywhere else is an error, at its own position.
   `tokenizer.locate(offset)` gives the line and column (1-based, columns count bytes); it reads the
   input once to build an index of two numbers per 64 KiB, then a lookup scans at most one block.
   Errors do not use it: they carry their own position, found by a scan that allocates nothing.
@@ -57,9 +58,9 @@ for (const batch of new Tokenizer(bytes)) {
 
 | Code | When |
 | --- | --- |
-| `INVALID_UNA` | A UNA service character is not an ASCII punctuation mark (a letter, a digit, a space outside the repetition position, a control character or a byte above 0x7E), two of them are the same, or the decimal mark is not `.` or `,`. |
+| `INVALID_UNA` | A UNA service character is not an ASCII punctuation mark (a letter, a digit, a space outside the release and repetition positions, a control character or a byte above 0x7E), two of them are the same, or the decimal mark is not `.` or `,`. |
 | `UNEXPECTED_END_OF_FILE` | The file ends inside the UNA string, inside a tag, inside a segment, or right after a release character. Any cut file ends this way. |
-| `INVALID_SEGMENT_TAG` | A segment does not start with three capital letters or digits followed by the element separator or the terminator. |
+| `INVALID_SEGMENT_TAG` | A segment does not start with three capital letters or digits followed by the element separator or the terminator. At the start of a file in UTF-16 or EBCDIC, the message says that it is one. |
 
 The codes are the working names of the [sample corpus](../../samples/edifact/README.md); the
 error model of issue #46 may rename them.
@@ -380,8 +381,13 @@ which character it is (syntax 3 keeps a space there).
 - **`maxOccurs`.** The registry says an element may be repeated `maxOccurs` times and that
   repetition needs syntax version 4, whatever `maxOccurs` says
   ([registry](../../contracts/registry/README.md)). Neither the tokenizer nor the parser enforces
-  it: reporting a repetition under syntax 3, or too many repetitions, is validation (#43 to #45).
-  The serializer enforces the first half, because it is the service characters that decide it.
+  it: a repetition under syntax 3, and too many repetitions, are issues of the validator. The
+  serializer enforces the first half, because it is the service characters that decide it.
+- **The decimal mark** is the one of the UNA string before version 4. In version 4, and without a UNA
+  string, a number may have a point or a comma. The mark that nobody declared is read unless it
+  could separate thousands: `1,5` is one and a half, and `1,500` is refused (`AMBIGUOUS_NUMBER`)
+  rather than guessed, since the syntax forbids separators of thousands and some senders write them.
+  A partner's rules may make a warning of it: `readMessage` then gives the value as it is written.
 - **Service segments.** UNB, UNH, UNT, UNZ, UNG and UNE are the same in versions 3 and 4 as far as
   the engine goes; it reads S001 (identifier and version) from either. The segments that only
   version 4 has (UGH and UGT, UNO and UNP) are ordinary segments to the engine: they are in the
@@ -424,14 +430,25 @@ code, what it means and what to do. A test keeps that page in step with `ISSUE_C
 
 What is checked without a registry:
 
-- **The file**: the UNA string, segment tags, a file that is cut off, the character set of UNB and
-  every value against it, a message too large for the memory budget.
-- **The envelopes** (ISO 9735): the mandatory data of UNB, UNZ, UNG, UNE, UNH and UNT; the syntax
-  version (3 or 4); the number of segments in UNT (UNH and UNT included), of messages in UNE and
-  of messages (or of groups, when there are some) in UNZ; the control references that UNT, UNE and
-  UNZ repeat from UNH, UNG and UNB; a missing UNT, UNE, UNZ or UNB; a segment outside any message.
+- **The file**: a file with nothing in it, the UNA string, segment tags, a file that is cut off, the
+  character set of UNB and every value against it, values that are probably not in the set that UNB
+  names and release characters that nothing needs (warnings, see [Character sets](#character-sets)),
+  a message too large for the memory budget.
+- **The envelopes** (ISO 9735): the data of UNB, UNZ, UNG, UNE, UNH and UNT, below; the syntax version
+  (1 to 4, versions 1 and 2 being read as version 3); the number of segments in UNT (UNH and UNT
+  included), of messages in UNE and of messages (or of groups, when there are some) in UNZ; the
+  control references that UNT, UNE and UNZ repeat from UNH, UNG and UNB; a missing UNT, UNE, UNZ or
+  UNB; a segment outside any message; messages outside the groups of an interchange that has some.
   A count is compared as a number (`03` is 3) and one that is not a whole number is
   `INVALID_DATA_TYPE`.
+- **The data of the envelope segments** (`src/service-segments.ts`): what is mandatory (most of UNG
+  is not in version 4), and the length of each value. One too long is an error (`VALUE_TOO_LONG`)
+  when it names something (the interchange, a party, a group, the message, its type): another system
+  would cut it, and two names could become one. A CONTRL repeats it cut to its place, with a question
+  mark at the end. So is a value where the segment has no place for it, or a repetition: it would be
+  left out of what is read, which for a name that holds a separator nobody released is its second
+  half. What can be read all the same is a warning: another value too long, a date that is not one or
+  that is written as the other version writes it (`INVALID_DATE_TIME`), a flag that is not a digit.
 - **One cause, one issue**: when the file stops being readable, what is missing after the cut is not
   reported as well, and a composite that is missing is one issue, not one per component. Text taken
   from the file (a reference, a count) is cut after 32 characters and its control characters are
@@ -464,7 +481,7 @@ no registry describes is not checked and gets a `MESSAGE_NOT_CHECKED` warning (w
 - **Data elements** (`MISSING_MANDATORY_ELEMENT`, `INVALID_DATA_TYPE`, `VALUE_TOO_LONG`,
   `VALUE_TOO_SHORT`, `UNEXPECTED_ELEMENT`, `UNEXPECTED_COMPONENT`): for each position of a segment,
   a mandatory element or component that is empty, the type of each value (`n`: digits, with a minus
-  sign and one decimal mark, the one of the UNA string; `a`: letters; `an`: anything), and its
+  sign in front and one [decimal mark](#syntax-version-4); `a`: letters; `an`: anything), and its
   length in characters (digits only for a number; an escaped character counts once; in UNOW a
   character counts once, whatever its bytes). A composite that is empty is one issue, and a
   mandatory component is only needed where its composite is. An error on a simple data element has
@@ -550,7 +567,8 @@ interchange it could read, with `contrl(summary, options)` (or `contrlData`, the
 same as data to change before it is written with `serializeData`). The layout is the one of the
 CONTRL samples of the corpus, and the generated CONTRL is, byte for byte, the sample for the
 interchange it answers (a test for each of the four): `UNB` (sender and recipient swapped, its own
-reference, date and time), `UNH` (`CONTRL:D:3:UN` in syntax 3, `CONTRL:4:2:UN` in syntax 4), `UCI`
+reference, date and time), `UNH` (`CONTRL:D:3:UN` in syntax 3, which answers versions 1 and 2 too,
+`CONTRL:4:2:UN` in syntax 4), `UCI`
 (the reference, sender and recipient of the interchange answered, and the action), one `UCM` for
 each message (reference, identifier, action), `UNT`, `UNZ`.
 
@@ -584,9 +602,9 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   and `notAnswered` is `"not_requested"`, unless `always: true`. An interchange whose UNB does not
   say who sent it or who it is for cannot be answered either (`"no_address"`). It is `rejected`
   all the same, and its `summary` is there to log.
-- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is `1`,
-  `summary.testIndicator`) is marked too. `test: true` marks the others, for a receiver whose every
-  file is a test, as the worker's in the test environment.
+- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is 1 to 5,
+  or T: `summary.testIndicator`) is marked too. `test: true` marks the others, for a
+  receiver whose every file is a test, as the worker's in the test environment.
 - It takes the service characters of the interchange answered, and its character set and syntax
   version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and
   come from `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken
@@ -604,8 +622,41 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   values are written from memory of ISO 9735.** Check them before relying on a CONTRL in
   production, and change the table, its tests and the corpus together. The `UCS` and `UCD` layout
   is from memory too, and the four samples have none.
+
+## Character sets
+
+The first component of S001 in UNB names the character set of the values:
+
+| Name | Set |
+| --- | --- |
+| UNOA | Capital letters, digits, space and ``. , - ( ) / = ! " % & * ; < > ' + : ?`` |
+| UNOB | Printable ASCII |
+| UNOC | ISO 8859-1, Western Europe |
+| UNOD, UNOE, UNOF | ISO 8859-2 (Central Europe), 8859-5 (Cyrillic), 8859-7 (Greek) |
+| UNOG, UNOH, UNOI | ISO 8859-3, 8859-4, 8859-6 (Arabic) |
+| UNOJ, UNOK, UNOL | ISO 8859-8 (Hebrew), 8859-9 (Turkish), 8859-15 (Western Europe, with the euro sign) |
+| UNOW | UTF-8 |
+
+- A byte that the set does not have is an issue, `INVALID_CHARACTER`, at that byte; it is never read
+  as something else. When the byte is part of a character of UTF-8, the message shows which.
+- A file often names UNOC and is written in UTF-8. The bytes of "é" in UTF-8 are two letters of
+  ISO 8859-1, so nothing is invalid and the value reads "Ã©": that is `SUSPECT_ENCODING`, a warning,
+  once per interchange (UNOC, UNOK and UNOL). The value is still read as UNB says. It is a guess: a
+  value is suspected when all its accents are the pairs of bytes of U+00A0 to U+00FF, so Polish or
+  Czech text in UTF-8 is often found by its invalid bytes instead, and now and then not at all.
+- A UTF-8 byte order mark before an interchange leaves no doubt: under UNOC to UNOL, the first value
+  outside ASCII is `WRONG_ENCODING`, an error.
+- UNB may also name the encoding of the set (0133, the fourth component of S001, which syntax version
+  4 added). One that is not the set's own (EBCDIC, code page 850, UCS-2...) is `UNSUPPORTED_CHARSET`.
+- Flows write four of these sets, UNOA, UNOB, UNOC and UNOW (`buildInterchange`,
+  [`contracts/flow`](../../contracts/flow/README.md)); `serializeData` writes them all, so that a
+  CONTRL answers an interchange in its own set.
+- **Offsets, and columns, count bytes of the file** in every set, and never characters: the offset
+  of a value is where its first byte is, whatever comes before it. In the sets of one byte per
+  character the two are the same; in UNOW a column is not what a text editor shows after an accent.
 - Control characters are never allowed, C1 (`0x80` to `0x9F`, `U+0080` to `U+009F`) included in
-  UNOC and UNOW: a line break **inside** a value is an issue. Line breaks between segments are not.
+  UNOC to UNOL and UNOW: a line break **inside** a value is an issue. Line breaks between segments
+  are not.
 - The service characters that UNA declares are always allowed, whatever the set.
 - A release character comes before a whole character, never inside one: in UNOW, `C3 ? A9` (the
   release character between the two bytes of an "e acute") is an issue, because the check reads the
@@ -614,25 +665,37 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   `syntaxIdentifier` and `syntaxVersion`, are kept to 32 characters, with `?` for anything that is not
   printable ASCII and `...` after a cut, so that a hostile file cannot put raw bytes or a megabyte
   of text in a message.
-- An unsupported set (UNOD to UNOK, UNOX, UNOY, anything else) gives one `UNSUPPORTED_CHARSET`
-  issue; `characterSet` is then null, values are read as ISO 8859-1 and not checked. Without a
-  UNB (or without an S001) there is no set and no check.
+- An unsupported set (UNOX, which switches sets on the way, UNOY, anything else) gives one
+  `UNSUPPORTED_CHARSET` issue; `characterSet` is then null, values are read as ISO 8859-1 and not
+  checked. Without a UNB (or without an S001) there is no set and no check.
 - `decodeText(bytes, start, end, set)` turns the bytes of a value into text: UNOA, UNOB, UNOC and
-  an unknown set as ISO 8859-1, UNOW as UTF-8 with U+FFFD for a broken sequence. Remove the release
-  characters first with `unescapeValue`. `checkCharacters: false` skips the check.
+  an unknown set as ISO 8859-1, UNOD to UNOL as their own part of ISO 8859, UNOW as UTF-8 with
+  U+FFFD for a broken sequence. Remove the release characters first with `unescapeValue`.
+  `checkCharacters: false` skips the check.
 
 ## Rules it follows
 
+- A file without an interchange (`NO_INTERCHANGE`), and a UNA string that no UNB follows
+  (`MISSING_ENVELOPE_SEGMENT`), are errors of `validate`. The tokenizer, the splitter and the parser
+  find nothing to hand out in them, and say nothing.
 - UNA gives the six service characters; without it the defaults `:+.? '` apply, with the
-  asterisk as repetition separator for a UNB that announces syntax version 4. A UNA string
+  asterisk as repetition separator for a UNB that announces syntax version 4. A space in the
+  position of the release character says that there is none, as one in the position of the repetition
+  separator does: a question mark is then text like any other (`separators.release` is null, and
+  the serializer refuses a value it could only write with one). A UNA string
   may also start a second interchange in the same file; after UNZ the defaults apply again. A
   batch never mixes two sets of separators: it ends before a new, different UNA and after UNZ,
   and `batch.separators` holds the set for the whole batch. The same UNA string repeated does
   not end the batch.
 - The release character makes the next byte data, whatever it is: a separator, a line break or
-  the release character itself.
-- CR, LF and CR LF are skipped between segments, before the first one, after UNA and at the end
-  of the file. Inside a segment they are data, which the character set check will judge.
+  the release character itself. Before a byte that is no service character, of the file or of the
+  usual ones (which senders release out of habit), it has no use, and the sender may have meant a
+  question mark: `UNNEEDED_RELEASE_CHARACTER`, a warning, since the value is read without it.
+- Line breaks (CR, LF, CR LF), spaces and tabs are skipped between segments, before the first one,
+  after UNA and at the end of the file: some systems write lines of a fixed length. Inside a
+  segment they are data, which the character set check will judge. A file cut into lines without
+  regard for its segments is refused at the first cut, not put back together: a space at the end of
+  a line may have been lost on the way.
 - The repetition separator exists when UNA declares one, or when there is no UNA string and the
   UNB announces syntax version 4 ([details](#syntax-version-4)). Otherwise `*` is plain text.
 - A file of 2 GiB or more is refused: offsets are signed 32-bit integers, which V8 reads

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { startTestApi, type TestApi } from "@libredi/api/testing";
+import { createApiClient, type LibrediApi } from "@libredi/api-client";
 import { openapi } from "@libredi/contracts/openapi";
+import { dataIn } from "@libredi/mcp-text";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { parse } from "yaml";
 import { createServer } from "./server.ts";
@@ -21,6 +23,8 @@ export interface Operation {
   readonly "x-libredi-role-in-production"?: string;
   readonly "x-libredi-production-role"?: string;
   readonly "x-libredi-environments"?: readonly string[];
+  /** Whether it changes something an assistant may change. */
+  readonly "x-libredi-assistant"?: boolean;
   /** The `environment` only filters what the operation reads (the audit log). */
   readonly "x-libredi-environment-filter"?: boolean;
 }
@@ -59,6 +63,10 @@ export interface TestInstance {
   readonly api: TestApi;
   /** The operations each tool called, by its name, since the start. */
   readonly called: Map<string, Set<string>>;
+  /** What a client that is no assistant sends, as it is, with a viewer's token. */
+  post(body: string): Promise<Response>;
+  /** What a person does in the console: an administrator of both environments. */
+  person(): Promise<LibrediApi>;
   /** An assistant connected with a token. */
   connect(token: string): Promise<Assistant>;
   close(): Promise<void>;
@@ -89,6 +97,21 @@ export async function startInstance(
   return {
     api,
     called,
+    async post(body) {
+      return fetch(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await api.token("viewer")}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body,
+      });
+    },
+    async person() {
+      const token = await api.token("admin", ["test", "production"]);
+      return createApiClient({ baseUrl: api.base, token });
+    },
     async connect(token) {
       const client = new Client({ name: "test", version: "1.0.0" });
       clients.push(client);
@@ -122,11 +145,9 @@ export async function startInstance(
 
 /** The JSON between the markers of untrusted content of an answer. */
 export function dataOf(text: string): unknown {
-  const inside = /<untrusted-content id="(\w+)">\n([\s\S]*)\n<\/untrusted-content id="\1">/.exec(
-    text,
-  );
-  if (inside === null) throw new Error(`no untrusted content in: ${text}`);
-  return JSON.parse(inside[2] as string);
+  const inside = dataIn(text);
+  if (inside === undefined) throw new Error(`no untrusted content in: ${text}`);
+  return JSON.parse(inside);
 }
 
 /** A small mapping (contracts/mapping): an order number, with one fixture. All invented. */
@@ -167,4 +188,13 @@ export const FORMAT = {
       records: [{ name: "order", columns: [{ name: "NO", field: "documentNumber" }] }],
     },
   ],
+};
+
+/** The first alert settings of an environment, which a person saves. */
+export const ALERTS: Parameters<LibrediApi["saveAlertSettings"]>[0]["body"] = {
+  failed: true,
+  stuckAfterMinutes: null,
+  acknowledgementWithinMinutes: null,
+  consoleUrl: "https://libredi.example.com",
+  channels: [],
 };

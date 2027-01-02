@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { applyOverrides, type OverridesView, partiesOf, type RegistryView } from "@libredi/edifact";
+import { loadEInvoiceFormat } from "@libredi/einvoice";
 import {
   LayoutError,
   loadCsvFormat,
@@ -41,6 +42,9 @@ import {
  *                    acknowledgement `contrl` go, an endpoint of the connectors, and their names,
  *                    as for outbound interchanges
  *
+ *   acceptTests      true for production to take what the partner marks as a test (UNB 0035) and
+ *                    fails there otherwise: the interchanges of an inbound flow (#848), the CONTRLs
+ *                    of what an outbound one sent (#919)
  *   overrides        what the partner changes in the directory (contracts/overrides), a list of
  *                    documents applied in order (#711)
  *
@@ -101,8 +105,10 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
       return loadJsonFormat(config) as ErpFormat;
     case "xml":
       return loadXmlFormat(config) as ErpFormat;
+    case "einvoice":
+      return loadEInvoiceFormat(config);
     default:
-      throw new Error("its format must be csv, fixed-width, json or xml");
+      throw new Error("its format must be csv, fixed-width, json, xml or einvoice");
   }
 }
 
@@ -240,6 +246,17 @@ export function flowOfRecord(
           : String(error);
     throw problem(`its ERP format (settings.format) is not valid: ${detail}.`);
   }
+  if (format.format === "einvoice") {
+    // It writes the canonical invoice itself: what an ERP mapping gives is another document.
+    const about = record.mappings[0]?.document["flow"] as
+      | { canonical?: { documentType?: unknown } }
+      | undefined;
+    if (record.mappings.length > 1 || about?.canonical?.documentType !== "invoice") {
+      throw problem(
+        "an e-invoice format writes the canonical invoice itself: the flow has one mapping, from the partner's message to a canonical invoice.",
+      );
+    }
+  }
   const endpoint = record.destinationEndpoint;
   if (endpoint === null) throw problem("it has no destination endpoint to deliver to.");
   const connectorsEndpoint = (name: string, what: string) => {
@@ -268,6 +285,7 @@ export function flowOfRecord(
     mappings,
     endpoint,
     ...(parties === undefined ? {} : { parties }),
+    ...(settings["acceptTests"] === true ? { acceptTests: true } : {}),
   };
   if (record.direction === "inbound") {
     let acknowledgements: InboundFlow["acknowledgements"];
@@ -285,9 +303,11 @@ export function flowOfRecord(
     }
     const fileNames = settings["fileNames"];
     const outputName =
-      typeof settings["outputName"] === "string"
-        ? settings["outputName"]
-        : `output.${format.format}`;
+      format.format === "einvoice"
+        ? "invoice.xml"
+        : typeof settings["outputName"] === "string"
+          ? settings["outputName"]
+          : `output.${format.format}`;
     // The names its files would be delivered under, before any file of the partner is accepted
     // (#654): a name the connectors refuse would fail each message once its CONTRL is sent.
     for (const name of "files" in format ? format.files.map((file) => file.name) : [outputName]) {
