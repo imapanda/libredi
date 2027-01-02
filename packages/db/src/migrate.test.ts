@@ -2,7 +2,7 @@ import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MIGRATIONS, MigrationError, migrate, readMigrations } from "./migrate.ts";
+import { MIGRATIONS, MigrationError, migrate, planMigrations, readMigrations } from "./migrate.ts";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from "./testing.ts";
 
 /** The versions of the migrations of the package, and numbers after them for the fixtures. */
@@ -57,11 +57,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("applies every migration to an empty database, then nothing", async () => {
     database = await freshDatabase();
     const first = await migrate({ connection: database.url });
-    expect(first).toEqual({
-      applied: VERSIONS,
-      unknown: [],
-    });
-    expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [] });
+    expect(first).toEqual({ applied: VERSIONS });
+    expect(await migrate({ connection: database.url })).toEqual({ applied: [] });
     const tables = await withClient(database.url, async (client) => {
       const { rows } = await client.query<{ name: string }>(
         "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'api' ORDER BY 1",
@@ -69,6 +66,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       return rows.map((row) => row.name);
     });
     expect(tables).toEqual([
+      "acknowledgements",
       "alert_acknowledgements",
       "alert_settings",
       "alert_tests",
@@ -123,6 +121,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("rolls a failing migration back whole, and applies it once it is fixed", async () => {
     database = await freshDatabase();
     const migrations = await copy();
+    await migrate({ connection: database.url, directory: migrations });
     await writeFile(
       join(migrations, file(LAST + 1, "broken")),
       "CREATE TABLE worker.half (id int);\nSELECT 1/0;\n",
@@ -140,7 +139,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     );
     expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
       applied: [LAST + 1],
-      unknown: [],
+    });
+  });
+
+  it("gives up on a lock after 5 seconds, or the migration's own limit, and changes nothing", async () => {
+    database = await freshDatabase();
+    const migrations = await copy();
+    await writeFile(
+      join(migrations, file(LAST + 1, "limits")),
+      "CREATE TABLE worker.limits AS SELECT current_setting('lock_timeout') AS lock_timeout;\n",
+    );
+    await migrate({ connection: database.url, directory: migrations });
+    await writeFile(
+      join(migrations, file(LAST + 2, "waits")),
+      `SET LOCAL lock_timeout = '100ms';
+        CREATE TABLE worker.before_the_wait (id int);
+        ALTER TABLE api.messages ADD COLUMN late int;\n`,
+    );
+    await withClient(database.url, async (reader) => {
+      expect((await reader.query("SELECT lock_timeout FROM worker.limits")).rows).toEqual([
+        { lock_timeout: "5s" },
+      ]);
+      await reader.query("BEGIN; SELECT FROM api.messages");
+      await expect(
+        migrate({ connection: database?.url ?? "", directory: migrations, attempts: 1 }),
+      ).rejects.toThrow(`migration ${LAST + 2} (waits) failed: canceling statement due to lock`);
+      await reader.query("COMMIT");
+      const left = await reader.query("SELECT to_regclass('worker.before_the_wait') AS made");
+      expect(left.rows).toEqual([{ made: null }]);
+    });
+    expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
+      applied: [LAST + 2],
     });
   });
 
@@ -164,14 +193,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     );
   });
 
-  it("tells of versions this code does not have, applied by a newer release", async () => {
+  it("refuses the database of a newer release, and leaves it as it is", async () => {
     database = await freshDatabase();
     const migrations = await copy();
     await writeFile(join(migrations, file(LAST + 4, "newer")), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
-    expect(await migrate({ connection: database.url })).toEqual({
+    await expect(migrate({ connection: database.url })).rejects.toThrow(
+      `a newer release has migrated this database (to ${LAST + 4}, and this version knows up to ${LAST})`,
+    );
+    expect((await planMigrations({ connection: database.url })).unknown).toEqual([LAST + 4]);
+    expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
       applied: [],
-      unknown: [LAST + 4],
     });
   });
 });

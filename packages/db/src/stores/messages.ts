@@ -1,5 +1,5 @@
 import { bigintId, type SqlClient } from "./client.ts";
-import { recordableError } from "./errors.ts";
+import { recordable, recordableError } from "./errors.ts";
 
 /*
  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
@@ -81,6 +81,27 @@ export interface RepeatedInterchange {
   readonly originalMessageId: string;
 }
 
+/** An acknowledgement (CONTRL) written for an interchange received, as it goes to the connectors. */
+export interface AcknowledgementSentRecord {
+  readonly sha256: string;
+  readonly size: number;
+  readonly name: string;
+  /** The interchange answered: its place in the file, from 1, and its reference (UNB 0020). */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected";
+  /** The control reference of the CONTRL itself. */
+  readonly reference: string;
+}
+
+/** What a partner's CONTRL says of an outbound message it was matched with. */
+export interface AcknowledgementReceivedRecord {
+  readonly messageId: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /** False when it says the contrary of the answer the message has, which stays. */
+  readonly applied: boolean;
+}
+
 export interface SentInterchangeRecord {
   readonly reference: string;
   readonly sender: string;
@@ -101,6 +122,8 @@ export interface WorkerMessage {
   readonly since?: Date;
   readonly sent?: SentInterchangeRecord;
   readonly partner?: string;
+  /** The code of the error of a failed message, when what gives the message reads it (sentTo). */
+  readonly errorCode?: string;
   /** For a replay (a message of its own, migration 0008): the message it repeats. */
   readonly replayOf?: string;
   /** For a replay: the mapping versions chosen, to run instead of those of the flow. */
@@ -317,21 +340,95 @@ export class PgMessageStore {
     }));
   }
 
-  async setSent(client: SqlClient, id: string, sent: SentInterchangeRecord): Promise<void> {
-    await client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6)", [
+  /**
+   * The interchange an outbound message sent, and whether it asked its partner for a CONTRL
+   * (undefined: not known, and a person is told when none comes).
+   */
+  async setSent(
+    client: SqlClient,
+    id: string,
+    sent: SentInterchangeRecord,
+    acknowledgementRequested?: boolean,
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6, $7)", [
       id,
       sent.sender,
       sent.senderQualifier ?? "",
       sent.recipient,
       sent.recipientQualifier ?? "",
       sent.reference,
+      acknowledgementRequested ?? null,
+    ]);
+  }
+
+  /** The CONTRLs written for an inbound message, recorded as they are handed to the connectors. */
+  async recordAcknowledgementsSent(
+    client: SqlClient,
+    id: string,
+    acknowledgements: readonly AcknowledgementSentRecord[],
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_acknowledgements_sent($1, $2::jsonb)", [
+      id,
+      JSON.stringify(
+        acknowledgements.map((given) => ({
+          sha256: given.sha256,
+          size: given.size,
+          fileName: given.name,
+          position: given.position,
+          // As the file gives it, which may be refused for it: cut and cleaned, as an error is.
+          interchangeReference: recordable(given.interchange, 35),
+          outcome: given.outcome,
+          controlReference: given.reference,
+        })),
+      ),
     ]);
   }
 
   /**
-   * The delivered outbound messages sent to `partner` in an environment whose interchange has one
-   * of `references` (what a CONTRL of that partner names), in one query (#426), with the
-   * interchange they sent.
+   * What the connectors say of the delivery of a file that is not an output of the message: false
+   * when it is not one of its acknowledgements either.
+   */
+  async acknowledgementResult(
+    client: SqlClient,
+    id: string,
+    result: {
+      readonly sha256: string;
+      readonly at: Date;
+      /** Why it was not delivered; undefined: it was. */
+      readonly error?: { readonly code: string; readonly message: string };
+    },
+  ): Promise<boolean> {
+    const [row] = (
+      await client.query<{ known: boolean }>(
+        "SELECT api.worker_acknowledgement_result($1, $2, $3, $4, $5::jsonb) AS known",
+        [
+          id,
+          result.sha256,
+          result.error === undefined,
+          result.at,
+          result.error === undefined ? null : JSON.stringify(recordableError(result.error)),
+        ],
+      )
+    ).rows;
+    return row?.known === true;
+  }
+
+  /** What the CONTRL of the message `contrlId` says of the outbound messages it was matched with. */
+  async recordAcknowledgementsReceived(
+    client: SqlClient,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceivedRecord[],
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_acknowledgements_received($1, $2::jsonb)", [
+      contrlId,
+      JSON.stringify(acknowledgements),
+    ]);
+  }
+
+  /**
+   * The outbound messages sent to `partner` in an environment whose interchange has one of
+   * `references` (what a CONTRL of that partner names), in one query (#426), with the interchange
+   * they sent, whatever their state (#607), which is locked until the transaction ends.
    */
   async sentTo(
     client: SqlClient,
@@ -344,6 +441,8 @@ export class PgMessageStore {
         id: string;
         flow_id: string | null;
         partner_id: string | null;
+        state: MessageState;
+        error_code: string | null;
         file_sha256: string;
         file_name: string | null;
         since: Date;
@@ -352,7 +451,7 @@ export class PgMessageStore {
         recipient_id: string;
         recipient_qualifier: string;
         control_reference: string;
-      }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2, $3)", [
+      }>("SELECT * FROM api.worker_sent_interchanges($1, $2, $3)", [
         environment,
         bigintId(partner, "partner"),
         [...new Set(references)],
@@ -362,7 +461,8 @@ export class PgMessageStore {
       id: row.id,
       environment,
       flowId: row.flow_id === null ? "" : String(row.flow_id),
-      state: "delivered",
+      state: row.state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
       fileSha256: row.file_sha256,
       since: new Date(row.since),
       ...(row.file_name === null ? {} : { fileName: row.file_name }),
@@ -374,6 +474,25 @@ export class PgMessageStore {
         ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
         ...(row.recipient_qualifier === "" ? {} : { recipientQualifier: row.recipient_qualifier }),
       },
+    }));
+  }
+
+  /**
+   * For a replay: how the other messages of the same file left `received` (the messages it repeats
+   * and their other replays), with the code of those that failed there (#606). Of two replays read
+   * at the same moment, the second waits for the first.
+   */
+  async earlierReadings(
+    client: SqlClient,
+    id: string,
+  ): Promise<{ to: MessageState; errorCode?: string }[]> {
+    const { rows } = await client.query<{ to_state: MessageState; error_code: string | null }>(
+      "SELECT * FROM api.worker_earlier_readings($1)",
+      [id],
+    );
+    return rows.map((row) => ({
+      to: row.to_state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
     }));
   }
 

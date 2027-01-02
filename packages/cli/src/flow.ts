@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import type { EnvelopeSettings } from "@libredi/edifact";
 import {
   type CsvFormat,
@@ -16,6 +17,7 @@ import { parse } from "yaml";
 import { contractProblem } from "./contract.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { reason } from "./plain.ts";
+import { InputError, type LoadedOverrides, readOverridesFiles } from "./registries.ts";
 
 /*
  * A flow file (contracts/flow): which mappings and which ERP format a conversion chains, the
@@ -63,6 +65,8 @@ export interface Flow {
     readonly associationCode?: string;
   };
   readonly envelope?: FlowEnvelope;
+  /** What the partner changes in the directory (contracts/overrides), applied in order. */
+  readonly overrides: readonly LoadedOverrides[];
   readonly fixtures: readonly FlowFixture[];
   /** The folder the paths of the flow are relative to. */
   readonly folder: string;
@@ -78,6 +82,7 @@ interface FlowFile {
   readonly format: string;
   readonly message?: { readonly agency?: string; readonly associationCode?: string };
   readonly envelope?: Omit<FlowEnvelope, "lineBreak"> & { readonly lineBreak?: "lf" | "crlf" };
+  readonly overrides?: readonly string[];
   readonly fixtures?: readonly FlowFixture[];
 }
 
@@ -154,25 +159,11 @@ function checkChain(mappings: readonly MappingDocument[], files: readonly string
   return partner;
 }
 
-/** The file of each canonical document type in contracts/canonical/v1. */
-const CANONICAL_FILES: Readonly<Record<string, string>> = {
-  order: "order",
-  orderResponse: "order-response",
-  despatchAdvice: "despatch-advice",
-  invoice: "invoice",
-};
-
 /** The top-level properties of a canonical document type. */
-async function canonicalProperties(documentType: string): Promise<Set<string>> {
-  const file = CANONICAL_FILES[documentType];
-  if (file === undefined) return new Set();
-  const schema = JSON.parse(
-    await readFile(
-      new URL(`../../../contracts/canonical/v1/${file}.schema.json`, import.meta.url),
-      "utf8",
-    ),
-  ) as { properties?: Record<string, unknown> };
-  return new Set(Object.keys(schema.properties ?? {}));
+function canonicalProperties(documentType: string): Set<string> {
+  const documents = canonicalSchemas.documents;
+  const schema = Object.hasOwn(documents, documentType) ? documents[documentType] : undefined;
+  return new Set(Object.keys((schema?.["properties"] as object | undefined) ?? {}));
 }
 
 /**
@@ -203,19 +194,19 @@ function formatProperties(format: ErpFormat): Set<string> | null {
  * read only what it gives. With no ERP mapping, the format must read or write the canonical
  * document itself: every top-level property it names is one of that document.
  */
-async function checkFormat(
+function checkFormat(
   format: ErpFormat,
   formatFile: string,
   mappings: readonly MappingDocument[],
   files: readonly string[],
   direction: "inbound" | "outbound",
-): Promise<void> {
+): void {
   const properties = formatProperties(format);
   const next = direction === "inbound" ? mappings.length - 1 : 0;
   const erp = mappings.length > 1 ? (mappings[next] as MappingDocument) : undefined;
   if (erp === undefined) {
     const documentType = (mappings[0] as MappingDocument).flow.canonical.documentType;
-    const canonical = await canonicalProperties(documentType);
+    const canonical = canonicalProperties(documentType);
     const unknown = [...(properties ?? [])].filter((name) => !canonical.has(name));
     if (unknown.length > 0) {
       throw new FlowError(
@@ -287,7 +278,7 @@ export async function loadFlow(path: string): Promise<Flow> {
       `${flow.format}: an outbound flow reads ERP files, and ${format.format} is written only`,
     );
   }
-  await checkFormat(format, flow.format, mappings, flow.mappings, direction);
+  checkFormat(format, flow.format, mappings, flow.mappings, direction);
 
   // What the schema cannot say: what depends on the direction, which the partner mapping gives.
   if (direction === "inbound" && flow.envelope !== undefined) {
@@ -318,6 +309,22 @@ export async function loadFlow(path: string): Promise<Flow> {
       );
     }
   });
+  let overrides: LoadedOverrides[];
+  try {
+    overrides = await readOverridesFiles(flow.overrides ?? [], folder);
+  } catch (error) {
+    if (error instanceof InputError) throw new FlowError(error.message);
+    throw error;
+  }
+  for (const { path: file, overrides: document } of overrides) {
+    const of = document.directory;
+    const agency = flow.message?.agency ?? "UN";
+    if (of.agency !== agency || of.version !== directory || of.release !== release) {
+      throw new FlowError(
+        `${file} is for ${of.version}.${of.release} (${of.agency}), and the messages of the flow are of ${directory}.${release} (${agency}): it would change nothing`,
+      );
+    }
+  }
   const { lineBreak, ...envelope } = flow.envelope ?? {};
   return {
     name: flow.name,
@@ -342,6 +349,7 @@ export async function loadFlow(path: string): Promise<Flow> {
           },
         }
       : {}),
+    overrides,
     fixtures,
     folder,
   };

@@ -1,0 +1,22 @@
+{
+  "sample": "duplicate-control-number.x12",
+  "kind": "invalid",
+  "description": "Two transaction sets of one group have the same control number.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "DUPLICATE_CONTROL_NUMBER",
+      "severity": "warning",
+      "layer": "envelope",
+      "position": {
+        "segment": 10,
+        "tag": "ST",
+        "element": 2,
+        "component": null
+      },
+      "expected": "group",
+      "found": "0001"
+    }
+  ]
+}

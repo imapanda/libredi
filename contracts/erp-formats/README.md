@@ -74,12 +74,18 @@ files:
 | `files` | | One entry per file of a document, in order. Each has a `name`, `header` (a first line with the column names) and its `records`. |
 
 **Formulas in cells.** The values of an ERP file come from partners: names, references, free
-text. A value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is a formula to a
-spreadsheet, which runs it when a person opens the file (CSV injection, OWASP). `formulaGuard`
-says what such a value of a **text column** (`type: string`, not a constant) becomes:
+text. A spreadsheet runs a cell that starts with `=`, `+`, `-` or `@`, after blanks or quotes if
+any, when a person opens the file (CSV injection, OWASP). The rule is about the whole value: no
+formula at its start, nor after a character that a spreadsheet may split on (`,`, `;`, `|`, a tab
+or a line break), whatever the separator of the file, and no tab or carriage return at its start,
+after blanks or quotes either.
+`formulaGuard` says what a value of a **text column** (`type: string`, not a constant) that breaks
+the rule becomes:
 
-- `quote` (the default): an apostrophe is written in front of it, which a spreadsheet shows as
-  text. Apostrophes already in front are counted: `'=x` is written `''=x`.
+- `quote` (the default): an apostrophe is written at each place where a formula would start, which
+  a spreadsheet shows as text: `=1+1` is written `'=1+1`, and `A;=1` is written `"A;'=1"`.
+  Apostrophes already there are counted: `'=x` is written `''=x`. Ordinary text may meet the rule:
+  `Dock 7; -2 floors` is written `"Dock 7;' -2 floors"`.
 - `reject`: the document is refused, with the file, the record, the column and the field of the
   value.
 - `none`: the value is written as it is. Choose it only for an ERP that imports the file without
@@ -88,9 +94,10 @@ says what such a value of a **text column** (`type: string`, not a constant) bec
 The guard is for writing. A reader keeps every value as it is by default, because the files
 Libredi reads are written by the ERP: an apostrophe there is part of the value, as in
 `'s-Hertogenbosch`. For a file that Libredi wrote and reads back, `unquoteFormulaGuard: true`
-removes one apostrophe, and only in front of apostrophes and then one of the characters above
-(`'=1+1` is read `=1+1`, `'s-Hertogenbosch` stays as it is), so that writing then reading gives
-back the same text.
+removes one apostrophe at each of these places, and only there (`'=1+1` is read `=1+1`,
+`'s-Hertogenbosch` stays as it is), so that writing then reading gives back the same text. Files
+written by version 1.0.0-rc.1 were guarded at the start of a value only: one that held `A;'=1`
+as its own text is read `A;=1`.
 
 Decimal and integer columns are never changed (`-1.25` stays as it is), nor are constants: give a
 column that holds a number the type `decimal` or `integer`, or a negative value in it will be
@@ -197,7 +204,8 @@ file are told apart by constants at the same place, such as `01` and `02` in the
 characters.
 
 The padding is not part of the value, so a string that starts or ends with the padding
-character, on the side the padding fills, would lose it when read: writing it is an error.
+character, on the side the padding fills, would lose it when read: writing it is an error. So is a
+value with a line break, since a record is one line: a mapping replaces it with a space.
 When reading, every line must have the exact length of its record type, and each value comes
 out of its padding before it is checked like a CSV value.
 

@@ -38,7 +38,7 @@ export interface MappingErrorData {
 }
 
 /** A limit of a run, by the name of its setting. */
-export type LimitName = keyof Limits | "memoryMb";
+export type LimitName = keyof Limits | "memoryMb" | "residentMb";
 
 /** The one error the runner throws: nothing partial is kept when it does. */
 export class MappingError extends Error implements MappingErrorData {
@@ -70,6 +70,11 @@ const SAYS: Readonly<Record<keyof Limits, readonly [MappingErrorCode, (most: num
       "TOO_DEEP",
       (most) =>
         `The expression nests more than ${most} evaluations: a function calls itself too many times`,
+    ],
+    maxAtOnce: [
+      "TOO_DEEP",
+      (most) =>
+        `The expression has more than ${most} evaluations under way at once: it groups too many rows`,
     ],
     maxSequence: ["TOO_LONG", (most) => `A list may have at most ${most} items`],
     maxPadLength: ["TOO_LONG", (most) => `$pad() may add at most ${most} characters`],
@@ -109,11 +114,16 @@ export function overLimit(
   return new MappingError({ code, message, field, position: null, limit });
 }
 
+/** Most characters of the message of an expression that failed. */
+const MAX_MESSAGE = 500;
+
 /** JSONata throws plain objects with a code (`D1011`) and a message, not `Error`s. */
 interface JsonataError {
   code?: unknown;
   message?: unknown;
   position?: unknown;
+  /** The limit it checked, for an error of {@link JSONATA_LIMITS}. */
+  value?: unknown;
 }
 
 /** The limits that JSONata checks by itself, by the code of its error. */
@@ -151,14 +161,18 @@ export function toMappingError(
   const error = (typeof thrown === "object" && thrown !== null ? thrown : {}) as JsonataError;
   const code = typeof error.code === "string" ? error.code : "";
   const position = typeof error.position === "number" ? error.position : null;
-  const limit = JSONATA_LIMITS[code];
+  const known = JSONATA_LIMITS[code];
+  // JSONata has one count for both, and gives the limit that the compiler set for the expression.
+  const limit = known === "maxDepth" && error.value !== limits.maxDepth ? "maxAtOnce" : known;
   if (limit !== undefined) {
     // A range has a limit of JSONata's own, whatever the setting.
     const reached = code === "D2014" ? { ...limits, maxSequence: 10_000_000 } : limits;
     return new MappingError({ ...overLimit(limit, reached, field).toData(), position });
   }
-  const message =
+  const text =
     typeof error.message === "string" && error.message !== "" ? error.message : String(thrown);
+  // JSONata quotes the value it could not read, which can be a whole file.
+  const message = text.length > MAX_MESSAGE ? `${text.slice(0, MAX_MESSAGE)}...` : text;
   return new MappingError({
     code: code.startsWith("S") ? "INVALID_EXPRESSION" : "EXPRESSION_FAILED",
     message: code === "" ? message : `${message} (${code})`,

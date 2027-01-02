@@ -17,7 +17,7 @@ export interface ParseOptions extends SplitOptions {
   /**
    * Most memory, in bytes, that the arrays of one message may use (a message is also the unit
    * for the segments between messages, such as UNB and UNZ). The arrays of a message take about
-   * four times its size, so the default of 64 MiB allows messages of about 16 MB. A larger one
+   * four times its size, so the default of 16 MiB allows messages of about 4 MB. A larger one
    * stops the parse with `MESSAGE_TOO_LARGE`. Between 4096 and 2 GiB. The builder's arrays count;
    * while a message is copied out, the arrays and the copy exist together, so the peak is up to
    * about twice the budget.
@@ -33,11 +33,19 @@ export interface ParseOptions extends SplitOptions {
   readonly maxTreeBytes?: number;
 }
 
-const DEFAULT_BUDGET = 64 * 1024 * 1024;
+/**
+ * What a service can afford, and more than it can use. The worker has 512 MiB for four jobs at a
+ * time: four messages kept at this size are 64 MiB of arrays, and what is made of a message on the
+ * way to its document is a few times that. A message of 4 MB gives a document of about 9 MB, and the
+ * translator takes 8 MiB. See "Limits" in the README.
+ */
+const DEFAULT_BUDGET = 16 * 1024 * 1024;
 const MAX_BUDGET = 2 ** 31;
 const DEFAULT_TREE_BYTES = 256 * 1024 * 1024;
 /** What a message or a run costs besides its arrays: its store, nodes and typed array views. */
 const UNIT_OVERHEAD = 2048;
+/** What a segment that is in no message costs besides: it is a node of the tree. */
+const SEGMENT_OVERHEAD = 64;
 
 /** A splitter that builds the tree of one message at a time. */
 function treeSplitter(
@@ -223,6 +231,7 @@ export function parseInterchanges(bytes: Uint8Array, options: ParseOptions = {})
       closeGroup();
       interchanges.push(node);
       if (node.una !== null) {
+        keep(node, 0, node.una.start); // one that holds nothing more is not counted below
         grow(node, node.una.start, node.una.end);
       }
       continue;
@@ -233,7 +242,11 @@ export function parseInterchanges(bytes: Uint8Array, options: ParseOptions = {})
       place(node, message);
       continue;
     }
-    keep(node, unit.store.segmentStart.buffer.byteLength, unit.store.segmentStart[0] as number);
+    keep(
+      node,
+      unit.store.segmentStart.buffer.byteLength + unit.store.segmentCount * SEGMENT_OVERHEAD,
+      unit.store.segmentStart[0] as number,
+    );
     for (let s = 0; s < unit.store.segmentCount; s++) {
       const segment = new SegmentView(node, unit.store, s);
       grow(node, segment.start, segment.end);

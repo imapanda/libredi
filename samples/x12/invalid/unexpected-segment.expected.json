@@ -1,0 +1,22 @@
+{
+  "sample": "unexpected-segment.x12",
+  "kind": "invalid",
+  "description": "A segment of data stands between SE and GE.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "UNEXPECTED_SEGMENT",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 10,
+        "tag": "QTX",
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": "QTX"
+    }
+  ]
+}

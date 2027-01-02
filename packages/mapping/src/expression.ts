@@ -1,4 +1,5 @@
 import jsonata from "jsonata";
+import type { Allowance } from "./allowance.ts";
 import { toMillisUtc } from "./dates.ts";
 import { MappingError, overLimit, toMappingError } from "./errors.ts";
 import {
@@ -46,8 +47,7 @@ export const RUN = " run";
 
 /** One document being mapped, as the hook of its evaluations finds it, bound to {@link RUN}. */
 export interface Run {
-  /** When its time is over, as `Date.now()` gives it. */
-  readonly deadline: number;
+  readonly time: Allowance;
   readonly scale: Scale;
   /** The document has failed: what JSONata still evaluates of it must stop. */
   over: boolean;
@@ -64,7 +64,7 @@ const scaleOf = (focus: Focus): Scale => runOf(focus.environment).scale;
 /** Stops a document whose time is over, or that has failed elsewhere. */
 function checkTime(run: Run, limits: Limits): void {
   if (run.over) throw new Error("The document has already failed.");
-  if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+  if (run.time.isOver()) throw overLimit("timeoutMs", limits);
 }
 
 /** What the compiler reads in the syntax tree of an expression. */
@@ -186,6 +186,30 @@ function analyse(ast: unknown): Analysis {
   };
 }
 
+/**
+ * How deep the evaluations of an expression can nest: as deep as its syntax tree, unless it writes
+ * a function, which may call itself (`function`, and the transform operator, whose parts are
+ * evaluated at each call). `Infinity` then, or for a tree that holds itself.
+ */
+function nesting(ast: unknown): number {
+  const known = new Map<object, number>();
+  const visit = (node: unknown): number => {
+    if (!isNode(node)) return 0;
+    const before = known.get(node);
+    if (before !== undefined) return before;
+    const { type } = node;
+    if (type === "lambda" || type === "transform") return Number.POSITIVE_INFINITY;
+    known.set(node, Number.POSITIVE_INFINITY); // while it is being read: met again, it holds itself
+    let deepest = 0;
+    for (const child of Object.values(node)) deepest = Math.max(deepest, visit(child));
+    // An array is not evaluated, its items are.
+    const depth = Array.isArray(node) ? deepest : deepest + 1;
+    known.set(node, depth);
+    return depth;
+  };
+  return visit(ast);
+}
+
 const isLiteral = (node: object): boolean => (node as { type?: unknown }).type === "unary";
 
 const unavailable = (name: string, field: string | null): MappingError =>
@@ -289,8 +313,16 @@ export function compileExpression(
   let analysis: Analysis;
   try {
     // No `timeout`: JSONata would count it for each expression, where the limit is the document's.
-    expression = jsonata(source, { stack: limits.maxDepth, sequence: limits.maxSequence });
-    analysis = analyse(expression.ast());
+    const guardrails = { stack: limits.maxDepth, sequence: limits.maxSequence };
+    expression = jsonata(source, guardrails);
+    const ast = expression.ast();
+    analysis = analyse(ast);
+    // JSONata counts the evaluations that have started and not ended, and it starts the groups of
+    // `rows{key: value}` all at once: more than a few hundred groups would count as a recursion
+    // (#724). For an expression that cannot nest deeper than the limit, that count is only of what
+    // is under way at once, and has a limit of its own. JSONata reads its options at each
+    // evaluation, so the expression is not parsed again.
+    if (nesting(ast) <= limits.maxDepth) guardrails.stack = limits.maxAtOnce;
   } catch (thrown) {
     throw toMappingError(thrown, field, limits);
   }
