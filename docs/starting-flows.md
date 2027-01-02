@@ -69,8 +69,8 @@ A file takes the first enabled flow that starts from the endpoint it came throug
 ([#679](https://github.com/imapanda/libredi/issues/679)). So give each flow an endpoint of its own to
 start from:
 
-- **The ERP**: a folder or an account for each flow, never one for two partners. From a shared one,
-  the file for the second partner is sent to the first, without an error.
+- **The ERP**: a folder or an account for each flow. A file of the ERP does not say which partner it
+  is for, so the api refuses a second enabled flow on the same endpoint (`SOURCE_TAKEN`).
 - **A partner that sends several messages** (orders and invoices): an account of the gateway, or a
   folder, for each. Through one account, the second message fails with `UNEXPECTED_MESSAGE`, and the
   partner gets a CONTRL that rejects it. Its CONTRLs may come through any of them.

@@ -194,9 +194,8 @@ fires meanwhile.
 `PATCH /api/environments/<env>/endpoints/<id>`, `{"enabled": false}` (the console shows it, and cannot
 change it). Its files wait where they are (the partner's server, the mailbox, the gateway's `in/`
 folder, the drop folder), nothing alerts, and they come in once the endpoint is turned on again. What
-was received before goes on to its end.
-Every flow that starts from this endpoint waits with it, and of the files that a partner sends under
-one same name, only the last is kept
+was received before goes on to its end. Every flow that starts from this endpoint waits with it, and
+of the files that a partner sends under one same name, only the last is kept
 ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
 
 **Do not disable the flow** to hold its files: those that arrive meanwhile fail without a flow, and
@@ -262,8 +261,11 @@ get "messages/$id/content" >message.edi
 
 **Send it again** is a *replay*: a new message from the same file, with the mapping versions its flow
 runs now, linked to the first one. Fix what made it fail before. A message `delivered` is
-delivered **again**: the ERP or the partner gets it twice. A `duplicate` cannot be replayed. In
-`production` it takes an admin.
+delivered **again**: the ERP or the partner gets it twice, and the api answers 409 until you ask for
+it (`-d '{"deliverAgain":true}'`). A `duplicate` is replayed only when somebody has seen that its
+orders are new (`-d '{"newOrders":true}'`,
+[interchanges received again](operations.md#interchanges-received-again)). In `production` it takes
+an admin.
 
 ```bash
 curl -sS --fail-with-body -X POST -H @.auth -H 'content-type: application/json' \
