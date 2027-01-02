@@ -115,7 +115,9 @@ done
 compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
 echo "Building and starting the stack..."
 compose build --quiet migrate api worker translator connectors proxy as2-gateway
-LIBREDI_SEAL_PUBLIC_KEY=$(compose run --rm --no-deps -T connectors seal-public-key)
+# It prints the line of .env.
+LIBREDI_SEAL_PUBLIC_KEY=$(compose run --rm --no-deps -T connectors seal-public-key | sed -n 's/^LIBREDI_SEAL_PUBLIC_KEY=//p')
+[ -n "$LIBREDI_SEAL_PUBLIC_KEY" ] || fail "no public sealing key"
 compose up --detach --wait postgres
 compose run --rm --no-deps migrate
 compose exec -T postgres psql --quiet --output=/dev/null --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<'SQL'
