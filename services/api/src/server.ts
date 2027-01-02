@@ -1,13 +1,19 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { databaseFault } from "@libredi/db";
-import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
+import { databaseFault, databaseMayPass } from "@libredi/db";
+import {
+  createLogger,
+  FORWARDERS_VARIABLE,
+  readMetricsPort,
+  trustedForwarders,
+  waitFor,
+} from "@libredi/service-kit";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { limitApi, placesFromEnv } from "./admission.ts";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
-import { buildApp, ShutdownSignal } from "./app.ts";
+import { buildApp, SERVICE, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { MappingChecker } from "./configuration/document-checker.ts";
@@ -93,6 +99,8 @@ export const logOptions = (env: NodeJS.ProcessEnv) => ({
 export async function createApiServer(
   env: NodeJS.ProcessEnv = process.env,
   logger: FastifyServerOptions["logger"] = logOptions(env),
+  /** Ends the wait for the database: the service is told to stop. */
+  signal?: AbortSignal,
 ): Promise<ApiServer> {
   // First: a wrong limit stops the api before it connects to anything.
   const limits = limitsFromEnv(env);
@@ -115,6 +123,21 @@ export async function createApiServer(
             maxConnections: databaseConnections,
           },
         );
+  if (storage !== undefined) {
+    // Not there yet, or not any more: waited for, rather than stopping and being started again until
+    // it is. Nothing listens meanwhile, and the health check says so.
+    try {
+      await waitFor(() => storage.ping(), {
+        what: "database",
+        logger: createLogger({ service: SERVICE }),
+        mayPass: databaseMayPass,
+        signal,
+      });
+    } catch (error) {
+      await storage.close().catch(() => undefined);
+      throw error;
+    }
+  }
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);

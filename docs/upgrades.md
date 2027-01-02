@@ -123,6 +123,10 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Connections to PostgreSQL**: the login of each service may open three quarters of them, 147
+  with the 200 of `LIBREDI_POSTGRES_MAX_CONNECTIONS` by default: 12 worker replicas with their
+  defaults. An installation that runs more raises the setting first
+  ([operations](operations.md#connections)).
 - **Two deployments of the connectors on one database** (#872), one per environment: each tells the
   others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
   nothing: upgrade both together, or the jobs of the other environment go on failing after

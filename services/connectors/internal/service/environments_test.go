@@ -188,7 +188,7 @@ func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
 	defer srv.Close()
 	cfg := &Config{Intake: &IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
 		SFTPGateway: &SFTPGatewayConfig{Environments: map[string]string{"retail-prod": "production"}}}
-	in, err := newIntake(cfg.Intake, func(string) string { return "tok" }, nil)
+	in, err := newIntake(cfg.Intake, func(string) string { return "tok" }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

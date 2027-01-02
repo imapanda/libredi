@@ -160,6 +160,13 @@ export interface MessageStore {
     interchanges: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]>;
   /**
+   * Gives a received inbound message the flow that reads what its file holds, by the UNH of its
+   * first message, and returns it: the intake, which does not read the files, gave it the first
+   * flow of its endpoint (#679). What the message has already ("" for none) when no flow reads it,
+   * for a replay, and for an outbound message.
+   */
+  route(client: SqlClient, id: string, message: MessageRead): Promise<string>;
+  /**
    * Records what an outbound message sent, for the acknowledgement to come, and whether it asked
    * for one (UNB 0031): one that did not waits for none (#653).
    */
@@ -227,6 +234,16 @@ export interface MessageStore {
     environment: string,
     senders: readonly PartnerIdentifier[],
   ): Promise<number[]>;
+}
+
+/** What a message of a file is, by its UNH. */
+export interface MessageRead {
+  /** The type, such as `ORDERS`. */
+  readonly type: string;
+  /** The version and the release together, such as `D96A`. */
+  readonly version: string;
+  /** The association assigned code, such as `EAN008`; empty when there is none. */
+  readonly association: string;
 }
 
 /** How another message of the same file as a replay left `received`. */

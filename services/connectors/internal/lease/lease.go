@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -163,7 +164,8 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 			}
 		}
 	}()
-	err = fn(workCtx, h)
+	// A bug met under the lease ends this work alone, and its error says so.
+	err = obs.Caught(func() error { return fn(workCtx, h) })
 	done() // without waiting for a renewal that waits for the database
 	<-renewed
 	if cause := context.Cause(workCtx); errors.Is(cause, ErrLost) {

@@ -145,7 +145,10 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       );
       request.log.debug(errorDetails(error), "request refused: a dependency is unavailable");
       reply.header("retry-after", String(retryAfterSeconds()));
-      return sendProblem(request, reply, 503, { detail });
+      return sendProblem(request, reply, 503, {
+        code: dependency === "database" ? "DATABASE_UNAVAILABLE" : "ARCHIVE_UNAVAILABLE",
+        detail,
+      });
     }
     // A refusal that says what to do (the translator is down, too many promotions at once) is not a
     // fault of the api: its message is for the caller, and it is logged as a warning.

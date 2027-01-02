@@ -486,7 +486,9 @@ The pollers and the SFTP gateway hook record files through one client
 reading of the answers are written once: a 413 (over what the partner may send, #398) refuses the
 file for good, and sets it aside; anything else leaves it at its source, to be tried again (429: a
 rate or a quota of the partner, later; any other 4xx: once the token or the configuration is
-fixed). See [files that keep failing](#files-that-keep-failing).
+fixed). See [files that keep failing](#files-that-keep-failing). What may pass
+in a moment is asked again at once, twice at most, and an api that keeps failing is left alone for a
+while ([the rules](operations.md#when-a-call-to-the-api-fails)).
 
 ## Files out
 
@@ -568,8 +570,9 @@ mail, and no answer came. The connectors:
   a mail without its end is no mail;
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
   and after a 4xx answer to the end itself: the server said it did not take the mail;
-- do **not** try again when no answer came, or when the connectors were stopped during that wait: the
-  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+- do **not** try again when no answer came, or when the connectors were stopped during that wait and
+  none came in the 4 seconds that a stop leaves it: the message fails with the code `UNCONFIRMED`.
+  Ask the recipient whether the mail came; if it did not,
   [send the delivery again](operations.md#the-dead-letter-queue).
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
@@ -744,7 +747,8 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A server that stops answering** (a network partition, a half-open connection, a firewall
   that drops packets) ends what was under way within the endpoint's `timeout` (30 s by
   default):
-  - the connection and the handshake, then every read and write;
+  - the connection and the handshake (twice the `timeout` for an FTP login, which takes several
+    exchanges), then every read and write;
   - SFTP sessions send keepalives, so a healthy but idle session is not cut.
 
   The file stays at its source, nothing is delivered or set aside, and the next poll connects
@@ -823,10 +827,11 @@ service restarted; this check then reads the key the server presents and alerts 
 - **PostgreSQL that stops answering** with its connections open holds nothing either:
   - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
     the connectors take and give back jobs again once it answers;
-  - a replica that stops waits for it a second for a claim under way and five to give its jobs
-    back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
-    log line `jobs stopped` counts them (`left`). During those five seconds, a mail that waits for
-    the last answer of its server has three to end (`completing` counts those that did not);
+  - a replica that stops waits for it a second for a claim under way, and a second, past the grace
+    period of the deliveries (10 s), to give its jobs back, all at once; then it leaves them to their
+    leases: the log line `jobs stopped` counts them (`left`). A file that has left has four seconds
+    more to hear from its destination, and a mail three more to end (`completing` counts those that
+    did not);
   - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
     another replica may have the job by then, and runs again. One that was sent and waits for
     its completion is not: it is completed with its claim once PostgreSQL answers. Nor is a mail
@@ -838,6 +843,9 @@ service restarted; this check then reads the key the server presents and alerts 
   holds once the api has recorded the first file. An ERP that may export again before that, such as
   while the api is down, removes the marker before it writes the file again (#987).
 
+`services/connectors/internal/outages/outages_test.go` puts every transport in front of a server that
+refuses, says nothing, answers something else, resets, or sends a byte now and then for ever: each
+call ends in its time, and leaves no goroutine behind.
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
 download or an upload. The `*fault_test.go` files serve FTP, IMAP, SMTP and webhook servers
@@ -967,9 +975,10 @@ step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_SEAL_P
 
 ## Stopping
 
-On `SIGTERM` the service stops polling, lets running jobs finish for 8 seconds, gives the
-others back to the queue for another replica, then stops its HTTP server: within the
-20 seconds `compose.yaml` allows.
+On `SIGTERM` the service stops polling, lets running jobs finish for 10 seconds, gives the others
+back to the queue for another replica, and ends: within 18 seconds, where `compose.yaml` allows 20.
+A delivery whose file has left has 4 seconds more to hear from its destination
+([what happens then](operations.md#stopping-and-starting)).
 
 ## Not there yet
 
