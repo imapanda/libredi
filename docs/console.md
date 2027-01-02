@@ -260,7 +260,8 @@ version. Everyone sees them; an administrator creates them, **in test only**.
    *Check again* after a fix.
 3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions
    are frozen. If a check fails, the promotion is refused and nothing changes: the page says which
-   fixture fails or which field to review.
+   fixture fails, which field to review, or why the worker could not run the flow. A flow that is
+   disabled in production stays so, and one that runs goes on, whatever test says.
 
 ## Mappings
 

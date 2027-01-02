@@ -1130,8 +1130,9 @@ paths:
       summary: Check a promotion without promoting
       description: |
         Runs the gate of the promotion (the fixtures of every mapping version of the flow, the
-        fields of low confidence, the endpoints production needs, the partner it would copy there)
-        and answers its report, passed or not. Nothing changes.
+        fields of low confidence, the endpoints production needs, the partner it would copy there,
+        and whether the worker could run the flow: its ERP format, its message version, its
+        destination, the envelope of an outbound one) and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
       x-libredi-audit: "none: it changes nothing; the promotion it checks is recorded"
       x-libredi-environments: [production]
@@ -1168,7 +1169,9 @@ paths:
         endpoints and partner found by name there: the production flow with the same partner,
         direction and message is replaced, or created. A partner production does not have yet is
         copied there with its identifiers, unless one of them names another partner of production
-        (422).
+        (422). A flow that the worker could not run is refused too (422), with the reason its messages
+        would fail with. Whether the flow runs is decided in production: the one that is replaced stays
+        enabled or disabled, and a new one is as in test.
 
         The request names the report that was read (`reviewed`, the `digest` of
         `checkFlowPromotion`): when the flow, its partner or production changed since, so that the

@@ -132,3 +132,18 @@ export function flowKey(
     flow.associationCode,
   ]);
 }
+
+/** The name of the endpoint an inbound flow sends its CONTRLs to (#452), when its settings say it. */
+export const contrlEndpointOf = ({
+  direction,
+  acknowledgement,
+  settings,
+}: Flow): string | undefined => {
+  if (direction !== "inbound" || acknowledgement !== "contrl") return undefined;
+  const acknowledgements = settings["acknowledgements"];
+  const named =
+    typeof acknowledgements === "object" && acknowledgements !== null
+      ? (acknowledgements as Record<string, unknown>)["endpoint"]
+      : undefined;
+  return typeof named === "string" && named !== "" ? named : undefined;
+};

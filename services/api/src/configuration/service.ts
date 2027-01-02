@@ -12,6 +12,7 @@ import {
   withFixtureChecks,
 } from "./mappings.ts";
 import {
+  contrlEndpointOf,
   DEFAULT_ENVIRONMENTS,
   type Endpoint,
   type EndpointKind,
@@ -27,6 +28,7 @@ import {
   type RoutedMessage,
 } from "./model.ts";
 import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
+import { cannotRun } from "./runnable.ts";
 
 /** A configuration request the service refuses, with the HTTP status that says why. */
 export class ConfigurationError extends Error {
@@ -133,17 +135,6 @@ const successor = (flow: Flow, source: Endpoint | null | undefined, flows: reado
   if (!source?.enabled || !flow.enabled || flow.direction !== "outbound") return undefined;
   const sharing = flows.filter((other) => sameSource(flow, [other]) !== undefined);
   return sharing.some((other) => Number(other.id) < Number(flow.id)) ? undefined : sharing[0];
-};
-
-/** The name of the endpoint an inbound flow sends its CONTRLs to (#452), when its settings say it. */
-const contrlEndpointOf = ({ direction, acknowledgement, settings }: Flow): string | undefined => {
-  if (direction !== "inbound" || acknowledgement !== "contrl") return undefined;
-  const acknowledgements = settings["acknowledgements"];
-  const named =
-    typeof acknowledgements === "object" && acknowledgements !== null
-      ? (acknowledgements as Record<string, unknown>)["endpoint"]
-      : undefined;
-  return typeof named === "string" && named !== "" ? named : undefined;
 };
 
 /** Whether a flow exchanges the files of its partner through an endpoint of another one. */
@@ -1129,6 +1120,16 @@ export class ConfigurationService {
       }
     }
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+    // By its name in test: production must have the same.
+    const { destinationEndpointId } = flow;
+    const destination =
+      destinationEndpointId === null
+        ? undefined
+        : await this.#repository.getEndpoint(source, destinationEndpointId);
+    const unable = cannotRun(flow, target, destination?.name ?? null);
+    if (unable !== undefined) {
+      problems.push(`The worker could not run the flow in production: ${unable}`);
+    }
     // Saved by a version that did not look: the worker would fail each message of the flow (#711).
     for (const check of [
       () => checkOverrides(flow),
@@ -1267,10 +1268,12 @@ export class ConfigurationService {
       partnerId === undefined
         ? undefined
         : flowsThere.find((other) => flowKey(other) === flowKey({ ...flow, partnerId }));
+    // Whether it runs in production is decided there (#782): a promotion changes what runs, no more.
+    const runs = replaced?.enabled ?? flow.enabled;
     if (sourceEndpoint !== null) {
       const others = flowsThere.filter((other) => other.id !== replaced?.id);
       const taken = sameSource({ ...flow, sourceEndpointId: sourceEndpoint.id }, others);
-      if (flow.direction === "outbound" && flow.enabled && taken !== undefined) {
+      if (flow.direction === "outbound" && runs && taken !== undefined) {
         problems.push(
           `The flow "${taken.name}" takes the files of the endpoint "${sourceEndpoint.name}" in production already, and a file of the ERP does not say which flow it is for: give this one a source endpoint of its own, or disable the other.`,
         );
@@ -1279,16 +1282,23 @@ export class ConfigurationService {
     // The flow it replaces was the one that took the files of an endpoint others are for too.
     const left = production.find(({ id }) => id === replaced?.sourceEndpointId);
     const next =
-      replaced === undefined || (flow.enabled && left?.id === sourceEndpoint?.id)
+      replaced === undefined || left?.id === sourceEndpoint?.id
         ? undefined
         : successor(replaced, left, flowsThere);
-    if (next !== undefined && !flow.enabled) {
-      problems.push(
-        `The flow "${next.name}" is for the files of the same endpoint in production too: with this flow stopped, it would take them all, those of this flow's partner included. Disable it there first, or turn the endpoint off.`,
-      );
-    } else if (next !== undefined) {
+    if (next !== undefined) {
       warnings.push(
         `The flow "${next.name}" takes the files of the endpoint "${left?.name}" of production from now on: the ERP must put those of this flow in its new endpoint.`,
+      );
+    }
+    if (replaced?.enabled === false) {
+      warnings.push(
+        "The flow is disabled in production, and stays so: enable it there when it should run.",
+      );
+    } else if (!flow.enabled) {
+      warnings.push(
+        replaced === undefined
+          ? `The flow is disabled in ${source}, and will be in production: enable it there when it should run.`
+          : `The flow is disabled in ${source}, and goes on in production: to stop it, disable it there.`,
       );
     }
     const older = flowsThere.find(
@@ -1468,6 +1478,7 @@ export class ConfigurationService {
         sourceEndpointId: gate.sourceEndpoint?.id ?? null,
         destinationEndpointId: gate.destinationEndpoint?.id ?? null,
         settings: withoutTestIndicator(flow.settings),
+        enabled: gate.replaced?.enabled ?? flow.enabled,
         createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
       };

@@ -201,6 +201,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **Promotions through the api** (#687): a program that promotes flows sends the report it read,
   `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
   without it the answer is 400. The console of the same version does it.
+- **What a promotion refuses, and leaves** (#736): a flow the worker could not run (no ERP format,
+  no destination, a message version such as `4010`, an outbound one without an envelope) is refused
+  with the reason, where 1.0.0-rc.1 put it in production and every message failed
+  (`FLOW_NOT_CONFIGURED`). And a promotion no longer stops or starts a flow of production: disable it
+  there, `{"enabled": false}`, instead of promoting it disabled.
 - **Replays through the api** (#665, #686): a program that replays a message whose file was delivered,
   by it or by another replay, says so with `"deliverAgain": true`, and in a replay of several with the
   list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409

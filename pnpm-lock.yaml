@@ -731,6 +731,9 @@ importers:
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
+      '@libredi/worker':
+        specifier: workspace:*
+        version: link:../worker
       ajv:
         specifier: 'catalog:'
         version: 8.20.0

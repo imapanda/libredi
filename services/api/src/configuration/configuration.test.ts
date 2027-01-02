@@ -17,6 +17,7 @@ import {
 import type { Flow } from "./model.ts";
 import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
+import { FORMAT } from "./testing.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
 
 /** A canonical order (contracts/canonical/v1) of one line of 2 pieces, fictitious. */
@@ -101,12 +102,20 @@ describe("a flow stored with a test indicator by an earlier version (#604)", () 
     const { flow } = await testFlow(service);
     await repository.saveFlow({
       ...flow,
-      settings: { envelope: { ...outboundEnvelope, test: true }, fileNames: "per-message" },
+      settings: {
+        envelope: { ...outboundEnvelope, test: true },
+        fileNames: "per-message",
+        format: FORMAT,
+      },
     });
     await service.updateFlow("test", flow.id, { name: "Renamed" });
     const { flow: promoted } = await promote(service, flow.id);
     expect(promoted).toMatchObject({ name: "Renamed", environment: "production" });
-    expect(promoted.settings).toEqual({ envelope: outboundEnvelope, fileNames: "per-message" });
+    expect(promoted.settings).toEqual({
+      envelope: outboundEnvelope,
+      fileNames: "per-message",
+      format: FORMAT,
+    });
   });
 
   it("is not promoted with settings that the worker would refuse, and says which (#711)", async () => {
@@ -115,7 +124,7 @@ describe("a flow stored with a test indicator by an earlier version (#604)", () 
     const { flow } = await testFlow(service);
     await repository.saveFlow({
       ...flow,
-      settings: { overrides: [{ schemaVersion: 1 }], fileNames: "per_message" },
+      settings: { overrides: [{ schemaVersion: 1 }], fileNames: "per_message", format: FORMAT },
     });
     const { passed, problems } = await service.checkPromotion("test", flow.id);
     expect(passed).toBe(false);
@@ -127,8 +136,8 @@ describe("a flow stored with a test indicator by an earlier version (#604)", () 
 });
 
 /**
- * A test flow with one mapping and two endpoints, ready to promote. The partner exists in both
- * environments, as two partners with the same name.
+ * A test flow with one mapping, ready to promote: its partner and its endpoints, that of the
+ * retailer and that of the ERP, exist in both environments under the same names.
  */
 async function testFlow(service: ConfigurationService, document = mappingDocument()) {
   const retailer = {
@@ -140,6 +149,7 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
   const mapping = await service.createMapping({ name: "orders in" });
   const version = await service.createVersion(mapping.id, document);
   const endpoints = [];
+  const erp = [];
   for (const [environment, partnerId] of [
     ["test", partner.id],
     ["production", productionPartner.id],
@@ -151,6 +161,7 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
         kind: "sftp-remote",
       }),
     );
+    erp.push(await service.createEndpoint(environment, { name: "erp-in", kind: "local-folder" }));
   }
   const flow = await service.createFlow("test", {
     partnerId: partner.id,
@@ -159,6 +170,8 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
     messageType: "ORDERS",
     messageVersion: "D96A",
     sourceEndpointId: endpoints[0]?.id ?? null,
+    destinationEndpointId: erp[0]?.id ?? null,
+    settings: { format: FORMAT },
     mappings: [{ mappingId: mapping.id, version: version.version }],
   });
   return { partner, productionPartner, mapping, version, flow, productionEndpoint: endpoints[1] };
@@ -539,7 +552,11 @@ export function describeConfigurationService(
             });
           },
         ],
-        ["a setting", () => service.updateFlow("test", flow.id, { settings: { outputName: "x" } })],
+        [
+          "a setting",
+          () =>
+            service.updateFlow("test", flow.id, { settings: { format: FORMAT, outputName: "x" } }),
+        ],
         ["its validation", () => service.updateFlow("test", flow.id, { validation: "lenient" })],
         [
           "the partner it goes to",
@@ -575,9 +592,9 @@ export function describeConfigurationService(
       expect(again).toMatchObject({ replaced: true, partner: undefined });
       // Nor one that would replace another flow than the one that was there: someone else promoted.
       const mine = await check();
-      await service.updateFlow("test", flow.id, { settings: {} });
+      await service.updateFlow("test", flow.id, { settings: { format: FORMAT, outputName: "y" } });
       await service.promoteFlow("test", flow.id, { reviewed: await check() });
-      await service.updateFlow("test", flow.id, { settings: { outputName: "x" } });
+      await service.updateFlow("test", flow.id, { settings: { format: FORMAT, outputName: "x" } });
       await expect(service.promoteFlow("test", flow.id, { reviewed: mine })).rejects.toMatchObject({
         problemCode: "PROMOTION_CHANGED",
       });
@@ -593,7 +610,7 @@ export function describeConfigurationService(
       });
       await service.updateFlow("test", flow.id, {
         acknowledgement: "contrl",
-        settings: { acknowledgements: { endpoint: "contrl" } },
+        settings: { acknowledgements: { endpoint: "contrl" }, format: FORMAT },
       });
       const { digest: reviewed, passed } = await service.checkPromotion("test", flow.id);
       expect(passed).toBe(true);
@@ -720,9 +737,13 @@ export function describeConfigurationService(
           messageType: "DESADV",
           messageVersion: "D96A",
           sourceEndpointId: endpoint.id,
+          destinationEndpointId: van.id,
+          settings: { format: FORMAT, envelope: outboundEnvelope },
           mappings: [{ mappingId: mapping.id, version: 1 }],
         });
       };
+      const van = await service.createEndpoint("test", { name: "van", kind: "sftp-remote" });
+      await service.createEndpoint("production", { name: "van", kind: "sftp-remote" });
       await service.createEndpoint("production", { name: "erp", kind: "local-folder" });
       const first = await outbound("First", "erp");
       const { flow: promoted } = await promote(service, first.id);
@@ -747,6 +768,168 @@ export function describeConfigurationService(
       await expect(
         service.updateFlow("production", promoted.id, { enabled: true }),
       ).rejects.toMatchObject({ statusCode: 409, problemCode: "SOURCE_TAKEN" });
+    });
+
+    it("does not promote a flow that the worker could not run, with its reasons (#736)", async () => {
+      const service = await makeService();
+      const { flow, mapping } = await testFlow(service);
+      const problems = async (id: string) => (await service.checkPromotion("test", id)).problems;
+      expect(await problems(flow.id)).toEqual([]);
+      const says = (reason: string) => [
+        `The worker could not run the flow in production: ${reason}`,
+      ];
+      const names = { ...FORMAT, files: [{ ...FORMAT.files[0], name: "orders:1.csv" }] };
+      const changes: [Parameters<typeof service.updateFlow>[2], RegExp | string[]][] = [
+        [{ settings: {} }, says("it has no ERP format (settings.format, contracts/erp-formats).")],
+        [{ settings: { format: { format: "pdf" } } }, /its ERP format .* is not valid: its format/],
+        [
+          { settings: { format: { ...FORMAT, files: [] } } },
+          /its ERP format .* is not valid: \/files/,
+        ],
+        [{ settings: { format: names } }, /a character Windows refuses/],
+        [
+          { settings: { format: FORMAT }, destinationEndpointId: null },
+          says("it has no destination endpoint to deliver to."),
+        ],
+      ];
+      for (const [change, reason] of changes) {
+        await service.updateFlow("test", flow.id, change);
+        const said = await problems(flow.id);
+        if (Array.isArray(reason)) expect(said).toEqual(reason);
+        else expect(said).toEqual([expect.stringMatching(reason)]);
+      }
+      await expect(promote(service, flow.id)).rejects.toBeInstanceOf(PromotionRefused);
+
+      const ends: { sourceEndpointId: string; destinationEndpointId: string } = {
+        sourceEndpointId: "",
+        destinationEndpointId: "",
+      };
+      for (const environment of ["production", "test"]) {
+        for (const end of ["sourceEndpointId", "destinationEndpointId"] as const) {
+          const made = { name: `${end.slice(0, 6)}.out`, kind: "local-folder" as const };
+          ends[end] = (await service.createEndpoint(environment, made)).id;
+        }
+      }
+      const { partnerId } = flow;
+      const made = async (fields: Partial<Parameters<typeof service.createFlow>[1]>) =>
+        (
+          await service.createFlow("test", {
+            partnerId,
+            name: "Invoices",
+            direction: "inbound",
+            messageType: "INVOIC",
+            messageVersion: "D96A",
+            settings: { format: FORMAT },
+            mappings: [{ mappingId: mapping.id, version: 1 }],
+            ...ends,
+            ...fields,
+          })
+        ).id;
+      // A name as long as the connectors take, which holds no message id.
+      const long = { ...FORMAT, files: [{ ...FORMAT.files[0], name: `${"o".repeat(180)}.csv` }] };
+      const outbound = { direction: "outbound" as const, enabled: false };
+      for (const [fields, reason] of [
+        [{}, undefined],
+        [
+          { messageVersion: "4010" },
+          'its message version "4010" is not a directory such as D.96A.',
+        ],
+        [
+          { syntax: "x12", messageVersion: "D97A" },
+          "the worker runs EDIFACT flows, and this one is x12.",
+        ],
+        [
+          { messageVersion: "D01B", settings: { format: long, fileNames: "as-configured" } },
+          undefined,
+        ],
+        [outbound, "an outbound flow needs the envelope of its interchanges"],
+        [
+          {
+            ...outbound,
+            messageType: "ORDRSP",
+            settings: { format: FORMAT, envelope: outboundEnvelope },
+          },
+          undefined,
+        ],
+      ] as const) {
+        const said = await problems(await made(fields));
+        if (reason === undefined) expect(said).toEqual([]);
+        else expect(said).toEqual([expect.stringContaining(reason)]);
+      }
+    });
+
+    it("compares the sources of the flows that run in production, whatever test says (#679, #736)", async () => {
+      const service = await makeService();
+      const { mapping } = await testFlow(service);
+      const ends: Record<string, string> = {};
+      for (const environment of ["production", "test"]) {
+        for (const name of ["erp-1", "erp-2", "van"]) {
+          const made = await service.createEndpoint(environment, { name, kind: "local-folder" });
+          ends[name] = made.id;
+        }
+      }
+      const outbound = async (name: string, source: string) =>
+        service.createFlow("test", {
+          partnerId: (await service.createPartner("test", { name })).id,
+          name,
+          direction: "outbound",
+          messageType: "DESADV",
+          messageVersion: "D96A",
+          sourceEndpointId: ends[source] ?? null,
+          destinationEndpointId: ends["van"] ?? null,
+          settings: { format: FORMAT, envelope: outboundEnvelope },
+          mappings: [{ mappingId: mapping.id, version: 1 }],
+        });
+      const first = await outbound("First", "erp-1");
+      const second = await outbound("Second", "erp-2");
+      const { flow: running } = await promote(service, first.id);
+      await promote(service, second.id);
+      // In test, the first takes the endpoint of the second, which is off there.
+      await service.updateFlow("test", second.id, { enabled: false });
+      await service.updateFlow("test", first.id, { sourceEndpointId: ends["erp-2"] ?? null });
+      const problems = async () => (await service.checkPromotion("test", first.id)).problems;
+      const taken = expect.stringMatching(
+        /^The flow "Second" takes the files of the endpoint "erp-2"/,
+      );
+      expect(await problems()).toEqual([taken]);
+      // Off in test, it goes on in production: the files would still have two flows.
+      await service.updateFlow("test", first.id, { enabled: false });
+      expect(await problems()).toEqual([taken]);
+      // Off in production, it stays so, and takes no file.
+      await service.updateFlow("test", first.id, { enabled: true });
+      await service.updateFlow("production", running.id, { enabled: false });
+      expect(await problems()).toEqual([]);
+    });
+
+    it("leaves to production whether a flow runs there (#736, #782)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const check = () => service.checkPromotion("test", flow.id);
+      const disabled = (enabled: boolean) => service.updateFlow("test", flow.id, { enabled });
+      const inProduction = async () => (await service.listFlows("production"))[0];
+      // For the first time: as it is in test, and said.
+      await disabled(false);
+      expect((await check()).warnings).toEqual([
+        "The flow is disabled in test, and will be in production: enable it there when it should run.",
+      ]);
+      const { flow: promoted } = await promote(service, flow.id);
+      expect(promoted.enabled).toBe(false);
+      // Then a promotion neither starts it nor stops it.
+      await disabled(true);
+      expect((await check()).warnings).toEqual([
+        "The flow is disabled in production, and stays so: enable it there when it should run.",
+      ]);
+      await promote(service, flow.id);
+      expect((await inProduction())?.enabled).toBe(false);
+      await service.updateFlow("production", promoted.id, { enabled: true });
+      expect((await check()).warnings).toEqual([]);
+      await disabled(false);
+      await service.updateFlow("test", flow.id, { name: "Renamed" });
+      expect((await check()).warnings).toEqual([
+        "The flow is disabled in test, and goes on in production: to stop it, disable it there.",
+      ]);
+      await promote(service, flow.id);
+      expect(await inProduction()).toMatchObject({ name: "Renamed", enabled: true });
     });
 
     it("refuses a change made from what is no longer there (#687)", async () => {
@@ -945,8 +1128,9 @@ export function describeConfigurationService(
         document({ dataElements: { "1004": { maxLength: 12 } } }),
         document({ severity: { UNKNOWN_CODE: "warning" } }),
       ];
-      const updated = await service.updateFlow("test", flow.id, { settings: { overrides } });
-      expect(updated.settings).toEqual({ overrides });
+      const settings = { overrides, format: FORMAT };
+      const updated = await service.updateFlow("test", flow.id, { settings });
+      expect(updated.settings).toEqual(settings);
       for (const [value, problem] of [
         [{}, "settings.overrides is a list of at most 8 documents"],
         [Array.from({ length: 9 }, () => document({})), "a list of at most 8 documents"],
@@ -967,7 +1151,7 @@ export function describeConfigurationService(
           service.updateFlow("test", flow.id, { settings: { overrides: value } }),
         ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
       }
-      expect((await promote(service, flow.id)).flow.settings).toEqual({ overrides });
+      expect((await promote(service, flow.id)).flow.settings).toEqual(settings);
     });
 
     it("refuses a way to name files that the worker does not know (#608)", async () => {
@@ -1021,8 +1205,9 @@ export function describeConfigurationService(
       const { flow } = await testFlow(service);
       const buyer = { function: "BY", identifiers: ["9520000000011"], agency: "9" };
       const parties = { test: [buyer], production: [{ ...buyer, required: false }] };
-      const updated = await service.updateFlow("test", flow.id, { settings: { parties } });
-      expect(updated.settings).toEqual({ parties });
+      const settings = { parties, format: FORMAT };
+      const updated = await service.updateFlow("test", flow.id, { settings });
+      expect(updated.settings).toEqual(settings);
       for (const [value, problem] of [
         [[buyer], "settings.parties is an object, by environment."],
         [{ staging: [buyer] }, 'settings.parties names "staging", which is not an environment'],
@@ -1034,7 +1219,7 @@ export function describeConfigurationService(
       }
       // Promotion carries them: production reads its own list.
       const { flow: promoted } = await promote(service, flow.id);
-      expect(promoted.settings).toEqual({ parties });
+      expect(promoted.settings).toEqual(settings);
     });
 
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {
@@ -1056,7 +1241,10 @@ export function describeConfigurationService(
       const problems = async () =>
         ((await promote(service, flow.id).catch((error: unknown) => error)) as PromotionRefused)
           .report?.problems;
-      await service.updateFlow("test", flow.id, { acknowledgement: "contrl", settings: {} });
+      await service.updateFlow("test", flow.id, {
+        acknowledgement: "contrl",
+        settings: { format: FORMAT },
+      });
       expect(await problems()).toEqual([
         "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
       ]);
@@ -1066,7 +1254,7 @@ export function describeConfigurationService(
         kind: "sftp-remote",
       });
       await service.updateFlow("test", flow.id, {
-        settings: { acknowledgements: { endpoint: "retailer-contrl" } },
+        settings: { acknowledgements: { endpoint: "retailer-contrl" }, format: FORMAT },
       });
       expect(await problems()).toEqual([
         'Production has no endpoint named "retailer-contrl", where the flow sends its CONTRLs: create it there first.',
@@ -1079,7 +1267,7 @@ export function describeConfigurationService(
       const { flow: promoted } = await promote(service, flow.id);
       expect(promoted).toMatchObject({
         acknowledgement: "contrl",
-        settings: { acknowledgements: { endpoint: "retailer-contrl" } },
+        settings: { acknowledgements: { endpoint: "retailer-contrl" }, format: FORMAT },
       });
     });
   });
@@ -1124,12 +1312,16 @@ export function describeConfigurationService(
       const partner = await service.createPartner("test", { name: "Retailer", identifiers: [gln] });
       const mapping = await service.createMapping({ name: "orders in" });
       await service.createVersion(mapping.id, mappingDocument());
+      const erp = { name: "erp-in", kind: "local-folder" as const };
+      await service.createEndpoint("production", erp);
       const flow = await service.createFlow("test", {
         partnerId: partner.id,
         name: "Orders",
         direction: "inbound",
         messageType: "ORDERS",
         messageVersion: "D96A",
+        destinationEndpointId: (await service.createEndpoint("test", erp)).id,
+        settings: { format: FORMAT },
         mappings: [{ mappingId: mapping.id, version: 1 }],
       });
       // Another partner of production already has the GLN: copying would make it ambiguous.
@@ -1313,6 +1505,8 @@ describe("configuration over HTTP", () => {
       messageType: "ORDERS",
       messageVersion: "D96A",
       sourceEndpointId: endpoint.id,
+      destinationEndpointId: endpoint.id,
+      settings: { format: FORMAT },
       mappings: [{ mappingId: mapping.id, version: 1 }],
     });
     expect(flow.statusCode).toBe(201);
@@ -1556,11 +1750,15 @@ describe("fixtures that would harm the api", () => {
     onTestFinished(() => app.close());
     const { flow } = await testFlow(service, runaway());
 
-    const promotion = promote(service, flow.id).catch((error: unknown) => error);
-    const started = Date.now();
+    let refused = false;
+    const promotion = promote(service, flow.id).catch((error: unknown) => {
+      refused = true;
+      return error;
+    });
     const health = await app.inject("/healthz");
     expect(health.statusCode).toBe(200);
-    expect(Date.now() - started).toBeLessThan(250);
+    // While the expression ran: its time was not up.
+    expect(refused).toBe(false);
 
     const refusal = (await promotion) as PromotionRefused;
     expect(refusal).toBeInstanceOf(PromotionRefused);
@@ -1828,6 +2026,10 @@ describe("the flows saved before the partner of an endpoint was compared (#679, 
         direction: "outbound",
         messageType: "DESADV",
         sourceEndpointId: source,
+        destinationEndpointId: (await service.listEndpoints(environment)).find(
+          ({ name }) => name === "erp-in",
+        )?.id,
+        settings: { format: FORMAT, envelope: outboundEnvelope },
         mappings: [{ mappingId: mapping.id, version: 1 }],
       }) as Flow;
     return { repository, service, partner, productionPartner, orders, made, outbound };
@@ -1849,14 +2051,10 @@ describe("the flows saved before the partner of an endpoint was compared (#679, 
     };
     await expect(set(first, false)).rejects.toMatchObject(taken);
 
-    // Nor by the promotion of a flow that is disabled in test; one that moves says what it leaves.
+    // One that a promotion moves to another endpoint says what it leaves.
     const inTest = await made("test", "erp");
     const mine = await outbound("test", "First", partner.id, inTest.id);
-    await repository.saveFlow({ ...mine, enabled: false });
     const check = () => service.checkPromotion("test", mine.id);
-    expect((await check()).problems).toEqual([
-      expect.stringMatching(/^The flow "Second" is for the files of the same endpoint/),
-    ]);
     await made("production", "erp-first");
     const own = await made("test", "erp-first");
     await repository.saveFlow({ ...mine, sourceEndpointId: own.id });
@@ -1913,7 +2111,7 @@ describe("the flows saved before the partner of an endpoint was compared (#679, 
     }
     const contrl = (endpoint: string) => ({
       acknowledgement: "contrl" as const,
-      settings: { acknowledgements: { endpoint } },
+      settings: { acknowledgements: { endpoint }, format: FORMAT },
     });
     const refused = {
       statusCode: 400,
