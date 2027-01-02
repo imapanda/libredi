@@ -41,6 +41,7 @@ export type AuditAction =
   | "sample.validate"
   | "mcp.call"
   | "message.replay"
+  | "message.resend-acknowledgement"
   | "message.receive"
   | "message.bulk-replay"
   | "alert.acknowledge"
@@ -338,6 +339,8 @@ export interface Components {
     MessageOutput: MessageOutput;
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
+    MessageAcknowledgements: MessageAcknowledgements;
+    MessageAcknowledgement: MessageAcknowledgement;
     MessageReplay: MessageReplay;
     MessageBulkReplay: MessageBulkReplay;
     MessageBulkReplayItem: MessageBulkReplayItem;
@@ -1255,6 +1258,85 @@ export interface MessageHistory {
    * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
    */
   replayedWith: MappingVersionRef[] | null;
+  acknowledgements: MessageAcknowledgements;
+}
+/**
+ * The acknowledgements (CONTRL) of a message, both ways.
+ */
+export interface MessageAcknowledgements {
+  /**
+   * For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).
+   */
+  requested: boolean | null;
+  /**
+   * Since when the partner's acknowledgement is awaited; null when none is.
+   */
+  awaitedSince: string | null;
+  /**
+   * How many the message has.
+   */
+  count: number;
+  /**
+   * Oldest first, the last 1,000 of them.
+   */
+  items: MessageAcknowledgement[];
+}
+/**
+ * What an acknowledgement says of an interchange of the message.
+ */
+export interface MessageAcknowledgement {
+  /**
+   * `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+   */
+  direction: "sent" | "received";
+  /**
+   * The place of the interchange in the file, from 1.
+   */
+  position: number;
+  /**
+   * The control reference of the interchange it answers (UNB 0020).
+   */
+  interchange: string;
+  /**
+   * `received` says only that the partner has the interchange: its answer is still to come.
+   */
+  outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /**
+   * When it was written (sent) or read (received).
+   */
+  at: string;
+  /**
+   * The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+   */
+  file: {
+    fileName: string | null;
+    sha256: string;
+    size: number;
+  };
+  /**
+   * For one sent, its own control reference; null for one received.
+   */
+  reference: string | null;
+  /**
+   * For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way.
+   */
+  deliveredAt: string | null;
+  /**
+   * For one sent, when its delivery was given up; `error` says why.
+   */
+  failedAt: string | null;
+  error: {
+    code: string;
+    message: string;
+  } | null;
+  /**
+   * For one received, the message of the CONTRL itself; null once retention removed it.
+   */
+  messageId: string | null;
+  /**
+   * For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent.
+   */
+  applied: boolean | null;
 }
 /**
  * How a message is replayed.

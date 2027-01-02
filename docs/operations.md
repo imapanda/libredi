@@ -698,8 +698,10 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 ```
 
 The CONTRL of a message received is delivered the same way, whatever the state of its message, which
-does not wait for it: always send its letter again, rather than replay the message (a replay
-answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
+does not wait for it: never replay the message for it, since a replay answers the partner nothing
+more (#606). The api sends its letter again
+(`POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, #684): no SQL is
+needed. The name of its file ends in `.contrl.edi`.
 
 What a delivery sent twice does depends on the endpoint:
 
