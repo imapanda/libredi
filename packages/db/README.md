@@ -542,6 +542,15 @@ works in a database of its own, copied from a template.
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
 
+### The flow that reads a file ([`0050`](migrations/0050_flow_of_the_message.sql))
+
+- `api.worker_route_message(message, type, version, association code)` gives a received inbound
+  message the flow that reads what its file holds, and returns it (#679): an enabled flow of its
+  partner, for the files of its endpoint or of any, of that type and version, and of several the one
+  of the association assigned code. The intake, which does not read the files, gave it the first flow
+  of its endpoint. When no flow reads it, the message keeps the one it has. The worker calls it once
+  it has read the UNH of the first message, in the transaction of the step.
+
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 
 - A move to `failed` with `MISSING_PARTY` or `UNEXPECTED_PARTY` (the flow's expected parties,

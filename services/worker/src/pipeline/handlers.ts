@@ -47,6 +47,7 @@ import {
   type Flows,
   type InboundFlow,
   MappingFailed,
+  type MessageRead,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
@@ -175,8 +176,8 @@ const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
 interface Survey {
   /** It holds more interchanges, groups and messages than that: it is read no further. */
   readonly tooMany: boolean;
-  /** The type of its first message (UNH), null when none was read. */
-  readonly firstMessage: string | null;
+  /** Its first message (UNH), null when none was read. */
+  readonly firstMessage: MessageRead | null;
   /** The sender (UNB) of each interchange read that names one, those without messages too. */
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
@@ -190,7 +191,7 @@ interface Survey {
  */
 function survey(bytes: Uint8Array, most: number): Survey {
   let parts = 0;
-  let firstMessage: string | null = null;
+  let firstMessage: MessageRead | null = null;
   let last = -1;
   const senders: { index: number; sender: string[] }[] = [];
   try {
@@ -202,7 +203,8 @@ function survey(bytes: Uint8Array, most: number): Survey {
       }
       if (item.kind === "message") {
         parts += 1;
-        firstMessage ??= item.unh.text(2, 1) ?? "";
+        const text = (component: number) => item.unh.text(2, component) ?? "";
+        firstMessage ??= { type: text(1), version: `${text(2)}${text(3)}`, association: text(5) };
       } else {
         for (const segment of item.segments) {
           if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
@@ -497,6 +499,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
+  /** The message with the flow that reads its file: see {@link MessageStore.route}. */
+  async function routed(
+    client: SqlClient,
+    message: StoredMessage,
+    first: MessageRead | null,
+  ): Promise<StoredMessage> {
+    // An ERP file holds no UNH, and one that no flow could be for is not asked about.
+    if (first === null || !Object.values(first).every((code) => /^[A-Z0-9]{0,9}$/.test(code))) {
+      return message;
+    }
+    return { ...message, flowId: await store.route(client, message.id, first) };
+  }
+
   async function parse(job: Job, client: SqlClient): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
@@ -504,11 +519,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
     const start = survey(bytes, mostMessages);
-    if (start.firstMessage === "CONTRL") {
+    if (start.firstMessage?.type === "CONTRL") {
       if (start.tooMany) return tooManyMessages(client, message);
       return receiveContrl(job, client);
     }
-    const flow = await flowOf(client, message);
+    const flow = await flowOf(client, await routed(client, message, start.firstMessage));
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the

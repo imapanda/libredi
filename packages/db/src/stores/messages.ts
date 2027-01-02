@@ -377,6 +377,24 @@ export class PgMessageStore {
     }));
   }
 
+  /**
+   * Gives a received inbound message the flow that reads what its file holds, and returns it
+   * (api.worker_route_message, 0050); "" when it has none.
+   */
+  async route(
+    client: SqlClient,
+    id: string,
+    message: { readonly type: string; readonly version: string; readonly association: string },
+  ): Promise<string> {
+    const [row] = (
+      await client.query<{ flow: string | null }>(
+        "SELECT api.worker_route_message($1, $2, $3, $4)::text AS flow",
+        [id, message.type, message.version, message.association],
+      )
+    ).rows;
+    return row?.flow ?? "";
+  }
+
   /** The identifiers of a partner (value and qualifier, empty when the scheme has none). */
   async partnerIdentifiers(
     client: SqlClient,

@@ -51,6 +51,24 @@ registry for is acknowledged as rejected.
   `CONTRL_NOT_MATCHED`. An interchange left without its CONTRL raises the alert
   `LibrediAcknowledgementsOverdue` ([operations](operations.md)).
 
+## Which flow a file runs
+
+**Inbound**, the message decides. A partner sends its orders and its invoices through one endpoint:
+give each type a flow, all with that source endpoint (or none, for any). The worker reads the type,
+the version and the association assigned code of the first message (UNH), and runs the enabled flow
+of the partner that reads them:
+
+- the one of that association code, else the one that names none, else the only flow of the type and
+  version;
+- when none reads it, the flow the message had at its reception, which fails it with
+  `UNEXPECTED_MESSAGE` and says what it reads instead. A file holds messages of one type: one that
+  mixes them fails whole, the same way.
+
+The message keeps that flow, in its history and for its replays.
+
+**Outbound**, an ERP file does not say which flow it is for: give each outbound flow a source
+endpoint of its own.
+
 ## From a reference flow to yours
 
 1. **Copy the folder** of the closest reference flow, and give the flow and its mappings their
