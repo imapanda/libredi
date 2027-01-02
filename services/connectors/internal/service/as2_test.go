@@ -25,7 +25,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/as2"
+	"github.com/imapanda/libredi/services/connectors/internal/circuit"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -269,7 +272,7 @@ func TestAPartnerTurnedOffHoldsNoOtherOverAS2(t *testing.T) {
 		if off.Load() && body.EndpointID == "acme-as2" {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"code":"PARTNER_INACTIVE"}`))
+			_, _ = w.Write([]byte(`{"title":"Conflict","status":409,"code":"PARTNER_INACTIVE"}`))
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
@@ -334,6 +337,27 @@ func TestAPartnerTurnedOffHoldsNoOtherOverAS2(t *testing.T) {
 func asJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// An api that keeps failing is left alone: no other endpoint archives a file to learn it.
+func TestAnAPILeftAloneStopsEveryEndpointOverAS2(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer api.Close()
+	in, err := intake.New(intake.Options{URL: api.URL, Token: "tok", Environment: "test",
+		Circuit: circuit.New(circuit.Options{Dependency: "api", Failures: 1}),
+		Sleep:   func(context.Context, time.Duration) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{log: silent}
+	for range 2 {
+		err = s.recordAS2(t.Context(), in, as2.Endpoint{ID: "12", Name: "acme-as2", Partner: "7", Environment: "test"},
+			as2.Message{MessageID: "<1@acme>", FileName: "a.edi"}, archive.Ref(strings.Repeat("a", 64)), 3)
+	}
+	var open *circuit.OpenError
+	if wait, later := retry.AfterOf(err); !errors.As(err, &open) || !later || wait != 0 {
+		t.Errorf("%v, a wait of %v: %v", err, wait, later)
+	}
 }
 
 // An endpoint an admin just added is not known to every replica yet: its first delivery waits for it,

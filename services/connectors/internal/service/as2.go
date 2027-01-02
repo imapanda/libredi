@@ -16,6 +16,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/as2"
+	"github.com/imapanda/libredi/services/connectors/internal/circuit"
 	"github.com/imapanda/libredi/services/connectors/internal/database"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
@@ -320,6 +321,9 @@ func (s *Service) recordAS2(ctx context.Context, in *intake.Client, e as2.Endpoi
 		obs.LogWarn(ctx, log, intakeFailure(err), err)
 		if turnedOff(err) {
 			return retry.After(err, turnedOffPause) // the files of the other endpoints are taken
+		}
+		if open := (*circuit.OpenError)(nil); errors.As(err, &open) {
+			return retry.Later(err) // for every endpoint: each would archive a file again for nothing
 		}
 		return err
 	}

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
-	"github.com/imapanda/libredi/services/connectors/internal/server"
 )
 
 // What the relay leaves in the folder "relayed" for a delivery: its last word on the connection, which
@@ -223,7 +222,7 @@ func relayWord(err error) string {
 
 // Serve runs the relay until ctx is done, then lets the requests under way finish for grace.
 func (r *Relay) Serve(ctx context.Context, listener net.Listener, grace time.Duration) error {
-	srv := &http.Server{Handler: server.Guarded(r, r.Log), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 1 << 16,
+	srv := &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 1 << 16,
 		// The gateway sends a message whole, then waits as long as the partner.
 		ReadTimeout: exchangeTimeout, WriteTimeout: exchangeTimeout + time.Minute}
 	served := make(chan error, 1)
