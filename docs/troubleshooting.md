@@ -103,14 +103,15 @@ not parse or calls an unavailable function; 4: anything else.
 
 ## A service that does not start
 
-`docker compose ps` shows it `restarting`, `exited` or never started, and
+`docker compose ps` shows it `unhealthy`, `restarting`, `exited` or never started, and
 `docker compose logs --tail 50 <service>` says why, in its last lines.
 
 | You see | Cause | Fix |
 | --- | --- | --- |
 | `service "migrate" didn't complete successfully`, and the api, the worker and the connectors stay down | They wait for the migrations, which failed | `docker compose logs migrate`. A password that `must be 16 to 128 letters, digits…`: correct it in `.env` ([configuration](install.md#configuration-and-data)). `connection refused`: PostgreSQL first. `was applied, then changed`: files of another version than the database's, take those of your release |
 | `the database also has <versions>, from a newer release`, in the log of `migrate` | An older version was started on the database of a newer one | Go back to the newer version, or [roll back](upgrades.md#rolling-back) with its backup |
-| Every call of the api is a 503 | It cannot use its database, or its archive | Its lines `request refused: a dependency is unavailable` name the `dependency` and the `fault` ([failure modes](failure-modes.md#the-api)); then `docker compose ps postgres` and `docker compose logs --tail 50 postgres`. `exhausted` is [no connection left](operations.md#connections), or a full disk |
+| The api, the worker or the connectors: `waiting for the database to start` | PostgreSQL is not there yet. They wait for it, 5 minutes at most, then start again | Nothing at a start. If it lasts: `docker compose ps postgres` and `docker compose logs --tail 50 postgres` |
+| The api is `unhealthy`, and every call is a 503; or it is `healthy`, and only the calls about a file are | It cannot use its database; or its archive | Its lines `request refused: a dependency is unavailable` name the `dependency` and the `fault` ([failure modes](failure-modes.md#the-api)); then `docker compose ps postgres` and `docker compose logs --tail 50 postgres`. `exhausted` is [no connection left](operations.md#connections), or a full disk |
 | worker: one `error` line that names a file or a variable, and it restarts | `config/alerts/alerts.json`, `config/retention/retention.json` or `.env` is not valid | The line says what is wrong: fix it, `docker compose restart worker` |
 | worker: `the database cannot be used: the worker stops, and is started again until it can` | PostgreSQL went away | PostgreSQL's logs. The worker goes on by itself once it is back |
 | worker: `PostgreSQL has fewer connections free than this replica takes` | Too many replicas for `max_connections` | [Connections](operations.md#connections) |
@@ -137,7 +138,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `UNEXPECTED_MESSAGE` | The file is valid, and no flow of the partner reads its type and version (an INVOIC, and a flow for the ORDERS only; D.01B for D.96A), or it mixes types | [A flow for that type](starting-flows.md#which-flow-a-file-runs), on the same endpoint, or ask the partner |
 | `MISSING_PARTY`, `UNEXPECTED_PARTY` | A message names no expected party, or another one ([expected parties](partner-onboarding.md#7-put-it-in-test-and-promote-it)) | Correct the list of the flow, or ask the partner which party is right |
 | `INTERCHANGE_RECEIVED_ALREADY` | The file repeats some interchanges received before, among new ones | [Interchanges received again](operations.md#interchanges-received-again) |
-| `MAPPING_FAILED`, and the codes of [`libredi test`](#libredi-test-testing-a-mapping) | The mapping failed on this document, in the field the sentence names | Add the document to the fixtures, fix the mapping, import it again, promote |
+| `MAPPING_FAILED`, and the codes of [`libredi test`](#libredi-test-testing-a-mapping) | The mapping failed on this document, in the field the sentence names. With `CANONICAL_INVALID`, it ran, and the canonical document it gave breaks its schema or the [rules between its fields](../contracts/canonical/README.md#rules-between-fields): a date left as the ERP writes it, totals that are not those of the lines | Add the document to the fixtures, fix the mapping, import it again, promote, then replay. If the file itself is wrong, ask for a corrected one |
 | `ERP_FILE_NOT_WRITTEN` | The ERP format requires what the mapping did not give | The mapping, or the format; if the partner left the value out, the partner |
 | `ERP_FILE_INVALID`, `ERP_FILE_EMPTY` | Outbound: the file of the ERP does not follow its format, or holds no document | The export of the ERP, which sends a new file |
 | `TOO_MANY_DOCUMENTS` | Outbound: one file of the ERP gives more than 10,000 documents | Have the ERP write several files |
@@ -181,7 +182,7 @@ was, its file name included: after a change of the flow or of its ERP format, re
 | `ARCHIVE_UNAVAILABLE` | The archive did not answer, at any attempt: the file is not known to be lost | The disk or the store of the archive; then send the delivery again |
 | `TOO_LARGE` | The mail is larger than the mail server takes | Another way to send it: an SFTP folder, or a larger limit at the server |
 | `NOT_TEXT` | A mail endpoint that sends the file as its text got a file that is no UTF-8 text, or too large | Send it as an attachment |
-| `WORKER_STOPPED` | The delivery stopped its service at every attempt | The connectors' log and memory, then an issue: this is a bug |
+| `WORKER_STOPPED` | The delivery stopped its service, or met a bug (`PANIC` in the log), at every attempt | The connectors' log and memory, then an issue |
 | `INVALID_JOB` | The job breaks its contract: services of two versions, or a file name that partners' systems do not keep (`: * ? " < > \|`, a space at the end, more than 200 bytes) | One version for every service; or another file name in the ERP format, and replay |
 | `DELIVERY_FAILED` | It failed without a reason | The connectors' log |
 
