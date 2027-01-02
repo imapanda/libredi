@@ -9,10 +9,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -133,5 +136,40 @@ func TestPublishLeavesNothingHalfWritten(t *testing.T) {
 	}
 	if names := listed(t, dir); len(names) != 0 {
 		t.Errorf("left behind: %v", names)
+	}
+}
+
+// The gateway writes in the same folders, and reads what partners send: what it leaves there is read as a
+// file or not at all, and our files go into folders, not where a link of that name leads.
+func TestTheSharedFoldersHoldFilesAndFoldersOnly(t *testing.T) {
+	f := folders(t)
+	elsewhere := t.TempDir()
+	writeFile(t, filepath.Join(elsewhere, "secret.json"), []byte(`{"outcome":"delivered"}`))
+	link := f.outcome(testKey[:32])
+	writeFile(t, filepath.Join(f.outcomes(), "x"), nil)
+	if err := os.Symlink(filepath.Join(elsewhere, "secret.json"), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSmall(link); err == nil {
+		t.Error("a link is read")
+	}
+	pipe := filepath.Join(f.outcomes(), "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSmall(pipe); !errors.Is(err, errDamaged) { // and it does not wait for a writer
+		t.Errorf("a pipe: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(f.outbox("12")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, f.outbox("12")); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(f.outbox("12"), "a.edi", strings.NewReader("UNA")); err == nil {
+		t.Error("written through a link")
+	}
+	if left := listed(t, elsewhere); len(left) != 1 {
+		t.Errorf("there: %v", left)
 	}
 }

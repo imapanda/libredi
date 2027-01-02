@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -51,9 +52,43 @@ const maxDescription = 64 << 10
 // errDamaged: what a file holds is wrong, rather than the disk that holds it.
 var errDamaged = errors.New("as2: a file that is not one of the gateway's")
 
+// openFile opens a file of the shared folders to read it. The gateway, which reads what partners send,
+// writes there too: a link, which may lead anywhere, is refused, and so is a pipe, which would wait.
+func openFile(name string) (*os.File, error) {
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("%w: %s is a link", errDamaged, filepath.Base(name))
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%w: %s is no file", errDamaged, filepath.Base(name))
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// makeFolder makes a folder that may be there already, and refuses a link of its name.
+func makeFolder(folder string) error {
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(folder); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("%w: %s is no folder", errDamaged, filepath.Base(folder))
+	}
+	return nil
+}
+
 // readSmall reads a small file, and refuses one that is not.
 func readSmall(name string) ([]byte, error) {
-	f, err := os.Open(name)
+	f, err := openFile(name)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +119,7 @@ func publishNew(folder, name string, r io.Reader) error {
 }
 
 func put(folder, name string, r io.Reader, give func(hidden, name string) error) (err error) {
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+	if err := makeFolder(folder); err != nil {
 		return err
 	}
 	hidden := filepath.Join(folder, "."+randomName())

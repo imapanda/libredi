@@ -302,9 +302,9 @@ func (i *Inbox) take(ctx context.Context, e Endpoint, folder, name string) error
 	if !info.Mode().IsRegular() {
 		return i.aside(e, m, description, data, CodeDamaged)
 	}
-	f, err := os.Open(data)
+	f, err := openFile(data)
 	if err != nil {
-		return err
+		return err // at the next scan it is looked at again
 	}
 	ref, size, err := i.Archive.Put(ctx, f)
 	_ = f.Close()
@@ -338,7 +338,7 @@ func (i *Inbox) take(ctx context.Context, e Endpoint, folder, name string) error
 // aside keeps a file that will not be recorded, for a person: the partner was told that we have it.
 func (i *Inbox) aside(e Endpoint, m Message, description, data, code string) error {
 	folder := filepath.Join(i.Folders.setAside(), e.ID)
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+	if err := cmp.Or(makeFolder(i.Folders.setAside()), makeFolder(folder)); err != nil {
 		return err
 	}
 	for _, name := range []string{data, description} {

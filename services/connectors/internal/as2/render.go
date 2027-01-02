@@ -303,9 +303,26 @@ func (r Rendered) Write(ctx context.Context, folders Folders) (changed bool, err
 	return true, nil
 }
 
-// versionKept is how long a version stays after another one took its place: the gateway copies what it
-// needs of one within half a minute. Not longer, as it holds private keys, one removed since perhaps.
-const versionKept = 5 * time.Minute
+// Each version holds the private keys in use, in a folder in memory that is small:
+const (
+	// versionEvery is the least between two of them, whatever changes meanwhile. The gateway takes half a
+	// minute for one.
+	versionEvery = 20 * time.Second
+	// versionKept is how long one stays that is not the current one any more: the gateway may be reading
+	// it. One that is taken away from it all the same is no harm, as it then reads the current one.
+	versionKept = 2 * time.Minute
+)
+
+// justChanged reports whether the gateway was given a version a moment ago: the next one waits. A clock
+// that is behind the folder's holds nothing back.
+func justChanged(config string, now time.Time) bool {
+	info, err := os.Stat(filepath.Join(config, "current"))
+	if err != nil {
+		return false
+	}
+	since := now.Sub(info.ModTime())
+	return since >= 0 && since < versionEvery
+}
 
 // prune removes the versions that are not the current one any more. Run it under the lease of Write.
 func prune(config string, now time.Time) error {
@@ -320,16 +337,10 @@ func prune(config string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	since, err := os.Stat(filepath.Join(config, "current")) // when the one before stopped being it
-	if err != nil {
-		return err
-	}
 	var errs []error
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == strings.TrimSpace(string(current)) || now.Sub(since.ModTime()) < versionKept {
-			continue
-		}
-		if folder := filepath.Join(config, e.Name()); older(folder, now.Add(-versionKept)) {
+		if folder := filepath.Join(config, e.Name()); e.IsDir() && e.Name() != strings.TrimSpace(string(current)) &&
+			older(folder, now.Add(-versionKept)) {
 			errs = append(errs, os.RemoveAll(folder))
 		}
 	}

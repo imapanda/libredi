@@ -40,6 +40,15 @@ func TestAS2FromEnv(t *testing.T) {
 	if err != nil || o.RelayPort != 8090 || o.Addresses.Relay != "http://connectors:8090" {
 		t.Fatalf("%+v, %v", o, err)
 	}
+	// A folder that is a link of the operator's is the one it leads to.
+	real, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	all["LIBREDI_AS2_EXCHANGE_DIR"] = link
+	if o, err := AS2FromEnv(get(all)); err != nil || filepath.Base(o.Folders.Exchange) != filepath.Base(real) {
+		t.Errorf("%+v, %v", o, err)
+	}
 	for name, value := range map[string]string{"LIBREDI_AS2_EXCHANGE_DIR": "relative", "LIBREDI_AS2_CONFIG_DIR": "", "LIBREDI_AS2_PUBLIC_URL": "edi.example.org",
 		"LIBREDI_AS2_RELAY_URL": "https://connectors", "LIBREDI_AS2_RELAY_PORT": "0"} {
 		bad := map[string]string{name: value}

@@ -181,6 +181,9 @@ func (o *Outbox) handOver(ctx context.Context, e Endpoint, id string, d Delivery
 	if err := remove(filepath.Join(o.Folders.relayed(), id)); err != nil {
 		return err
 	}
+	if err := makeFolder(filepath.Dir(o.Folders.outbox(e.ID))); err != nil {
+		return err
+	}
 	return publishNew(o.Folders.outbox(e.ID), id+"|"+d.FileName, contextReader{ctx, body})
 }
 
@@ -207,7 +210,7 @@ func (o *Outbox) mark(id string) string { return filepath.Join(o.Folders.outcome
 // claim marks a delivery as handed over. False when it is already, by this replica a moment ago or by
 // another one: of those that try at once, one gets it.
 func (o *Outbox) claim(id string) (bool, error) {
-	if err := os.MkdirAll(o.Folders.outcomes(), 0o700); err != nil {
+	if err := makeFolder(o.Folders.outcomes()); err != nil {
 		return false, err
 	}
 	create := func() (bool, error) {

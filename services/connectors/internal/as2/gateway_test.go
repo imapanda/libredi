@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +162,50 @@ func TestOneReplicaWritesAtATime(t *testing.T) {
 	}
 	if _, ok := g.Find("test", "acme-as2"); !ok {
 		t.Error("the replica that does not write cannot send")
+	}
+}
+
+// A configuration that changes all the time, a script gone wrong for instance: each version holds the
+// private keys, in a folder in memory that is small.
+func TestAConfigurationThatKeepsChangingLeavesFewVersions(t *testing.T) {
+	g, source, _, _ := newGateway(t)
+	now := time.Now()
+	g.Now = func() time.Time { return now }
+	most, last := 0, ""
+	for n := range 180 { // half an hour, a change every ten seconds
+		last = fmt.Sprintf("application/x-%d", n)
+		source.c.Revision = strconv.Itoa(n)
+		source.c.Endpoints[0].Settings.ContentType = last
+		before, _ := readSmall(filepath.Join(g.Folders.Config, "current"))
+		if err := g.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// The files get the time of the test, as the clock of the folder would give.
+		if after, _ := readSmall(filepath.Join(g.Folders.Config, "current")); !bytes.Equal(before, after) {
+			age(t, filepath.Join(g.Folders.Config, strings.TrimSpace(string(after))), now)
+			age(t, filepath.Join(g.Folders.Config, "current"), now)
+		}
+		versions := 0
+		for _, name := range listed(t, g.Folders.Config) {
+			if name != "current" && name != tokenFile {
+				versions++
+			}
+		}
+		most = max(most, versions)
+		now = now.Add(10 * time.Second)
+	}
+	if most > 8 {
+		t.Errorf("%d versions at once", most)
+	}
+	// The last one is given in the end.
+	now = now.Add(time.Minute)
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := readSmall(filepath.Join(g.Folders.Config, "current"))
+	text, err := os.ReadFile(filepath.Join(g.Folders.Config, strings.TrimSpace(string(current)), "partnerships.xml"))
+	if err != nil || !bytes.Contains(text, []byte(last)) {
+		t.Errorf("the last change is not given: %v", err)
 	}
 }
 

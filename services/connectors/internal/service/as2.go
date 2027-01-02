@@ -56,6 +56,12 @@ func AS2FromEnv(getenv func(string) string) (*AS2Options, error) {
 	if !filepath.IsAbs(o.Folders.Exchange) || !filepath.IsAbs(o.Folders.Config) {
 		errs = append(errs, errors.New("LIBREDI_AS2_EXCHANGE_DIR and LIBREDI_AS2_CONFIG_DIR must be absolute paths"))
 	}
+	// Either may be a link of the operator's; inside them, none is followed.
+	for _, folder := range []*string{&o.Folders.Exchange, &o.Folders.Config} {
+		if real, err := filepath.EvalSymlinks(*folder); err == nil {
+			*folder = real
+		}
+	}
 	if v := getenv("LIBREDI_AS2_RELAY_PORT"); v != "" {
 		port, err := strconv.Atoi(v)
 		if err != nil || port < 1 || port > 65535 {

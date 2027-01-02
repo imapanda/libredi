@@ -218,7 +218,7 @@ func TestVersionsAreTheSameOnEveryReplicaAndNeverChange(t *testing.T) {
 			t.Fatalf("current is %q, %v", current, err)
 		}
 	}
-	// The gateway may still be reading the one before: all stay for a while, then the current one only, as
+	// The gateway may still be reading the last ones: all stay for a while, then the current one only, as
 	// each holds private keys, one of a certificate removed since perhaps.
 	if err := prune(f.Config, time.Now()); err != nil {
 		t.Fatal(err)

@@ -183,12 +183,14 @@ func (g *Gateway) Refresh(ctx context.Context) error {
 	rendered := g.rendered
 	g.mu.RUnlock()
 	err = lease.Hold(ctx, g.Leases, configLease, g.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
-		changed, err := rendered.Write(ctx, g.Folders)
-		if changed {
-			g.Log.Info("the AS2 gateway is given a new configuration", "version", rendered.Version, "endpoints", len(rendered.Ready))
-		}
-		if err != nil {
-			return err
+		if !justChanged(g.Folders.Config, g.now()) {
+			changed, err := rendered.Write(ctx, g.Folders)
+			if changed {
+				g.Log.Info("the AS2 gateway is given a new configuration", "version", rendered.Version, "endpoints", len(rendered.Ready))
+			}
+			if err != nil {
+				return err
+			}
 		}
 		return prune(g.Folders.Config, g.now()) // here, as another replica may be writing a version again
 	})
