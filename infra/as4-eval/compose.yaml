@@ -15,8 +15,10 @@ x-holodeck: &holodeck
   image: libredi-as4-eval/holodeck:8.1.1
   pull_policy: never # built here, by the service `a`
   environment:
-    JAVA_TOOL_OPTIONS: -Xmx${AS4_HEAP:-384m}
+    JAVA_TOOL_OPTIONS: -Xmx${AS4_HEAP:-512m}
   stop_grace_period: 30s
+  mem_limit: 2g
+  pids_limit: 1000
 
 services:
   a:
@@ -27,18 +29,27 @@ services:
       - ./run/a/certs:/opt/holodeckb2b/repository/certs
       - ./run/a/pmodes:/opt/holodeckb2b/repository/pmodes:ro
       - ./run/a/data:/opt/holodeckb2b/data
+      - ./run/holodeckb2b.xml:/opt/holodeckb2b/conf/holodeckb2b.xml:ro
   b:
     <<: *holodeck
     volumes:
       - ./run/b/certs:/opt/holodeckb2b/repository/certs
       - ./run/b/pmodes:/opt/holodeckb2b/repository/pmodes:ro
       - ./run/b/data:/opt/holodeckb2b/data
+      - ./run/holodeckb2b.xml:/opt/holodeckb2b/conf/holodeckb2b.xml:ro
   partner:
     profiles: [as4-eval]
     build: ./partner
     image: libredi-as4-eval/partner:1
     user: "1000:1000"
     command: [serve]
+    init: true
+    mem_limit: 3g
+    pids_limit: 200
     volumes:
       - ./run/partner:/data
       - ../as2-eval/tools/slowproxy.py:/usr/local/bin/slowproxy.py:ro
+
+networks:
+  default:
+    internal: true # no station reaches anything but the others

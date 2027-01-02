@@ -1,39 +1,49 @@
 #!/usr/bin/env python3
 """Runs the AS4 bench and checks every outcome. Standard library and the docker command only.
 
-    python3 scripts/bench.py [--keep] [--only PHASE ...]
+    python3 scripts/bench.py [--keep] [--only PHASE ...] [--attachments disk]
 
-Phases: interop, security, reliability, volume, restarts. The report goes to results/report.md.
+Phases: interop, security, names, reliability, volume, restarts. The report goes to results/report.md.
+AS4_HEAP sets the heap of the stations.
 The command fails when an outcome is not the expected one, so a new version of Holodeck B2B that
 behaves differently is seen. On a shared machine, run it under the heavy-work lock (README.md).
 """
 import argparse
+import base64
+import contextlib
 import datetime
 import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import uuid
+import xml.etree.ElementTree
 import xml.sax.saxutils
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUN = ROOT / "run"
-PHASES = ["interop", "security", "reliability", "volume", "restarts"]
+PHASES = ["interop", "security", "names", "reliability", "volume", "restarts"]
+HOLODECK, PARTNER = "libredi-as4-eval/holodeck:8.1.1", "libredi-as4-eval/partner:1"
+HEAP = os.environ.setdefault("AS4_HEAP", "512m")
 CORE = "http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/"
 AP = "urn:fdc:peppol.eu:2017:identifiers:ap"
 DOCUMENT_TYPE = "busdox-docid-qns::urn:libredi:bench:order-1::Order##urn:libredi:bench:1.0::1.0"
 B_URL, A_URL = "http://b:8080/holodeckb2b/as4", "http://a:8080/holodeckb2b/as4"
 MIB = 1 << 20
 
-# What a gateway needs and Holodeck B2B 8.1.1 does not do, by its documentation (README.md). These do
-# not fail the command; if one passes one day, it does, so that the list is corrected.
+# What a gateway needs and Holodeck B2B 8.1.1 does not do, by its documentation or by the standard
+# (README.md). These do not fail the command; if one passes one day, it does, so that the list is
+# corrected.
 KNOWN_GAPS = {
     "signed by another partner of the same authority",
     "unencrypted message, when the P-Mode asks for both",
+    "the identifier another partner has used",
 }
 
 results: list[tuple[str, str, str, str]] = []
@@ -50,7 +60,7 @@ def check(phase: str, name: str, passed: bool, detail: str) -> bool:
 
 
 def docker(*arguments: str, check_exit: bool = True) -> str:
-    done = subprocess.run(["docker", *arguments], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["docker", *arguments], cwd=ROOT, capture_output=True, text=True, timeout=600)
     if check_exit and done.returncode:
         raise RuntimeError(f"docker {' '.join(arguments)}: {done.stderr[-2000:]}")
     return done.stdout
@@ -139,7 +149,7 @@ def pmode(
         f"<Initiator><PartyId{party_type}>BENCH-{sender.upper()}</PartyId><Role>{CORE}initiator</Role>"
         f"{security(sender, own=sends, sign=sign, encrypt=False)}</Initiator>"
         f"<Responder><PartyId{party_type}>BENCH-{receiver.upper()}</PartyId><Role>{CORE}responder</Role>"
-        f"{security(receiver, own=not sends, sign=not sends, encrypt=encrypt, token=peppol_shape)}</Responder>"
+        f"{security(receiver, own=not sends, sign=True, encrypt=encrypt, token=peppol_shape)}</Responder>"
         f"<Agreement><name>{agreement}</name></Agreement><Leg>{leg}"
         f"<DefaultDelivery>{delivery('mmd' if not sends else 'ebms')}</DefaultDelivery>"
         f"<UserMessageFlow><BusinessInfo><Action>{xml.sax.saxutils.escape(action)}</Action>"
@@ -150,7 +160,23 @@ def pmode(
     )
 
 
-def configure() -> None:
+def server_configuration(attachments: str) -> None:
+    """Holodeck's own configuration file, with the parts of a message kept in memory (as it ships) or
+    on the disk (three parameters that it ships commented out)."""
+    text = docker("run", "--rm", "--network", "none", "--entrypoint", "cat", HOLODECK, "conf/holodeckb2b.xml")
+    if attachments == "disk":
+        for old, new in (
+            ('<!--parameter name="cacheAttachments">', '<parameter name="cacheAttachments">'),
+            ('<parameter name="attachmentDIR">', '<parameter name="attachmentDIR">/opt/holodeckb2b/temp'),
+            ('<parameter name="sizeThreshold">4000</parameter-->', '<parameter name="sizeThreshold">1000000</parameter>'),
+        ):
+            if text.count(old) != 1:
+                raise RuntimeError(f"Holodeck's configuration has changed: {old}")
+            text = text.replace(old, new)
+    (RUN / "holodeckb2b.xml").write_text(text)
+
+
+def configure(attachments: str) -> None:
     shutil.rmtree(RUN, ignore_errors=True)
     for station in ("a", "b"):
         for directory in ("certs", "pmodes", "data/msg_in", "data/msg_out", "data/files"):
@@ -160,8 +186,9 @@ def configure() -> None:
         os.chmod(path, 0o777)
 
     volume = f"{RUN}/partner:/data"
-    docker("run", "--rm", "-u", "1000:1000", "-v", volume, "libredi-as4-eval/partner:1", "certs", "/data/certs")
-    partners = {"a": ["b", "partner"], "b": ["a", "partner"]}
+    docker("run", "--rm", "--network", "none", "-u", "1000:1000", "-v", volume, PARTNER, "certs", "/data/certs")
+    server_configuration(attachments)
+    partners = {"a": ["b", "partner"], "b": ["a", "partner", "stranger"]}
     for station, others in partners.items():
         script = (
             "set -e; cd /out; rm -f *.jks; "
@@ -177,7 +204,7 @@ def configure() -> None:
                 " -storetype JKS -storepass nosecrets; "
             )
         mounts = ["-v", f"{RUN}/{station}/certs:/out", "-v", f"{RUN}/partner/certs:/in:ro"]
-        docker("run", "--rm", *mounts, "--entrypoint", "sh", "libredi-as4-eval/holodeck:8.1.1", "-c", script)
+        docker("run", "--rm", "--network", "none", *mounts, "--entrypoint", "sh", HOLODECK, "-c", script)
 
     for holder in ("a", "b"):
         pmode("a-to-b", "a", "b", holder, action="order", url=B_URL)
@@ -191,10 +218,12 @@ def configure() -> None:
     for name, sign, encrypt in (("unprotected", False, False), ("unsigned", False, True), ("unencrypted", True, False)):
         pmode(name, "a", "b", "a", action=name, url=B_URL, sign=sign, encrypt=encrypt)
         pmode(name, "a", "b", "b", action=name)
-    pmode("partner-to-b", "partner", "b", "b", action=DOCUMENT_TYPE, peppol_shape=True)
+    for sender in ("partner", "stranger"):
+        pmode(f"{sender}-to-b", sender, "b", "b", action=DOCUMENT_TYPE, peppol_shape=True)
     url = "http://partner:8080/as4"
     pmode("a-to-partner", "a", "partner", "a", action=DOCUMENT_TYPE, url=url, peppol_shape=True)
-    pmode("gives-up", "a", "b", "a", action="gives-up", url="http://partner:9/nobody", retries="2,2")
+    nobody = "http://partner:9/nobody"
+    pmode("gives-up", "a", "b", "a", action="gives-up", url=nobody, retries="2,2")
 
     # Synthetic content only.
     line = "UNH+1+ORDERS:D:96A:UN'BGM+220+BENCH-1+9'DTM+137:20270101:102'NAD+BY+++BENCH BUYER'UNT+5+1'\n"
@@ -247,7 +276,13 @@ def submit(station: str, pmode_id: str, path: pathlib.Path, mime: str = "applica
 
 
 def inbox(station: str) -> list[pathlib.Path]:
-    return [p for p in (RUN / station / "data" / "msg_in").iterdir() if not p.name.endswith((".tmp", ".accepting"))]
+    """What a station has delivered: messages, receipts and errors. It writes their description under
+    another name first, and a payload in place."""
+    return [p for p in (RUN / station / "data" / "msg_in").iterdir() if p.suffix != ".processing"]
+
+
+def small_files(station: str) -> list[tuple[pathlib.Path, bytes]]:
+    return [(p, p.read_bytes()) for p in inbox(station) if p.stat().st_size < MIB]
 
 
 _digests: dict[pathlib.Path, tuple[int, str]] = {}
@@ -264,14 +299,30 @@ def deliveries(station: str, sha256: str) -> int:
     return found
 
 
-def notified(station: str, message_id: str, signal: str) -> str | None:
-    """The receipt or the error that the station reported for a message."""
-    for path in inbox(station):
-        if path.suffix == ".xml" and path.stat().st_size < MIB:
-            text = path.read_text(errors="replace")
-            if message_id in text and f"{signal}" in text:
+def notified(station: str, message_id: str, kind: str) -> str | None:
+    """The signal ("Receipt" or "Error") that the station reported for a message."""
+    for path, content in small_files(station):
+        text = content.decode(errors="replace")
+        if path.suffix != ".xml" or message_id not in text:
+            continue
+        with contextlib.suppress(xml.etree.ElementTree.ParseError):  # not whole yet
+            # By element: the description of an error also holds the word "Receipt".
+            if any(e.tag == f"{{{CORE}}}{kind}" for e in xml.etree.ElementTree.fromstring(text).iter()):
                 return text
     return None
+
+
+def delivered_from_partner(content: bytes) -> int:
+    """How many delivered documents hold this file, which the Python station wraps in XML."""
+    wrapped = base64.b64encode(content)
+    return sum(wrapped in found for _, found in small_files("b"))
+
+
+def received_by_partner(message_id: str) -> dict:
+    """What the Python station noted of a message, once it has answered it."""
+    log = RUN / "partner" / "received.jsonl"
+    lines = log.read_text().splitlines() if log.exists() else []
+    return next((event for event in map(json.loads, lines) if event["message_id"] == message_id), {})
 
 
 def codes(text: str | None) -> str:
@@ -283,8 +334,10 @@ def stats(station: str) -> str:
     return docker("stats", "--no-stream", "--format", "{{.MemUsage}}, {{.CPUPerc}} of a CPU", name).strip()
 
 
-def ready() -> None:
-    for station in ("a", "b"):
+def ready(stations: tuple[str, ...] = ("a", "b")) -> None:
+    """Waits until the stations listen and have read their P-Modes. Holodeck only logs that it could not
+    read one, and a test that needs it would then pass as a refusal."""
+    for station in stations:
         listening = wait_for(
             lambda: subprocess.run(
                 ["docker", "compose", "--profile", "as4-eval", "exec", "-T", station, "bash", "-c", "</dev/tcp/127.0.0.1/8080"],
@@ -297,7 +350,16 @@ def ready() -> None:
         )
         if not listening:
             raise RuntimeError(f"station {station} does not listen:\n{compose('logs', '--tail', '40', station)}")
-    time.sleep(8)  # the workers start a few seconds after the listener
+        started = docker("inspect", "-f", "{{.State.StartedAt}}", f"libredi-as4-eval-{station}-1").strip()
+        names = [p.stem for p in (RUN / station / "pmodes").iterdir()]
+
+        def missing() -> list[str]:
+            log = compose("logs", "--no-color", "--since", started, station)
+            return [name for name in names if f"Added P-Mode [{name}]" not in log]
+
+        if not wait_for(lambda: not missing(), 60, 2):
+            raise RuntimeError(f"station {station} did not read the P-Modes {missing()}")
+    time.sleep(6)  # the other workers start a few seconds after the listener
 
 
 # --- Phases ----------------------------------------------------------------------------------------
@@ -316,40 +378,48 @@ def exchange(
     return check(phase, name, bool(delivered and receipt), f"{detail}, {took:.1f} s from submission")
 
 
+def enveloped(path: pathlib.Path) -> pathlib.Path:
+    """The file in the business envelope that the Python station asks for."""
+    shutil.copy(path, RUN / "partner" / "plain")
+    partner("envelope", "/data/plain", "/data/enveloped.xml")
+    target = path.with_suffix(".enveloped.xml")
+    shutil.copy(RUN / "partner" / "enveloped.xml", target)
+    return target
+
+
 def interop() -> None:
     exchange("interop", "Holodeck A to Holodeck B", "a", "b", "a-to-b")
     exchange("interop", "Holodeck B to Holodeck A", "b", "a", "b-to-a")
 
-    answer = json.loads(partner("send", B_URL, "/data/order.edi"))[0]
-    wanted = b"urn:libredi:bench:order-1"
-    arrived = wait_for(lambda: any(wanted in p.read_bytes() for p in inbox("b") if p.stat().st_size < MIB), 20)
-    passed = answer.get("receipt") == "signed, digests match" and bool(arrived)
-    check("interop", "Python library to Holodeck B", passed, json.dumps({k: v for k, v in answer.items() if k != "message_id"}))
+    answer, delivered = from_partner()
+    passed = answer.get("receipt") == "signed, digests match" and delivered == 1
+    check("interop", "Python library to Holodeck B", passed, f"{told(answer)}; delivered: {delivered}")
 
     path, sha256 = unique_file("a", "to-partner")
-    shutil.copy(path, RUN / "partner" / "plain")
-    partner("envelope", "/data/plain", "/data/enveloped.xml")
-    target = RUN / "a" / "data" / "files" / "enveloped.xml"
-    shutil.copy(RUN / "partner" / "enveloped.xml", target)
-    message_id = submit("a", "a-to-partner", target, "application/xml")
-    log = RUN / "partner" / "received.jsonl"
-    received = wait_for(lambda: log.exists() and [json.loads(line) for line in log.read_text().splitlines()], 30)
+    message_id = submit("a", "a-to-partner", enveloped(path), "application/xml")
+    received = wait_for(lambda: received_by_partner(message_id), 30) or {}
     receipt = wait_for(lambda: notified("a", message_id, "Receipt"), 20)
-    passed = bool(received) and received[0].get("sha256") == sha256 and bool(receipt)
-    check("interop", "Holodeck A to Python library", passed, f"{received}, {'receipt reported' if receipt else 'no receipt'}")
+    passed = received.get("sha256") == sha256 and bool(receipt)
+    what = "content identical" if received.get("sha256") == sha256 else received.get("error", "not received")
+    check("interop", "Holodeck A to Python library", passed, f"{what}, {'receipt reported' if receipt else 'no receipt'}")
 
 
-def refused(name: str, before: int, answer: dict, *expected: str) -> None:
-    time.sleep(3)
-    stored = len(inbox("b")) - before
-    got = ", ".join(answer.get("errors") or []) or str(answer.get("answer") or answer.get("receipt"))
-    check("security", name, any(code in got for code in expected) and not stored, f"{got}; files delivered: {stored}")
+def from_partner(*options: str) -> tuple[dict, int]:
+    """Sends a new content from the Python station to B: its answer, and how many times it was delivered."""
+    content = f"BENCH {uuid.uuid4()}".encode()
+    (RUN / "partner" / "sent.edi").write_bytes(content)
+    answer = json.loads(partner("send", B_URL, "/data/sent.edi", *options))[0]
+    delivered = wait_for(lambda: delivered_from_partner(content), 10) or 0
+    return answer, delivered
+
+
+def told(answer: dict) -> str:
+    return str(answer.get("receipt") or answer.get("errors") or answer.get("answer") or answer)[:300]
 
 
 def security_phase() -> None:
-    def attempt(*options: str) -> dict:
-        return json.loads(partner("send", B_URL, "/data/order.edi", *options))[0]
-
+    answer, delivered = from_partner()
+    check("security", "a correct message (control)", "receipt" in answer and delivered == 1, f"{told(answer)}; delivered: {delivered}")
     for name, options, *expected in (
         ("signed with a certificate of another authority", ("--sign-as", "rogue"), "EBMS:0101"),
         ("signed by another partner of the same authority", ("--sign-as", "stranger"), "EBMS:0101"),
@@ -358,25 +428,55 @@ def security_phase() -> None:
         ("encrypted payload changed in transit", ("--tamper", "payload"), "EBMS:0101", "EBMS:0102"),
         ("signed header changed in transit", ("--tamper", "header"), "EBMS:0101"),
     ):
-        before = len(inbox("b"))
-        refused(name, before, attempt(*options), *expected)
+        answer, delivered = from_partner(*options)
+        passed = any(code in told(answer) for code in expected) and not delivered
+        check("security", name, passed, f"{told(answer)}; delivered: {delivered}")
 
     for name in ("unprotected", "unsigned", "unencrypted"):
         path, sha256 = unique_file("a", name)
         message_id = submit("a", name, path)
         error = wait_for(lambda: notified("a", message_id, "Error"), 15)
         delivered = deliveries("b", sha256)
-        check("security", f"{name} message, when the P-Mode asks for both", not delivered, f"errors: {codes(error)}; delivered: {delivered}")
+        passed = not delivered and "EBMS:0103" in codes(error)
+        detail = f"errors: {codes(error)}; delivered: {delivered}"
+        check("security", f"{name} message, when the P-Mode asks for both", passed, detail)
+
+
+def names() -> None:
+    """What a message chooses never becomes a path, and nothing is acknowledged without being delivered."""
+    path_like = "../../../../../tmp/chosen@bench.test"
+    used = f"{uuid.uuid4()}@bench.test"
+    for name, options in (
+        ("a message identifier made like a path", ("--message-id", path_like)),
+        ("a content identifier made like a path", ("--content-id", path_like)),
+        ("a message identifier of 600 characters", ("--message-id", "x" * 590 + "@bench.test")),
+        ("a message identifier (control)", ("--message-id", used)),
+        ("the identifier another partner has used", ("--message-id", used, "--sign-as", "stranger", "--claim", "stranger")),
+    ):
+        before = outside_inbox()
+        try:
+            answer, delivered = from_partner(*options)
+        except (RuntimeError, ValueError) as error:
+            check("names", name, False, f"tells nothing: {error}"[-300:].replace("\n", " "))
+            continue
+        outside = outside_inbox() - before
+        passed = delivered == ("receipt" in answer) and not outside and (delivered == 1 or "control" not in name)
+        check("names", name, passed, f"{told(answer)}; delivered: {delivered}; files outside the inbox: {outside or 'none'}")
+
+
+def outside_inbox() -> set[str]:
+    """Files named after what a message chose, anywhere in station B but in its inbox."""
+    found = set(compose("exec", "-T", "b", "sh", "-c", "find / -xdev -name '*chosen*' 2>/dev/null || true").split())
+    return found | {str(p) for p in (RUN / "b").rglob("*chosen*") if p.parent.name != "msg_in"}
 
 
 def reliability() -> None:
     message_id = f"{uuid.uuid4()}@bench.test"
-    before = len(inbox("b"))
     answers = json.loads(partner("send", B_URL, "/data/order.edi", "--message-id", message_id, "--times", "2"))
     time.sleep(3)
-    mentions = sum(message_id in p.read_text(errors="replace") for p in inbox("b") if p.suffix == ".xml")
+    mentions = sum(message_id.encode() in content for path, content in small_files("b") if path.suffix == ".xml")
     both = all(a.get("receipt") == "signed, digests match" for a in answers)
-    detail = f"receipts: {[a.get('receipt') or a for a in answers]}; deliveries: {mentions}; files: {len(inbox('b')) - before}"
+    detail = f"receipts: {[a.get('receipt') or a for a in answers]}; deliveries: {mentions}"
     check("reliability", "same message received twice", both and mentions == 1, detail)
 
     path, sha256 = unique_file("a", "lossy")
@@ -398,8 +498,8 @@ def reliability() -> None:
 
     path, _ = unique_file("a", "gives-up")
     message_id = submit("a", "gives-up", path)
-    error = wait_for(lambda: notified("a", message_id, "EBMS:0301"), 60)
-    check("reliability", "receiver never back", bool(error), f"errors reported to the application: {codes(error)}")
+    error = wait_for(lambda: notified("a", message_id, "Error"), 60)
+    check("reliability", "receiver never back", "EBMS:0301" in codes(error), f"errors reported to the application: {codes(error)}")
 
 
 def volume() -> None:
@@ -423,35 +523,45 @@ def volume() -> None:
 
 
 def restarts() -> None:
-    """A 50 MiB transfer at 5 MB/s, cut after four seconds."""
+    """A 50 MiB transfer at 5 MB/s, so of ten seconds, cut three seconds after it began."""
     if not exchange("restarts", "the same transfer, not disturbed", "a", "b", "slow", 50 * MIB, 90):
         raise RuntimeError("the transfer does not pass undisturbed, so cutting it would tell nothing (AS4_HEAP?)")
-    for victim, signal in (("a", "TERM"), ("a", "KILL"), ("b", "TERM"), ("b", "KILL")):
-        path, sha256 = unique_file("a", f"cut-{victim}-{signal}", 50 * MIB)
+    for victim, signal_name in (("a", "TERM"), ("a", "KILL"), ("b", "TERM"), ("b", "KILL")):
+        path, sha256 = unique_file("a", f"cut-{victim}-{signal_name}", 50 * MIB)
         message_id = submit("a", "slow", path, "application/octet-stream")
-        wait_for(lambda: (RUN / "a/data/msg_out" / f"{message_id}.accepted").exists(), 60)
-        time.sleep(4)
-        already = deliveries("b", sha256)
+        if not wait_for(transferring, 60):
+            raise RuntimeError("the transfer did not begin")
+        time.sleep(3)
+        cut = transferring() and not deliveries("b", sha256)
         container = f"libredi-as4-eval-{victim}-1"
-        docker("kill", "--signal", signal, container)
-        wait_for(lambda: docker("inspect", "-f", "{{.State.Running}}", container).strip() == "false", 60)
+        docker("kill", "--signal", signal_name, container)
+        if not wait_for(lambda: docker("inspect", "-f", "{{.State.Running}}", container).strip() == "false", 60):
+            raise RuntimeError(f"station {victim} did not stop")
         compose("start", victim)
-        ready()
-        delivered = wait_for(lambda: deliveries("b", sha256), 120, 1)
-        receipt = wait_for(lambda: notified("a", message_id, "Receipt"), 60)
-        error = None if receipt else notified("a", message_id, "errorCode")
+        ready((victim,))
+        delivered = wait_for(lambda: deliveries("b", sha256), 90, 1)
+        receipt = wait_for(lambda: notified("a", message_id, "Receipt"), 45)
+        error = None if receipt else notified("a", message_id, "Error")
         times = deliveries("b", sha256)
         side = "sender" if victim == "a" else "receiver"
         state = "acknowledged" if receipt else f"not acknowledged, errors reported: {codes(error)}"
-        detail = f"delivered {times} time(s), {state}" + ("; the transfer had ended before the cut" if already else "")
-        check("restarts", f"{side} stopped with SIG{signal} during a transfer", bool(delivered) and times == 1 and bool(receipt), detail)
+        detail = f"delivered {times} time(s), {state}" + ("" if cut else "; tells nothing: the transfer was over")
+        passed = cut and bool(delivered) and times == 1 and bool(receipt)
+        check("restarts", f"{side} stopped with SIG{signal_name} during a transfer", passed, detail)
 
 
-def report() -> None:
+def transferring() -> bool:
+    """Whether a connection to the slow proxy (port 9000) is open."""
+    sockets = compose("exec", "-T", "partner", "cat", "/proc/net/tcp", "/proc/net/tcp6")
+    return any(f[1].endswith(":2328") and f[3] == "01" for f in map(str.split, sockets.splitlines()) if len(f) > 3)
+
+
+def report(attachments: str) -> None:
     lines = [
         "# Results of the AS4 bench",
         "",
-        f"Written by `scripts/bench.py` on {datetime.date.today()}. Holodeck B2B 8.1.1, Python library `as4` 0.2.0.",
+        f"Written by `scripts/bench.py` on {datetime.date.today()}. Holodeck B2B 8.1.1, heap {HEAP}, parts of a message "
+        f"kept {'in memory, as it ships' if attachments == 'memory' else 'on the disk'}; Python library `as4` 0.2.0.",
         "",
         "| Phase | Test | As expected | Outcome |",
         "| --- | --- | --- | --- |",
@@ -465,15 +575,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--keep", action="store_true", help="leave the stations running")
     parser.add_argument("--only", nargs="+", choices=PHASES, default=PHASES)
+    parser.add_argument("--attachments", choices=["memory", "disk"], default="memory", help="where a station keeps them")
     arguments = parser.parse_args()
+    if not re.fullmatch(r"\d+m", HEAP):
+        parser.error("AS4_HEAP is a number of megabytes, such as 512m")
+    # So that the clean-up below also runs when the bench is stopped from outside.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, _: sys.exit(128 + received))
+    compose("down", "-v", check_exit=False)  # what an interrupted run left, which holds the old folders
     compose("build", "--quiet")
     try:
-        configure()
+        configure(arguments.attachments)
         compose("up", "-d")
         ready()
         phases = {
             "interop": interop,
             "security": security_phase,
+            "names": names,
             "reliability": reliability,
             "volume": volume,
             "restarts": restarts,
@@ -485,13 +603,14 @@ def main() -> int:
                 check(phase, "the phase ran to its end", False, f"{type(error).__name__}: {error}"[-600:].replace("\n", " "))
     finally:
         logs = compose("logs", "--no-color", check_exit=False)
+        RUN.mkdir(exist_ok=True)
         (RUN / "logs.txt").write_text(logs)
         if not arguments.keep:
             # Not `--rmi local`, which spares the images that compose.yaml names.
             compose("down", "-v", "--rmi", "all", check_exit=False)
             for station in ("a", "b", "partner"):
                 shutil.rmtree(RUN / station, ignore_errors=True)
-        report()
+        report(arguments.attachments)
     return 0 if results and not any("**no**" in verdict for *_, verdict in results) else 1
 
 

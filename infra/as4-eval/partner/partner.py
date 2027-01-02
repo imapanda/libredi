@@ -2,8 +2,9 @@
 """The independent AS4 station of the bench, on the Python library `as4`.
 
     partner.py certs DIR                 test certificates: two authorities and the stations
-    partner.py serve                     receives messages, and runs the two proxies
+    partner.py serve                     receives messages, and runs the slow proxy
     partner.py send URL FILE [options]   sends one message and checks its receipt
+    partner.py envelope FILE TARGET      wraps a file for a station that sends it to this one
 
 The messages have the shape of the Peppol AS4 profile, because that is the profile the library
 builds, but the certificates are made here, the identifiers are invented and nothing leaves the
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+import uuid
 
 from as4 import AS4LocalPrivateKey, AS4References, SecurityPolicy, pinned_certificates
 from as4.peppol import (
@@ -36,6 +38,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
+from lxml import etree
 
 DATA = pathlib.Path("/data")
 CERTS = DATA / "certs"
@@ -117,7 +120,6 @@ def envelope(content: bytes) -> bytes:
     """The business envelope (SBDH) around a file, for a station that does not build it itself."""
     from as4.profiles.peppol.document_identifier import BusdoxDocidQnsDocumentIdentifier
     from as4.profiles.peppol.message import PeppolAS4Message, PeppolAS4MessageBuilderArgs
-    from lxml import etree
 
     namespace = "http://www.unece.org/cefact/namespaces/StandardBusinessDocumentHeader"
     references = AS4References()
@@ -147,15 +149,17 @@ def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
         connection.close()
 
 
-def send(arguments: argparse.Namespace) -> int:
-    references = AS4References()
-    if arguments.message_id:
-        references = AS4References(message_id=arguments.message_id)
-    content = pathlib.Path(arguments.file).read_bytes()
+def build(payload: bytes, *, sign_as="partner", claim="partner", encrypt_for="b", message_id=None, content_id=None):
+    given = {}
+    if message_id:
+        given["message_id"] = message_id
+    if content_id:
+        given["attachment_id_encrypted_data_id_map"] = {content_id: f"ED-{uuid.uuid4()}"}
+    references = AS4References(**given)
     message = build_peppol_message(
-        payload=wrap(content),
-        local_party=internal_party(arguments.sign_as, claim=STATIONS["partner"][0]),
-        remote_party=create_peppol_external_party("BENCH-B", certificate(arguments.encrypt_for)),
+        payload=payload,
+        local_party=internal_party(sign_as, claim=STATIONS[claim][0]),
+        remote_party=create_peppol_external_party("BENCH-B", certificate(encrypt_for)),
         sender=SENDER,
         recipient=RECIPIENT,
         sender_country_id="FR",
@@ -165,7 +169,19 @@ def send(arguments: argparse.Namespace) -> int:
         references=references,
     )
     body, boundary = message.get_request_data()
-    headers = message.get_http_headers(boundary)
+    return references, message, body, message.get_http_headers(boundary)
+
+
+def send(arguments: argparse.Namespace) -> int:
+    content = pathlib.Path(arguments.file).read_bytes()
+    references, message, body, headers = build(
+        wrap(content),
+        sign_as=arguments.sign_as,
+        claim=arguments.claim,
+        encrypt_for=arguments.encrypt_for,
+        message_id=arguments.message_id,
+        content_id=arguments.content_id,
+    )
     if arguments.tamper == "payload":
         # One bit in the middle of the encrypted attachment, which ends the message.
         position = len(body) - len(next(iter(message.mime_attachments.values()))) // 2
@@ -178,7 +194,11 @@ def send(arguments: argparse.Namespace) -> int:
 
     outcomes = []
     for _ in range(arguments.times):
-        status, answer = post(arguments.url, body, headers)
+        try:
+            status, answer = post(arguments.url, body, headers)
+        except (OSError, http.client.HTTPException) as error:
+            outcomes.append({"message_id": references.message_id, "answer": f"none: {type(error).__name__}"})
+            continue
         outcome = {"message_id": references.message_id, "http": status}
         try:
             receipt = parse_peppol_receipt(answer, certificate("b"))
@@ -197,8 +217,6 @@ def send(arguments: argparse.Namespace) -> int:
 
 def error_codes(answer: bytes) -> list[str]:
     """The ebMS errors of an answer, without trusting it: for answers the library refuses."""
-    from lxml import etree
-
     start, end = answer.find(b"<"), answer.rfind(b">")
     try:
         parser = etree.XMLParser(resolve_entities=False, no_network=True)
@@ -246,8 +264,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             event["sha256"] = hashlib.sha256(content).hexdigest()
         else:
             event["error"] = str(exchange.message.parse_error)[:300]
-        with open(DATA / "received.jsonl", "a") as log:
-            log.write(json.dumps(event) + "\n")
         headers, answer = exchange.build_signal()
         self.send_response(200)
         for name, value in headers.items():
@@ -256,6 +272,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         self.wfile.write(answer)
+        with open(DATA / "received.jsonl", "a") as log:
+            log.write(json.dumps(event) + "\n")
 
     def forward_and_lose(self, body: bytes):
         """Delivers the message to B. The first answer is thrown away with the connection, as when a
@@ -278,9 +296,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def serve() -> int:
-    for port, host in ((9000, "b"), (9001, "a")):
-        command = [sys.executable, "/usr/local/bin/slowproxy.py", str(port), host, "8080", "5000000"]
-        subprocess.Popen(command)
+    subprocess.Popen([sys.executable, "/usr/local/bin/slowproxy.py", "9000", "b", "8080", "5000000"])
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print("partner ready", flush=True)
@@ -300,6 +316,8 @@ def main() -> int:
     sender.add_argument("url")
     sender.add_argument("file")
     sender.add_argument("--message-id")
+    sender.add_argument("--content-id")
+    sender.add_argument("--claim", default="partner", choices=sorted(STATIONS))
     sender.add_argument("--times", type=int, default=1)
     sender.add_argument("--sign-as", default="partner", choices=sorted(STATIONS))
     sender.add_argument("--encrypt-for", default="b", choices=sorted(STATIONS))
