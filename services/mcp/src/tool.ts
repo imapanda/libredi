@@ -325,7 +325,7 @@ async function accessProblems(
 export const dryRun = z
   .boolean()
   .default(false)
-  .describe("Say what would be done, and what would be refused, without doing it.");
+  .describe("Say what would be done or refused, without doing it.");
 
 /** What a person does, by the words its name would have. */
 const PERSONS = /promote|promotion|deploy|token|secret|password|credential/i;
