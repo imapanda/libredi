@@ -101,6 +101,8 @@ jobs:
           persist-credentials: false
       # No UN/EDIFACT directory file, and no registry built from one, may be tracked (ADR 7).
       - run: scripts/check-derived-data.sh
+      # Nor a file of a pilot, or a party that is not fictitious (docs/pilot-runbook.md).
+      - run: node scripts/check-real-data.mjs
 
   actionlint:
     name: actionlint
