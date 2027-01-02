@@ -308,6 +308,36 @@ describe("the pipeline of the worker", () => {
     expect(store.transitions.get(id)).toHaveLength(3);
   });
 
+  it("quotes what it does not expect of a file in a few characters, and records no reference the database refuses", async () => {
+    const PO = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
+    const text = (await read(PO)).toString("latin1");
+    const reference = "1".repeat(15);
+    const renamed = text
+      .replace("UNH+1+", `UNH+${reference}+`)
+      .replace(/(UNT\+\d+\+)1'/, `$1${reference}'`);
+    expect(renamed.split(reference)).toHaveLength(3);
+    const long = await receiveBytes(new TextEncoder().encode(renamed));
+    const typed = await receiveBytes(
+      new TextEncoder().encode(
+        text
+          .replace("ORDERS:D:96A:UN", `${"X".repeat(20_000)}:D:96A:UN`)
+          .replaceAll("IC000101", "IC000102"),
+      ),
+    );
+    await work();
+    // Longer than an..14: its document is recorded, without it.
+    const [document, ...more] = store.documents.get(long) ?? [];
+    expect(more).toEqual([]);
+    expect(document).toMatchObject({ messageType: "ORDERS", edifact: expect.any(String) });
+    expect(document?.reference).toBeUndefined();
+    expect(store.messages.get(long)?.state).toBe("mapped");
+    const error = store.transitions.get(typed)?.at(-1)?.error;
+    expect(error?.code).toBe("UNEXPECTED_MESSAGE");
+    expect(error?.message).toMatch(/; the flow reads ORDERS D\.96A \(UN\)\.$/);
+    expect(error?.message.length).toBeLessThan(200);
+    expect(store.messages.get(typed)?.state).toBe("failed");
+  });
+
   it("fails a file whose envelope is wrong at received, and one whose message is wrong at parsed", async () => {
     const envelope = await receive("samples/edifact/invalid/unt-count-mismatch.edi");
     const structure = await receive("samples/edifact/invalid/missing-mandatory-segment.edi");
