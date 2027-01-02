@@ -13,12 +13,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@libredi/contracts": "workspace:*"
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:"
   },
   "devDependencies": {
+    "@libredi/contracts": "workspace:*",
     "@types/node": "catalog:",
-    "ajv": "catalog:",
-    "ajv-formats": "catalog:",
     "fast-check": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

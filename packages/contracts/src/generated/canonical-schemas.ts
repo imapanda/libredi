@@ -775,6 +775,18 @@ export const canonicalSchemas: {
         "currency": {
           "$ref": "common.schema.json#/$defs/currency"
         },
+        "operationCategory": {
+          "description": "What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.",
+          "enum": [
+            "goods",
+            "services",
+            "mixed"
+          ]
+        },
+        "vatOnDebits": {
+          "description": "Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.",
+          "type": "boolean"
+        },
         "parties": {
           "type": "object",
           "properties": {
