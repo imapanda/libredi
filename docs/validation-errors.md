@@ -612,8 +612,8 @@ interchanges of several companies has to come as one file for each, through the 
 **The file holds more messages than the worker processes in one file.** Severity: error.
 
 The worker processes at most 10,000 interchanges, groups and messages together in a file: each
-message is a document that the jobs of the file map, render and record within their time limit,
-and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
+message is a document that the worker maps, keeps and records, the record of all of them in one
+step, and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
 and refuses a file with more before it checks or summarises it; the senders of the interchanges
 it read until then are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement
 (CONTRL) for the file. The size of a file of fewer does not matter, up to what the intake takes.
@@ -624,6 +624,24 @@ send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.
+
+### `TOO_MANY_INTERCHANGES`
+
+**More interchanges of the file ask for an acknowledgement than the worker answers for one file.**
+Severity: error.
+
+Each interchange that asks for an acknowledgement (UNB 0031 is 1) gets a CONTRL of its own: a number
+of the partner's counter, a file in the archive and a delivery. The worker writes at most 500 for one
+file, and only when its flow sends them. It refuses a file that asks for more once the senders of its
+interchanges are checked (`SENDER_NOT_PARTNER`), before it writes any, so the partner gets no
+acknowledgement. An interchange that does not ask does not count.
+
+Message: 620 interchanges of the file ask for an acknowledgement, and the worker writes at most 500
+for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several
+files.
+
+What to do: Ask the partner to send its interchanges in several files, then tell the partner that
+this one was not processed.
 
 ### `INTERCHANGE_RECEIVED_ALREADY`
 
