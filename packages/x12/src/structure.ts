@@ -37,6 +37,12 @@ interface Place {
   readonly index: number;
 }
 
+/** Where a segment went. */
+export interface Placed {
+  readonly node: NodeDef;
+  readonly depth: number;
+}
+
 /** What the checker of a transaction set reports, without the place, which it does not know. */
 export type Report = (draft: Omit<IssueDraft, "offset" | "segment" | "tag">) => void;
 
@@ -66,6 +72,13 @@ export class StructureChecker {
     this.#levels = [open(definition.structure, null)];
   }
 
+  /** The place the last segment took: its node, and how many loops were open around it. */
+  #last: Placed | null = null;
+
+  get last(): Placed | null {
+    return this.#last;
+  }
+
   /** The loop that the last segment was in, or null when it was in none. */
   get loop(): string | null {
     return (this.#levels[this.#levels.length - 1] as Level).loop;
@@ -75,6 +88,7 @@ export class StructureChecker {
   feed(segment: Segment, report: Report): boolean {
     const { tag } = segment;
     const place = this.#place(segment);
+    this.#last = null;
     if (place !== null) {
       this.#enter(place, tag, report);
       return true;
@@ -157,6 +171,7 @@ export class StructureChecker {
     const level = this.#levels[depth] as Level;
     this.#skipTo(level, index, tag, report);
     const node = level.structure.nodes[index] as NodeDef;
+    this.#last = { node, depth };
     level.at = index;
     const seen = (level.counts[index] as number) + 1;
     level.counts[index] = seen;

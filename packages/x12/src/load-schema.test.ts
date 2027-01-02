@@ -251,6 +251,21 @@ describe("the meaning of a document", () => {
       '/transactionSets/Q50/structure/3/loop: there is another loop "buyer" at this level',
     ],
     [
+      "a loop with the name of what describes the transaction set",
+      (d) => (d.transactionSets.Q50.structure[4].loop = "group"),
+      '/transactionSets/Q50/structure/4/loop: "group" has another meaning in a transaction set read as JSON: give the loop another name',
+    ],
+    [
+      "a loop with the name of a segment beside it",
+      (d) => (d.transactionSets.Q50.structure[4].loop = "QTL"),
+      '/transactionSets/Q50/structure/4/loop: "QTL" has another meaning in a transaction set read as JSON: give the loop another name',
+    ],
+    [
+      "a loop with the name of the second place of a segment",
+      (d) => (d.transactionSets.Q50.structure[4].loop = "QTX_2"),
+      '/transactionSets/Q50/structure/4/loop: "QTX_2" has another meaning in a transaction set read as JSON: give the loop another name',
+    ],
+    [
       "a condition on a code that does not exist",
       (d) => (d.transactionSets.Q50.structure[2].structure[0].when.is = ["AGENT"]),
       '/transactionSets/Q50/structure/2/structure/0/when/is: "AGENT" is not a code of "role"',

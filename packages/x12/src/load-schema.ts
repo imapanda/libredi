@@ -1,5 +1,6 @@
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import shape from "../../../contracts/x12-schema/x12-schema.schema.json" with { type: "json" };
+import { METADATA } from "./document-names.ts";
 import { checkValueOf } from "./elements.ts";
 import { isIssueCode, shown } from "./issues.ts";
 import {
@@ -290,6 +291,15 @@ function checkStructure(
       return;
     }
     const loops = new Set<string>();
+    // The names in an object of a transaction set read as JSON: see NodeDef.
+    const names = new Set(
+      nodes.flatMap((node) => (node.segment === undefined ? [] : [node.segment])),
+    );
+    if (depth === 1) {
+      for (const name of METADATA) {
+        names.add(name);
+      }
+    }
     nodes.forEach((node, n) => {
       const here = `${at}/${n}`;
       count++;
@@ -307,6 +317,12 @@ function checkStructure(
           add(`${here}/loop`, `there is another loop "${node.loop}" at this level`);
         }
         loops.add(node.loop);
+        if (names.has(node.loop) || /^[A-Z][A-Z0-9]{1,2}_[0-9]+$/.test(node.loop)) {
+          add(
+            `${here}/loop`,
+            `"${node.loop}" has another meaning in a transaction set read as JSON: give the loop another name`,
+          );
+        }
         if (opensLoop) {
           add(here, "a loop must start with a segment, which opens it, and not with another loop");
         }

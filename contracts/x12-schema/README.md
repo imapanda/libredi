@@ -39,8 +39,9 @@ So Libredi holds the syntax of the envelope and this format, and no definition.
 | `acknowledgement` | How a group is acknowledged. Optional. |
 
 Elements, composites and loops have an identifier of your choice (letters, digits, `-` and `_`).
-Loops and tags become the names of a transaction set read as JSON, so short names without hyphens
-are easier to use in a mapping.
+Loops and tags become the names of a
+[transaction set read as JSON](../mapping/README.md#x12-transaction-sets), so short names without
+hyphens are easier to use in a mapping.
 
 ### Elements
 
@@ -216,6 +217,8 @@ applies. Besides the JSON Schema it checks that:
   that it can have;
 - a loop starts with a segment, which has no `required` and no `max` of its own, and two loops side
   by side have different names;
+- no loop is named `interchange`, `group` or `transactionSet`, like a segment beside it, or like
+  `QTX_2`, which have a meaning in a transaction set read as JSON;
 - of two places side by side for the same segment, the first does not take what is meant for the
   second;
 - structures are at most 20 loops deep and have at most 10,000 segments and loops;

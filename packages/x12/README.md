@@ -2,18 +2,19 @@
 
 The ANSI X12 engine of Libredi. It reads, checks and writes the **envelope** of an X12 file:
 interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters.
-With a schema **you** supply, it also checks what the transaction sets hold and writes the
-functional acknowledgement of a file. The file is in memory, up to 2 GiB; reading and checking it
-takes the memory of one segment more, whatever its size. Every function runs to its end without a
-pause: in a service, read a large file in a worker thread (2 GiB take several seconds).
+With a schema **you** supply, it also checks what the transaction sets hold, reads and writes them
+as JSON documents for the mappings, and writes the functional acknowledgement of a file. The file is
+in memory, up to 2 GiB; reading and checking it takes the memory of one segment more, whatever its
+size. Every function runs to its end without a pause: in a service, read a large file in a worker
+thread (2 GiB take several seconds).
 
 **It knows no transaction set.** The X12 standard is copyrighted, and passing on its transaction
 sets, its dictionaries of segments and elements or its code lists needs a licence. None of them is
 here, nor in the samples: the engine holds the syntax of the envelope, described in our own words,
 and what a transaction set holds comes from a [schema](../../contracts/x12-schema/README.md) the
-user writes ([ADR 7](../../docs/adr/0007-standards-licensing.md)). The command line and the mappings
-are the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no service uses
-this package yet.
+user writes ([ADR 7](../../docs/adr/0007-standards-licensing.md)). [X12 with your own
+schemas](../../docs/x12.md) shows all of it from the command line. No service uses this package yet
+([#179](https://github.com/imapanda/libredi/issues/179)).
 
 Like the other packages it is private to the monorepo and exports its TypeScript source. The engine
 has no dependency; only `@libredi/x12/schema`, which loads a schema, has one (Ajv). Its shape is the
@@ -203,6 +204,53 @@ found.
 - **Control numbers from a database** cannot be asked for in the middle of a call. Validate with
   `{ summary: true }`, take one number for the interchange and one for each of its groups, then call
   `acknowledgeInterchange(summary, options)` for each of `report.interchanges`.
+
+## Documents for the mappings
+
+```ts
+import { buildInterchange, readDocument, readTransactionSets } from "@libredi/x12";
+
+for (const set of readTransactionSets(bytes)) {
+  const document = readDocument(set, [schema]); // the input of a mapping
+}
+
+const bytes = buildInterchange({
+  sender: { qualifier: "QA", id: "SAMPLEBUYER" },
+  receiver: { qualifier: "QB", id: "SAMPLESELLER" },
+  preparedAt: new Date(),
+  version: "00000",
+  controlNumber: "42",
+  usage: "Q",
+  agreement, // as for an acknowledgement
+  schemas: [schema],
+  groups: [
+    {
+      sender: "BUYERAPP",
+      receiver: "SELLERAPP",
+      controlNumber: "7",
+      agency: "Q",
+      version: "Q00100",
+      transactionSets: [{ type: "Q50", controlNumber: "0001", document }], // what a mapping gave
+    },
+  ],
+});
+```
+
+The layout of a document is in the [mapping
+format](../../contracts/mapping/README.md#x12-transaction-sets). Writing a document that was read
+gives the same segments back.
+
+- **Validate before you read, and after you write.** `readDocument` refuses a segment or a value
+  that the schema has no place for, and `buildInterchange` a property; neither checks lengths, codes
+  or what is required. A `DocumentError` has a `code` and the `path` in the document, such as
+  `line[2].QLN.e4.c2`.
+- **A number has one form in a document**, whatever the file does: no zero in front, and a point
+  where the schema implies one. It is written back with the decimals and the least length the schema
+  asks for, and is refused rather than rounded.
+- A transaction set of more than 500,000 segments, elements and components is refused (`TOO_LARGE`):
+  that many take about 20 MB of memory, and 5 MB as JSON. `maxValues` raises the limit.
+- The counts of SE, GE and IEA are counted. The control numbers are yours to give, and none is
+  checked against the ones you used before.
 
 ## Write
 

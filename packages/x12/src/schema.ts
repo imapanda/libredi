@@ -167,6 +167,11 @@ export interface SegmentDef {
 /** A segment of a structure, or a loop seen by the segment that opens it. */
 export interface NodeDef {
   readonly tag: string;
+  /**
+   * Its name in a transaction set read as JSON: the identifier of a loop, the tag of a segment. A tag that is
+   * there already in the same object is `QTX_2`, then `QTX_3`.
+   */
+  readonly key: string;
   readonly segment: SegmentDef;
   /** The identifier of a loop, null for a segment. */
   readonly loop: string | null;
@@ -260,7 +265,7 @@ export function compileSchema(document: SchemaDocument): X12Schema {
       type,
       label: set.name ?? type,
       group: set.group ?? null,
-      structure: structureOf(set.structure, segments, used),
+      structure: structureOf(set.structure, segments, used, null),
       segments: used,
     });
   }
@@ -284,7 +289,15 @@ function structureOf(
   nodes: readonly NodeDocument[],
   segments: ReadonlyMap<string, SegmentDef>,
   used: Map<string, SegmentDef>,
+  /** The tag of the segment that opens the loop: it is in the object of the loop too. */
+  first: string | null,
 ): StructureDef {
+  const seen = new Map<string, number>(first === null ? [] : [[first, 1]]);
+  const keyOf = (tag: string): string => {
+    const count = (seen.get(tag) ?? 0) + 1;
+    seen.set(tag, count);
+    return count === 1 ? tag : `${tag}_${count}`;
+  };
   const compiled = nodes.map((node): NodeDef => {
     // A loop is known by its first segment, which opens it; the rest is what it holds.
     const [first, ...rest] = node.structure ?? [];
@@ -293,6 +306,7 @@ function structureOf(
     used.set(segment.tag, segment);
     return {
       tag: segment.tag,
+      key: node.loop ?? keyOf(segment.tag),
       segment,
       loop: node.loop ?? null,
       required: node.required ?? false,
@@ -301,7 +315,7 @@ function structureOf(
         opener.when === undefined
           ? null
           : { element: opener.when.element, is: new Set(opener.when.is) },
-      inside: structureOf(rest, segments, used),
+      inside: structureOf(rest, segments, used, segment.tag),
     };
   });
   const byTag = new Map<string, number[]>();

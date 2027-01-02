@@ -106,6 +106,21 @@ export function gsData(settings: GsSettings): SegmentData {
   };
 }
 
+/** A transaction set with its ST and SE, which counts its segments. */
+export function setData(
+  type: string,
+  controlNumber: string,
+  convention: string | undefined,
+  body: readonly SegmentData[],
+): SegmentData[] {
+  const st = convention === undefined ? [type, controlNumber] : [type, controlNumber, convention];
+  return [
+    { tag: "ST", elements: st },
+    ...body,
+    { tag: "SE", elements: [String(body.length + 2), controlNumber] },
+  ];
+}
+
 /** Without the empty ones at the end, which say nothing. */
 export function trimmed<T extends string | readonly string[]>(values: readonly T[]): readonly T[] {
   let length = values.length;

@@ -10,8 +10,19 @@ export {
   type Outcome,
 } from "./acknowledge.ts";
 export { DEFAULT_DELIMITERS, type Delimiters } from "./delimiters.ts";
+export {
+  buildInterchange,
+  DocumentError,
+  type DocumentErrorCode,
+  type GroupToBuild,
+  type InterchangeToBuild,
+  type ReadDocumentOptions,
+  readDocument,
+  type TransactionSetDocument,
+  type TransactionSetToBuild,
+} from "./document.ts";
 export type { Encoding } from "./encoding.ts";
-export type { IsaAgreement } from "./envelope-data.ts";
+export type { IsaAgreement, Party } from "./envelope-data.ts";
 export {
   type ReadErrorPosition,
   X12ReadError,

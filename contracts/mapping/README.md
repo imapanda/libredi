@@ -87,6 +87,40 @@ UNS: { e1: S }
 - Outbound, the envelope (UNB, UNH, UNT, UNZ) comes from the settings of the flow and is not
   written by the mapping.
 
+### X12 transaction sets
+
+An X12 transaction set is laid out in the same way, by the structure of the
+[schema](../x12-schema/README.md) you wrote for it. Nothing in this example is real X12:
+
+```yaml
+interchange: { sender: { qualifier: QA, id: SAMPLEBUYER }, controlNumber: "000000001", ... }
+group: { type: QQQ, sender: BUYERAPP, controlNumber: "1", version: Q00100, ... }
+transactionSet: { type: Q50, controlNumber: "0001" }
+QHD: { e1: PO-0001, e2: "20301015" }
+buyer:
+  QPT: { e1: BUYER, e2: SAMPLE RETAIL ONE }
+line:
+  - QLN: { e1: "1", e2: "12", e3: EACH, e4: { c1: ITEM-100, c2: BLUE }, e5: "12.50" }
+    QTX: [{ e1: [GIFT, CALL FIRST] }]
+  - QLN: { e1: "2", e4: { c1: ITEM-200 } }
+```
+
+What EDIFACT messages do holds here too, with these differences:
+
+- **A loop has the name the schema gives it**, in the place of the number of a group, and holds its
+  first segment under its tag, then what follows.
+- **What is a list is what the schema says**: a segment or a loop whose `max` is above 1, an element
+  whose `maxRepeat` is.
+- **A number of the schema** (`integer`, `decimal`) has the form of a canonical decimal: no zero in
+  front, and a point where the schema implies decimals, so that `1250` with two of them is `12.50`.
+  When writing, give it in that form: a number with more decimals than the file can say is refused.
+- Inbound, `interchange`, `group` and `transactionSet` are what ISA, GS and ST say.
+- Outbound, the envelope comes from the settings, not from the mapping.
+
+[`x12-to-order`](examples/x12-to-order.mapping.yaml) and
+[`order-to-x12`](examples/order-to-x12.mapping.yaml) are examples of both directions.
+[X12 with your own schemas](../../docs/x12.md) shows how to get the JSON of a file.
+
 ## Fields
 
 `fields` lists the properties of the output object. Each property is one of three things:

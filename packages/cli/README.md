@@ -11,6 +11,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
+| `libredi x12 <inspect\|read\|acknowledge> <file>` | Checks an ANSI X12 file against a schema you wrote, gives it as the JSON a mapping reads, or writes its acknowledgement ([X12 with your own schemas](../../docs/x12.md)) |
 
 ```bash
 pnpm --filter @libredi/cli libredi inspect orders.edi
@@ -430,6 +431,39 @@ This command writes a flow file there, through the api, with the admin token in
 Production is reached by promotion only: the api refuses an import there. The exit status is 0
 when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on
 a usage error, 3 when the flow cannot be read, 4 on another failure.
+
+## `libredi x12`
+
+```text
+libredi x12 inspect <file> [--schema <path>]... [--encoding <name>] [--json] [--max-issues <n>]
+libredi x12 read <file> --schema <path>... [--encoding <name>] [--output <path>]
+libredi x12 acknowledge <file> --schema <path>... --control-number <n> --isa <a,b,c> [--encoding <name>] [--output <path>]
+```
+
+`<file>` is an X12 file, or `-` for standard input. Libredi has no definition of a transaction set
+([ADR 7](../../docs/adr/0007-standards-licensing.md)): `--schema` names one
+[you wrote](../../contracts/x12-schema/README.md), or a folder of them.
+[X12 with your own schemas](../../docs/x12.md) goes through the three commands.
+
+- **`inspect`** shows the interchanges, the groups and the transaction sets, then what is wrong,
+  with the messages of the [X12 validation errors](../../docs/x12-validation-errors.md). Its last
+  line says how many transaction sets were checked against a schema. `--json` writes one document:
+  `valid`, `complete`, `counts`, `issues` and `interchanges`, which are those of the
+  [report](../x12/README.md#validate).
+- **`read`** writes a JSON list with the document of each transaction set. A file with an error, or
+  with a transaction set that no schema describes, is not read at all.
+- **`acknowledge`** writes an answer for each interchange, one after the other, and says on standard
+  error what was decided and which control number was used last. A transaction set that no schema
+  describes is rejected. Exactly one of the schemas must have an `acknowledgement`.
+- `--output` never replaces a file. Two schemas that describe the same transaction set in the same
+  version are refused, as only the first would be used.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | `inspect`: no error (warnings do not count). `read`, `acknowledge`: everything was written, and accepted |
+| 1 | The file has errors, holds no interchange, or is not accepted whole |
+| 2 | The command line is wrong |
+| 3 | The file or a schema cannot be read or is not valid, or the output file exists |
 
 ## Tests
 

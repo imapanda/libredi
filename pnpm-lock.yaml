@@ -365,6 +365,9 @@ importers:
       '@libredi/registry':
         specifier: workspace:*
         version: link:../registry
+      '@libredi/x12':
+        specifier: workspace:*
+        version: link:../x12
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
