@@ -401,10 +401,12 @@ export const STUCK: Dashboard = dashboard({
     row("Messages"),
     graph(
       "Messages in each step",
-      "Now: a step whose number grows is the one that is stuck.",
+      "A step whose number grows is the one that is stuck. A gap: the api could not count.",
       [
         [
-          `sum by (state) (max by (environment, state) (libredi_messages_in_state{state=~"received|parsed|validated|mapped", ${IN}}))`,
+          counted(
+            `sum by (state) (max by (environment, state) (libredi_messages_in_state{state=~"received|parsed|validated|mapped", ${IN}}))`,
+          ),
           "{{state}}",
         ],
       ],
@@ -413,7 +415,12 @@ export const STUCK: Dashboard = dashboard({
     graph(
       "Oldest message in each step",
       "Since it entered it. Alert past an hour.",
-      [[`max by (state) (libredi_message_oldest_in_progress_seconds{${IN}})`, "{{state}}"]],
+      [
+        [
+          counted(`max by (state) (libredi_message_oldest_in_progress_seconds{${IN}})`),
+          "{{state}}",
+        ],
+      ],
       { w: 12, unit: "s" },
     ),
     stat(
