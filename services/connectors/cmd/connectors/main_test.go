@@ -6,6 +6,8 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -239,6 +241,73 @@ func TestCheckEndpoints(t *testing.T) {
 	}
 	if code := run([]string{"check-endpoints"}, func(string) string { return "" }, io.Discard); code != 2 {
 		t.Errorf("no configuration: exit code %d, want 2", code)
+	}
+}
+
+// check-config says all that would stop the start, at once, and starts nothing: no partner of the
+// configuration is called.
+func TestCheckConfig(t *testing.T) {
+	dir := t.TempDir()
+	called := make(chan struct{}, 1)
+	partner := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called <- struct{}{} }))
+	defer partner.Close()
+	check := func(config string, env map[string]string) (int, []string) {
+		path := filepath.Join(dir, "connectors.json")
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		code := run([]string{"check-config"}, func(key string) string {
+			if key == "CONNECTORS_CONFIG" {
+				return path
+			}
+			return env[key]
+		}, &out)
+		return code, strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	}
+	config := `{"archiveDir": "` + dir + `", "database": {"env": "DSN"}, "deliver": {},
+		"intake": {"url": "` + partner.URL + `", "token": {"env": "INTAKE"}, "environment": "test"},
+		"sftpGateway": {"username": "hook", "password": {"env": "HOOK"},
+			"sweep": {"url": "` + partner.URL + `", "apiKey": {"env": "KEY"}, "account": "libredi-sweeper"}},
+		"egress": {"allow": ["127.0.0.0/8"]},
+		"endpoints": [
+			{"name": "drop", "kind": "folder", "environment": "test", "folder": {"dir": "` + dir + `"}, "poll": {"interval": "10s"}},
+			{"name": "acme", "kind": "webhook", "environment": "test", "webhook": {"url": "` + partner.URL + `", "allowHttp": true, "secret": {"env": "ACME"}}}]}`
+	whole := map[string]string{"INTAKE": "token", "HOOK": "a-password", "KEY": "a-key", "ACME": "a-secret-of-the-partner",
+		"DSN": "postgres://libredi@127.0.0.1:1/libredi"}
+	code, lines := check(config, whole)
+	if code != 0 || len(lines) != 1 || lines[0] != "OK: the connectors would start, with 2 endpoints." {
+		t.Errorf("a good configuration: exit code %d, %q", code, lines)
+	}
+	code, lines = check(config, nil)
+	if code != 1 || len(lines) != 6 || !strings.HasPrefix(lines[5], "The connectors would not start: 5 to fix in ") {
+		t.Errorf("no secret at all: exit code %d, %q", code, lines)
+	}
+	for i, want := range []string{"database: ", "intake: ", "sftpGateway: ", "sftpGateway.sweep: ", `endpoint "acme": `} {
+		if i < len(lines) && !strings.HasPrefix(lines[i], want) {
+			t.Errorf("line %d: %q, want %q", i, lines[i], want)
+		}
+	}
+	// What the new version refuses, and the one before took.
+	code, lines = check(strings.Replace(config, `"deliver": {}`, `"deliver": {"concurrency": 200}`, 1), whole)
+	if code != 1 || !strings.Contains(lines[0], "deliver.concurrency") {
+		t.Errorf("a value out of bounds: exit code %d, %q", code, lines)
+	}
+	// A stored secret that nothing opens does not hide the other mistakes.
+	stored := strings.Replace(config, `{"env": "ACME"}`, `{"stored": "secret"}`, 1)
+	stored = strings.Replace(stored, `"name": "acme"`, `"name": "acme", "id": "7"`, 1)
+	delete(whole, "HOOK")
+	code, lines = check(stored, whole)
+	if code != 1 || len(lines) != 3 || !strings.Contains(lines[0], secret.KeysVariable) || !strings.HasPrefix(lines[1], "sftpGateway: ") {
+		t.Errorf("a stored secret without its key: exit code %d, %q", code, lines)
+	}
+	if code := run([]string{"check-config"}, func(string) string { return "" }, io.Discard); code != 2 {
+		t.Errorf("no configuration: exit code %d, want 2", code)
+	}
+	select {
+	case <-called:
+		t.Error("a partner was called")
+	default:
 	}
 }
 

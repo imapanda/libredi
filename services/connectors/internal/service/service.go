@@ -142,7 +142,7 @@ func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string
 	}
 	dsn, err := cfg.Database.Resolve(getenv)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("database: %w", err)
 	}
 	// The stored secrets are read at start and when an endpoint changes: two connections are plenty.
 	pool, err := newPool(ctx, string(dsn), sealedStoreConnections)
@@ -253,14 +253,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 
 	var leaser lease.Leaser = &lease.Memory{}
 	queue := opt.Queue
-	if !cfg.Database.IsZero() {
+	// Every mistake at once, rather than one at each start.
+	var errs []error
+	connect := func() error {
 		dsn, err := cfg.Database.Resolve(getenv)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("database: %w", err)
 		}
 		pgcfg, err := pgx.ParseConfig(string(dsn))
 		if err != nil {
-			return nil, fmt.Errorf("database: %w", errConnectionString)
+			return fmt.Errorf("database: %w", errConnectionString)
 		}
 		leases := &lease.Postgres{Config: pgcfg}
 		leaser = leases
@@ -272,12 +274,18 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		pool, err := newPool(ctx, string(dsn), size)
 		if err != nil {
-			return nil, fmt.Errorf("database: %w", err)
+			return fmt.Errorf("database: %w", err)
 		}
 		s.closers = append(s.closers, pool.Close)
 		s.failures = &quarantine.Postgres{Pool: pool}
 		if queue == nil && cfg.Deliver != nil {
 			queue = &jobs.Postgres{Pool: pool}
+		}
+		return nil
+	}
+	if !cfg.Database.IsZero() {
+		if err := connect(); err != nil {
+			errs = append(errs, err)
 		}
 	} else {
 		log.Warn("no database: leases hold within this replica only; run a single replica")
@@ -287,15 +295,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	if cfg.Intake != nil {
 		var err error
 		if in, err = newIntake(cfg.Intake, getenv, s.intakeAnswered); err != nil {
-			return nil, err
+			errs = append(errs, fmt.Errorf("intake: %w", err))
+		} else {
+			s.startRefusals(cfg)
 		}
-		s.startRefusals(cfg)
 	}
 
-	if g := cfg.SFTPGateway; g != nil && in != nil {
+	if g := cfg.SFTPGateway; g != nil && cfg.Intake != nil {
 		password, err := g.Password.Resolve(getenv)
 		if err != nil {
-			return nil, fmt.Errorf("sftpGateway: %w", err)
+			errs = append(errs, fmt.Errorf("sftpGateway: %w", err))
 		}
 		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
 			Environment: cfg.GatewayEnvironment}
@@ -315,12 +324,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		if sw := g.Sweep; sw != nil {
 			if err := s.addSweeper(cfg.Intake.Environment, g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
-				return nil, err
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	var errs []error
 	for _, e := range cfg.Endpoints {
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
