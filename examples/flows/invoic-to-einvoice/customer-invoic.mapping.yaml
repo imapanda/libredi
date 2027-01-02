@@ -156,8 +156,8 @@ fields:
           $name := $at & $;
           $inside := $lookup($nodes, $);
           $codes := $ in $coded ? $inside.(e1.c1 ?? e1)
-            : $ = "PIA" ? $inside.*.c2
-            : $ = "LIN" ? $inside.e3.c2;
+            : $ = "PIA" ? $inside.*[c1].(c2 ?? "without type")
+            : $ = "LIN" ? $inside.e3[c1].(c2 ?? "without type");
           $listed($lookups.leftOut, $name) ? []
             : $not($listed($lookups.read, $name)) ? $name
             : $contains($, /^SG/) ? $unread($inside, $name & " ")
@@ -225,7 +225,14 @@ fields:
     fields:
       supplier:
         fields:
-          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
+          gln:
+            expression: >-
+              ($other := SG2.NAD[e2.c1 and $not(e2.c3 = "9")];
+              $exists($other)
+                ? $error("the party " & $other[0].e1 & " has a code that is not a GLN (NAD C082, agency " & ($other[0].e2.c3 ?? "not given") & "), which this mapping does not read")
+                : SG2.NAD[e1 = "SU"].e2.c1)
+            note: The agency 9 is GS1. A code of the partner's own (91, 92) may have 13 digits too, and is no GLN.
+            specRef: { source: UN/EDIFACT D.96A, location: "Data element 3055, code list responsible agency" }
           name:
             expression: >-
               $exists(SG2.NAD[e3])
@@ -298,7 +305,8 @@ fields:
     fields:
       dueDate:
         expression: >-
-          ($d := (DTM[e1.c1 = "13"] ?? SG8.DTM[e1.c1 = "13"]).e1.c2;
+          ($days := $distinct([DTM, SG8.DTM].e1[c1 = "13"].$substring(c2, 0, 8));
+          $d := $count($days) > 1 ? $error("the invoice gives several days to pay by: " & $join($days, ", ")) : $days[0];
           $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
   lines:
     forEach: SG25

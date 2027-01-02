@@ -26,6 +26,46 @@ describe("the settings of a flow, as its contracts have them", () => {
     expect(erpFormat.parse(document)).toEqual(document);
   });
 
+  it("takes every format of the contract, and that of each reference flow", () => {
+    const schemas = readdirSync(contract("erp-formats/v1")).filter((file) =>
+      file.endsWith(".schema.json"),
+    );
+    const names = schemas.flatMap((file) => {
+      const { properties } = JSON.parse(readFileSync(contract(`erp-formats/v1/${file}`), "utf8"));
+      return properties?.format?.const ?? [];
+    });
+    expect(names).toContain("einvoice");
+    for (const format of names) {
+      // Known: what is wrong is what it lacks, not its name.
+      expect(wrong(erpFormat, { format }), format).not.toContain("format: invalid_union");
+    }
+    const einvoice = {
+      formatVersion: 1,
+      format: "einvoice",
+      syntax: "ubl",
+      requirements: "france",
+      data: {
+        operationCategory: "goods",
+        units: { CLS: "XPK" },
+        parties: [
+          {
+            gln: "9520000000035",
+            name: "SAMPLE SUPPLIER SARL",
+            address: { street: "1 RUE FICTIVE", city: "EXEMPLEVILLE", country: "FR" },
+            identifiers: [{ scheme: "siren", value: "000000001" }],
+          },
+        ],
+      },
+    };
+    expect(wrong(erpFormat, einvoice)).toEqual([]);
+    expect(wrong(erpFormat, { ...einvoice, syntax: "pdf" })).toEqual(["syntax: invalid_value"]);
+    const [party] = einvoice.data.parties;
+    const parties = [{ ...party, gln: "952" }];
+    expect(wrong(erpFormat, { ...einvoice, data: { parties } })).toEqual([
+      "data.parties.0.gln: invalid_format",
+    ]);
+  });
+
   it("refuses, by name, what a format does not have and what it lacks", () => {
     expect(wrong(erpFormat, FORMAT_EXAMPLE)).toEqual([]);
     const [file] = FORMAT_EXAMPLE.files;

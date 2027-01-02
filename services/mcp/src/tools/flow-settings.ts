@@ -1,6 +1,10 @@
 import { z } from "zod";
+import canonical from "../../../../contracts/canonical/v1/common.schema.json" with { type: "json" };
 import common from "../../../../contracts/erp-formats/v1/common.schema.json" with { type: "json" };
 import csv from "../../../../contracts/erp-formats/v1/csv.schema.json" with { type: "json" };
+import einvoice from "../../../../contracts/erp-formats/v1/einvoice.schema.json" with {
+  type: "json",
+};
 import fixedWidth from "../../../../contracts/erp-formats/v1/fixed-width.schema.json" with {
   type: "json",
 };
@@ -19,9 +23,12 @@ import { Contract } from "./contract-shape.ts";
 const formats = new Contract({
   "common.schema.json": common,
   "csv.schema.json": csv,
+  "einvoice.schema.json": einvoice,
   "fixed-width.schema.json": fixedWidth,
   "json.schema.json": json,
   "xml.schema.json": xml,
+  // The parties of an e-invoice format are those of a canonical document, named by its address.
+  [canonical.$id]: canonical,
 });
 const flows = new Contract({ "flow.schema.json": flow });
 
@@ -51,7 +58,7 @@ export const FORMAT_EXAMPLE = {
 /** The ERP file of a flow. */
 export const erpFormat = z.discriminatedUnion(
   "format",
-  ["csv", "fixed-width", "json", "xml"].map((name) =>
+  ["csv", "fixed-width", "json", "xml", "einvoice"].map((name) =>
     formats.shape(`${name}.schema.json`),
   ) as unknown as [z.ZodObject<{ format: z.ZodLiteral<string> }>],
 );

@@ -244,6 +244,7 @@ jobs:
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               # Its tests drive the real api, with the contracts of a mapping and a flow.
+              - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'

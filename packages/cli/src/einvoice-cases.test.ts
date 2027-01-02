@@ -453,6 +453,20 @@ describe("the cases of invoic-to-einvoice", () => {
         "SG25 PIA MF",
       ],
       [
+        "an item number without its type",
+        (m) => {
+          first(m["SG25"])["PIA"] = [{ e1: "1", e2: { c1: "SUP-001" } }];
+        },
+        "SG25 PIA without type",
+      ],
+      [
+        "a GTIN without its type",
+        (m) => {
+          Object.assign(first(m["SG25"]), { LIN: { e1: "1", e3: { c1: "9520000010010" } } });
+        },
+        "SG25 LIN without type",
+      ],
+      [
         "a period invoiced",
         (m) => {
           m["DTM"]?.push({ e1: { c1: "263", c2: "2030100120301031", c3: "718" } });
@@ -506,6 +520,32 @@ describe("the cases of invoic-to-einvoice", () => {
           m["DTM"]?.push({ e1: { c1: "35", c2: "2030100120301031", c3: "718" } });
         }),
       ).toContain("a date is not a day (DTM 35, format 718)");
+    });
+
+    it.each([
+      ["92", "92"],
+      [undefined, "not given"],
+    ])("may be a party's code that is no GLN (agency %s)", async (c3, said) => {
+      const error = await errorOf((m) => {
+        const { NAD } = (m["SG2"] as Group[])[1] as { NAD: Group };
+        NAD["e2"] = { c1: "1000012345678", ...(c3 === undefined ? {} : { c3 }) };
+      });
+      expect(error).toContain(
+        `the party BY has a code that is not a GLN (NAD C082, agency ${said})`,
+      );
+    });
+
+    it("may be a second day to pay by, and not the same one twice", async () => {
+      const due = (...days: string[]) =>
+        errorOf((m) => {
+          const [header, ...terms] = days.map((c2) => ({ e1: { c1: "13", c2, c3: "102" } }));
+          m["DTM"]?.push(header as Group);
+          m["SG8"] = terms.map((DTM) => ({ PAT: { e1: "3" }, DTM: [DTM] }));
+        });
+      expect(await due("20301124", "20301124")).toBeUndefined();
+      expect(await due("20301124", "20301231")).toContain(
+        "the invoice gives several days to pay by: 20301124, 20301231",
+      );
     });
 
     it("may be a name and an address in one block", async () => {
