@@ -18,15 +18,19 @@ import {
 } from "./ports.ts";
 import {
   ContentTaken,
+  checkReplayable,
   IdempotencyKeyTaken,
+  isUnreadAcknowledgement,
   MemoryMessageRepository,
   type MessageFilter,
   type MessageHistory,
   type MessageRepository,
+  needsNoFlow,
   ReplayRefused,
   type ReplayVersion,
   type StateCount,
   type StoredMessage,
+  type TakenOver,
 } from "./repository.ts";
 
 export { ReplayRefused } from "./repository.ts";
@@ -80,6 +84,43 @@ export class ArchiveObjectGone extends Error {
 export class ArchiveMismatch extends Error {
   override readonly name = "ArchiveMismatch";
   readonly statusCode = 422;
+  /** Which reference: programs tell them apart (#648). */
+  readonly problemCode: "ARCHIVE_OBJECT_MISSING" | "ENDPOINT_MISMATCH" | "ENDPOINT_UNKNOWN";
+  constructor(code: ArchiveMismatch["problemCode"], message: string) {
+    super(message);
+    this.problemCode = code;
+  }
+}
+
+/**
+ * A file that came through a disabled endpoint, or that is an inactive partner's: nothing of it is
+ * recorded. 409, which is about the configuration and not about the file: the connectors leave the
+ * file where it is and ask again at their next poll, so that it comes in once an administrator
+ * enables the endpoint or the partner again.
+ */
+export class IntakeClosed extends Error {
+  override readonly name = "IntakeClosed";
+  readonly statusCode = 409;
+  readonly problemCode: "ENDPOINT_DISABLED" | "PARTNER_INACTIVE";
+  /** What is closed: the id of the endpoint or of the partner. */
+  readonly targetId: string;
+  /** The endpoint the file came through, when there is one. */
+  readonly endpointId: string | undefined;
+  constructor(
+    code: IntakeClosed["problemCode"],
+    targetId: string,
+    environment: string,
+    endpointId?: string,
+  ) {
+    super(
+      code === "ENDPOINT_DISABLED"
+        ? `Endpoint ${targetId} is disabled in ${environment}: it takes no file until it is enabled.`
+        : `Partner ${targetId} is not active in ${environment}: no file of its is taken until it is.`,
+    );
+    this.problemCode = code;
+    this.targetId = targetId;
+    this.endpointId = endpointId;
+  }
 }
 
 /**
@@ -90,6 +131,7 @@ export class ArchiveMismatch extends Error {
 export class UnknownPartner extends Error {
   override readonly name = "UnknownPartner";
   readonly statusCode = 422;
+  readonly problemCode = "PARTNER_UNKNOWN";
 }
 
 export interface IntakeResult {
@@ -103,6 +145,12 @@ export interface ReplayRequest {
   readonly messageId: string;
   readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
   readonly reason?: string | undefined;
+  /** Whether the file may be delivered again, when it was already (WouldDeliverAgain). */
+  readonly deliverAgain?: boolean | undefined;
+  /** Whether somebody looked at the orders of a duplicate, and they are new (#680). */
+  readonly newOrders?: boolean | undefined;
+  /** The flow that handles a message that had none, when several could (#680). */
+  readonly flowId?: string | undefined;
   readonly idempotencyKey?: string | undefined;
   /** The token that asks for the replay. */
   readonly tokenId: string;
@@ -116,6 +164,19 @@ export interface ReplayPolicy {
   version(mappingId: string, version: number): Promise<ReplayVersion | undefined>;
   /** The mapping versions a flow runs now, in order, or undefined when there is no such flow. */
   flowMappings(environment: string, flowId: string): Promise<readonly FlowStep[] | undefined>;
+  /**
+   * The enabled flows that could handle a message that has none (#680): those of its partner, and
+   * those that take the files of its endpoint.
+   */
+  flowsFor(message: StoredMessage): Promise<readonly CandidateFlow[]>;
+}
+
+/** A flow that could handle a message. */
+export interface CandidateFlow {
+  readonly id: string;
+  readonly name: string;
+  /** Whether it takes the files of the endpoint the message came through. */
+  readonly ofEndpoint: boolean;
 }
 
 /** A mapping version to run, as a replay names it. */
@@ -124,13 +185,17 @@ export interface FlowStep {
   readonly version: number;
 }
 
-/** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
+/**
+ * The same idempotency key was sent with other bytes, or for another partner: a caller bug, never
+ * silently accepted.
+ */
 export class IdempotencyConflict extends Error {
   override readonly name = "IdempotencyConflict";
   readonly statusCode = 409;
+  readonly problemCode = "IDEMPOTENCY_KEY_REUSED";
   constructor(existingId: string) {
     super(
-      `This Idempotency-Key was used for message ${existingId}, with other bytes. Use a new key for a new file.`,
+      `This Idempotency-Key was used for message ${existingId}, with other bytes or another partner. Use a new key for a new file.`,
     );
   }
 }
@@ -225,7 +290,7 @@ export class IntakeService {
   /** Receives the bytes of a file: archives them, then records the message. */
   async receive(request: IntakeRequest): Promise<IntakeResult> {
     const sha256 = sha256Of(request.bytes);
-    const earlier = await this.#earlier(request.environment, request.idempotencyKey, sha256);
+    const earlier = await this.#earlier(request, sha256);
     if (earlier !== undefined) return earlier;
     // Without an endpoint, a file sent to the api is a partner's: inbound, and of a partner that
     // exists, whose limits it counts against.
@@ -260,11 +325,7 @@ export class IntakeService {
    * not travel twice). The archive must hold it with the size given.
    */
   async receiveArchived(request: ArchivedIntakeRequest): Promise<IntakeResult> {
-    const earlier = await this.#earlier(
-      request.environment,
-      request.idempotencyKey,
-      request.sha256,
-    );
+    const earlier = await this.#earlier(request, request.sha256);
     if (earlier !== undefined) return earlier;
     if (request.endpointId === undefined && request.partnerId === undefined) {
       throw new UnknownPartner(
@@ -290,6 +351,7 @@ export class IntakeService {
     const stat = await this.#archive.stat(request.sha256);
     if (stat === undefined || stat.size !== request.size) {
       throw new ArchiveMismatch(
+        "ARCHIVE_OBJECT_MISSING",
         `The archive holds no object ${request.sha256} of ${request.size} bytes: write the file first.`,
       );
     }
@@ -336,12 +398,19 @@ export class IntakeService {
     });
   }
 
-  /** Refuses a partner that is not one of the environment (UnknownPartner). */
-  async #knownPartner(environment: string, partnerId: string): Promise<void> {
+  /**
+   * Refuses a partner that is not one of the environment (UnknownPartner), or is not active there
+   * (IntakeClosed).
+   */
+  async #knownPartner(environment: string, partnerId: string, endpointId?: string): Promise<void> {
     const check = this.#endpoints.partner;
     if (check === undefined) return;
-    if (!(await check.call(this.#endpoints, environment, partnerId))) {
+    const partner = await check.call(this.#endpoints, environment, partnerId);
+    if (partner === undefined) {
       throw new UnknownPartner(`There is no partner ${partnerId} in ${environment}.`);
+    }
+    if (!partner.active) {
+      throw new IntakeClosed("PARTNER_INACTIVE", partnerId, environment, endpointId);
     }
   }
 
@@ -362,8 +431,12 @@ export class IntakeService {
     const endpoint = await this.#endpoints.endpoint(request.environment, request.endpointId);
     if (endpoint === undefined) {
       throw new ArchiveMismatch(
+        "ENDPOINT_UNKNOWN",
         `There is no endpoint ${request.endpointId} in ${request.environment}: its direction is unknown.`,
       );
+    }
+    if (!endpoint.enabled) {
+      throw new IntakeClosed("ENDPOINT_DISABLED", endpoint.id, request.environment, endpoint.id);
     }
     // The ERP's endpoint: outbound, for the partner the caller names, if any. Not on the SFTP
     // gateway (sftp-folder): there a partner names the SFTPGo user of that partner, mapped to the
@@ -371,6 +444,7 @@ export class IntakeService {
     if (endpoint.partnerId === null) {
       if (request.partnerId !== undefined && endpoint.kind === "sftp-folder") {
         throw new ArchiveMismatch(
+          "ENDPOINT_MISMATCH",
           `Endpoint ${request.endpointId} is the ERP's on the SFTP gateway: a file of partner ${request.partnerId} does not come through it.`,
         );
       }
@@ -379,8 +453,13 @@ export class IntakeService {
     // A partner's endpoint: the file is that partner's, whatever the caller says.
     if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
       throw new ArchiveMismatch(
+        "ENDPOINT_MISMATCH",
         `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
       );
+    }
+    // Checked already when the caller named it too.
+    if (request.partnerId === undefined) {
+      await this.#knownPartner(request.environment, endpoint.partnerId, endpoint.id);
     }
     return {
       direction: "inbound",
@@ -390,11 +469,31 @@ export class IntakeService {
     };
   }
 
-  /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */
-  async #earlier(environment: string, key: string | undefined, sha256: string) {
-    if (key === undefined) return undefined;
-    const earlier = await this.#messages.findByIdempotencyKey(environment, key);
-    return earlier === undefined ? undefined : this.#replay(earlier, sha256);
+  /**
+   * The message an idempotency key already recorded, if any; 409 when its bytes differ, or the
+   * partner that the caller names.
+   */
+  async #earlier(
+    request: Pick<IntakeRequest, "environment" | "idempotencyKey" | "partnerId">,
+    sha256: string,
+  ) {
+    if (request.idempotencyKey === undefined) return undefined;
+    const earlier = await this.#messages.findByIdempotencyKey(
+      request.environment,
+      request.idempotencyKey,
+    );
+    if (earlier === undefined) return undefined;
+    // A file of the ERP gets its partner from its flow: only a partner that was recorded is compared.
+    const { partnerId } = request;
+    if (
+      earlier.direction === "inbound" &&
+      partnerId !== undefined &&
+      earlier.partnerId !== null &&
+      earlier.partnerId !== partnerId
+    ) {
+      throw new IdempotencyConflict(earlier.id);
+    }
+    return this.#replay(earlier, sha256);
   }
 
   /** Records the message of archived bytes, and counts it once recorded (#177). */
@@ -515,34 +614,90 @@ export class IntakeService {
   ): Promise<StoredMessage | undefined> {
     if (idempotencyKey === undefined) return undefined;
     const earlier = await this.#messages.findByIdempotencyKey(environment, idempotencyKey);
-    return earlier?.replayOf === messageId ? earlier : undefined;
+    if (earlier !== undefined && earlier.replayOf !== messageId) {
+      throw new ReplayRefused(
+        409,
+        `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+      );
+    }
+    return earlier;
+  }
+
+  /**
+   * The flow a replay of a message runs: the one it had, or for a message that had none (it came
+   * before its flow, or while the flow was disabled) the one the caller names, else the one its file
+   * would have today, by the rule of the intake. Null for an acknowledgement that could not be read,
+   * which needs none. Refuses (ReplayRefused, 422) a message that no flow handles, or several.
+   */
+  async #flowOfReplay(
+    message: StoredMessage,
+    policy: ReplayPolicy,
+    named: string | undefined,
+  ): Promise<string | null> {
+    checkReplayable(message);
+    const own = await this.#messages.flowOf(message.id);
+    if (own != null) {
+      if (named === undefined || named === own) return own;
+      throw new ReplayRefused(422, `The message is of flow ${own}, not of flow ${named}.`);
+    }
+    // Read before any flow is looked for, as when it arrived.
+    if (named === undefined && isUnreadAcknowledgement(message)) return null;
+    const flows = await policy.flowsFor(message);
+    if (named !== undefined) {
+      if (flows.some((flow) => flow.id === named)) return named;
+      throw new ReplayRefused(
+        422,
+        `Flow ${named} cannot handle this message: name an enabled flow of its partner, in its environment and direction.`,
+      );
+    }
+    // Those that take the files of its endpoint come first. Of several, the file says which one:
+    // somebody reads it, no guess is made.
+    const ofEndpoint = flows.filter((flow) => flow.ofEndpoint);
+    const able = ofEndpoint.length > 0 ? ofEndpoint : flows;
+    const [only, ...others] = able;
+    if (only !== undefined && others.length === 0) return only.id;
+    if (only === undefined && needsNoFlow(message)) return null;
+    throw only === undefined
+      ? new ReplayRefused(
+          422,
+          "No flow handles this message: create or enable the flow of its partner, then replay it.",
+        )
+      : new ReplayRefused(
+          422,
+          `Several flows could handle this message. Name one (flowId): ${able
+            .slice(0, 20)
+            .map(({ id, name }) => `${id} (${name})`)
+            .join(", ")}.`,
+          "FLOW_AMBIGUOUS",
+        );
   }
 
   /**
    * The mapping versions the flow of a message runs now: what "send it back" replays with, when
-   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
-   * environment (404), or whose flow is unknown or runs no mapping (422).
+   * the person does not choose, and that flow. Refuses (ReplayRefused) a message that is not there in this
+   * environment (404), or that no flow handles, or whose flow runs no mapping (422). None for an
+   * acknowledgement, which is read without a flow.
    */
   async flowVersions(
     environment: string,
     messageId: string,
     policy: ReplayPolicy,
-  ): Promise<readonly FlowStep[]> {
+    named?: string,
+  ): Promise<{ readonly flowId: string | null; readonly mappings: readonly FlowStep[] }> {
     const message = await this.#messages.findById(messageId);
     if (message === undefined || message.environment !== environment) {
       throw new ReplayRefused(404, "There is no message with this id in this environment.");
     }
-    const flowId = await this.#messages.flowOf(messageId);
-    const steps = flowId == null ? undefined : await policy.flowMappings(environment, flowId);
+    const flowId = await this.#flowOfReplay(message, policy, named);
+    if (flowId === null) return { flowId, mappings: [] };
+    const steps = await policy.flowMappings(environment, flowId);
     if (steps === undefined || steps.length === 0) {
       throw new ReplayRefused(
         422,
-        flowId == null
-          ? "The message has no flow: choose the mapping versions to replay it with."
-          : `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
+        `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
       );
     }
-    return steps;
+    return { flowId, mappings: steps };
   }
 
   /**
@@ -564,6 +719,18 @@ export class IntakeService {
       }
       versions.push(found);
     }
+    // A retry of a replay made already gives it back, whatever handles the message now.
+    const earlier = await this.earlierReplay(
+      request.environment,
+      request.messageId,
+      request.idempotencyKey,
+    );
+    if (earlier !== undefined) return { message: earlier, replayed: true };
+    const original = await this.#messages.findById(request.messageId);
+    const flowId =
+      original === undefined || original.environment !== request.environment
+        ? null // not there: the repository says so
+        : await this.#flowOfReplay(original, policy, request.flowId);
     const now = this.#now();
     return this.#unit.run(async (ports) => {
       const result = await ports.messages.replay({
@@ -575,6 +742,9 @@ export class IntakeService {
         actor: { kind: "token", id: request.tokenId },
         reason: request.reason ?? null,
         idempotencyKey: request.idempotencyKey ?? null,
+        deliverAgain: request.deliverAgain ?? false,
+        newOrders: request.newOrders ?? false,
+        flowId,
         at: now,
       });
       const { message } = result;
@@ -604,6 +774,11 @@ export class IntakeService {
       items: page,
       nextCursor: items.length > filter.limit && last !== undefined ? last.id : null,
     };
+  }
+
+  /** The messages that took over the replayed ones among `messages`, by the id they replay. */
+  takenOver(messages: readonly StoredMessage[]): Promise<ReadonlyMap<string, TakenOver>> {
+    return this.#messages.takenOver(messages.map((message) => message.id));
   }
 
   /** The file of a message, from the archive: read only for a message the caller may see. */

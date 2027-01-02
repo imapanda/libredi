@@ -11,7 +11,7 @@ depend on its **role**.
 
 | Role | In the console |
 | --- | --- |
-| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms |
+| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms. Only an administrator reads the path of a web address in an endpoint's or an alert's settings (often its credential) and the addresses an alert's email goes to |
 | **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
 | **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 
@@ -143,14 +143,15 @@ Everyone sees it; a token sees only the messages of its environments (#122).
   a `duplicate` of it. A file refused for its sender (`SENDER_NOT_PARTNER`) also shows the sender
   its interchanges name (UNB, with its qualifier), read from the file in the browser, to add to
   the partner's identifiers if it is theirs.
-- **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
-  from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
-  (the default, #439) or a mapping version chosen. A message whose processing stopped
-  (`PROCESSING_STOPPED`: the worker gave up after its retries) says so, and is sent back this way
-  once the cause is fixed. Operators replay
-  in test; in production, admins of production, with promoted versions only. Replaying a
-  delivered message delivers its file again, which the panel asks to confirm. The original keeps
-  its state and history, and the replay is in the audit log.
+- **Replay** (#370): a failed, delivered or acknowledged message, or a duplicate whose orders you
+  looked at and found new, is replayed as a new message from the same file, linked to it, with a
+  reason, and with the mapping versions its flow runs now (the default, #439) or a mapping version
+  chosen. A message whose processing stopped (`PROCESSING_STOPPED`: the worker gave up after its
+  retries) says so, and is sent back this way once the cause is fixed. Operators replay in test; in
+  production, admins of production, with promoted versions only. Replaying a delivered message, or
+  one whose replay went through, delivers its file again, which the panel asks to confirm and the
+  api requires (`deliverAgain`). The original keeps its state and history, and the replay is in the
+  audit log.
 
 Four tabs follow; the arrow keys, Home and End move between them.
 
@@ -275,7 +276,9 @@ version. Everyone sees them; an administrator creates them, **in test only**.
   such as `ORDERS`; the form suggests those of the reference flows) and version, validation strict
   or lenient, the acknowledgement (none or CONTRL), the endpoints, then the mapping and its
   version.
-- **In production, flows are never edited**: they arrive by promotion from test.
+- **In production, flows are not edited**: they arrive by promotion from test. An administrator of
+  production can stop one at once, and start it again, with the api
+  (`PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`, #782).
 
 ### Promotion to production
 

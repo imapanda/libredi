@@ -313,6 +313,7 @@ export interface Components {
     MappingList: MappingList;
     NewMapping: NewMapping;
     MappingVersion: MappingVersion;
+    MappingVersionSummary: MappingVersionSummary;
     MappingVersionList: MappingVersionList;
     NewMappingVersion: NewMappingVersion;
     FlowMapping: FlowMapping;
@@ -323,6 +324,7 @@ export interface Components {
     FixtureResult: FixtureResult;
     MappingCheck: MappingCheck;
     PromotionReport: PromotionReport;
+    PromotionRequest: PromotionRequest;
     PromotionResult: PromotionResult;
     Message: Message;
     MessageCounts: MessageCounts;
@@ -504,6 +506,10 @@ export interface Partner {
 }
 export interface PartnerList {
   items: Partner[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewPartner {
   name: string;
@@ -513,6 +519,12 @@ export interface NewPartner {
   identifiers?: PartnerIdentifier[];
 }
 export interface PartnerUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   active?: boolean;
   /**
@@ -579,6 +591,10 @@ export interface Endpoint {
 }
 export interface EndpointList {
   items: Endpoint[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewEndpoint {
   partnerId?: string | null;
@@ -590,7 +606,18 @@ export interface NewEndpoint {
   enabled?: boolean;
 }
 export interface EndpointUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
+  /**
+   * Whose files come through the endpoint; null for the ERP's.
+   *
+   */
+  partnerId?: string | null;
   settings?: {
     [k: string]: unknown;
   };
@@ -626,6 +653,10 @@ export interface Mapping {
 }
 export interface MappingList {
   items: Mapping[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewMapping {
   name: string;
@@ -650,8 +681,29 @@ export interface MappingVersion {
   createdAt: string;
   promotedAt: string | null;
 }
+/**
+ * A version of a mapping, without its document.
+ */
+export interface MappingVersionSummary {
+  mappingId: string;
+  version: number;
+  /**
+   * As in MappingVersion.
+   */
+  status: "draft" | "promoted" | "retired";
+  /**
+   * SHA-256 of the canonical JSON text of the document.
+   */
+  sha256: string;
+  createdAt: string;
+  promotedAt: string | null;
+}
 export interface MappingVersionList {
-  items: MappingVersion[];
+  items: MappingVersionSummary[];
+  /**
+   * Where the next page starts, or null on the last page.
+   */
+  nextCursor: string | null;
 }
 export interface NewMappingVersion {
   document: {
@@ -689,6 +741,10 @@ export interface Flow {
 }
 export interface FlowList {
   items: Flow[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewFlow {
   partnerId: string;
@@ -753,6 +809,12 @@ export interface NewFlow {
       ];
 }
 export interface FlowUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
@@ -832,11 +894,35 @@ export interface MappingCheck {
 }
 export interface PromotionReport {
   passed: boolean;
+  /**
+   * Names all that the promotion would put in production (the flow with its settings, the
+   * versions of its mappings, a partner production does not have) and what it meets there, as
+   * it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+   * with it.
+   *
+   */
+  digest: string;
   mappings: MappingCheck[];
   /**
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
+   *
+   */
+  warnings: string[];
+}
+/**
+ * The promotion of what a report said, and of nothing else.
+ */
+export interface PromotionRequest {
+  /**
+   * The `digest` of the report that was read (`checkFlowPromotion`).
+   */
+  reviewed: string;
 }
 export interface PromotionResult {
   flow: Flow;
@@ -880,6 +966,25 @@ export interface Message {
    * The message this one replays, when a person replayed it (POST .../replay).
    */
   replayOf: string | null;
+  /**
+   * The message that took this one over, when it was replayed: the newest replay, or replay
+   * of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+   * nothing is left to do for this message, and replaying it again would deliver its file
+   * twice.
+   *
+   */
+  replay?: {
+    id: string;
+    state:
+      | "received"
+      | "duplicate"
+      | "parsed"
+      | "validated"
+      | "mapped"
+      | "delivered"
+      | "acknowledged"
+      | "failed";
+  } | null;
   receivedAt: string;
   /**
    * Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
@@ -1126,6 +1231,24 @@ export interface MessageHistory {
  */
 export interface MessageReplay {
   /**
+   * The flow that handles a message that had none, when several could (422,
+   * `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+   *
+   */
+  flowId?: string;
+  /**
+   * Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+   * refused (409, `DUPLICATE_TO_CONFIRM`).
+   *
+   */
+  newOrders?: boolean;
+  /**
+   * Deliver the file again, when it was delivered already or is on its way: without it, such
+   * a replay is refused (409, `WOULD_DELIVER_AGAIN`).
+   *
+   */
+  deliverAgain?: boolean;
+  /**
    * The mapping versions to run, in the order they run; each must exist. Left out, the
    * versions the message's flow runs now: what sends back a message whose processing
    * stopped (#439).
@@ -1184,6 +1307,15 @@ export interface MessageReplay {
  * Several messages to replay with the same mapping versions, and why.
  */
 export interface MessageBulkReplay {
+  /**
+   * Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+   * is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+   * that somebody else replayed meanwhile included, and the others go on.
+   *
+   *
+   * @maxItems 100
+   */
+  deliverAgain?: string[];
   /**
    * @minItems 1
    * @maxItems 100
@@ -1258,6 +1390,10 @@ export interface MessageBulkReplayItem {
    */
   status: number | null;
   /**
+   * The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
+   */
+  code?: string | null;
+  /**
    * For a refusal, why.
    */
   detail: string | null;
@@ -1279,7 +1415,7 @@ export interface ArchivedFile {
   archiveSha256: string;
   size: number;
   /**
-   * When the connector received the file.
+   * When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
    */
   receivedAt: string;
   /**
@@ -1552,9 +1688,20 @@ export interface AlertSettingsView {
   savedAt: string | null;
 }
 export interface AlertSettingsUpdate {
+  /**
+   * The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)
+   * when someone saved others since. Without it, the settings replace whatever is there.
+   *
+   */
+  expectedSavedAt?: string | null;
   failed: boolean;
   stuckAfterMinutes: number | null;
   acknowledgementWithinMinutes: number | null;
+  /**
+   * The address of the console, which alerts link to: https, or http on the machine itself,
+   * without credentials, a query or a fragment.
+   *
+   */
   consoleUrl: string;
   /**
    * @maxItems 10
@@ -1700,15 +1847,15 @@ export interface UsageRow {
    */
   duplicates: number;
   /**
-   * Messages delivered.
+   * Messages received that day that are delivered or acknowledged now.
    */
   delivered: number;
   /**
-   * Messages that failed.
+   * Messages received that day that are failed now.
    */
   failed: number;
   /**
-   * Bytes written to the archive; a duplicate writes none.
+   * Bytes of the files received, which the archive keeps; a duplicate adds none.
    */
   archivedBytes: number;
   /**
@@ -1765,6 +1912,19 @@ export interface Problem {
   type: string;
   title: string;
   status: number;
+  /**
+   * A stable code, for programs, of a refusal they have to tell from the others of its status.
+   * The intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and
+   * `IDEMPOTENCY_KEY_REUSED` (409),
+   * `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
+   * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+   * `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
+   * `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
+   * twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+   * replay that several flows could run has `FLOW_AMBIGUOUS` (422).
+   *
+   */
+  code?: string;
   detail?: string;
   instance?: string;
   /**
@@ -1790,9 +1950,24 @@ export interface Problem {
  */
 export interface PromotionReport1 {
   passed: boolean;
+  /**
+   * Names all that the promotion would put in production (the flow with its settings, the
+   * versions of its mappings, a partner production does not have) and what it meets there, as
+   * it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+   * with it.
+   *
+   */
+  digest: string;
   mappings: MappingCheck[];
   /**
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
+   *
+   */
+  warnings: string[];
 }

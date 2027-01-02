@@ -276,6 +276,12 @@ describe("mappings and flows", () => {
       { version: 1, status: "draft", promotedAt: null },
     ]);
     expect(versions).not.toContain("expression");
+    const newest = await ok(operator, "list_mapping_versions", { mappingId, limit: 1 });
+    expect(newest).toMatch(/^1 versions, newest first\. More follow: call again with cursor 2\./);
+    const before = { mappingId, limit: 1, cursor: "2" };
+    expect(dataOf(await ok(operator, "list_mapping_versions", before))).toMatchObject([
+      { version: 1 },
+    ]);
     const document = await ok(operator, "get_mapping_version", { mappingId, version: 2 });
     expect(dataOf(document)).toEqual(withDate("low"));
 
@@ -404,10 +410,22 @@ describe("mappings and flows", () => {
         { mappingId, since: 3, changes: ['units: "PCE" gave nothing, and gives "BX"'] },
       ],
     });
+
+    // What stops nothing is said: production has this partner, turned off.
+    const { configuration } = instance.api;
+    for (const { id: there } of await configuration.listPartners("production"))
+      await configuration.updatePartner("production", there, { active: false });
+    const warned = await ok(both, "check_promotion", { id });
+    expect(warned).toMatch(/^Ready: .* tell the user what they say\./);
+    expect(dataOf(warned)).toMatchObject({
+      warnings: expect.arrayContaining([expect.stringMatching(/is turned off in production/)]),
+    });
     // Without production, the token cannot run the checks: a refusal, in words.
     expect(await refused(admin, "check_promotion", { id })).toMatch(/needs access to production/);
   });
 });
+
+type Replayed = { readonly replayId: string };
 
 describe("messages", () => {
   const tree = JSON.stringify({ BGM: { e2: "PO-1" } });
@@ -536,13 +554,26 @@ describe("messages", () => {
   });
 
   it("replays messages once per key, and says what it refuses", async () => {
-    const [failed, received, missing] = [messageId(1), messageId(2), messageId(99)];
-    const mappings = [
-      {
-        mappingId: idIn(await ok(admin, "create_mapping", { name: "Sample orders" })),
-        version: 1,
-      },
-    ];
+    const [received, missing] = [messageId(2), messageId(99)];
+    const mappingId = idIn(await ok(admin, "create_mapping", { name: "Sample orders" })) as string;
+    const mappings = [{ mappingId, version: 1 }];
+    // A file that came before the flow of its partner.
+    const { configuration } = instance.api;
+    const partner = await configuration.createPartner("test", { name: "Sample early sender" });
+    const flow = async (messageType: string) =>
+      (
+        await configuration.createFlow("test", {
+          partnerId: partner.id,
+          name: messageType,
+          direction: "inbound",
+          messageType,
+          messageVersion: "D96A",
+          mappings,
+        })
+      ).id;
+    await flow("ORDERS");
+    const failed = messageId(8);
+    await instance.api.message({ id: failed, state: "failed", partnerId: partner.id });
     const planned = await refused(operator, "replay_messages", {
       messageIds: [failed, received, missing],
       mappings,
@@ -560,6 +591,40 @@ describe("messages", () => {
     const [item] = dataOf(replayed) as { replayId: string }[];
     const replay = dataOf(await ok(operator, "get_message", { id: item?.replayId }));
     expect(replay).toMatchObject({ replayOf: failed, state: "received" });
+
+    // Its replay is on its way: a second one would deliver the file twice, and waits for a person.
+    const second = { ...call, messageIds: [failed], idempotency_key: "fix-2" };
+    expect(await refused(operator, "replay_messages", second)).toMatch(
+      /^Error REJECTED: None of the 1 was replayed\.[\s\S]*WOULD_DELIVER_AGAIN/,
+    );
+    expect(await ok(operator, "replay_messages", { ...second, deliverAgain: [failed] })).toMatch(
+      /^1 replayed/,
+    );
+    // Several flows could handle it now: the user says which.
+    const orders = await flow("ORDCHG");
+    const third = { ...second, deliverAgain: [failed], idempotency_key: "fix-3" };
+    expect(await refused(operator, "replay_messages", third)).toContain("FLOW_AMBIGUOUS");
+    const named = { ...third, flowId: orders, idempotency_key: "fix-4" };
+    const [replayOne] = dataOf(await ok(operator, "replay_messages", named)) as Replayed[];
+    expect(dataOf(await ok(operator, "replay_messages", named))).toEqual([replayOne]);
+    expect(dataOf(await ok(operator, "get_message", { id: replayOne?.replayId }))).toMatchObject({
+      replayOf: failed,
+    });
+    const two = { ...named, messageIds: [failed, received] };
+    expect(await refused(operator, "replay_messages", two)).toMatch(
+      /^Error INVALID_ARGUMENTS: Nothing was replayed\./,
+    );
+    expect(await refused(operator, "replay_messages", { ...two, dry_run: true })).toContain(
+      "flowId is for one message",
+    );
+    const delivered = messageId(9);
+    await instance.api.message({ id: delivered, state: "delivered" }, new Uint8Array([1]));
+    const plan = async (more: object) =>
+      (await operator.call("replay_messages", { ...second, ...more, dry_run: true })).text;
+    expect(await plan({ messageIds: [delivered] })).toContain("would be delivered again");
+    expect(await plan({ messageIds: [delivered], deliverAgain: [delivered] })).not.toContain(
+      "would be delivered again",
+    );
   });
 });
 
@@ -621,8 +686,11 @@ describe("alerts, usage and the audit log", () => {
     const planned = await ok(admin, "save_alert_settings", { ...settings, dry_run: true });
     expect(planned).toMatch(/would change .*stuckAfterMinutes.* in the alert settings of test\./);
     await ok(admin, "save_alert_settings", settings);
-    const read = dataOf(await ok(admin, "get_alert_settings", { environment: "test" }));
-    expect(read).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
+    const read = async (who: typeof admin) =>
+      dataOf(await ok(who, "get_alert_settings", { environment: "test" }));
+    expect(await read(admin)).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
+    // The api gives the whole addresses to an admin only.
+    expect(await read(operator)).toMatchObject({ channels: [{ to: ["…@example.com"] }] });
     expect(await ok(admin, "send_test_alert")).toMatch(/goes to 1 channels within a minute/);
     expect(await refused(admin, "send_test_alert")).toMatch(/already waits for the next sweep/);
   });

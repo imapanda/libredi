@@ -1187,11 +1187,63 @@ describe("promotion screen", () => {
     await user.click(screen.getByRole("button", { name: "Promote to production" }));
     expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
     expect(api.calls).toContain("POST /api/environments/test/flows/10/promotion");
-    // Two slow calls (the check and the promotion) at 125 s; the others at the client's 10 s.
+    // The slow calls (the check, the promotion, then what there is to check now) at 125 s; the
+    // others at the client's 10 s.
     const limits = timeouts.mock.calls.map(([ms]) => ms);
-    expect(limits.filter((ms) => ms === 125_000)).toHaveLength(2);
+    expect(limits.filter((ms) => ms === 125_000).length).toBeGreaterThanOrEqual(2);
     expect(limits.filter((ms) => ms !== 125_000 && ms !== 10_000)).toEqual([]);
     timeouts.mockRestore();
+  });
+
+  it("shows what changed when the promotion is not what was reviewed, then promotes that", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    const flow = {
+      id: "10",
+      environment: "test",
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound" as const,
+      syntax: "edifact" as const,
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      validation: "strict" as "strict" | "lenient",
+      acknowledgement: "none" as const,
+      settings: {},
+      enabled: true,
+      mappings: [],
+      ...stamp,
+    };
+    api.config.flows.push(flow);
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    renderApp(api, "/flows/10/promotion");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
+    const validation = () =>
+      within(screen.getByRole("table", { name: "Differences between test and production" }))
+        .getByRole("rowheader", { name: "Validation" })
+        .closest("tr")?.textContent;
+    expect(validation()).toContain("strict");
+
+    // A colleague changes the flow while the page is open, and turns its partner off in production.
+    flow.validation = "lenient";
+    api.config.reviewed = "e".repeat(64);
+    api.config.promotionWarnings.push('The partner "Shop" is turned off in production.');
+    await user.click(screen.getByRole("button", { name: "Promote to production" }));
+    expect(await screen.findByText("The flow could not be promoted.")).toBeTruthy();
+    expect(api.config.flows).toHaveLength(1);
+    // The page shows the change before it offers the promotion again.
+    await waitFor(() => expect(validation()).toContain("lenient"));
+    const button = () =>
+      screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement;
+    await waitFor(() => expect(button().disabled).toBe(false));
+    expect(screen.getByText("To check before you promote:")).toBeTruthy();
+    expect(screen.getByText('The partner "Shop" is turned off in production.')).toBeTruthy();
+    await user.click(button());
+    expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
   });
 
   it("lets a viewer see the differences, without the promote button", async () => {

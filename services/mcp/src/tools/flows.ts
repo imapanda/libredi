@@ -4,6 +4,7 @@ import {
   changesOf,
   environment,
   given,
+  ifThere,
   inParts,
   isConflict,
   itemId,
@@ -27,6 +28,7 @@ import {
 } from "../tool.ts";
 import { type Chained, chainOf, missingVersions, present, type Reader } from "./chain.ts";
 import { FORMAT_EXAMPLE, flowSettings, sameSettings, unknownSettings } from "./flow-settings.ts";
+import { newest } from "./mappings.ts";
 import { doubtsCopied, doubtsLost, type Step, tableChanges } from "./review.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
@@ -114,8 +116,8 @@ export function registerFlowTools(tools: Toolbox): void {
       "Gives one flow of an environment whole, its settings included: the format of the ERP file, the envelope of its interchanges, the expected parties; in parts from `start` when it is long. Use it before changing a flow, or to take the ERP format of a flow that works for a new one; to see only what runs, list_flows is enough.",
     input: { environment, id: itemId("The id of the flow, from list_flows."), start: startInput },
     run: async (input, api) => {
-      const { items } = await api.listFlows({ params: { environment: input.environment } });
-      const flow = items.find((known) => known.id === input.id);
+      const { environment, id } = input;
+      const flow = await ifThere(api.getFlow({ params: { environment, id } }));
       return flow === undefined
         ? notThere(say`flow ${input.id} in ${input.environment}`, "list_flows")
         : inParts(say`Flow ${flow.id} of ${flow.environment}`, json(flow), input.start);
@@ -344,6 +346,7 @@ export function registerFlowTools(tools: Toolbox): void {
       }));
       const value = {
         problems: report.problems,
+        warnings: report.warnings,
         mappings,
         tablesChanged: await tablesSincePromotion(report.mappings, api),
       };
@@ -352,8 +355,12 @@ export function registerFlowTools(tools: Toolbox): void {
           ? NOTHING
           : say` Codes of its lookup tables changed (tablesChanged): tell the user which, no field shows them.`;
       if (report.passed) {
+        const warned =
+          report.warnings.length > 0
+            ? say` The warnings stop nothing: tell the user what they say.`
+            : NOTHING;
         return result(
-          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.${tables}`,
+          say`Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.${warned}${tables}`,
           { value },
         );
       }
@@ -446,7 +453,7 @@ async function tablesSincePromotion(
 ): Promise<{ mappingId: string; since: number; changes: string[] }[]> {
   const changed: { mappingId: string; since: number; changes: string[] }[] = [];
   for (const { mappingId, version } of mappings) {
-    const { items } = await api.listMappingVersions({ params: { id: mappingId } });
+    const { items } = await api.listMappingVersions(newest(mappingId));
     const last = items.find((one) => one.status === "promoted" && one.version !== version);
     if (last === undefined) continue;
     const [before, after] = present(

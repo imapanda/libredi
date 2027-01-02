@@ -66,10 +66,13 @@ type Service struct {
 	// (#275): in the database, for every replica; in memory without one.
 	failures quarantine.Store
 	archive  archive.Archive
-	closers  []func()
-	now      func() time.Time
-	metrics  *serviceMetrics
-	hook     http.Handler // SFTPGo's upload action, when configured
+	// otherSenders are, for a mailbox endpoint by senderKey, the allowed senders of the other endpoints
+	// on its mailbox.
+	otherSenders map[string][]string
+	closers      []func()
+	now          func() time.Time
+	metrics      *serviceMetrics
+	hook         http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -299,6 +302,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	var errs []error
+	s.otherSenders = cfg.otherSenders()
 	for _, e := range cfg.Endpoints {
 		// In shadow mode, before anything of the endpoint is read, its secrets first.
 		if s.shadow != "" && s.addShadowEndpoint(e, cfg.EndpointEnvironment(e)) {
@@ -464,8 +468,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			"remoteName", remotePath)
 	}
 	onError := func(err error) {
-		counted.failed()
-		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+		counted.stopped(context.Background(), "poll failed", err)
 		s.refused(env, e.Name, err)
 	}
 	switch e.Kind {
@@ -513,7 +516,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
-				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), e.Name, counted.failed, w.Scan)
+				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), func(ctx context.Context, err error) {
+					counted.stopped(ctx, "scan failed", err)
+				}, w.Scan)
 			})
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
@@ -532,7 +537,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
-		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
+		p.Archive, p.MaxFile, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), e.MaxFile(), leaser, owner
+		p.Others = s.otherSenders[senderKey(env, e.Name)]
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
@@ -606,7 +612,12 @@ func (s *Service) intakeAnswered(f intake.File, err error) {
 		return
 	}
 	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.RefusesTheCaller() {
+	switch {
+	case !errors.As(err, &refused):
+	case refused.TurnedOff():
+		// As an administrator wants: counted apart, without an alert.
+		s.metrics.intakeTurnedOff.Inc(f.EndpointID, f.Environment)
+	case refused.RefusesTheCaller():
 		s.metrics.intakeRefusals.Inc(f.EndpointID, f.Environment)
 	}
 }
@@ -620,6 +631,7 @@ func (s *Service) startRefusals(cfg *Config) {
 	for _, e := range cfg.Endpoints {
 		if e.Poll != nil {
 			s.metrics.intakeRefusals.Add(0, e.Name, cfg.EndpointEnvironment(e))
+			s.metrics.intakeTurnedOff.Add(0, e.Name, cfg.EndpointEnvironment(e))
 		}
 	}
 	if g := cfg.SFTPGateway; g != nil {
@@ -632,16 +644,29 @@ func (s *Service) startRefusals(cfg *Config) {
 	}
 }
 
+// turnedOff reports whether all that err holds is the api's refusal of what an administrator turned
+// off: the poll that ends with it went as it should, for as long as they want.
+func turnedOff(err error) bool {
+	switch e := err.(type) { // each branch of a joined error is looked at: errors.As stops at the first
+	case *intake.StatusError:
+		return e.TurnedOff()
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(one error) bool { return !turnedOff(one) })
+	case interface{ Unwrap() error }:
+		return turnedOff(e.Unwrap())
+	}
+	return false
+}
+
 // every runs scan, which takes the lease key and rests, every interval until ctx is done: once an
 // interval for all the replicas (lease.Every). A turn that is another replica's is silent, and no
-// error stops it: it is logged under name and counted by failed.
-func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration, name string,
-	failed func(), scan func(context.Context) ([]dropfolder.Received, error)) {
+// error stops it: stopped logs and counts it.
+func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration,
+	stopped func(context.Context, error), scan func(context.Context) ([]dropfolder.Received, error)) {
 	_ = lease.Every(ctx, leases, key, owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, err := scan(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			failed()
-			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
+			stopped(ctx, err)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		return retry.Wait(err, interval), retry.NotPermanent(err)
@@ -1139,7 +1164,14 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", s.metrics.sweepFailed, sweep)
+		s.every(ctx, leaser, leaseKey, owner, interval, func(ctx context.Context, err error) {
+			log := obs.LogWarn
+			if !turnedOff(err) {
+				s.metrics.sweepFailed()
+				log = obs.LogError
+			}
+			log(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+		}, sweep)
 	})
 	return nil
 }
