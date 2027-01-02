@@ -348,6 +348,27 @@ The sweeper then sends what was left in the `in/` folders, in about ten minutes.
 client's temporary name is set aside in `in/.rejected/` after half an hour, for a person to look at
 ([why](sftp-gateway.md#temporary-names-and-renames)).
 
+### The networks and the SFTP gateway's web admin
+
+Also since 1.0.0-rc.1, two changes of `compose.yaml` may ask something of an installation:
+
+- **Networks** (#612): the networks of `compose.yaml` are new ones, with new names, which
+  `docker compose up` creates while it replaces the containers. Look at your `compose.override.yaml`
+  before the upgrade:
+  - one that names `edge`, `db` or `work` stops every `docker compose` command, since they are gone:
+    `app` is where the proxies, the api, the MCP server and the console meet, `data` where
+    PostgreSQL is, `translate` the translator's;
+  - one that publishes a port of the api, the MCP server or the console, or sends them to a host
+    outside, must give them a network that can, and so must a service of your own that was on `edge`
+    to reach the Internet (a tunnel, for example): [networks](operations.md#networks) has the
+    examples.
+
+  The old networks (`libredi_edge`, `libredi_db`, `libredi_work`) stay, with nothing on them:
+  `docker network rm` removes them once the new version runs.
+- **SFTPGo's web admin is off** (#611). In 1.0.0-rc.1, the port that the install guide publishes for
+  the REST API served it too. The API stays ([the administrator](sftp-gateway.md#the-administrator));
+  check that every administrator of the gateway is yours.
+
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,

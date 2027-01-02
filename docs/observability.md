@@ -142,6 +142,9 @@ collector, Jaeger and Tempo accept. They are set up from the standard variables:
 | `OTEL_TRACES_SAMPLER_ARG` | Share of new traces that are recorded, 0 to 1; default 1. A trace that a caller started keeps the caller's flag |
 | `OTEL_SDK_DISABLED` | `true` turns the export off |
 
+In Compose, the services are on internal networks: a collector on one of them needs nothing more, and
+one outside the machine needs a network that reaches it ([networks](operations.md#networks)).
+
 A setting that cannot be honoured (`OTEL_EXPORTER_OTLP_PROTOCOL` other than `http/json`, a URL
 that is not http, a wrong ratio, a wrong `METRICS_PORT`) stops the service at start with a message,
 instead of failing in silence later. A collector that is down loses spans, never the service:
