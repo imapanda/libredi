@@ -637,8 +637,9 @@ describe("libredi compare-edifact", () => {
   );
 
   it("says which errors it does not judge, and gives those of an envelope to what is compared", async () => {
-    const lower = { "FTX+AAI+++SAMPLE TEXT'": "FTX+AAI+++sample text'" };
-    const both = text(changed(invoice, lower));
+    // UNOA has no accented letter.
+    const accented = { "FTX+AAI+++SAMPLE TEXT'": "FTX+AAI+++SAMPLE T\xc9XT'" };
+    const both = text(changed(invoice, accented));
     const { status, report } = await compare(both, both);
     expect(status).toBe(0);
     expect(report.messages[0]).toMatchObject({
