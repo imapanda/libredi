@@ -116,6 +116,36 @@ func checker(targets []Target, rec *recorder, now func() time.Time) *Checker {
 		Log: quiet, Now: now, Timeout: 5 * time.Second}
 }
 
+// Two deployments on one database, one per environment, each check their own endpoints, at the same
+// moment too; the replicas of one do it one at a time (#910).
+func TestEachDeploymentChecksItsEndpoints(t *testing.T) {
+	leases := &lease.Memory{}
+	deployment := func(owner string, environments ...string) *Checker {
+		c := checker(nil, &recorder{}, time.Now)
+		c.Leases, c.Owner = leases, owner
+		for _, environment := range environments {
+			c.Targets = append(c.Targets, Target{Endpoint: "none", Environment: environment, Protocol: ProtoTLS, Addr: "127.0.0.1:1"})
+		}
+		return c
+	}
+	first := deployment("r1", "production")
+	err := lease.Hold(t.Context(), leases, first.leaseKey(), "r1", time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		if err := deployment("r2", "production", "production").CheckOnce(ctx); !errors.Is(err, lease.ErrHeld) {
+			t.Errorf("another replica while one checks: %v", err)
+		}
+		if err := deployment("r3", "test").CheckOnce(ctx); err != nil {
+			t.Errorf("the deployment of test while production's checks: %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := deployment("r1", "test", "production").leaseKey(), deployment("r2", "production", "test", "test").leaseKey(); a != b {
+		t.Errorf("the replicas of one deployment use %q and %q", a, b)
+	}
+}
+
 func TestExpiringCertificateAlertsOncePerThreshold(t *testing.T) {
 	cfg, pool := pki(t, time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour+time.Hour))
 	addr := tlsServer(t, cfg)
@@ -470,7 +500,7 @@ func TestTheExpiryOfACertificateOutlivesItsChecks(t *testing.T) {
 	}
 	check("the server no longer answers", told)
 	c.Targets[0].Addr = target.Addr
-	if err := lease.Hold(t.Context(), c.Leases, "certcheck", "r2", time.Minute, func(ctx context.Context, _ *lease.Held) error {
+	if err := lease.Hold(t.Context(), c.Leases, c.leaseKey(), "r2", time.Minute, func(ctx context.Context, _ *lease.Held) error {
 		return c.CheckOnce(ctx)
 	}); !errors.Is(err, lease.ErrHeld) {
 		t.Fatalf("another replica checks: %v", err)
