@@ -52,12 +52,12 @@ func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 }
 
 // Recorded implements SweepIntake.
-func (a *APIIntake) Recorded(ctx context.Context, u Upload, since time.Time) (string, error) {
+func (a *APIIntake) Recorded(ctx context.Context, u Upload, since time.Time, not func(id string) bool) (string, error) {
 	file, err := a.file(u)
 	if err != nil {
 		return "", err
 	}
-	return a.Client.Find(ctx, file, since)
+	return a.Client.Find(ctx, file, since, not)
 }
 
 // file is the upload as the api's intake takes it.

@@ -3,9 +3,9 @@ import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { AlertIncidentService } from "../alerts/incidents.ts";
-import { AlertSettingsService } from "../alerts/service.ts";
+import { AlertSettingsService, defaultSettings } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
 import type { TokenRepository } from "../auth/repository.ts";
 import { TokenNotRotatable, TokenService } from "../auth/service.ts";
@@ -34,7 +34,6 @@ import { EnvironmentMissing } from "./configuration.ts";
 import {
   PARTNER_USAGE_SQL,
   PgDuplicateCheck,
-  PgEndpointDirectory,
   PgIntakeUnitOfWork,
   PgMessageRepository,
   PgProcessingQueue,
@@ -307,6 +306,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         actor: { kind: "token", id: "0123456789abcdef" },
         reason: "mapping fixed",
         idempotencyKey: "replay-1",
+        deliverAgain: true,
+        flowId: null,
+        newOrders: false,
         at: new Date(),
         ...extra,
       });
@@ -1383,7 +1385,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       }
     });
 
-    it("answers a stored row it cannot read as no saved settings, which can be saved over", async () => {
+    it("answers the defaults for a stored row it cannot read, which can be saved over", async () => {
       const settings = new AlertSettingsService(
         new PgAlertSettingsRepository(api),
         new PgAlertOutbox(api),
@@ -1406,8 +1408,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
             ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
           [environment, JSON.stringify(broken)],
         );
-        // Edited by hand: the worker logs it and alerts from its file; the api says the same.
-        expect(await settings.view("test")).toMatchObject({ savedAt: null });
+        // Edited by hand: the worker logs it and alerts from its file; the api shows the defaults,
+        // and when it was saved, which who saves over it may name.
+        expect(await settings.view("test")).toEqual({
+          settings: defaultSettings("test"),
+          savedAt: expect.any(Date),
+        });
       }
       await settings.save("test", {
         failed: true,
@@ -1482,62 +1488,187 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
-  describe("PgEndpointDirectory", () => {
-    it("gives the partner and the kind of an endpoint by name or id, null for the ERP's partner, and nothing for an unknown or disabled one", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      const idOf = async (name: string) =>
-        String(
-          (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
-        );
-      const id = await idOf("partner-drop");
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
-        id,
-        partnerId: partner,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
-        id: await idOf("erp-despatch"),
-        partnerId: null,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", id)).toEqual({
-        id,
-        partnerId: partner,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
-      expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
-      await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
-      try {
-        expect(await endpoints.endpoint("test", "erp-despatch")).toBeUndefined();
-      } finally {
-        await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
-      }
-    });
-
-    it("gives the largest file an endpoint takes, when its settings say (#398)", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      await owner.query(
-        `UPDATE api.endpoints SET settings = '{"maxFileBytes": 2048}' WHERE name = 'partner-drop'`,
+  describe("a replay that would deliver a file twice (#665, #686)", () => {
+    const setup = async () => {
+      const messages = new PgMessageRepository(api);
+      const mapping = String(
+        (
+          await owner.query("INSERT INTO api.mappings (name) VALUES ($1) RETURNING id", [
+            `twice ${made++}`,
+          ])
+        ).rows[0].id,
       );
-      try {
-        expect(await endpoints.endpoint("test", "partner-drop")).toMatchObject({
-          partnerId: partner,
-          maxFileBytes: 2048,
+      const version = (
+        await owner.query(
+          "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 1, '{}', $2) RETURNING id",
+          [mapping, Buffer.alloc(32)],
+        )
+      ).rows[0].id;
+      const original = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(original);
+      const flow = (
+        await owner.query("SELECT flow_id AS id FROM api.messages WHERE id = $1", [original.id])
+      ).rows[0].id;
+      await owner.query("DELETE FROM api.flow_mappings WHERE flow_id = $1", [flow]);
+      await owner.query(
+        "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+        [flow, version],
+      );
+      const moved = (id: string, to: string, error: object | null = null) =>
+        owner.query("UPDATE api.messages SET state = $2, error = $3::jsonb WHERE id = $1", [
+          id,
+          to,
+          error === null ? null : JSON.stringify(error),
+        ]);
+      const replay = (
+        originalId: string,
+        deliverAgain = false,
+        idempotencyKey = `twice-${made++}`,
+      ) =>
+        messages.replay({
+          id: uuidv7(Date.now()),
+          originalId,
+          environment: "test",
+          production: false,
+          versions: [{ mappingId: mapping, version: 1, status: "draft" }],
+          actor: { kind: "token", id: "0123456789abcdef" },
+          reason: null,
+          idempotencyKey,
+          deliverAgain,
+          flowId: null,
+          newOrders: false,
+          at: new Date(),
         });
-      } finally {
-        await owner.query(`UPDATE api.endpoints SET settings = '{}' WHERE name = 'partner-drop'`);
+      await owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
+      // The one that says what a replay is (0041): a constraint asks for it.
+      await owner.query("ALTER TABLE api.messages ENABLE TRIGGER mark_replay");
+      onTestFinished(async () => {
+        await owner.query("ALTER TABLE api.messages ENABLE TRIGGER USER");
+      });
+      return { messages, original, moved, replay };
+    };
+    const refused = { statusCode: 409, problemCode: "WOULD_DELIVER_AGAIN" };
+
+    it("is refused for every message of the file, until it is asked for", async () => {
+      const { messages, original, moved, replay } = await setup();
+      const failure = { code: "INVALID", message: "x" };
+      await moved(original.id, "failed", failure);
+      expect(await messages.takenOver([original.id])).toEqual(new Map());
+      const first = (await replay(original.id)).message;
+      await expect(replay(original.id)).rejects.toMatchObject(refused);
+      await moved(first.id, "failed", failure);
+      const second = (await replay(first.id)).message;
+      await moved(second.id, "delivered");
+      for (const id of [original.id, first.id, second.id]) {
+        await expect(replay(id), id).rejects.toMatchObject(refused);
       }
-      expect((await endpoints.endpoint("test", "partner-drop"))?.maxFileBytes).toBeUndefined();
+      const other = message();
+      await messages.insert(other);
+      expect(await messages.takenOver([original.id, first.id, second.id, other.id])).toEqual(
+        new Map([
+          [original.id, { id: second.id, state: "delivered" }],
+          [first.id, { id: second.id, state: "delivered" }],
+        ]),
+      );
+      const wanted = (await replay(original.id, true)).message;
+      expect(wanted.replayOf).toBe(original.id);
+      // Another replay of the same file does not go beside it, in whatever state it is.
+      for (const state of ["received", "parsed", "validated", "mapped", "acknowledged"]) {
+        await moved(wanted.id, state);
+        await expect(replay(first.id), state).rejects.toMatchObject({
+          ...refused,
+          message: expect.stringContaining(`Message ${wanted.id}, of the same file, is ${state}`),
+        });
+      }
     });
 
-    it("says whether a partner is one of an environment (#480)", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      expect(await endpoints.partner("test", partner)).toBe(true);
-      expect(await endpoints.partner("production", partner)).toBe(false);
-      expect(await endpoints.partner("test", "9999999")).toBe(false);
-      expect(await endpoints.partner("test", "p1")).toBe(false);
-      expect(await endpoints.partner("test", "99999999999999999999")).toBe(false);
+    it("is not asked about again when a second delivery that was wanted fails", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "delivered");
+      const wanted = (await replay(original.id, true)).message;
+      await moved(wanted.id, "failed", { code: "PROCESSING_STOPPED", message: "x" });
+      expect((await replay(wanted.id)).message.replayOf).toBe(wanted.id);
+      // On its way now: the one that failed is not sent beside it.
+      await expect(replay(wanted.id)).rejects.toMatchObject(refused);
+    });
+
+    it("is refused once what the message replays was delivered after it", async () => {
+      const { original, moved, replay } = await setup();
+      const failure = { code: "DELIVERY_FAILED", message: "x" };
+      await moved(original.id, "failed", failure);
+      const second = (await replay(original.id)).message;
+      await moved(second.id, "failed", failure);
+      // An operator sends the dead letter of the first again: it arrives.
+      await owner.query(
+        "INSERT INTO api.transitions (message_id, from_state, to_state, component, at) VALUES ($1, 'failed', 'delivered', 'worker', now() + interval '1 second')",
+        [original.id],
+      );
+      await moved(original.id, "delivered");
+      await expect(replay(second.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining(`Message ${original.id}, of the same file, is delivered`),
+      });
+    });
+
+    it("gives back the replay made with the same key, without asking", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INVALID", message: "x" });
+      const first = await replay(original.id, false, "the-same-key");
+      expect(await replay(original.id, false, "the-same-key")).toEqual({
+        message: first.message,
+        replayed: true,
+      });
+    });
+
+    it("is refused for a message that failed once some of its files were delivered", async () => {
+      const { original, moved, replay } = await setup();
+      const delivered = (id: string) =>
+        owner.query(
+          `WITH file AS (
+              INSERT INTO api.archive_objects VALUES (sha256($1::text::bytea), 1) RETURNING sha256
+            ), output AS (
+              INSERT INTO api.outputs (message_id, version, mapping_version_ids)
+                VALUES ($1::uuid, 1, '{}') RETURNING id
+            )
+            INSERT INTO api.output_files (output_id, sha256, file_name, delivered_at)
+              SELECT output.id, file.sha256, 'a.csv', now() FROM output, file`,
+          [id],
+        );
+      await moved(original.id, "failed", { code: "DELIVERY_FAILED", message: "x" });
+      const first = (await replay(original.id)).message;
+      await moved(first.id, "failed", { code: "DELIVERY_FAILED", message: "x" });
+      await delivered(first.id);
+      await expect(replay(first.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining("Some of its files were delivered before it failed."),
+      });
+      await expect(replay(original.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining(`Some files of message ${first.id}`),
+      });
+      expect((await replay(first.id, true)).replayed).toBe(false);
+    });
+
+    it("is refused for a file whose interchanges were received in part", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INTERCHANGE_RECEIVED_ALREADY", message: "x" });
+      await expect(replay(original.id)).rejects.toMatchObject(refused);
+      expect((await replay(original.id, true)).replayed).toBe(false);
+    });
+
+    it("is made once by several people at the same moment", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INVALID", message: "x" });
+      const results = await Promise.allSettled([1, 2, 3, 4].map(() => replay(original.id)));
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+        "rejected",
+        "rejected",
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") expect(result.reason).toMatchObject(refused);
+      }
     });
   });
 
@@ -1755,7 +1886,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       const admin = await service.create({ name: "admin", role: "admin" });
       const young = await service.create({ name: "erp", role: "operator" }, admin.token);
       const revoked = await service.revoke(young.token.id, admin.token);
-      expect(revoked?.revokedAt).toEqual(young.token.createdAt);
+      expect(revoked?.token.revokedAt).toEqual(young.token.createdAt);
       expect(await service.verify(young.secret)).toMatchObject({ ok: false, reason: "revoked" });
     });
 

@@ -152,6 +152,16 @@ describe("the audit log covers every write (#149)", () => {
     await call("updatePartner", "PATCH", `/environments/test/partners/${partner.id}`, {
       name: "Retailer SA",
     });
+    await call(
+      "setPartnerNumbering",
+      "PUT",
+      `/environments/test/partners/${partner.id}/numbering`,
+      {
+        prefix: "IC",
+        width: 6,
+        next: 4712,
+      },
+    );
     const endpoint = await call("createEndpoint", "POST", "/environments/test/endpoints", {
       partnerId: partner.id,
       name: "drop",

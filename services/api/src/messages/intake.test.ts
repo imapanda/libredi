@@ -3,12 +3,13 @@ import { type AddressInfo, connect } from "node:net";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it, vi } from "vitest";
-import { buildApp } from "../app.ts";
+import { type AppOptions, buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import type { ApiLimits } from "../limits.ts";
 import { ArchiveObjectGone, IdempotencyConflict, IntakeService } from "./intake.ts";
+import { DEFAULT_PARTNER_LIMITS } from "./partner-limits.ts";
 import {
   type EndpointDirectory,
   type IntakeArchive,
@@ -43,7 +44,7 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 /** A directory of the partners p1 and p2, in every environment, and of no endpoint. */
 const PARTNERS: EndpointDirectory = {
   endpoint: async () => undefined,
-  partner: async (_environment, id) => id === "p1" || id === "p2",
+  partner: async (_environment, id) => (id === "p1" || id === "p2" ? { active: true } : undefined),
 };
 
 function service() {
@@ -167,20 +168,91 @@ describe("IntakeService", () => {
     expect(results.filter((result) => !result.replayed)).toHaveLength(1);
   });
 
-  it("stores the bytes again when retention removed them between the write and the record", async () => {
+  it("asks for the file again when retention removed it between its write and its record", async () => {
     const archive = new MemoryIntakeArchive();
     // The archive has these bytes already, from a message past its retention, and skips the
     // write; retention removes them before the record is written.
     await archive.put(FILE);
+    let removes = true;
     class RemovedMeanwhile extends MemoryMessageRepository {
       override async insert(message: StoredMessage, idempotencyKey?: string): Promise<void> {
-        archive.objects.clear();
+        if (removes) archive.objects.clear();
+        removes = false;
         await super.insert(message, idempotencyKey);
       }
     }
-    const intake = new IntakeService({ archive, messages: new RemovedMeanwhile() });
-    const result = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
-    expect(await archive.stat(result.message.fileSha256)).toEqual({ size: FILE.length });
+    const messages = new RemovedMeanwhile();
+    const intake = new IntakeService({ archive, messages });
+    const file = { environment: "test", partnerId: "p1", bytes: FILE, idempotencyKey: "k1" };
+    await expect(intake.receive(file)).rejects.toMatchObject({
+      statusCode: 503,
+      retryAfterSeconds: 5,
+    });
+    expect(await messages.list({ environment: "test", limit: 10 })).toEqual([]);
+    const { message, replayed } = await intake.receive(file);
+    expect([message.state, replayed]).toEqual(["received", false]);
+    expect(await archive.stat(message.fileSha256)).toEqual({ size: FILE.length });
+  });
+
+  it("takes a file part by part, and keeps nothing of one that fails on the way", async () => {
+    const archive = new MemoryIntakeArchive();
+    const messages = new MemoryMessageRepository();
+    const intake = new IntakeService({
+      archive,
+      messages,
+      partnerLimits: { ...DEFAULT_PARTNER_LIMITS, maxFileBytes: 10 },
+    });
+    async function* parts(...texts: (string | Error)[]) {
+      for (const text of texts) {
+        if (text instanceof Error) throw text;
+        yield new TextEncoder().encode(text);
+      }
+    }
+    const receive = (bytes: AsyncIterable<Uint8Array>, size?: number) =>
+      intake.receive({ environment: "test", partnerId: "p1", bytes, size });
+    const { message } = await receive(parts("UNB+", "12345'"));
+    expect(message).toMatchObject({
+      size: 10,
+      fileSha256: sha256Of(new TextEncoder().encode("UNB+12345'")),
+    });
+    expect(archive.objects.size).toBe(1);
+
+    // Too large, said in advance: not a byte of it is read.
+    let read = false;
+    async function* unread() {
+      read = true;
+      yield new Uint8Array(11);
+    }
+    await expect(receive(unread(), 11)).rejects.toMatchObject({ code: "FILE_TOO_LARGE" });
+    expect(read).toBe(false);
+    // Too large and not said, or said to be smaller: refused as it passes the limit.
+    for (const size of [undefined, 3]) {
+      await expect(receive(parts("12345", "678901"), size)).rejects.toMatchObject({
+        code: "FILE_TOO_LARGE",
+        message: "The file has more than 10 bytes; a partner's file may have 10 at most.",
+      });
+    }
+    await expect(receive(parts())).rejects.toMatchObject({ name: "EmptyFile", statusCode: 400 });
+    await expect(receive(parts("UNB", new Error("aborted")))).rejects.toMatchObject({
+      name: "IncompleteFile",
+      statusCode: 400,
+    });
+    expect(archive.objects.size).toBe(1);
+    expect(await messages.list({ environment: "test", limit: 10 })).toHaveLength(1);
+  });
+
+  it("reads the file of a request sent again to know that it is the same, and does not keep it again", async () => {
+    const archive = new MemoryIntakeArchive();
+    const intake = new IntakeService({ archive });
+    const file = { environment: "test", partnerId: "p1", idempotencyKey: "k1" };
+    const first = await intake.receive({ ...file, bytes: FILE });
+    archive.objects.clear();
+    const again = await intake.receive({ ...file, bytes: FILE });
+    expect([again.replayed, again.message.id]).toEqual([true, first.message.id]);
+    await expect(intake.receive({ ...file, bytes: OTHER })).rejects.toMatchObject({
+      name: "IdempotencyConflict",
+    });
+    expect(archive.objects.size).toBe(0);
   });
 
   it("refuses, records nothing and asks for a retry when a connector's file went before its record", async () => {
@@ -518,11 +590,11 @@ describe("POST /messages/archived", () => {
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7" || idOrName === "retailer sftp"
-          ? { id: "7", partnerId: "p1" }
+          ? { id: "7", partnerId: "p1", enabled: true }
           : idOrName === "8" || idOrName === "erp out"
-            ? { id: "8", partnerId: null }
+            ? { id: "8", partnerId: null, enabled: true }
             : idOrName === "9" || idOrName === "erp-sftp"
-              ? { id: "9", partnerId: null, kind: "sftp-folder" }
+              ? { id: "9", partnerId: null, kind: "sftp-folder", enabled: true }
               : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
@@ -1212,13 +1284,18 @@ describe("ids, cursors and uploads (#469)", () => {
         await new Promise<void>((resolve) => socket.destroy() && socket.once("close", resolve));
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
+      const next = () =>
+        call(
+          "POST",
+          "/messages?environment=test&partnerId=p1",
+          new TextEncoder().encode("UNB+next'"),
+        );
+      // The files of the clients that left are still being written: their places are taken.
+      const early = await next();
+      expect(early.statusCode).toBe(503);
+      expect(early.json()).toMatchObject({ code: "OVERLOADED" });
       state.release();
-      const sent = await call(
-        "POST",
-        "/messages?environment=test&partnerId=p1",
-        new TextEncoder().encode("UNB+next'"),
-      );
-      expect(sent.statusCode).toBe(201);
+      await expect.poll(async () => (await next()).statusCode).toBe(201);
     } finally {
       await app.close();
     }
@@ -1251,7 +1328,11 @@ describe("downloads", () => {
     return { archive, state };
   }
 
-  async function setup(archive: IntakeArchive, limits: Partial<ApiLimits> = {}) {
+  async function setup(
+    archive: IntakeArchive,
+    limits: Partial<ApiLimits> = {},
+    options: AppOptions = {},
+  ) {
     const tokens = new TokenService(new InMemoryTokenRepository());
     const secrets = await Promise.all(
       ["first", "second", "third"].map(
@@ -1260,7 +1341,7 @@ describe("downloads", () => {
     );
     const intake = new IntakeService({ archive, endpoints: PARTNERS });
     const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
-    const app = buildApp({ tokens, intake, limits });
+    const app = buildApp({ tokens, intake, limits, ...options });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const { port } = app.server.address() as AddressInfo;
     const url = `http://127.0.0.1:${port}/messages/${message.id}/content`;
@@ -1368,6 +1449,26 @@ describe("downloads", () => {
       expect(state.open).toBe(1);
       letGo();
       await vi.waitFor(() => expect(state.open).toBe(0));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("sends as many files at once as the operator says", async () => {
+    const { archive } = largeFiles(50);
+    const downloadsAtOnce = CONCURRENT_DOWNLOADS + 1;
+    const { app, get, stalled } = await setup(archive, {}, { downloadsAtOnce });
+    try {
+      const sockets = [];
+      for (let n = 0; n < downloadsAtOnce; n++) {
+        const { socket, start } = await stalled(Math.floor(n / CONCURRENT_DOWNLOADS_PER_TOKEN));
+        expect(start).toContain("HTTP/1.1 200");
+        sockets.push(socket);
+      }
+      const more = await get(2);
+      expect(more.status).toBe(503);
+      expect(((await more.json()) as { detail: string }).detail).toContain("This replica sends");
+      for (const socket of sockets) socket.destroy();
     } finally {
       await app.close();
     }

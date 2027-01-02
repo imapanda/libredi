@@ -60,7 +60,7 @@ const BODIES: Readonly<Record<string, (environment: string) => object>> = {
 /** The partner p1 of each environment: a file sent to the api names its partner (#480). */
 const PARTNERS: EndpointDirectory = {
   endpoint: async () => undefined,
-  partner: async (_environment, id) => id === "p1",
+  partner: async (_environment, id) => (id === "p1" ? { active: true } : undefined),
 };
 
 async function setup() {

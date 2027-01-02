@@ -84,6 +84,8 @@ const time = (what: string) =>
     .describe(what);
 
 type ReplayBody = Parameters<LibrediApi["replayMessages"]>[0]["body"];
+type OneReplayBody = Parameters<LibrediApi["replayMessage"]>[0]["body"];
+const ONE_FOR_A_FLOW = "`flowId` is for one message: replay each in a call of its own";
 
 /** What was received, what happened to it, and sending it again in test. */
 export function registerMessageTools(tools: Toolbox): void {
@@ -331,7 +333,7 @@ export function registerMessageTools(tools: Toolbox): void {
     name: "replay_messages",
     title: "Replay messages in test",
     description:
-      "Replays 1 to 100 messages of a test environment: each runs again from its file, as a new message linked to the original. Use it once the cause of a failure is fixed (the partner's identifiers, an endpoint, the flow, its mapping), and not to try an input, which run_mapping does without a message. Only `failed`, `delivered` and `acknowledged` messages are replayed, and a delivered one is delivered again. Gives what became of each message, with the id of its replay: follow it with get_message. In production a person replays, in the console.",
+      "Replays 1 to 100 messages of a test environment: each runs again from its file, as a new message linked to the original. Use it once the cause of a failure is fixed (the partner's identifiers, an endpoint, the flow, its mapping), and not to try an input, which run_mapping does without a message. Only `failed`, `delivered` and `acknowledged` messages are replayed. One whose file was delivered already, or is on its way by another replay, is refused (WOULD_DELIVER_AGAIN): name it in `deliverAgain` once the user wants the file delivered a second time. One that had no flow runs the flow that handles it now; when several could, it is refused (FLOW_AMBIGUOUS): replay it alone, with `flowId`. Gives what became of each message, with the id of its replay: follow it with get_message. In production a person replays, in the console.",
     input: {
       environment: testEnvironment,
       messageIds: z
@@ -339,6 +341,16 @@ export function registerMessageTools(tools: Toolbox): void {
         .min(1)
         .max(100)
         .describe("The ids of the messages to replay."),
+      deliverAgain: z
+        .array(z.string().regex(MESSAGE_ID))
+        .max(100)
+        .optional()
+        .describe(
+          "Those of `messageIds` whose file the user wants delivered again, although it was delivered already or is on its way.",
+        ),
+      flowId: itemId(
+        "For one message that had no flow, when several could handle it: the one that does (its id, from list_flows).",
+      ).optional(),
       mappings,
       reason: z
         .string()
@@ -373,19 +385,51 @@ export function registerMessageTools(tools: Toolbox): void {
         (m) => m.environment !== input.environment || !replayable.includes(m.state ?? ""),
       );
       const unread = input.messageIds.length - looked.length;
+      const again = messages.filter(
+        ({ id, state }) =>
+          (state === "delivered" || state === "acknowledged") &&
+          !(input.deliverAgain ?? []).includes(id),
+      );
       return {
         would: `replay ${input.messageIds.length} messages in ${input.environment} with ${input.mappings === undefined ? "the versions their flows run now" : input.mappings.map((m) => `${m.mappingId}@${m.version}`).join(", ")}${unread > 0 ? ` (the first ${looked.length} were looked at)` : ""}`,
         details: messages,
-        problems: refused.map((m) =>
-          m.environment === input.environment
-            ? `message ${m.id} is ${m.state}, not failed, delivered or acknowledged`
-            : `there is no message ${m.id} in ${input.environment}`,
-        ),
+        problems: [
+          ...(input.flowId !== undefined && input.messageIds.length > 1 ? [ONE_FOR_A_FLOW] : []),
+          ...refused.map((m) =>
+            m.environment === input.environment
+              ? `message ${m.id} is ${m.state}, not failed, delivered or acknowledged`
+              : `there is no message ${m.id} in ${input.environment}`,
+          ),
+          ...again
+            .filter((m) => !refused.includes(m))
+            .map(
+              (m) =>
+                `message ${m.id} is ${m.state}: its file would be delivered again (ask the user, then name it in deliverAgain)`,
+            ),
+        ],
       };
     },
     run: async (input, api) => {
+      const [id, ...others] = input.messageIds;
+      if (input.flowId !== undefined && id !== undefined) {
+        if (others.length > 0) return result(`Nothing was replayed: ${ONE_FOR_A_FLOW}.`, true);
+        const replay = await api.replayMessage({
+          params: { environment: input.environment, id },
+          headers: { "Idempotency-Key": input.idempotency_key },
+          body: given({
+            flowId: input.flowId,
+            deliverAgain: (input.deliverAgain ?? []).includes(id) ? true : undefined,
+            mappings: input.mappings,
+            reason: input.reason,
+          }) as OneReplayBody,
+        });
+        return result(
+          `Replayed with flow ${input.flowId}, now or before with this key. Follow the replay with get_message (its id is replayId).\n${untrusted(json([{ messageId: id, replayId: replay.id }]))}`,
+        );
+      }
       const body = given({
         messageIds: input.messageIds,
+        deliverAgain: input.deliverAgain,
         mappings: input.mappings,
         reason: input.reason,
       }) as unknown as ReplayBody;

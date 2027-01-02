@@ -29,9 +29,11 @@ export interface LibrediApi {
   /** Say "I am on it" for an incident. */
   acknowledgeAlertIncident(input: { params: { environment: "test" | "production"; incident: string }; body: Schemas["AlertAcknowledge"] }, options?: CallOptions): Promise<Schemas["AlertIncident"]>;
   /** List the endpoints of an environment. */
-  listEndpoints(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
+  listEndpoints(input: { params: { environment: string }; query?: { name?: string; partnerId?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
   /** Create an endpoint. */
   createEndpoint(input: { params: { environment: string }; body: Schemas["NewEndpoint"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
+  /** Read an endpoint of an environment. */
+  getEndpoint(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
   /** Change an endpoint. */
   updateEndpoint(input: { params: { environment: string; id: string }; body: Schemas["EndpointUpdate"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
   /** Which secrets of an endpoint are stored. */
@@ -43,13 +45,15 @@ export interface LibrediApi {
   /** Test the connection to an endpoint. */
   testEndpoint(input: { params: { environment: string; id: string }; query?: { write?: "true" | "false" } }, options?: CallOptions): Promise<Schemas["EndpointTestResult"]>;
   /** List the flows of an environment. */
-  listFlows(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["FlowList"]>;
+  listFlows(input: { params: { environment: string }; query?: { name?: string; partnerId?: string; endpointId?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["FlowList"]>;
   /** Create a flow. */
   createFlow(input: { params: { environment: string }; body: Schemas["NewFlow"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
+  /** Read a flow of an environment. */
+  getFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["Flow"]>;
   /** Change a flow. */
   updateFlow(input: { params: { environment: string; id: string }; body: Schemas["FlowUpdate"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
   /** Promote a flow to production. */
-  promoteFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
+  promoteFlow(input: { params: { environment: string; id: string }; body: Schemas["PromotionRequest"] }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
   /** Check a promotion without promoting. */
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
@@ -61,11 +65,17 @@ export interface LibrediApi {
   /** Replay a message, as a new message. */
   replayMessage(input: { params: { environment: string; id: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** List the partners of an environment. */
-  listPartners(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["PartnerList"]>;
+  listPartners(input: { params: { environment: string }; query?: { name?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["PartnerList"]>;
   /** Create a partner in an environment. */
   createPartner(input: { params: { environment: string }; body: Schemas["NewPartner"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Read a partner of an environment. */
+  getPartner(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["Partner"]>;
   /** Change a partner of an environment. */
   updatePartner(input: { params: { environment: string; id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Say how the interchanges to a partner are numbered. */
+  getPartnerNumbering(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["InterchangeNumbering"]>;
+  /** Set how the interchanges to a partner are numbered. */
+  setPartnerNumbering(input: { params: { environment: string; id: string }; body: Schemas["NewInterchangeNumbering"] }, options?: CallOptions): Promise<Schemas["InterchangeNumbering"]>;
   /** What samples are validated against. */
   getSampleLibrary(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["SampleLibraryView"]>;
   /** Validate a sample file in test. */
@@ -81,11 +91,13 @@ export interface LibrediApi {
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** List the mappings. */
-  listMappings(options?: CallOptions): Promise<Schemas["MappingList"]>;
+  listMappings(input?: { query?: { name?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["MappingList"]>;
   /** Create a mapping. */
   createMapping(input: { body: Schemas["NewMapping"] }, options?: CallOptions): Promise<Schemas["Mapping"]>;
+  /** Read a mapping. */
+  getMapping(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["Mapping"]>;
   /** List the versions of a mapping. */
-  listMappingVersions(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["MappingVersionList"]>;
+  listMappingVersions(input: { params: { id: string }; query?: { limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["MappingVersionList"]>;
   /** Add a version to a mapping. */
   createMappingVersion(input: { params: { id: string }; body: Schemas["NewMappingVersion"] }, options?: CallOptions): Promise<Schemas["MappingVersion"]>;
   /** Read a version of a mapping. */
@@ -134,6 +146,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     acknowledgeAlertIncident: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alerts/{incident}/acknowledge", statuses: [200, 201] }, input, options),
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
+    getEndpoint: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
     updateEndpoint: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
     listEndpointSecrets: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints/{id}/secrets", statuses: [200] }, input, options),
     setEndpointSecret: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/endpoints/{id}/secrets/{field}", statuses: [200] }, input, options),
@@ -141,6 +154,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     testEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints/{id}/test", statuses: [200] }, input, options),
     listFlows: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/flows", statuses: [200] }, input, options),
     createFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows", statuses: [201] }, input, options),
+    getFlow: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),
     updateFlow: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
@@ -150,7 +164,10 @@ export function bindOperations(transport: Transport): LibrediApi {
     replayMessage: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/replay", statuses: [200, 201] }, input, options),
     listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
+    getPartner: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
     updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
+    getPartnerNumbering: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners/{id}/numbering", statuses: [200] }, input, options),
+    setPartnerNumbering: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/partners/{id}/numbering", statuses: [200] }, input, options),
     getSampleLibrary: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/samples/library", statuses: [200] }, input, options),
     validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
     listSpecifications: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications", statuses: [200] }, input, options),
@@ -158,8 +175,9 @@ export function bindOperations(transport: Transport): LibrediApi {
     getSpecification: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications/{id}", statuses: [200] }, input, options),
     deleteSpecification: (input, options) => transport.call({ method: "DELETE", path: "/environments/{environment}/specifications/{id}", statuses: [204] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
-    listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
+    listMappings: (input, options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, input, options),
     createMapping: (input, options) => transport.call({ method: "POST", path: "/mappings", statuses: [201] }, input, options),
+    getMapping: (input, options) => transport.call({ method: "GET", path: "/mappings/{id}", statuses: [200] }, input, options),
     listMappingVersions: (input, options) => transport.call({ method: "GET", path: "/mappings/{id}/versions", statuses: [200] }, input, options),
     createMappingVersion: (input, options) => transport.call({ method: "POST", path: "/mappings/{id}/versions", statuses: [201] }, input, options),
     getMappingVersion: (input, options) => transport.call({ method: "GET", path: "/mappings/{id}/versions/{version}", statuses: [200] }, input, options),

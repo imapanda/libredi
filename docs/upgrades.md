@@ -113,6 +113,12 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
   After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
   counts the refused ones by reason, and the same page says what each reason asks for.
+- **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
+  take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
+  one folder: such a configuration started before, and each file went to whichever looked first.
+  Give each endpoint its own `allowedSenders`, or its own `pattern` or `dir`, before you upgrade. Look
+  too for the pairs that the connectors cannot see, such as two patterns that fit one file
+  ([connectors](connectors.md#files-in)).
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -132,6 +138,19 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Lenient validation** (#704) is refused by the api, but from a flow that has it already, and
+  gone from the console: it never changed anything. What a partner may bend is said rule by rule,
+  in the `overrides` of its flow, which the worker now applies (#711, [the partner's
+  rules](../contracts/flow/README.md#the-partners-rules)).
+- **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
+  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
+  the settings of its flows before you upgrade
+  ([flow](../contracts/flow/README.md#in-the-database)).
+- **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
+  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  upgrade were not recorded, so a copy of one is still processed. A partner that starts its
+  references again had its new orders processed until now: they become duplicates. Ask it for
+  references of its own for each interchange, and for those orders again under new ones.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
@@ -152,6 +171,67 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
+  and a partner with `active: false` still let files in. From this version on, the api takes none
+  ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
+  until they are turned on again, and a file sent under the name of one that waits replaces it.
+  Before you upgrade, list those that received a message in the last 90 days, and turn on again
+  those you still use: a partner in the console, an endpoint with
+  `PATCH /api/environments/<env>/endpoints/<id>` and `{"enabled": true}`:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, 'endpoint' AS what, n.id, n.name, max(m.received_at) AS last_file
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      JOIN api.messages m ON m.endpoint_id = n.id AND m.environment_id = n.environment_id
+      WHERE NOT n.enabled AND m.received_at > now() - interval '90 days' AND m.replay_of IS NULL
+      GROUP BY e.key, n.id, n.name
+    UNION ALL
+    SELECT e.key, 'partner', p.id, p.name, max(m.received_at)
+      FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+      JOIN api.messages m ON m.partner_id = p.id AND m.environment_id = p.environment_id
+      WHERE NOT p.active AND m.direction = 'inbound' AND m.received_at > now() - interval '90 days'
+        AND m.replay_of IS NULL
+      GROUP BY e.key, p.id, p.name
+    ORDER BY 1, 2, 4;"
+  ```
+
+- **Settings of the endpoints** (#469): more names hold a secret, and are refused with a value when
+  an endpoint is saved (`bearer`, `auth`, `hmac`, `pw`, `apikeys`, `privateKeyPem`, an address with
+  a password). What was saved before keeps working, and only administrators read it. This query
+  lists what to look at, by the name of the setting, and it may list one that holds no secret. Put
+  each secret in a [stored secret](connectors.md#stored-secrets), name it by reference, and change
+  the secret itself if others may have read it:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, n.id, n.name, x.setting
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      CROSS JOIN LATERAL (
+        SELECT s->>'key' AS setting
+          FROM jsonb_path_query(n.settings, '$.** ? (@.type() == \"object\").keyvalue()') s
+          WHERE s->>'key' ~* '((password|secret|token|credential|api[ _-]?key)s?|pass(wd|phrase)?|pwd?|key|auth(orization)?|bearer|hmac)[ _-]?(pem|base64|hex|value|text)?$'
+            AND NOT s->>'key' ~* '(public|host)[ _-]?key$'
+            AND jsonb_typeof(s->'value') NOT IN ('null', 'boolean')
+            AND NOT (jsonb_typeof(s->'value') = 'object' AND s->'value' ?| ARRAY['stored', 'env', 'file'])
+        UNION
+        SELECT 'an address with a password' FROM jsonb_path_query(n.settings, '$.**') v
+          WHERE jsonb_typeof(v) = 'string'
+            AND v #>> '{}' ~* '^ *(https?:/*[^/@]+@|[a-z][a-z0-9+.-]*:/*[^/@:]*:[^/@]+@)'
+      ) x
+      ORDER BY 1, 2, 4;"
+  ```
+
+- **The console that alerts link to** (#634): saving the alert settings refuses a `consoleUrl` over
+  `http://`, except on the machine itself (`http://localhost:8080`). Settings saved before, and those
+  of the worker's file, keep alerting, and the worker says at start what to correct.
+- **Promotions through the api** (#687): a program that promotes flows sends the report it read,
+  `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
+  without it the answer is 400. The console of the same version does it.
+- **Replays through the api** (#665, #686): a program that replays a message whose file was delivered,
+  by it or by another replay, says so with `"deliverAgain": true`, and in a replay of several with the
+  list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409
+  (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -166,14 +246,19 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 ```
 
-It gets and checks the files of the new version and puts them in place, keeping `.env`,
-`config/`, `data/` and `compose.override.yaml`. Then it runs the
-[checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack:
-when one lists something, it stops there and the old version keeps running; fix it, then run the
-same command again. It does not recheck the mappings: do it first, from a checkout of the new
-version (step 2 of a git checkout). Then it pulls the new images while the old version runs,
-stops the services that take files, backs up and checks the backup, and starts the new version,
-whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
+It gets and checks the files of the new version and puts them in place, keeping `.env`, `config/`,
+`data/` and `compose.override.yaml`. It stops there, while the old version runs, when Docker Compose
+refuses the result (an override that names what the new version no longer has), and says why. Then
+it runs the [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running
+stack: when one lists something, it stops there and the old version keeps running; fix it, then run
+the same command again. When all that is listed is past and cannot be fixed (a test file received
+from no partner stays in the list for 90 days), `--accept-checks` goes on all the same. It does not
+recheck the mappings: do it first, from a checkout of the new version (step 2 of a git checkout).
+Then it pulls the new images while the old version runs, asks them how long their migrations would
+hold the large tables, and stops there when that is over the limit
+(`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it), stops the services that take files, backs
+up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
+install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -257,8 +342,8 @@ built (step 3) and while the old version runs. It only reads, and exits with 1 o
 docker compose run --rm --no-deps migrate node dist/migrate.js --plan
 ```
 
-`install.sh --upgrade` does not ask it beforehand: over the limit, its start fails with the services
-stopped and the database unchanged. Set the variable in `.env`, then run the same command again.
+`install.sh --upgrade` asks it of the new version before it stops anything, and goes no further over
+the limit: set the variable in `.env`, then run the same command again.
 
 | Migration | Holds | Measured |
 | --- | --- | --- |
@@ -274,33 +359,67 @@ it). Their own durations, which add to the time a table stays locked, are in the
 ## Rolling back
 
 Migrations never run backwards: going back to the earlier version is a restore of the backup taken
-before the upgrade, into a **fresh** database of the earlier version. Restoring over the upgraded
-database would remove only what the backup holds: a table that a newer migration added would stay,
-and the next upgrade would fail on it.
+before the upgrade, with the scripts of the newer version, then the files and images of the earlier
+one. The restore goes into an empty database and sets the upgraded one aside
+([backup](backup.md#restore)): nothing of the newer version stays in it, and nothing is deleted. The
+private key of the backups must be there for the time of the restore, unless the backup is not
+encrypted.
 
-First prove that the backup restores (`scripts/verify-backup.sh`, where the private key is): the
-next steps remove the database volume, which holds the SFTP gateway's database too.
+**1. Restore the backup**, in the folder of the stack, with the newer version's files still there:
 
 ```bash
-docker compose down                          # keeps the volumes
+docker compose stop api worker connectors sftp-gateway
+scripts/restore.sh backups/before-v<newer>-<time> --signer ~/backup-signing.key.pub \
+  --identity /dev/shm/libredi-backup.key --no-config --keep-numbering --yes
+```
+
+`--keep-numbering` goes on from the numbers used since the upgrade: without it, the next interchanges
+would repeat references that partners have seen, and be dropped as duplicates. `--no-config` leaves
+the configuration folder as it is; leave it out to take back the one of before the upgrade too. Do
+not start the services yet: the newer version would migrate the restored database forward again.
+
+**2. Start the earlier version.** An installation of `install.sh`, with the `install.sh` of the
+newer version:
+
+```bash
+sh install.sh --upgrade --allow-downgrade --version v<earlier> --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
+```
+
+It refuses while the database has a migration that the earlier version does not know: the restore
+of step 1 comes first. It puts the files of the earlier version in place, pulls its images, backs up
+the restored database, and starts it. When a step fails, the services stay stopped.
+
+A git checkout:
+
+```bash
 git checkout v<earlier version>
 docker compose build
-docker volume ls | grep postgres-data         # <project>_postgres-data, libredi_ by default
-docker volume rm libredi_postgres-data        # the database only: the backup holds it
-docker compose up --detach --wait postgres    # an empty database, and nothing that takes files
-docker compose run --rm migrate               # the schema and roles of the earlier version
-scripts/restore.sh /backups/libredi-before-v<version> --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key --archive ./data/archive --yes
 docker compose up --wait
 ```
 
-- **What is lost**: the messages received and the changes made since the upgrade. Their files stay
-  in the archive (a restore never removes an object), but the database no longer knows them: ask
-  the partners to send them again, or take them again from the ERP.
-- **To which versions**: back to a version whose PostgreSQL image has age, that is one with these
-  scripts (1.0.0-rc.1 and later).
+- **What is lost**: the messages received and the changes made since the upgrade, until you take them
+  back by hand. They can be read in the database set aside, and their files stay in the archive (a
+  restore never removes an object). **Ask again only for what the newer version did not finish**: a
+  message that it delivered would be delivered twice, an order twice in the ERP, an invoice to the
+  partner under a new reference, and the restored database cannot know. These are to be sent again,
+  by the partner or from the ERP (give the name that `restore.sh` printed, and the time of the
+  backup):
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi_before_<time> -c "SELECT m.received_at, e.key AS environment, p.name AS partner, m.direction, m.file_name, m.state FROM api.messages m JOIN api.environments e ON e.id = m.environment_id LEFT JOIN api.partners p ON p.id = m.partner_id WHERE m.received_at > '<time of the backup>' AND m.state NOT IN ('delivered', 'acknowledged', 'duplicate') ORDER BY 1"
+  ```
+
+  Partners, endpoints and tokens made since the upgrade are to be made again; the script names the
+  counters of partners that the backup does not have.
+- **What runs again**: the jobs that waited when the backup was made. The upgrade stops the services
+  before its backup, so few do; a message delivered since, from a job of the backup, is delivered
+  again.
+- **To which versions**: back to 1.0.0-rc.1 and later.
 - The SFTP gateway's host keys and folders are in volumes of their own, kept; its database is
   restored with the rest.
+- **Once the earlier version has run for a while**, drop the databases set aside, with the commands
+  that `restore.sh` printed.
 
 ## The upgrade drill
 
@@ -327,7 +446,11 @@ fictitious data:
    the server's banner, which names its version); that the order that waited is delivered by the
    new worker; and that the queues end empty, with no dead letter more than before.
 
-It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
+The way back is tried by `scripts/test-install.sh --upgrade-from v<earlier>`, on a fresh machine with
+the published images: it installs the earlier release, upgrades it, refuses to go back without a
+restore, then [rolls back](#rolling-back) as above and looks for what came before and after.
+
+The drill takes about 20 minutes (two versions are built). CI runs it every week and on every pull
 request that adds a migration ([CI](ci-cd.md#upgrade-drill)).
 
 ## Checks before an upgrade
@@ -339,6 +462,8 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
+| `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
 
 ## Rules for changes
