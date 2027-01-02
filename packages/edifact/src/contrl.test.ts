@@ -51,6 +51,69 @@ const summaryOf = (bytes: Uint8Array): InterchangeSummary => {
   return summary;
 };
 
+describe("the test indicator of a CONTRL (UNB 0035)", () => {
+  const unbOf = (bytes: Uint8Array | null | undefined) =>
+    textOf(bytes as Uint8Array)
+      .split("\n")
+      .find((line) => line.startsWith("UNB"));
+  const real = readSample("valid", "orders-d96a-s3-unoa-multi-message");
+  const test = readSample("valid", "orders-d01b-s3-unoa-test-interchange");
+
+  it("is read from the interchange answered", () => {
+    expect(summaryOf(test).testIndicator).toBe(true);
+    expect(summaryOf(real).testIndicator).toBe(false);
+  });
+
+  it("is that of the interchange answered, unless the writer sends nothing but tests", () => {
+    const answer = (bytes: Uint8Array, options: Partial<ContrlOptions> = {}) =>
+      unbOf(contrl(summaryOf(bytes), { reference: "C1", now: NOW, always: true, ...options }));
+    expect(answer(real)).toMatch(/\+C1'$/);
+    expect(answer(test)).toMatch(/\+C1\+\+\+\+\+\+1'$/);
+    expect(answer(real, { test: true })).toMatch(/\+C1\+\+\+\+\+\+1'$/);
+    // A test is never answered as if it were real.
+    expect(answer(test, { test: false })).toMatch(/\+C1\+\+\+\+\+\+1'$/);
+  });
+
+  it("leaves a CONTRL that is valid", () => {
+    const answer = contrl(summaryOf(test), { reference: "C1", now: NOW });
+    expect(validate(answer as Uint8Array).issues).toEqual([]);
+  });
+});
+
+describe("what a CONTRL read says of an interchange", () => {
+  const read = (...segments: string[]) =>
+    readContrl(
+      bytesOf(
+        `UNB+UNOA:3+A+B+301015:0830+1'UNH+1+CONTRL:D:3:UN'${segments.join("")}UNT+${segments.length + 2}+1'UNZ+1+1'`,
+      ),
+    );
+  const outcome = (...segments: string[]) =>
+    read(...segments).acknowledgements.map((acknowledgement) => acknowledgement.outcome);
+
+  it("is a rejection when a message of it is rejected, though the interchange was only received", () => {
+    expect(outcome("UCI+I1+A+B+8'")).toEqual(["received"]);
+    expect(outcome("UCI+I1+A+B+8'", "UCM+1+ORDERS:D:96A:UN+4+12'")).toEqual(["partially_rejected"]);
+    expect(outcome("UCI+I1+A+B+8'", "UCM+1+ORDERS:D:96A:UN+7'")).toEqual(["received"]);
+  });
+
+  it("is unknown when an action, of the interchange or of a message, is not one of the standard", () => {
+    expect(outcome("UCI+I1+A+B+5'")).toEqual(["unknown"]);
+    expect(outcome("UCI+I1+A+B'")).toEqual(["unknown"]);
+    expect(outcome("UCI+I1+A+B+7'", "UCM+1+ORDERS:D:96A:UN+5'")).toEqual(["unknown"]);
+    // What is rejected is known, whatever else is not.
+    expect(
+      outcome("UCI+I1+A+B+7'", "UCM+1+ORDERS:D:96A:UN+5'", "UCM+2+ORDERS:D:96A:UN+4+12'"),
+    ).toEqual(["partially_rejected"]);
+    expect(outcome("UCI+I1+A+B+4'", "UCM+1+ORDERS:D:96A:UN+5'")).toEqual(["rejected"]);
+  });
+
+  it("is not whole when a part of it names no interchange", () => {
+    expect(read("UCI+I1+A+B+7'").complete).toBe(true);
+    expect(read("UCM+1+ORDERS:D:96A:UN+4+12'", "UCI+I1+A+B+7'").complete).toBe(false);
+    expect(read().complete).toBe(false);
+  });
+});
+
 describe("a CONTRL written from what a validation found", () => {
   it.each(ANSWERS)(
     "%s is what is written for the interchange it answers",
@@ -744,7 +807,12 @@ describe("what the review of the CONTRL found", () => {
     const cut = readContrl(
       bytesOf("UNB+UNOA:3+B:1+A:1+301015:0830+C1'UNH+1+CONTRL:D:3:UN'UCI+R1+A:1+B:1+7"),
     );
-    expect(cut).toEqual({ acknowledgements: [], complete: false });
+    expect(cut).toMatchObject({
+      acknowledgements: [],
+      complete: false,
+      stopped: { code: "UNEXPECTED_END_OF_FILE", segment: 3, tag: "UCI" },
+    });
+    expect(readContrl(bytesOf(grouped))).toMatchObject({ complete: true, stopped: null });
     const twoThenDamage = `${grouped}UNH+2+CONTRL:D:3:UN'UCI+R9`;
     const partial = readContrl(bytesOf(twoThenDamage));
     expect(partial.complete).toBe(false);

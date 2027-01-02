@@ -11,8 +11,9 @@ flowchart LR
     merge --> post["On main: CI, CodeQL,<br/>Scorecard"]
     merge --> edge["Images on GHCR<br/>tag edge"]
     merge --> rp["Release PR updated<br/>(release-please)"]
-    rp -->|merged| release["Tag vX.Y.Z +<br/>GitHub Release"]
-    release --> images["Images on GHCR<br/>tag X.Y.Z, signed"]
+    rp -->|merged, by hand| bundle["Files of the release,<br/>signed, and tag vX.Y.Z"]
+    bundle --> images["Images on GHCR<br/>tag X.Y.Z, signed"]
+    images -->|by hand| release["GitHub Release"]
 ```
 
 1. A contributor opens a pull request against `main`. Workflows run on every push to it.
@@ -20,7 +21,8 @@ flowchart LR
    date with `main`, and every review conversation is resolved.
 3. The pull request is squash-merged. Its Conventional Commit title becomes the commit message.
 4. On `main`, release-please updates a release pull request with the next version and the
-   changelog. Merging it creates the tag and the GitHub Release.
+   changelog. Once it is merged, a maintainer makes the signed files, tags the commit, waits for its
+   images, and publishes the release ([release checklist](release-checklist.md#cutting-the-release)).
 
 ## Workflows
 
@@ -31,7 +33,7 @@ flowchart LR
 | [`dco.yml`](../.github/workflows/dco.yml)                     | pull requests                  | DCO sign-off of every commit                  |
 | [`codeql.yml`](../.github/workflows/codeql.yml)               | pull requests, `main`, weekly  | CodeQL: workflows, TypeScript and Go          |
 | [`scorecard.yml`](../.github/workflows/scorecard.yml)         | `main`, weekly                 | OpenSSF Scorecard and README badge            |
-| [`release.yml`](../.github/workflows/release.yml)             | `main`                         | Release pull request, tags and releases       |
+| [`release.yml`](../.github/workflows/release.yml)             | `main`                         | The release pull request                      |
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
@@ -107,8 +109,9 @@ flowchart LR
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
 by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
-backup scripts or the restore drill. It is not required to merge: it builds every image and runs
-the whole chain with fictitious data, about twelve minutes, too long for each pull request.
+suite itself, the backup scripts or the restore drill. It is not required to merge: it builds every
+image and runs the whole chain with fictitious data, about fifteen minutes, too long for each pull
+request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
@@ -117,6 +120,15 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
 - **#452**: the two flows are created through the api; the flow of orders is promoted to
   production, which runs its promoted mapping version only while test runs a new draft, and the
   new version once it is promoted too (`e2e/promotion.sh`).
+- **The first production setup** (`e2e/pilot.sh`): two partners with servers of their own, one over
+  SFTP (OpenSSH, its host key pinned) and one over FTP with TLS (its certificate checked), set up
+  through the api as an operator does. With each, an order polled from its server and the CONTRL it
+  asked for, and a despatch pushed there, which the partner's CONTRL acknowledges. Then a despatch
+  the partner refuses, and its replay as the console sends it; an order with an error and its
+  negative CONTRL; an interchange received again; a file of exactly the size limit (50 MiB) and one
+  a byte larger; a partner at its daily limit; and the flows promoted to production, on
+  endpoints of their own. It ends with the accounts: every file sent is one message, and the files
+  the partners and the ERP hold are those the api recorded as delivered, byte for byte.
 - **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60
   orders dropped at once in the partner's folder, which three replicas of the connectors poll under
   their leases. Each order must be one message and one CSV, and the replicas' own counters, added
@@ -206,6 +218,13 @@ the registry again, six times over 45 seconds (each call at most 2 minutes), bef
 and waits for a tag it moved to point to the new index. Before it is signed, the index read back
 must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
 checks all of it with a stand-in for `docker`.
+
+**What runs in those builds is pinned by digest**, like the base images: BuildKit (with the
+Dockerfile frontend it contains, so no Dockerfile has a `# syntax=` line, which would pull another
+one by tag) and the scanner that writes the SBOM. Their versions, and that of the cosign image of
+`install.sh`, are in [`.github/build-tools/Dockerfile`](../.github/build-tools/Dockerfile), a file that
+is never built: Dependabot updates it with the base images. `scripts/check-pins.sh` fails when a
+Dockerfile, `images.yml` or `install.sh` uses anything else.
 
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
@@ -303,14 +322,17 @@ Releases are **immutable once published**: no file can be added to one afterward
 are made first, by hand (**Actions**, **Bundle**, *Run workflow* on `main`, with the version), at
 the commit the release will be tagged on, and attached when the release is created: `gh release
 create` uploads them to a draft and publishes it only then ([release checklist](release-checklist.md)).
+For the same reason, release-please never publishes (`skip-github-release`): its release would have
+none of these files, and every `install.sh` without `--version` would look for them in vain.
 The run also signs a provenance attestation of the archive and of `install.sh`, and checks the
 signature and the checksums as `install.sh` does. Nothing is published by the workflow. Its job
 runs in the environment `release`: with required reviewers set there, a maintainer approves each
 run before it may sign, so that a write token alone cannot have a version signed.
 
-`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
-is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
-To check them by hand:
+`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and `SHA256SUMS`
+against its signature, pinned to the identity of `bundle.yml` on `main`. It then checks the signature
+of each image, pinned to the identity of `images.yml` at the tag of the version, and runs the digests
+it checked ([install](install.md#signatures)). To check the files by hand:
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
@@ -453,8 +475,27 @@ one by one).
 
 ## Releases
 
-Versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0, a breaking change
-bumps the minor version.
+Versions follow [Semantic Versioning](https://semver.org/). `release-please-config.json` says how
+release-please picks the next one from the commits since the last release:
+
+- **Until 1.0.0**, `"versioning": "prerelease"` and `"prerelease": true` give the next release
+  candidate (`1.0.0-rc.2`), whatever the commits: without them, one breaking change after
+  `1.0.0-rc.1` would propose `2.0.0-rc.1`.
+- **For 1.0.0**, set `"prerelease": false`: the release pull request becomes `1.0.0`. Reword by hand
+  the pages that speak of a release candidate (`git grep -n "release candidate"`): the marks below
+  change the number only.
+- **After it**, remove `versioning`, `prerelease-type` and `prerelease`: a breaking change is then a
+  major version, a feature a minor one, a fix a patch.
+
+To see what it would propose, without writing anything: `npx release-please@17 release-pr --dry-run
+--token "$(gh auth token)" --repo-url imapanda/libredi --target-branch <pushed branch>`. It reads the
+configuration of that branch. **To correct an entry of the changelog** whose commit is merged, add a
+`BEGIN_COMMIT_OVERRIDE` block to the description of its pull request
+([release-please](https://github.com/googleapis/release-please#how-can-i-fix-release-notes)).
+
+The release that `README.md`, `docs/install.md` and `docs/pilot.md` install is between
+`x-release-please` marks: the release pull request updates it, and `scripts/check-pins.sh` fails
+when it is not the last release.
 
 The release job authenticates as a GitHub App, because pull requests opened with the default
 `GITHUB_TOKEN` do not trigger workflows: the release pull request would never get its

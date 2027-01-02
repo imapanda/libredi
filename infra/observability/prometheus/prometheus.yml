@@ -36,3 +36,8 @@ scrape_configs:
   - job_name: alertmanager
     static_configs:
       - targets: ["alertmanager:9093"]
+
+  # Prometheus itself: whether it manages to evaluate the rules (LibrediRulesFailing).
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
