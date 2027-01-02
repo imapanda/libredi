@@ -202,8 +202,10 @@ function operationSource(method: string, path: string, operation: Operation): Op
     throw new Error(`${where}: the summary must be one line without "*" or "/"`);
   }
   const summary = operation.summary === undefined ? [] : [`  /** ${operation.summary}. */`];
+  // The client may then make the call again after a failure (retry.ts).
+  const idempotent = headerParameters.some(({ name }) => name.toLowerCase() === "idempotency-key");
   // Both are checked above against strict patterns, so they are safe inside quotes.
-  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}]${binary ? ', body: "binary"' : ""}${bytes ? ', result: "binary"' : ""} }`;
+  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}]${binary ? ', body: "binary"' : ""}${bytes ? ', result: "binary"' : ""}${idempotent ? ", idempotent: true" : ""} }`;
   const call =
     input.length === 0
       ? `(options) => transport.call(${route}, undefined, options)`

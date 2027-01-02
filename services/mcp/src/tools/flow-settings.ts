@@ -11,6 +11,7 @@ import fixedWidth from "../../../../contracts/erp-formats/v1/fixed-width.schema.
 import json from "../../../../contracts/erp-formats/v1/json.schema.json" with { type: "json" };
 import xml from "../../../../contracts/erp-formats/v1/xml.schema.json" with { type: "json" };
 import flow from "../../../../contracts/flow/flow.schema.json" with { type: "json" };
+import overrides from "../../../../contracts/overrides/overrides.schema.json" with { type: "json" };
 import { Contract } from "./contract-shape.ts";
 
 /*
@@ -31,6 +32,7 @@ const formats = new Contract({
   [canonical.$id]: canonical,
 });
 const flows = new Contract({ "flow.schema.json": flow });
+const rules = new Contract({ "overrides.schema.json": overrides });
 
 /** A CSV file of one line per order line. */
 export const FORMAT_EXAMPLE = {
@@ -100,9 +102,18 @@ export const flowSettings = z.looseObject({
   acknowledgements: z
     .looseObject({
       endpoint: z.string().min(1).max(200).describe("The name of the endpoint, not its id."),
+      fileNames: z
+        .literal("per-message")
+        .optional()
+        .describe("Adds the message id to the names of the CONTRLs."),
     })
     .optional()
     .describe("Inbound flows with `acknowledgement: contrl`: where the CONTRLs go."),
+  overrides: z
+    .array(rules.shape("overrides.schema.json"))
+    .max(8)
+    .optional()
+    .describe("What the partner changes in the directory, applied in order (contracts/overrides)."),
   parties: z
     .record(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), z.array(expectedParty).min(1).max(20))
     .optional()
@@ -110,3 +121,17 @@ export const flowSettings = z.looseObject({
       "The parties each message must name, by environment: promotion carries production's list, so write it here too.",
     ),
 });
+
+/**
+ * The same settings, which another tool says already: an assistant reads the schema of every tool, and
+ * this one is long. They are checked all the same.
+ */
+export const sameSettings = z.looseObject({}).superRefine((settings, context) => {
+  for (const issue of flowSettings.safeParse(settings).error?.issues ?? []) {
+    context.addIssue({ ...issue, code: "custom" });
+  }
+});
+
+/** The settings this server does not know: the contract may have gained them, or a name is wrong. */
+export const unknownSettings = (settings: Readonly<Record<string, unknown>> = {}): string[] =>
+  Object.keys(settings).filter((name) => !Object.hasOwn(flowSettings.shape, name));

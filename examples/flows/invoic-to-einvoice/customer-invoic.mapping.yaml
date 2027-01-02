@@ -86,6 +86,8 @@ lookups:
     "SG15 SG19": its amount
     "SG15 SG19 MOA": its amount
     "SG15 SG19 MOA 8": its amount
+    "SG15 SG19 MOA 23": the amount of a charge
+    "SG15 SG19 MOA 204": the amount of a discount
     "SG15 SG21": its tax
     "SG15 SG21 TAX": its tax
     SG25: lines
@@ -115,7 +117,8 @@ lookups:
     "SG25 SG38 SG41 MOA 8": its amount
     SG48: totals
     "SG48 MOA": a total
-    "SG48 MOA 79": the net total
+    "SG48 MOA 79": the total of the lines, which is the net total when nothing is added to it
+    "SG48 MOA 125": the net total of an invoice with discounts or charges
     "SG48 MOA 176": the total tax
     "SG48 MOA 77": the gross total
     "SG48 MOA 113": what was prepaid
@@ -142,7 +145,6 @@ lookups:
     "SG25 SG33 MOA": the tax of a line, which that of its rate counts
     "SG25 SG38 SG40": the percentage of a discount or charge, whose amount is read
     "SG48 MOA 86": the total of the message
-    "SG48 MOA 125": what is taxed, which the tax per rate adds up to
     "SG48 MOA 131": the discounts and charges, which are read one by one
     "SG48 MOA 259": the charges, which are read one by one
     "SG48 MOA 260": the discounts, which are read one by one
@@ -291,7 +293,8 @@ fields:
               postalCode: { expression: 'SG2.NAD[e1 = "DP"].e8' }
               country: { expression: 'SG2.NAD[e1 = "DP"].e9' }
   references:
-    forEach: SG1
+    forEach: SG1[RFF.e1.c2]
+    note: A reference without its number (RFF+ON) is valid EDIFACT, and refers to nothing.
     fields:
       type:
         expression: '$lookup($lookups.referenceTypes, RFF.e1.c1) ?? $error("unknown reference " & RFF.e1.c1)'
@@ -354,17 +357,27 @@ fields:
             expression: >-
               $lookup($lookups.taxCategories, SG33[0].TAX.e6)
               ?? $error("unknown tax category " & SG33[0].TAX.e6)
-          rate: { expression: 'SG33[0].TAX.e5.c4' }
+          rate:
+            expression: '$replace(SG33[0].TAX.e5.c4, ",", ".")'
+            note: >-
+              Some partners write the rate with a comma, which UNA does not change: 5278 is text in
+              the directory.
       notes:
         expression: >-
           $exists(FTX) ? [FTX.e4.$join([c1, c2, c3, c4, c5], " ")]
   adjustments:
-    forEach: SG15
+    forEach: 'SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])]'
+    note: >-
+      The discounts and charges on the whole invoice, which the amounts of the lines do not count. Some
+      partners always send one, of 0.00: it changes nothing, and is passed over.
     fields:
       kind:
         expression: >-
           $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
-      amount: { expression: 'SG19.MOA.e1[c1 = "8"].c2 ?? $error("a discount or charge has no amount (MOA 8)")' }
+      amount:
+        expression: >-
+          SG19.MOA.e1[c1 in ["8", "23", "204"]].c2
+          ?? $error("a discount or charge on the invoice has no amount (MOA 8, 23 or 204)")
       reason:
         expression: ALC.e5.c4 ?? ALC.e5.c1
         note: In words, or else the code of the service (7161), so that it is not lost.
@@ -374,14 +387,14 @@ fields:
             expression: >-
               $lookup($lookups.taxCategories, SG21[0].TAX.e6)
               ?? $error("unknown tax category " & SG21[0].TAX.e6)
-          rate: { expression: 'SG21[0].TAX.e5.c4' }
+          rate: { expression: '$replace(SG21[0].TAX.e5.c4, ",", ".")' }
   taxSubtotals:
     forEach: SG50
     fields:
       category:
         expression: >-
           $lookup($lookups.taxCategories, TAX.e6) ?? $error("unknown tax category " & TAX.e6)
-      rate: { expression: TAX.e5.c4 }
+      rate: { expression: '$replace(TAX.e5.c4, ",", ".")' }
       taxableAmount: { expression: 'MOA.e1[c1 = "125"].c2' }
       taxAmount: { expression: 'MOA.e1[c1 = "124"].c2' }
       exemptionReason:
@@ -393,7 +406,15 @@ fields:
               : $reason))
   totals:
     fields:
-      netTotal: { expression: 'SG48.MOA.e1[c1 = "79"].c2' }
+      netTotal:
+        expression: >-
+          $exists(SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])])
+            ? SG48.MOA.e1[c1 = "125"].c2
+              ?? $error("the invoice " & BGM.e2 & " has a discount or a charge, and no net total that counts it (MOA 125)")
+            : SG48.MOA.e1[c1 = "79"].c2
+        note: >-
+          79 is the total of the lines alone: with a discount or a charge on the invoice, the net is
+          the total of the amounts taxed, 125.
       taxTotal:
         expression: >-
           ($taxes := [SG15.SG21.TAX, SG25.SG33.TAX, SG50.TAX];
@@ -409,8 +430,8 @@ fields:
     specRef:
       source: UN/EDIFACT D.96A
       location: >-
-        Data element 5025, monetary amount type (79 total line items, 176 total tax, 77 invoice
-        amount, 113 prepaid amount, 9 amount due)
+        Data element 5025, monetary amount type (79 total line items, 125 taxable amount, 176
+        total tax, 77 invoice amount, 113 prepaid amount, 9 amount due)
 fixtures:
   - name: a credit note of one line, invoiced to another party than the buyer, all named by GLN only
     input:

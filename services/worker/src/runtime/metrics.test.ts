@@ -45,11 +45,20 @@ describe("countJobs", () => {
       errorName: "Error",
     });
     counter.outcome({ msgId: "3", result: "dead", error: "gone", errorName: "Error" });
+    await run(job("message.map"), client, delivery("4"));
+    counter.outcome({
+      msgId: "4",
+      result: "deferred",
+      delaySeconds: 5,
+      error: "down",
+      errorName: "TranslatorUnavailable",
+    });
 
     const jobs = 'libredi_jobs_total{queue="messages",type=';
     expect(value(registry, `${jobs}"message.parse",outcome="succeeded"}`)).toBe(1);
     expect(value(registry, `${jobs}"message.map",outcome="retried"}`)).toBe(1);
     expect(value(registry, `${jobs}"message.map",outcome="dead_lettered"}`)).toBe(1);
+    expect(value(registry, `${jobs}"message.map",outcome="deferred"}`)).toBe(1);
   });
 
   it("counts a job dead-lettered before its handler ran as of an unknown type", () => {
@@ -112,7 +121,7 @@ describe("watchQueues", () => {
     const stop = new AbortController();
     const logs: Record<string, unknown>[] = [];
     let reads = 0;
-    const sql: string[] = [];
+    const asked: unknown[] = [];
     await watchQueues({
       registry,
       queues: ["messages", "worker_events"],
@@ -120,20 +129,20 @@ describe("watchQueues", () => {
       signal: stop.signal,
       log: (entry) => logs.push(entry),
       database: {
-        query: async <R>(text: string) => {
-          sql.push(text);
+        query: async <R>(_text: string, values?: unknown[]) => {
+          asked.push(values?.[0]);
           reads++;
           // The second read fails: the database went away, with a text that quotes the statement.
           if (reads === 2) throw new Error("terminated while reading pgmq.q_worker_events");
           if (reads >= 6) stop.abort();
-          return { rows: [{ depth: "4", oldest: 42.5 }] as R[] };
+          return { rows: [{ ready: "4", estimated: false, oldest_seconds: 42.5 }] as R[] };
         },
       },
     });
     expect(logs).toEqual([
       { level: "warn", msg: "cannot read the queues for the metrics", errorName: "Error" },
     ]);
-    expect(sql.some((text) => text.includes("FROM pgmq.q_worker_events"))).toBe(true);
+    expect(asked).toContain("worker_events");
     expect(value(registry, 'libredi_queue_depth{queue="messages"}')).toBe(4);
     expect(value(registry, 'libredi_queue_oldest_message_age_seconds{queue="worker_events"}')).toBe(
       42.5,
@@ -153,7 +162,7 @@ describe("watchQueues", () => {
         query: async <R>() => {
           // SIGTERM arrives while the statement runs.
           stop.abort();
-          return { rows: [{ depth: "0", oldest: 0 }] as R[] };
+          return { rows: [{ ready: "0", estimated: false, oldest_seconds: 0 }] as R[] };
         },
       },
     });
@@ -174,7 +183,7 @@ describe("watchQueues", () => {
           // Between two waits: the wait of the tick before has removed its listener.
           listeners.push(getEventListeners(stop.signal, "abort").length);
           if (listeners.length >= 20) stop.abort();
-          return { rows: [{ depth: "0", oldest: 0 }] as R[] };
+          return { rows: [{ ready: "0", estimated: false, oldest_seconds: 0 }] as R[] };
         },
       },
     });

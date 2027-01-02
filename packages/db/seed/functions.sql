@@ -420,12 +420,16 @@ BEGIN
 
   -- The interchange of a file read, and of one sent. A CONTRL claims none, nor does a copy.
   INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
-    sender_qualifier, recipient_id, recipient_qualifier, control_reference, replay)
+    sender_qualifier, recipient_id, recipient_qualifier, control_reference, replay,
+    acknowledgement_requested, acknowledgement_awaited_since)
   SELECT m.id, 1, m.env, m.direction,
     CASE m.kind WHEN 'in' THEN 'SEED-' || m.rank ELSE 'SEED-US' END, 'ZZ',
     CASE m.kind WHEN 'in' THEN 'SEED-US' ELSE 'SEED-' || m.rank END, 'ZZ',
-    (CASE m.kind WHEN 'in' THEN m.file ELSE m.n END)::text, m.kind = 'in' AND m.replay
-  FROM day_messages m
+    (CASE m.kind WHEN 'in' THEN m.file ELSE m.n END)::text, m.kind = 'in' AND m.replay,
+    -- A partner of an odd rank is asked for one, which is awaited while the message is delivered.
+    CASE m.kind WHEN 'out' THEN m.rank % 2 = 1 END,
+    CASE WHEN m.kind = 'out' AND m.rank % 2 = 1 AND m.state = 'delivered' THEN v.at END
+  FROM day_messages m LEFT JOIN moves v ON v.n = m.n AND v.to_state = 'delivered'
   WHERE m.reached >= CASE m.kind WHEN 'in' THEN 1 WHEN 'out' THEN 3 ELSE 9 END
   ORDER BY m.at, m.n;
 

@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import { ArchiveError } from "@libredi/archive";
+import {
+  CANONICAL_INVALID,
+  canonicalProblemText,
+  outputProblem,
+} from "@libredi/contracts/canonical-check";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
 import { type CompiledMapping, compileMapping, type Mapping, MappingError } from "@libredi/mapping";
@@ -16,6 +22,7 @@ import {
   type Flows,
   type InterchangeKey,
   MappingFailed,
+  type MessageRead,
   type MessageStore,
   type OutputFile,
   type PartnerIdentifier,
@@ -38,7 +45,9 @@ export class MemoryArchive implements Archive {
 
   async get(sha256: string): Promise<Uint8Array> {
     const bytes = this.objects.get(sha256);
-    if (bytes === undefined) throw new Error(`the archive has no object ${sha256}`);
+    if (bytes === undefined) {
+      throw new ArchiveError("NOT_FOUND", `No object ${sha256} in the archive`, sha256);
+    }
     return bytes;
   }
 
@@ -67,6 +76,17 @@ export class MemoryMessageStore implements MessageStore {
       sizes: Record<string, number>;
     }[]
   >();
+
+  /** The flow that reads a message, by its type, when it is not the one the message has (tests). */
+  readonly routes = new Map<string, string>();
+
+  async route(_client: unknown, id: string, { type }: MessageRead): Promise<string> {
+    const message = this.messages.get(id);
+    if (message === undefined) return "";
+    const flowId = message.replayOf === undefined ? this.routes.get(type) : undefined;
+    if (flowId !== undefined) this.messages.set(id, { ...message, flowId });
+    return flowId ?? message.flowId;
+  }
 
   async setDocuments(
     _client: unknown,
@@ -101,9 +121,31 @@ export class MemoryMessageStore implements MessageStore {
    * The message of the original of each interchange claimed, by environment and UNB key. Unlike
    * PostgreSQL (api.worker_claim_interchanges), a claim is not undone when the step that made it
    * throws later, an unknown or outbound message claims nothing instead of raising, and a replay
-   * records no row.
+   * of a file whose interchanges are held records no row.
    */
   readonly interchanges = new Map<string, string>();
+
+  /** A replay whose interchanges another message of its file holds, or that repeats a duplicate. */
+  #heldByItsFile(replay: StoredMessage): boolean {
+    if (replay.replayOf === undefined) return false;
+    let repeated = this.messages.get(replay.replayOf);
+    for (; repeated !== undefined; repeated = this.messages.get(repeated.replayOf ?? "")) {
+      if (repeated.state === "duplicate") return true;
+    }
+    const holders = new Set(this.interchanges.values());
+    return [...this.messages.values()].some(
+      (other) =>
+        other.id !== replay.id &&
+        this.#firstOf(other) === this.#firstOf(replay) &&
+        holders.has(other.id),
+    );
+  }
+
+  /** The first message of a file, of which the others are replays. */
+  #firstOf(message: StoredMessage): string {
+    const repeated = this.messages.get(message.replayOf ?? "");
+    return repeated === undefined ? message.id : this.#firstOf(repeated);
+  }
 
   async claimInterchanges(
     _client: unknown,
@@ -111,7 +153,7 @@ export class MemoryMessageStore implements MessageStore {
     keys: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]> {
     const message = this.messages.get(id);
-    if (message === undefined || message.replayOf !== undefined) return [];
+    if (message === undefined || this.#heldByItsFile(message)) return [];
     const keyOf = (key: InterchangeKey) =>
       JSON.stringify([
         message.environment,
@@ -263,14 +305,10 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async earlierReadings(_client: unknown, id: string): Promise<EarlierReading[]> {
-    const firstOf = (message: StoredMessage): string => {
-      const repeated = this.messages.get(message.replayOf ?? "");
-      return repeated === undefined ? message.id : firstOf(repeated);
-    };
     const replay = this.messages.get(id);
     if (replay === undefined) return [];
     return [...this.messages.values()]
-      .filter((message) => message.id !== id && firstOf(message) === firstOf(replay))
+      .filter((message) => message.id !== id && this.#firstOf(message) === this.#firstOf(replay))
       .flatMap((message) => this.transitions.get(message.id) ?? [])
       .filter((transition) => transition.from === "received")
       .map(({ to, error }) => ({ to, ...(error === undefined ? {} : { errorCode: error.code }) }));
@@ -367,8 +405,9 @@ export class MemoryReferences implements References {
 }
 
 /**
- * The translator in the process, for the tests: the same evaluator the service runs, on the same
- * archive, and without its limits. A worker without the service uses `ProcessTranslator`.
+ * The translator in the process, for the tests: the same evaluator and the same check of a canonical
+ * output as the service runs, on the same archive, and without its limits. A worker without the
+ * service uses `ProcessTranslator`.
  */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
@@ -390,6 +429,14 @@ export class LocalTranslator implements Translator {
         this.#compiled.set(mapping, compiled);
       }
       const output = await compiled.run(input);
+      const invalid = outputProblem(mapping, output);
+      if (invalid !== null) {
+        throw new MappingFailed(
+          CANONICAL_INVALID,
+          invalid.path || null,
+          canonicalProblemText(invalid),
+        );
+      }
       return await this.#archive.put(new TextEncoder().encode(JSON.stringify(output)));
     } catch (error) {
       if (error instanceof MappingError)

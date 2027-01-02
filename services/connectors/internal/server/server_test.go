@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -232,10 +235,40 @@ func TestServeGivesUpAfterTheShutdownTimeout(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "graceful shutdown") {
-			t.Fatalf("Serve() = %v, want a wrapped context.DeadlineExceeded", err)
+		if !errors.Is(err, ErrCut) || !strings.Contains(err.Error(), "graceful shutdown") {
+			t.Fatalf("Serve() = %v, want a wrapped ErrCut", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve() did not give up after the shutdown timeout")
+	}
+}
+
+// A request that meets a bug loses its connection, and the log says where the bug is without what it
+// was about; the next requests are answered.
+func TestGuardedOutlivesARequestThatMeetsABug(t *testing.T) {
+	var buf bytes.Buffer
+	mux := http.NewServeMux()
+	mux.Handle("/", New("connectors"))
+	mux.HandleFunc("/bug", func(http.ResponseWriter, *http.Request) { panic("ORDER 4711") })
+	srv := httptest.NewUnstartedServer(Guarded(mux, slog.New(slog.NewJSONHandler(&buf, nil))))
+	var library bytes.Buffer
+	srv.Config.ErrorLog = log.New(&library, "", 0)
+	srv.Start()
+	resp, err := http.Get(srv.URL + "/bug")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Errorf("status %d, want no answer", resp.StatusCode)
+	}
+	resp, err = http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	srv.Close()
+	if resp.StatusCode != http.StatusOK || library.Len() != 0 {
+		t.Errorf("status %d; net/http logged %q", resp.StatusCode, library.String())
+	}
+	if got := buf.String(); !strings.Contains(got, `"errorAt":"server.TestGuardedOutlivesARequestThatMeetsABug`) || strings.Contains(got, "4711") {
+		t.Errorf("logged %s", got)
 	}
 }
