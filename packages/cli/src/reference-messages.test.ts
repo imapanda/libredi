@@ -355,7 +355,7 @@ const TYPES: readonly MessageType[] = [
       ["CTA+DL+", "CTA+HG+", /unknown purpose of a contact HG/],
       [
         "COM+orders@example.invalid:EM",
-        "COM+0200000000:TE",
+        "COM+0200:TE",
         /the contact OC of a party has several numbers of one kind/,
       ],
       ["RFF+XA:", "RFF+FC:", /unknown number of a party FC/],
@@ -438,7 +438,7 @@ const TYPES: readonly MessageType[] = [
       ["NAD+DP+", "NAD+FP+", /a third party pays the charges .* when the instruction names it/],
       ["CTA+DL+", "CTA+DL+:DOCK 8'\nCTA+DL+", /gives several contacts/],
       ["NAD+DP+", "NAD+SF+", /of a NAD CN or DP/],
-      ["COM+dock7@example.invalid:EM", "COM+0200000000:TE", /several numbers of one kind/],
+      ["COM+dock7@example.invalid:EM", "COM+0200:TE", /several numbers of one kind/],
       ["FTX+SIN+++TAIL LIFT NEEDED", "FTX+SIN++X", /gives a text by its code/],
       ["GID+2+1:CT", "GID+2+1:CT::91", /line 2: the type of package CT is from a list of the/],
       ["CNT+26:2.4:MTQ", "CNT+2:2", /a total that this mapping does not read: CNT 2/],
