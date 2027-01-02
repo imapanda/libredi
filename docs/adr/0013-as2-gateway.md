@@ -146,7 +146,7 @@ hold.
 #### At volume
 
 Measured on 2027-01-02 on a shared machine with 16 vCPUs under a load of about 50, so the times are
-upper bounds. The heap is 768 MiB, in a container of 1,280 MiB.
+upper bounds. The heap is 768 MiB, in a container of 1,536 MiB.
 
 | Situation | Result |
 | --- | --- |
@@ -306,7 +306,7 @@ review of the cryptography), without the ten years of partners OpenAS2 has met.
 
 ## Consequences
 
-- The memory budget of a deployment grows by 1.25 GiB for the gateway, most of it for large files.
+- The memory budget of a deployment grows by 1.5 GiB for the gateway, most of it for large files.
 - OpenAS2 is upgraded like SFTPGo: a pinned commit, the bench of `infra/as2-eval` run before each
   upgrade, the scans in CI on our image.
 - If the single maintainer stops, we can fork it (GPL-3.0) or fall back to the prototype, which the

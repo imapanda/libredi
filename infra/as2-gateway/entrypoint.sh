@@ -66,7 +66,8 @@ done &
 # from its own state folder only (messages waiting for a receipt), and only of the classes they hold.
 # The collector is named: for a container of this size Java would choose another one, which keeps a part of
 # the heap for itself.
-exec java -XX:+UseG1GC -Xms32m "-Xmx${AS2_HEAP:-768m}" -XX:+ExitOnOutOfMemoryError \
+# Each thread keeps its buffers outside the heap, and there are three for a partner: none larger than 16 KiB.
+exec java -XX:+UseG1GC -Djdk.nio.maxCachedBufferSize=16384 -Xms32m "-Xmx${AS2_HEAP:-768m}" -XX:+ExitOnOutOfMemoryError \
   "-Das2.max_bytes=$max_bytes" ${AS2_MIN_FREE_BYTES:+"-Das2.min_free_bytes=$AS2_MIN_FREE_BYTES"} \
   "-Djdk.serialFilter=org.openas2.**;java.lang.*;java.util.*;java.net.*;maxdepth=20;!*" \
   -Dopenas2.config.file="$home/config/config.xml" -Dopenas2.properties.file="$work/openas2.properties" \

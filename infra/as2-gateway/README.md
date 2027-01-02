@@ -62,7 +62,7 @@ one writes is for its owner only, and the gateway renames the files it takes.
 | `LOG_LEVEL` | `INFO` | The log is JSON, on the standard output |
 
 What a container needs: a tmpfs on `/tmp`, where the private keys are (the gateway does not start
-without it); 512 MiB more than the heap; 35 seconds to stop, as it ends what it is sending; and,
+without it); 768 MiB more than the heap; 35 seconds to stop, as it ends what it is sending; and,
 with hundreds of partners, a limit of processes that allows three threads for each.
 
 Ports: 10080 (messages), 10081 (asynchronous receipts, of the replica that sends), both for the
