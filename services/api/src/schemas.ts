@@ -122,6 +122,10 @@ export const MessageReplay = z.strictObject({
   reason: z.string().max(500).optional(),
   /** Deliver the file again, when it was delivered already or is on its way (#665, #686). */
   deliverAgain: z.boolean().optional(),
+  /** The orders of a duplicate are new: somebody looked at them (#680). */
+  newOrders: z.boolean().optional(),
+  /** The flow that handles a message that had none, when several could (#680). */
+  flowId: z.string().optional(),
 });
 
 /** Messages replayed at most by one bulk action: the confirmation names each of them. */
@@ -276,6 +280,9 @@ export const MessageHistory = z.strictObject({
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const JsonObject = z.record(z.string(), z.unknown());
 const list = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item) });
+/** A list that is read a page at a time when the caller asks for it, and whole otherwise (#702). */
+const pagedList = <T extends z.ZodType>(item: T) =>
+  z.strictObject({ items: z.array(item), nextCursor: z.string().nullable().optional() });
 
 export const Environment = z.strictObject({
   key: EnvironmentKey,
@@ -298,7 +305,7 @@ export const Partner = z.strictObject({
   createdAt: DateTime,
   updatedAt: DateTime,
 });
-export const PartnerList = list(Partner);
+export const PartnerList = pagedList(Partner);
 const PartnerName = z.string().min(1).max(200);
 const Identifiers = z.array(PartnerIdentifier).max(50);
 export const NewPartner = z.strictObject({
@@ -312,6 +319,22 @@ export const PartnerUpdate = z.strictObject({
   name: PartnerName.optional(),
   active: z.boolean().optional(),
   identifiers: Identifiers.optional(),
+});
+
+const NumberingPrefix = z.string().regex(/^[A-Z0-9]{0,8}$/);
+const NumberingWidth = z.int().min(0).max(14);
+const InterchangeNumber = z.int().min(1).max(99_999_999_999_999);
+export const InterchangeNumbering = z.strictObject({
+  prefix: NumberingPrefix,
+  width: NumberingWidth,
+  next: z.int().min(1),
+  nextReference: z.string().nullable(),
+  state: z.enum(["unset", "set", "used"]),
+});
+export const NewInterchangeNumbering = z.strictObject({
+  prefix: NumberingPrefix,
+  width: NumberingWidth,
+  next: InterchangeNumber.optional(),
 });
 
 export const EndpointKind = z.enum([
@@ -334,7 +357,7 @@ export const Endpoint = z.strictObject({
   createdAt: DateTime,
   updatedAt: DateTime,
 });
-export const EndpointList = list(Endpoint);
+export const EndpointList = pagedList(Endpoint);
 const Name = z.string().min(1).max(200);
 export const NewEndpoint = z.strictObject({
   partnerId: z.string().nullable().optional(),
@@ -346,6 +369,7 @@ export const NewEndpoint = z.strictObject({
 export const EndpointUpdate = z.strictObject({
   expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
+  partnerId: z.string().nullable().optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
 });
@@ -372,7 +396,7 @@ export const Mapping = z.strictObject({
   latestVersion: z.int().nullable(),
   createdAt: DateTime,
 });
-export const MappingList = list(Mapping);
+export const MappingList = pagedList(Mapping);
 export const NewMapping = z.strictObject({ name: Name });
 export const MappingVersion = z.strictObject({
   mappingId: z.string(),
@@ -397,6 +421,8 @@ const Syntax = z.enum(["edifact", "x12"]);
 const MessageType = z.string().regex(/^[A-Z0-9]{1,6}$/);
 const MessageVersion = z.string().min(1).max(17);
 const Validation = z.enum(["strict", "lenient"]);
+/** As a request gives it: only `strict` is taken (#704). */
+const ValidationGiven = Validation.meta({ deprecated: true });
 const Acknowledgement = z.enum(["none", "contrl"]);
 const Chain = z.array(FlowMapping).max(10);
 export const Flow = z.strictObject({
@@ -419,7 +445,7 @@ export const Flow = z.strictObject({
   createdAt: DateTime,
   updatedAt: DateTime,
 });
-export const FlowList = list(Flow);
+export const FlowList = pagedList(Flow);
 export const NewFlow = z.strictObject({
   partnerId: z.string(),
   name: Name,
@@ -430,7 +456,7 @@ export const NewFlow = z.strictObject({
   associationCode: z.string().max(35).optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -441,7 +467,7 @@ export const FlowUpdate = z.strictObject({
   name: Name.optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -662,7 +688,12 @@ export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
   error: z
-    .strictObject({ code: z.string(), field: z.string().nullable(), message: z.string() })
+    .strictObject({
+      code: z.string(),
+      field: z.string().nullable(),
+      message: z.string(),
+      limit: z.string().optional(),
+    })
     .nullable(),
   durationMs: z.int().min(0),
 });
@@ -673,6 +704,7 @@ export const AuditAction = z.enum([
   "token.rotate",
   "partner.create",
   "partner.update",
+  "partner.numbering",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
@@ -774,6 +806,8 @@ export const COMPONENTS = {
   PartnerList,
   NewPartner,
   PartnerUpdate,
+  InterchangeNumbering,
+  NewInterchangeNumbering,
   EndpointKind,
   Endpoint,
   EndpointList,

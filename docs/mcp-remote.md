@@ -78,7 +78,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `get_message_history` | Read what happened to a message | **`id`**, `part`, `start`, `limit` |
 | `read_message_file` | Read the file of a message | **`id`**, `sha256`, `start` |
 | `message_statistics` | Count messages | **`environment`**, `days` |
-| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `deliverAgain`, `mappings`, `reason`, `dry_run` |
+| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `deliverAgain`, `flowId`, `mappings`, `reason`, `dry_run` |
 | `send_test_file` | Send a file as a partner, in test | **`partnerId`**, **`fileName`**, **`content`**, `environment`, `encoding`, `idempotency_key`, `dry_run` |
 | `list_incidents` | List what waits for a person | **`environment`**, `start`, `limit` |
 | `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
@@ -88,6 +88,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `list_partners` | List partners | **`environment`**, `text`, `start`, `limit` |
 | `create_partner` | Create a partner in test | **`name`**, `environment`, `identifiers`, `dry_run` |
 | `update_partner` | Change a partner in test | **`id`**, `environment`, `name`, `active`, `identifiers`, `dry_run` |
+| `get_partner_numbering` | Read how the interchanges to a partner are numbered | **`environment`**, **`id`** |
+| `set_partner_numbering` | Set how the interchanges to a partner are numbered, in test | **`id`**, **`prefix`**, **`width`**, `environment`, `next`, `dry_run` |
 | `list_endpoints` | List endpoints | **`environment`**, `text`, `partnerId`, `start`, `limit` |
 | `get_endpoint` | Read an endpoint | **`environment`**, **`id`**, `start` |
 | `create_endpoint` | Create an endpoint in test | **`name`**, **`kind`**, `environment`, `partnerId`, `settings`, `enabled`, `dry_run` |

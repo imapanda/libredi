@@ -10,7 +10,10 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Message = Components["schemas"]["Message"];
 
-/** The states a message is replayed from (decided for #98 on 2026-12-04). */
+/**
+ * The states a message is replayed from, with others or by itself (decided for #98 on 2026-12-04).
+ * A duplicate is replayed by itself only, by someone who looked at its orders (#680).
+ */
 export const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
 
 /** Whether a token replays in an environment: operators in test, admins of production there. */
@@ -20,11 +23,12 @@ export function mayReplay(me: ReturnType<typeof useMe>, environment: string): bo
     : roleAllows(me.role, "operator");
 }
 
-/** Whether the api refused a replay because it would deliver the file again. */
-const wouldDeliverAgain = (error: unknown): boolean =>
-  error instanceof ApiError && error.problem?.code === WOULD_DELIVER_AGAIN;
-/** The code of that refusal, of a message or of one of several. */
+/** The code of a replay refused because it would deliver the file again. */
 export const WOULD_DELIVER_AGAIN = "WOULD_DELIVER_AGAIN";
+/** The code of a replay that several flows could run. */
+const FLOW_AMBIGUOUS = "FLOW_AMBIGUOUS";
+const refusedWith = (error: unknown, code: string): boolean =>
+  error instanceof ApiError && error.problem?.code === code;
 
 /**
  * Replays a message as a new one, linked to it (#124), with the mapping version chosen: a failed,
@@ -41,13 +45,14 @@ export function ReplayPanel({ message }: { message: Message }) {
   const me = useMe();
   const production = message.environment === "production";
   const allowed = mayReplay(me, message.environment);
-  const offered = allowed && REPLAYABLE.includes(message.state);
+  const duplicate = message.state === "duplicate";
+  const offered = allowed && (duplicate || REPLAYABLE.includes(message.state));
   // Delivered already, by this message or by the one that replayed it. The api knows more, such as
   // a replay made since: it refuses, and the question is then asked.
   const [refused, setRefused] = useState(false);
   const redelivers =
     refused ||
-    message.state !== "failed" ||
+    (message.state !== "failed" && !duplicate) ||
     (message.replay != null && message.replay.state !== "failed");
   const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
@@ -59,6 +64,27 @@ export function ReplayPanel({ message }: { message: Message }) {
   const [version, setVersion] = useState("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  // Somebody looked at the orders of a duplicate: they are new (#680).
+  const [newOrders, setNewOrders] = useState(false);
+  // The message had no flow, and several could handle it: the api asks which one.
+  const [ambiguous, setAmbiguous] = useState(false);
+  const [flowId, setFlowId] = useState("");
+  const flows = useQuery({
+    queryKey: ["flows", message.environment],
+    queryFn: () => api.listFlows({ params: { environment: message.environment } }),
+    enabled: ambiguous,
+  });
+  // As the api counts them: those of its endpoint, else those of its partner.
+  const able = (flows.data?.items ?? []).filter(
+    (flow) =>
+      flow.enabled &&
+      flow.direction === message.direction &&
+      (message.partnerId === null || flow.partnerId === message.partnerId),
+  );
+  const ofEndpoint = able.filter(
+    (flow) => message.endpointId !== null && flow.sourceEndpointId === message.endpointId,
+  );
+  const candidates = ofEndpoint.length > 0 || message.partnerId === null ? ofEndpoint : able;
   // One key per replay asked: a second click returns the same replay instead of a second one.
   const [key] = useState(() => `replay-${randomId()}`);
   const replay = useMutation({
@@ -71,9 +97,14 @@ export function ReplayPanel({ message }: { message: Message }) {
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
           ...(redelivers && confirmed ? { deliverAgain: true } : {}),
+          ...(duplicate && newOrders ? { newOrders } : {}),
+          ...(flowId === "" ? {} : { flowId }),
         },
       }),
-    onError: (error) => setRefused((before) => before || wouldDeliverAgain(error)),
+    onError: (error) => {
+      setRefused((before) => before || refusedWith(error, WOULD_DELIVER_AGAIN));
+      setAmbiguous((before) => before || refusedWith(error, FLOW_AMBIGUOUS));
+    },
     // The list, and the history of this message, which names its replays.
     onSuccess: () =>
       Promise.all([
@@ -124,6 +155,36 @@ export function ReplayPanel({ message }: { message: Message }) {
               onChange={(event) => setReason(event.target.value)}
             />
           </p>
+          {ambiguous && (
+            <p>
+              <label htmlFor={`${id}-flow-of`}>{t("replay.flow")}</label>
+              <select
+                id={`${id}-flow-of`}
+                required
+                value={flowId}
+                onChange={(event) => setFlowId(event.target.value)}
+              >
+                <option value="">{t("replay.chooseFlow")}</option>
+                {candidates.map((flow) => (
+                  <option key={flow.id} value={flow.id}>
+                    {flow.name}
+                  </option>
+                ))}
+              </select>
+            </p>
+          )}
+          {duplicate && (
+            <p>
+              <input
+                id={`${id}-new-orders`}
+                type="checkbox"
+                required
+                checked={newOrders}
+                onChange={(event) => setNewOrders(event.target.checked)}
+              />{" "}
+              <label htmlFor={`${id}-new-orders`}>{t("replay.newOrders")}</label>
+            </p>
+          )}
           {redelivers && (
             <p>
               <input
@@ -134,7 +195,11 @@ export function ReplayPanel({ message }: { message: Message }) {
                 onChange={(event) => setConfirmed(event.target.checked)}
               />{" "}
               <label htmlFor={`${id}-redeliver`}>
-                {t(message.state === "failed" ? "replay.redeliverFile" : "replay.redeliver")}
+                {t(
+                  message.state === "failed" || duplicate
+                    ? "replay.redeliverFile"
+                    : "replay.redeliver",
+                )}
               </label>
             </p>
           )}
@@ -143,7 +208,9 @@ export function ReplayPanel({ message }: { message: Message }) {
             disabled={
               replay.isPending ||
               (mode === "chosen" && (mappingId === "" || version === "")) ||
-              (redelivers && !confirmed)
+              (redelivers && !confirmed) ||
+              (duplicate && !newOrders) ||
+              (ambiguous && flowId === "")
             }
           >
             {t("replay.submit", { environment: message.environment })}

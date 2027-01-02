@@ -127,6 +127,72 @@ describe("replaying a message from its page", () => {
     expect(api.replays).toMatchObject([{ id, body: { deliverAgain: true } }]);
   });
 
+  it("asks which flow when several could handle a message that had none (#680)", async () => {
+    const { api, id, user, token } = setup({ state: "failed", partnerId: "1", endpointId: "3" });
+    api.config.ambiguous.add(id);
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    for (const [flowId, name, fields] of [
+      ["10", "Orders", { sourceEndpointId: "3" }],
+      ["11", "Invoices", { sourceEndpointId: "3" }],
+      ["12", "Off", { enabled: false }],
+      ["13", "Of another partner", { partnerId: "2" }],
+      ["14", "Of another endpoint", { sourceEndpointId: "9" }],
+    ] as const) {
+      api.config.flows.push({
+        id: flowId,
+        environment: "test",
+        partnerId: "1",
+        name,
+        direction: "inbound",
+        syntax: "edifact",
+        messageType: "ORDERS",
+        messageVersion: "D96A",
+        associationCode: "",
+        sourceEndpointId: null,
+        destinationEndpointId: null,
+        validation: "strict",
+        acknowledgement: "none",
+        settings: {},
+        enabled: true,
+        mappings: [],
+        ...stamp,
+        ...fields,
+      });
+    }
+    await signIn(user, token);
+    const submit = (await screen.findByRole("button", {
+      name: "Replay in test",
+    })) as HTMLButtonElement;
+    await user.click(submit);
+    const which = (await screen.findByLabelText(
+      "Several flows could handle this message. Which one?",
+    )) as HTMLSelectElement;
+    await screen.findByRole("option", { name: "Invoices" });
+    expect([...which.options].map((option) => option.text)).toEqual([
+      "Choose a flow",
+      "Orders",
+      "Invoices",
+    ]);
+    expect(submit.disabled).toBe(true);
+    await user.selectOptions(which, "11");
+    await user.click(submit);
+    await screen.findByText("Replayed as a new message:");
+    expect(api.replays).toMatchObject([{ id, body: { flowId: "11" } }]);
+  });
+
+  it("replays a duplicate by itself, once its orders were looked at (#680)", async () => {
+    const { api, user, token } = setup({ state: "duplicate" });
+    await signIn(user, token);
+    const submit = (await screen.findByRole("button", {
+      name: "Replay in test",
+    })) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await user.click(screen.getByLabelText(/I looked at its orders: they are new/));
+    await user.click(submit);
+    await screen.findByText("Replayed as a new message:");
+    expect(api.replays[0]?.body).toEqual({ newOrders: true });
+  });
+
   it("is not offered on a message still in progress", async () => {
     const received = setup({ state: "received" });
     await signIn(received.user, received.token);

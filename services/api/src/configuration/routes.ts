@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AuditLog, audit, audited, recordChange } from "../audit/log.ts";
 import { byAssistant } from "../audit/mcp.ts";
 import { roleAllows } from "../auth/roles.ts";
-import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
+import { MAPPING_VERSION_BYTES, SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { givenBack, hasMasked, maskedSettings } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -14,12 +14,14 @@ import {
   Flow,
   FlowList,
   FlowUpdate,
+  InterchangeNumbering,
   Mapping,
   MappingList,
   MappingVersion,
   MappingVersionList,
   NewEndpoint,
   NewFlow,
+  NewInterchangeNumbering,
   NewMapping,
   NewMappingVersion,
   NewPartner,
@@ -32,6 +34,8 @@ import {
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
+import { nextReference } from "./model.ts";
+import { EndpointsQuery, FlowsQuery, NamedQuery, pageOf } from "./pages.ts";
 import {
   ConfigurationError,
   type ConfigurationService,
@@ -48,6 +52,10 @@ const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) =>
 });
 const partnerView = (partner: model.Partner) =>
   timestamps({ ...partner, identifiers: [...partner.identifiers] });
+const numberingView = (numbering: model.InterchangeNumbering) => ({
+  ...numbering,
+  nextReference: nextReference(numbering),
+});
 /**
  * Whether the caller reads the whole addresses of the settings (#469): an administrator, who may change
  * them. Not an assistant, whatever its role: what it reads goes to the model of its user (ADR 8).
@@ -116,9 +124,7 @@ const VersionsQuery = z.strictObject({
     .optional(),
 });
 
-/** A mapping version, with its fixtures, can be larger than an ordinary request. */
-const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
-/** The same as a file in YAML, which takes much more memory to read than JSON. */
+/** A mapping file in YAML, which takes much more memory to read than JSON. */
 const MAPPING_FILE_BYTES = 1024 * 1024;
 
 /** A mapping file larger than {@link MAPPING_FILE_BYTES} (HTTP 413). */
@@ -171,10 +177,26 @@ export function registerConfigurationRoutes(
   // Partners belong to an environment: a token sees and changes only those of its environments.
   api.get(
     "/environments/:environment/partners",
-    { config: read, schema: { params: EnvironmentParams, response: { 200: PartnerList } } },
-    async (request) => ({
-      items: (await config.listPartners(request.params.environment)).map(partnerView),
-    }),
+    {
+      config: read,
+      schema: {
+        params: EnvironmentParams,
+        querystring: NamedQuery,
+        response: { 200: PartnerList },
+      },
+    },
+    (request) =>
+      pageOf(
+        request.query,
+        (query) => config.listPartners(request.params.environment, query),
+        partnerView,
+      ),
+  );
+  api.get(
+    "/environments/:environment/partners/:id",
+    { config: read, schema: { params: EnvironmentIdParams, response: { 200: Partner } } },
+    async (request) =>
+      partnerView(await config.getPartner(request.params.environment, request.params.id)),
   );
   api.post(
     "/environments/:environment/partners",
@@ -230,16 +252,67 @@ export function registerConfigurationRoutes(
   );
 
   api.get(
-    "/environments/:environment/endpoints",
-    { config: read, schema: { params: EnvironmentParams, response: { 200: EndpointList } } },
-    async (request) => {
-      const whole = readsWhole(request);
-      return {
-        items: (await config.listEndpoints(request.params.environment)).map((endpoint) =>
-          endpointView(endpoint, whole),
-        ),
-      };
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: read,
+      schema: { params: EnvironmentIdParams, response: { 200: InterchangeNumbering } },
     },
+    async (request) =>
+      numberingView(await config.numbering(request.params.environment, request.params.id)),
+  );
+  api.put(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: draft,
+      schema: {
+        params: EnvironmentIdParams,
+        body: NewInterchangeNumbering,
+        response: { 200: InterchangeNumbering },
+      },
+    },
+    async (request) => {
+      const { environment, id } = request.params;
+      const { numbering } = await audited(
+        log,
+        request,
+        () => config.setNumbering(environment, id, request.body),
+        ({ partner, numbering: { prefix, width, next } }) => ({
+          action: "partner.numbering",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name, prefix, width, next },
+        }),
+      );
+      return numberingView(numbering);
+    },
+  );
+
+  api.get(
+    "/environments/:environment/endpoints",
+    {
+      config: read,
+      schema: {
+        params: EnvironmentParams,
+        querystring: EndpointsQuery,
+        response: { 200: EndpointList },
+      },
+    },
+    (request) =>
+      pageOf(
+        request.query,
+        (query) => config.listEndpoints(request.params.environment, query),
+        (endpoint) => endpointView(endpoint, readsWhole(request)),
+      ),
+  );
+  api.get(
+    "/environments/:environment/endpoints/:id",
+    { config: read, schema: { params: EnvironmentIdParams, response: { 200: Endpoint } } },
+    async (request) =>
+      endpointView(
+        await config.getEndpoint(request.params.environment, request.params.id),
+        readsWhole(request),
+      ),
   );
   api.post(
     "/environments/:environment/endpoints",
@@ -305,9 +378,16 @@ export function registerConfigurationRoutes(
     ...mapping,
     createdAt: iso(mapping.createdAt),
   });
-  api.get("/mappings", { config: read, schema: { response: { 200: MappingList } } }, async () => ({
-    items: (await config.listMappings()).map(mappingView),
-  }));
+  api.get(
+    "/mappings",
+    { config: read, schema: { querystring: NamedQuery, response: { 200: MappingList } } },
+    (request) => pageOf(request.query, (query) => config.listMappings(query), mappingView),
+  );
+  api.get(
+    "/mappings/:id",
+    { config: read, schema: { params: IdParams, response: { 200: Mapping } } },
+    async (request) => mappingView(await config.getMapping(request.params.id)),
+  );
   api.post(
     "/mappings",
     { config: draft, schema: { body: NewMapping, response: { 201: Mapping } } },
@@ -367,6 +447,7 @@ export function registerConfigurationRoutes(
       "/mappings/:id/versions",
       {
         config: draft,
+        // A mapping version, with its fixtures, can be larger than an ordinary request.
         bodyLimit: MAPPING_VERSION_BYTES,
         schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
       },
@@ -402,10 +483,22 @@ export function registerConfigurationRoutes(
 
   api.get(
     "/environments/:environment/flows",
-    { config: read, schema: { params: EnvironmentParams, response: { 200: FlowList } } },
-    async (request) => ({
-      items: (await config.listFlows(request.params.environment)).map(flowView),
-    }),
+    {
+      config: read,
+      schema: { params: EnvironmentParams, querystring: FlowsQuery, response: { 200: FlowList } },
+    },
+    (request) =>
+      pageOf(
+        request.query,
+        (query) => config.listFlows(request.params.environment, query),
+        flowView,
+      ),
+  );
+  api.get(
+    "/environments/:environment/flows/:id",
+    { config: read, schema: { params: EnvironmentIdParams, response: { 200: Flow } } },
+    async (request) =>
+      flowView(await config.getFlow(request.params.environment, request.params.id)),
   );
   api.post(
     "/environments/:environment/flows",
@@ -494,7 +587,7 @@ export function registerConfigurationRoutes(
         const { flow, report } = await config.promoteFlow(environment, id, {
           reviewed: request.body.reviewed,
           // Both environments were acted on: an administrator of either finds what was done (#696).
-          record: async ({ flow, partner, replaced }) => {
+          record: async ({ flow, partner, replaced, endpoints }) => {
             const versions = flow.mappings.map((step) => `${step.mappingId}@${step.version}`);
             await recordChange(log, request, {
               action: "flow.promote",
@@ -510,6 +603,15 @@ export function registerConfigurationRoutes(
               targetId: flow.id,
               details: { name: flow.name, from: environment, fromFlowId: id, versions, replaced },
             });
+            for (const endpoint of endpoints) {
+              await recordChange(log, request, {
+                action: "endpoint.update",
+                environment: endpoint.environment,
+                targetType: "endpoint",
+                targetId: endpoint.id,
+                details: { name: endpoint.name, partnerId: flow.partnerId, promotedWith: flow.id },
+              });
+            }
             if (partner === undefined) return;
             await recordChange(log, request, {
               action: "partner.create",

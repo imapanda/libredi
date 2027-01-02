@@ -18,7 +18,7 @@ export const TOOL_OPERATIONS = {
   get_message_history: ["getMessageHistory"],
   read_message_file: ["getMessage", "getMessageHistory", "getMessageContent", "getMessageFile"],
   message_statistics: ["getMessageCounts", "listPartners"],
-  replay_messages: acting("getMessage", "getMappingVersion", "replayMessages"),
+  replay_messages: acting("getMessage", "getMappingVersion", "replayMessages", "replayMessage"),
   send_test_file: acting("listPartners", "receiveMessage"),
   list_incidents: ["listAlertIncidents"],
   acknowledge_incident: acting("listAlertIncidents", "acknowledgeAlertIncident"),
@@ -28,8 +28,10 @@ export const TOOL_OPERATIONS = {
   list_partners: ["listPartners"],
   create_partner: acting("listPartners", "createPartner"),
   update_partner: acting("listPartners", "updatePartner"),
+  get_partner_numbering: ["getPartnerNumbering"],
+  set_partner_numbering: acting("getPartnerNumbering", "setPartnerNumbering"),
   list_endpoints: ["listEndpoints"],
-  get_endpoint: ["listEndpoints", "listEndpointSecrets"],
+  get_endpoint: ["getEndpoint", "listEndpointSecrets"],
   create_endpoint: acting("listEndpoints", "listPartners", "createEndpoint"),
   update_endpoint: acting("listEndpoints", "updateEndpoint"),
   test_endpoint: acting("listEndpoints", "testEndpoint"),
@@ -47,7 +49,7 @@ export const TOOL_OPERATIONS = {
   ],
   run_mapping: acting("getMappingVersion", "runMappingVersion"),
   list_flows: ["listFlows"],
-  get_flow: ["listFlows"],
+  get_flow: ["getFlow"],
   create_flow: acting(
     "listFlows",
     "listPartners",
@@ -80,6 +82,8 @@ export const TOOL_EFFECTS: Partial<Record<ToolName, string>> = {
   send_test_alert: "Sends a test alert from a test environment only",
   create_partner: "Creates a partner, in a test environment only",
   update_partner: "Changes a partner, in a test environment only",
+  set_partner_numbering:
+    "Sets the numbers of the interchanges to a partner, in a test environment only",
   create_endpoint: "Creates an endpoint, in a test environment only",
   update_endpoint: "Changes an endpoint, in a test environment only",
   test_endpoint:
@@ -116,7 +120,8 @@ export const WITHOUT_TOOL: Partial<Record<keyof LibrediApi, string>> = {
   setEndpointSecret: SECRET,
   deleteEndpointSecret:
     "No tool can store a secret, so none removes one that only a person can put back.",
-  replayMessage: "`replay_messages` replays one message as well as several.",
+  getPartner: "`list_partners` gives each with its identifiers.",
+  getMapping: "`list_mappings` gives each with its newest version.",
   receiveArchivedMessage:
     "For the services of the deployment, on its private network; `send_test_file` sends a file in test.",
   getHealth: PROBE,

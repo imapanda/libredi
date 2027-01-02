@@ -113,6 +113,12 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
   After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
   counts the refused ones by reason, and the same page says what each reason asks for.
+- **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
+  take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
+  one folder: such a configuration started before, and each file went to whichever looked first.
+  Give each endpoint its own `allowedSenders`, or its own `pattern` or `dir`, before you upgrade. Look
+  too for the pairs that the connectors cannot see, such as two patterns that fit one file
+  ([connectors](connectors.md#files-in)).
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -132,6 +138,19 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Lenient validation** (#704) is refused by the api, but from a flow that has it already, and
+  gone from the console: it never changed anything. What a partner may bend is said rule by rule,
+  in the `overrides` of its flow, which the worker now applies (#711, [the partner's
+  rules](../contracts/flow/README.md#the-partners-rules)).
+- **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
+  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
+  the settings of its flows before you upgrade
+  ([flow](../contracts/flow/README.md#in-the-database)).
+- **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
+  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  upgrade were not recorded, so a copy of one is still processed. A partner that starts its
+  references again had its new orders processed until now: they become duplicates. Ask it for
+  references of its own for each interchange, and for those orders again under new ones.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
@@ -392,6 +411,8 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
+| `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
 
 ## Rules for changes

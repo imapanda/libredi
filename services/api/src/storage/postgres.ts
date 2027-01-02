@@ -24,6 +24,7 @@ import type {
 } from "../messages/ports.ts";
 import {
   ContentTaken,
+  checkDuplicate,
   deliversAgain,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
@@ -36,6 +37,7 @@ import {
   REPLAYABLE_STATES,
   type ReplayRecord,
   ReplayRefused,
+  SameFile,
   type StateCount,
   type StoredIssue,
   type StoredMessage,
@@ -338,7 +340,15 @@ export class PgMessageRepository implements MessageRepository {
             return;
           }
         }
-        // One still in progress, or a duplicate, is refused by the function below.
+        if (original.duplicateOf !== null) {
+          const first = await client.query(
+            "SELECT FROM api.messages WHERE id = $1 AND encode(file_sha256, 'hex') = $2",
+            [original.duplicateOf, original.fileSha256],
+          );
+          if (first.rowCount !== 0) throw new SameFile(original.duplicateOf);
+        }
+        checkDuplicate(original, record);
+        // One still in progress is refused by the function below.
         const again = REPLAYABLE_STATES.includes(original.state)
           ? await this.#deliversAgain(client, original.id)
           : undefined;
@@ -362,13 +372,15 @@ export class PgMessageRepository implements MessageRepository {
         }
         const [replay] = (
           await client.query<{ id: string }>(
-            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5) AS id",
+            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5, $6::bigint, $7) AS id",
             [
               original.id,
               record.actor.id,
               versions.map((row) => row.id),
               record.reason,
               record.idempotencyKey,
+              rowId(record.flowId),
+              record.newOrders,
             ],
           )
         ).rows;
@@ -404,21 +416,25 @@ export class PgMessageRepository implements MessageRepository {
    * time, by the primary key and the index on replay_of.
    */
   async #deliversAgain(client: pg.PoolClient, id: string): Promise<string | undefined> {
-    // The message, the one it replays, and so on up to the first one received.
-    const before = (
-      await client.query<{ id: string }>(
+    // The message, the one it replays, and so on up to the first one received; then, for a copy
+    // found a duplicate, the message it repeats.
+    const up = (
+      await client.query<{ id: string; copied: boolean }>(
         `WITH RECURSIVE up AS (
-            SELECT id, replay_of, 0 AS step FROM api.messages WHERE id = $1
+            SELECT id, replay_of, duplicate_of, 0 AS step, false AS copied
+              FROM api.messages WHERE id = $1
             UNION ALL
-            SELECT m.id, m.replay_of, up.step + 1 FROM up JOIN api.messages m ON m.id = up.replay_of
+            SELECT m.id, m.replay_of, m.duplicate_of, up.step + 1, up.copied OR up.replay_of IS NULL
+              FROM up JOIN api.messages m ON m.id = coalesce(up.replay_of, up.duplicate_of)
           )
-          SELECT id FROM up ORDER BY step`,
+          SELECT id, copied FROM up ORDER BY step`,
         [id],
       )
-    ).rows.map((row) => row.id);
+    ).rows;
+    const before = up.filter((row) => !row.copied).map((row) => row.id);
     const first = before.at(-1) ?? id;
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-      `libredi.replayed.${first}`,
+      `libredi.replayed.${up.at(-1)?.id ?? id}`,
     ]);
     // Read under the lock: what another replay committed while this one waited is seen.
     const { rows } = await client.query<{
@@ -427,13 +443,18 @@ export class PgMessageRepository implements MessageRepository {
       errorCode: string | undefined;
       inPart: boolean;
       deliveredSince: boolean;
+      copy: boolean;
     }>(
       `WITH RECURSIVE family AS (
-          SELECT id FROM api.messages WHERE id = $1
+          SELECT id, false AS copy FROM api.messages WHERE id = $1
           UNION ALL
-          SELECT m.id FROM family f JOIN api.messages m ON m.replay_of = f.id
+          SELECT m.id, f.copy OR m.copy FROM family f CROSS JOIN LATERAL (
+            SELECT r.id, false AS copy FROM api.messages r WHERE r.replay_of = f.id
+            UNION ALL
+            SELECT d.id, true FROM api.messages d WHERE d.duplicate_of = f.id
+          ) m
         )
-        SELECT m.id, m.state, m.error->>'code' AS "errorCode", EXISTS (
+        SELECT m.id, family.copy, m.state, m.error->>'code' AS "errorCode", EXISTS (
             SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
               WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart",
             EXISTS (SELECT FROM api.transitions t, api.messages asked

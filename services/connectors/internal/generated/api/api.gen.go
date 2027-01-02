@@ -79,6 +79,7 @@ const (
 	AuditActionMessageRefused       AuditAction = "message.refused"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
+	AuditActionPartnerNumbering     AuditAction = "partner.numbering"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
 	AuditActionSampleValidate       AuditAction = "sample.validate"
 	AuditActionSpecificationDelete  AuditAction = "specification.delete"
@@ -131,6 +132,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionMessageReplay:
 		return true
 	case AuditActionPartnerCreate:
+		return true
+	case AuditActionPartnerNumbering:
 		return true
 	case AuditActionPartnerUpdate:
 		return true
@@ -399,6 +402,27 @@ const (
 func (e HealthStatus) Valid() bool {
 	switch e {
 	case HealthStatusOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InterchangeNumberingState.
+const (
+	InterchangeNumberingStateSet   InterchangeNumberingState = "set"
+	InterchangeNumberingStateUnset InterchangeNumberingState = "unset"
+	InterchangeNumberingStateUsed  InterchangeNumberingState = "used"
+)
+
+// Valid indicates whether the value is a known member of the InterchangeNumberingState enum.
+func (e InterchangeNumberingState) Valid() bool {
+	switch e {
+	case InterchangeNumberingStateSet:
+		return true
+	case InterchangeNumberingStateUnset:
+		return true
+	case InterchangeNumberingStateUsed:
 		return true
 	default:
 		return false
@@ -1264,6 +1288,9 @@ type EndpointKind string
 // EndpointList defines model for EndpointList.
 type EndpointList struct {
 	Items []Endpoint `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // EndpointSecret defines model for EndpointSecret.
@@ -1325,9 +1352,12 @@ type EndpointUpdate struct {
 
 	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
 	// and nothing is changed. Without it, the change is made to whatever is there.
-	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
-	Name              *string                 `json:"name,omitempty"`
-	Settings          *map[string]interface{} `json:"settings,omitempty"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	Name              *string    `json:"name,omitempty"`
+
+	// PartnerId Whose files come through the endpoint; null for the ERP's.
+	PartnerId *string                 `json:"partnerId,omitempty"`
+	Settings  *map[string]interface{} `json:"settings,omitempty"`
 }
 
 // Environment defines model for Environment.
@@ -1372,7 +1402,9 @@ type Flow struct {
 	SourceEndpointId      *string                `json:"sourceEndpointId"`
 	Syntax                FlowSyntax             `json:"syntax"`
 	UpdatedAt             time.Time              `json:"updatedAt"`
-	Validation            FlowValidation         `json:"validation"`
+
+	// Validation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
+	Validation FlowValidation `json:"validation"`
 }
 
 // FlowAcknowledgement defines model for Flow.Acknowledgement.
@@ -1384,12 +1416,15 @@ type FlowDirection string
 // FlowSyntax defines model for Flow.Syntax.
 type FlowSyntax string
 
-// FlowValidation defines model for Flow.Validation.
+// FlowValidation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
 type FlowValidation string
 
 // FlowList defines model for FlowList.
 type FlowList struct {
 	Items []Flow `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // FlowMapping A mapping version of a flow's chain, in the order they run.
@@ -1411,13 +1446,18 @@ type FlowUpdate struct {
 	Name              *string                 `json:"name,omitempty"`
 	Settings          *map[string]interface{} `json:"settings,omitempty"`
 	SourceEndpointId  *string                 `json:"sourceEndpointId,omitempty"`
-	Validation        *FlowUpdateValidation   `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *FlowUpdateValidation `json:"validation,omitempty"`
 }
 
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
 type FlowUpdateAcknowledgement string
 
-// FlowUpdateValidation defines model for FlowUpdate.Validation.
+// FlowUpdateValidation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type FlowUpdateValidation string
 
 // Health defines model for Health.
@@ -1431,6 +1471,34 @@ type Health struct {
 
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
+
+// InterchangeNumbering defines model for InterchangeNumbering.
+type InterchangeNumbering struct {
+	// Next The number of the next interchange.
+	Next int `json:"next"`
+
+	// NextReference The next reference as it will be written, such as `IC004712`. Null when the next number
+	// does not fit: no interchange leaves for this partner until it has more digits.
+	NextReference *string `json:"nextReference"`
+
+	// Prefix Written before the number.
+	Prefix string `json:"prefix"`
+
+	// State `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+	// `set`: an administrator set it, and no interchange was numbered since. `used`:
+	// interchanges were numbered, or the counter was written in the database by hand or by a
+	// restore, and the next number only goes forward.
+	State InterchangeNumberingState `json:"state"`
+
+	// Width The digits of the number, padded with zeros; 0 for a number as it is.
+	Width int `json:"width"`
+}
+
+// InterchangeNumberingState `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+// `set`: an administrator set it, and no interchange was numbered since. `used`:
+// interchanges were numbered, or the counter was written in the database by hand or by a
+// restore, and the next number only goes forward.
+type InterchangeNumberingState string
 
 // Mapping defines model for Mapping.
 type Mapping struct {
@@ -1454,6 +1522,9 @@ type MappingCheck struct {
 // MappingList defines model for MappingList.
 type MappingList struct {
 	Items []Mapping `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // MappingRunInput defines model for MappingRunInput.
@@ -1466,8 +1537,12 @@ type MappingRunInput struct {
 type MappingRunResult struct {
 	DurationMs int `json:"durationMs"`
 	Error      *struct {
-		Code    string  `json:"code"`
-		Field   *string `json:"field"`
+		Code  string  `json:"code"`
+		Field *string `json:"field"`
+
+		// Limit The limit that the run reached, when that is why it stopped: `timeoutMs`,
+		// `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
+		Limit   *string `json:"limit,omitempty"`
 		Message string  `json:"message"`
 	} `json:"error"`
 	Ok     bool                    `json:"ok"`
@@ -1766,10 +1841,18 @@ type MessageReplay struct {
 	// a replay is refused (409, `WOULD_DELIVER_AGAIN`).
 	DeliverAgain *bool `json:"deliverAgain,omitempty"`
 
+	// FlowId The flow that handles a message that had none, when several could (422,
+	// `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+	FlowId *string `json:"flowId,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
 	// versions the message's flow runs now: what sends back a message whose processing
 	// stopped (#439).
 	Mappings *[]FlowMapping `json:"mappings,omitempty"`
+
+	// NewOrders Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+	// refused (409, `DUPLICATE_TO_CONFIRM`).
+	NewOrders *bool `json:"newOrders,omitempty"`
 
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
@@ -1867,7 +1950,10 @@ type NewFlow struct {
 	Settings              *map[string]interface{} `json:"settings,omitempty"`
 	SourceEndpointId      *string                 `json:"sourceEndpointId,omitempty"`
 	Syntax                *NewFlowSyntax          `json:"syntax,omitempty"`
-	Validation            *NewFlowValidation      `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *NewFlowValidation `json:"validation,omitempty"`
 }
 
 // NewFlowAcknowledgement defines model for NewFlow.Acknowledgement.
@@ -1879,8 +1965,21 @@ type NewFlowDirection string
 // NewFlowSyntax defines model for NewFlow.Syntax.
 type NewFlowSyntax string
 
-// NewFlowValidation defines model for NewFlow.Validation.
+// NewFlowValidation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type NewFlowValidation string
+
+// NewInterchangeNumbering defines model for NewInterchangeNumbering.
+type NewInterchangeNumbering struct {
+	// Next The number of the next interchange; the one it has when this is left out. Needed while the
+	// state is `unset`.
+	Next *int `json:"next,omitempty"`
+
+	// Prefix At most 14 characters with the number.
+	Prefix string `json:"prefix"`
+	Width  int    `json:"width"`
+}
 
 // NewMapping defines model for NewMapping.
 type NewMapping struct {
@@ -1925,6 +2024,9 @@ type PartnerIdentifierScheme string
 // PartnerList defines model for PartnerList.
 type PartnerList struct {
 	Items []Partner `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // PartnerUpdate defines model for PartnerUpdate.
@@ -1947,7 +2049,8 @@ type Problem struct {
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
 	// `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
 	// `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-	// twice has `WOULD_DELIVER_AGAIN` (409).
+	// twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+	// replay that several flows could run has `FLOW_AMBIGUOUS` (422).
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
@@ -1989,8 +2092,9 @@ type PromotionReport struct {
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
 
-	// Warnings What does not stop the promotion, and keeps the files of the flow out of production until
-	// it changes: its partner, or the endpoint its files come through, is turned off there.
+	// Warnings What does not stop the promotion, and a person should know before it: the partner, or the
+	// endpoint the files come through, is turned off in production; the partner has identifiers
+	// in test that it lacks there; an older flow of the same message goes on there.
 	Warnings []string `json:"warnings"`
 }
 

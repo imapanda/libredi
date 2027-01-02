@@ -132,7 +132,13 @@ function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
       return found === undefined ? undefined : { mappingId, version, status: found.status };
     },
     flowMappings: async (environment, flowId) =>
-      (await configuration.listFlows(environment)).find((flow) => flow.id === flowId)?.mappings,
+      (await configuration.flow(environment, flowId))?.mappings,
+    flowsFor: async (message) =>
+      (await configuration.flowsFor(message)).map(({ id, name, sourceEndpointId }) => ({
+        id,
+        name,
+        ofEndpoint: message.endpointId !== null && sourceEndpointId === message.endpointId,
+      })),
   };
 }
 

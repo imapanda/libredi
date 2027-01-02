@@ -259,6 +259,8 @@ describe("the addresses a token made for an assistant reads (#149)", () => {
       expect(made.json().settings.url).toBe(URL_);
       const read = (await call(assistant, "GET", at)).json().items[0];
       expect(read.settings.url).toBe("https://hooks.example.com/…");
+      const alone = await call(assistant, "GET", `${at}/${read.id}`);
+      expect(alone.json().settings).toEqual(read.settings);
       if (environment === "production") continue;
       const settings = { ...read.settings, timeoutSeconds: 20 };
       const changed = await call(assistant, "PATCH", `${at}/${read.id}`, { settings });

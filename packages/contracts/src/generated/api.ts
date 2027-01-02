@@ -24,6 +24,7 @@ export type AuditAction =
   | "token.rotate"
   | "partner.create"
   | "partner.update"
+  | "partner.numbering"
   | "endpoint.create"
   | "endpoint.update"
   | "endpoint.test"
@@ -300,6 +301,8 @@ export interface Components {
     PartnerList: PartnerList;
     NewPartner: NewPartner;
     PartnerUpdate: PartnerUpdate;
+    InterchangeNumbering: InterchangeNumbering;
+    NewInterchangeNumbering: NewInterchangeNumbering;
     EndpointKind: EndpointKind;
     Endpoint: Endpoint;
     EndpointList: EndpointList;
@@ -522,6 +525,10 @@ export interface Partner {
 }
 export interface PartnerList {
   items: Partner[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewPartner {
   name: string;
@@ -544,6 +551,47 @@ export interface PartnerUpdate {
    */
   identifiers?: PartnerIdentifier[];
 }
+export interface InterchangeNumbering {
+  /**
+   * Written before the number.
+   */
+  prefix: string;
+  /**
+   * The digits of the number, padded with zeros; 0 for a number as it is.
+   */
+  width: number;
+  /**
+   * The number of the next interchange.
+   */
+  next: number;
+  /**
+   * The next reference as it will be written, such as `IC004712`. Null when the next number
+   * does not fit: no interchange leaves for this partner until it has more digits.
+   *
+   */
+  nextReference: string | null;
+  /**
+   * `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+   * `set`: an administrator set it, and no interchange was numbered since. `used`:
+   * interchanges were numbered, or the counter was written in the database by hand or by a
+   * restore, and the next number only goes forward.
+   *
+   */
+  state: "unset" | "set" | "used";
+}
+export interface NewInterchangeNumbering {
+  /**
+   * At most 14 characters with the number.
+   */
+  prefix: string;
+  width: number;
+  /**
+   * The number of the next interchange; the one it has when this is left out. Needed while the
+   * state is `unset`.
+   *
+   */
+  next?: number;
+}
 export interface Endpoint {
   id: string;
   environment: string;
@@ -562,6 +610,10 @@ export interface Endpoint {
 }
 export interface EndpointList {
   items: Endpoint[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewEndpoint {
   partnerId?: string | null;
@@ -580,6 +632,11 @@ export interface EndpointUpdate {
    */
   expectedUpdatedAt?: string;
   name?: string;
+  /**
+   * Whose files come through the endpoint; null for the ERP's.
+   *
+   */
+  partnerId?: string | null;
   settings?: {
     [k: string]: unknown;
   };
@@ -615,6 +672,10 @@ export interface Mapping {
 }
 export interface MappingList {
   items: Mapping[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewMapping {
   name: string;
@@ -687,6 +748,9 @@ export interface Flow {
   associationCode: string;
   sourceEndpointId: string | null;
   destinationEndpointId: string | null;
+  /**
+   * Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
+   */
   validation: "strict" | "lenient";
   acknowledgement: "none" | "contrl";
   settings: {
@@ -699,6 +763,10 @@ export interface Flow {
 }
 export interface FlowList {
   items: Flow[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewFlow {
   partnerId: string;
@@ -710,6 +778,10 @@ export interface NewFlow {
   associationCode?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
+  /**
+   * @deprecated
+   * Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+   */
   validation?: "strict" | "lenient";
   acknowledgement?: "none" | "contrl";
   settings?: {
@@ -772,6 +844,10 @@ export interface FlowUpdate {
   name?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
+  /**
+   * @deprecated
+   * Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+   */
   validation?: "strict" | "lenient";
   acknowledgement?: "none" | "contrl";
   settings?: {
@@ -862,8 +938,9 @@ export interface PromotionReport {
    */
   problems: string[];
   /**
-   * What does not stop the promotion, and keeps the files of the flow out of production until
-   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
    *
    */
   warnings: string[];
@@ -1183,6 +1260,18 @@ export interface MessageHistory {
  * How a message is replayed.
  */
 export interface MessageReplay {
+  /**
+   * The flow that handles a message that had none, when several could (422,
+   * `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+   *
+   */
+  flowId?: string;
+  /**
+   * Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+   * refused (409, `DUPLICATE_TO_CONFIRM`).
+   *
+   */
+  newOrders?: boolean;
   /**
    * Deliver the file again, when it was delivered already or is on its way: without it, such
    * a replay is refused (409, `WOULD_DELIVER_AGAIN`).
@@ -1567,6 +1656,12 @@ export interface MappingRunResult {
     code: string;
     field: string | null;
     message: string;
+    /**
+     * The limit that the run reached, when that is why it stopped: `timeoutMs`,
+     * `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
+     *
+     */
+    limit?: string;
   } | null;
   durationMs: number;
 }
@@ -1855,7 +1950,8 @@ export interface Problem {
    * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
    * `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
    * `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-   * twice has `WOULD_DELIVER_AGAIN` (409).
+   * twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+   * replay that several flows could run has `FLOW_AMBIGUOUS` (422).
    *
    */
   code?: string;
@@ -1898,8 +1994,9 @@ export interface PromotionReport1 {
    */
   problems: string[];
   /**
-   * What does not stop the promotion, and keeps the files of the flow out of production until
-   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
    *
    */
   warnings: string[];
