@@ -470,7 +470,9 @@ pilot_production() {
   pilot_endpoint production erp-pilot-orders local-folder
   pilot_endpoint production erp-pilot-despatch local-folder
   for pilot_flow_id in $(query "SELECT id FROM api.flows WHERE environment_id = 1 AND partner_id = $pilot_partner ORDER BY id"); do
-    [ "$(post "environments/test/flows/$pilot_flow_id/promotion" '{}' | field flow.partnerId)" = "$pilot_production_partner" ] ||
+    # The promotion names the report it follows, by its digest.
+    pilot_reviewed=$(post "environments/test/flows/$pilot_flow_id/promotion/check" '{}' | field digest)
+    [ "$(post "environments/test/flows/$pilot_flow_id/promotion" "{\"reviewed\":\"$pilot_reviewed\"}" | field flow.partnerId)" = "$pilot_production_partner" ] ||
       pilot_fail "The promoted flow is not of the production partner"
   done
   pilot_test_before=$(pilot_count "m.environment_id = 1")
