@@ -66,6 +66,11 @@ type Config struct {
 	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
 	// unless a CIDR, an address or a host name of Allow covers them.
 	Egress *EgressConfig `json:"egress,omitempty"`
+	// Shadow says that this configuration runs in shadow mode only (shadow.go). The mode itself is
+	// turned on by ShadowVariable, and the service starts only when both say the same: an
+	// installation that loses one of them, at an upgrade or a change by hand, stops instead of
+	// sending what it holds.
+	Shadow bool `json:"shadow,omitempty"`
 	// ConnectionTest sets what POST /v1/endpoints/test may read on this host.
 	ConnectionTest *ConnectionTestConfig `json:"connectionTest,omitempty"`
 }
@@ -147,7 +152,7 @@ type SweepConfig struct {
 	// Users whose in folder is swept besides those of partners (an ERP's user, for example).
 	Users    []string `json:"users,omitempty"`
 	After    Duration `json:"after,omitempty"`    // a file in /in this old is sent again; 10m
-	Interval Duration `json:"interval,omitempty"` // how often; 5m
+	Interval Duration `json:"interval,omitempty"` // how often; 1m
 }
 
 // IntakeConfig points at the api's POST /messages.
@@ -165,9 +170,9 @@ type DeliverConfig struct {
 	// a slow or silent partner server holds that many workers at most, never all of them. A
 	// job beyond waits, without its attempts running out.
 	PerEndpoint int `json:"perEndpoint,omitempty"`
-	// ForeignWait is how long a job of an environment with no destination here is given back for
-	// the deployment that serves it, before it fails here; DefaultForeignWait when zero. Longer
-	// than that deployment may be stopped (an upgrade, an outage).
+	// ForeignWait is how long a job of an environment with no destination here is given back once
+	// no deployment that serves it is there, before it fails here; DefaultForeignWait when zero.
+	// Longer than that deployment may be stopped (an upgrade, an outage).
 	ForeignWait Duration `json:"foreignWait,omitempty"`
 }
 
@@ -443,7 +448,7 @@ func (c *Config) Validate() error {
 }
 
 // DefaultForeignWait is how long a delivery job of an environment no destination here serves is
-// given back, for the deployment that serves it, before it fails here (deliver.foreignWait).
+// given back once the deployment that serves it is gone, before it fails here (deliver.foreignWait).
 const DefaultForeignWait = 30 * time.Minute
 
 // maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,

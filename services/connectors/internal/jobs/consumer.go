@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -85,6 +86,7 @@ type Consumer struct {
 	halted  chan struct{} // closed when Stop has returned: completions still pending give up
 	loop    chan struct{} // closed when the loop has exited
 	started bool
+	claimed atomic.Int64 // when the queue last answered a claim, in Unix nanoseconds
 }
 
 type run struct {
@@ -174,6 +176,12 @@ func (c *Consumer) Running() int {
 	return len(c.running)
 }
 
+// Taking reports whether the consumer takes jobs: it is not stopping, and the queue answered a claim
+// within d, or every worker has a job.
+func (c *Consumer) Taking(d time.Duration) bool {
+	return !c.stopping() && (time.Since(time.Unix(0, c.claimed.Load())) < d || c.Running() >= c.o.Concurrency)
+}
+
 func (c *Consumer) stopping() bool {
 	select {
 	case <-c.stop:
@@ -202,14 +210,19 @@ func (c *Consumer) takeJobs() {
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
 			if err != nil {
-				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
-				continue
+				// What was claimed before it failed is held, and runs.
+				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs))
+			} else {
+				c.claimed.Store(time.Now().UnixNano())
 			}
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					// Handed over while stopping: straight back, unrun, its attempt not counted.
+					if _, err := c.o.Queue.Defer(ctx, job.Claim, 0); err != nil {
+						obs.LogWarn(ctx, c.o.Logger, "could not give a job back while stopping: it waits for its lease to end", err,
+							"queue", q, "jobId", job.ID)
+					}
 					continue
 				}
 				c.launch(job)

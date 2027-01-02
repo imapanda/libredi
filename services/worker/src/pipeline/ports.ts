@@ -84,6 +84,34 @@ export interface DocumentRecord {
   readonly messageVersion?: string;
 }
 
+/** An acknowledgement (CONTRL) written for an interchange received, as it goes to the connectors. */
+export interface AcknowledgementSent {
+  readonly sha256: string;
+  readonly size: number;
+  readonly name: string;
+  /** The interchange answered: its place in the file, from 1, and its reference (UNB 0020). */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected";
+  /** The control reference of the CONTRL itself. */
+  readonly reference: string;
+}
+
+/** What a partner's CONTRL says of an outbound message it was matched with. */
+export interface AcknowledgementReceived {
+  readonly messageId: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /** False when it says the contrary of the answer the message has, which stays. */
+  readonly applied: boolean;
+}
+
+/** What the connectors say of the delivery of an acknowledgement; `error` when it failed. */
+export interface AcknowledgementResult {
+  readonly sha256: string;
+  readonly at: Date;
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
 export interface MessageStore {
   get(client: SqlClient, id: string): Promise<StoredMessage | undefined>;
   /**
@@ -130,8 +158,40 @@ export interface MessageStore {
     id: string,
     interchanges: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]>;
-  /** Records what an outbound message sent, for the acknowledgement to come. */
-  setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
+  /**
+   * Records what an outbound message sent, for the acknowledgement to come, and whether it asked
+   * for one (UNB 0031): one that did not waits for none (#653).
+   */
+  setSent(
+    client: SqlClient,
+    id: string,
+    sent: SentInterchange,
+    acknowledgementRequested: boolean,
+  ): Promise<void>;
+  /**
+   * Records the CONTRLs written for an inbound message, in the transaction that hands them to the
+   * connectors: an interchange has one, and a second is refused.
+   */
+  recordAcknowledgementsSent(
+    client: SqlClient,
+    id: string,
+    acknowledgements: readonly AcknowledgementSent[],
+  ): Promise<void>;
+  /**
+   * Records what became of the delivery of a CONTRL of an inbound message: false when the file is
+   * not one of them. Delivered, it stays so, whatever is told later.
+   */
+  acknowledgementResult(
+    client: SqlClient,
+    id: string,
+    result: AcknowledgementResult,
+  ): Promise<boolean>;
+  /** Records what the CONTRL of the message `contrlId` says of the outbound messages it answers. */
+  recordAcknowledgementsReceived(
+    client: SqlClient,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceived[],
+  ): Promise<void>;
   /** The delivered outbound messages of an environment, with what they sent. */
   awaitingAcknowledgement(
     client: SqlClient,
