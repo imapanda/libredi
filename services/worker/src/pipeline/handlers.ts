@@ -1458,7 +1458,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /** The canonical documents of a message, read from the archive one at a time. */
   async function* documentsOf(hashes: readonly string[]): AsyncGenerator<unknown, void, void> {
-    for (const sha256 of hashes) yield JSON.parse(new TextDecoder().decode(await archive.get(sha256)));
+    for (const sha256 of hashes)
+      yield JSON.parse(new TextDecoder().decode(await archive.get(sha256)));
   }
 
   /**
