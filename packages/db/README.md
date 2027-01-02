@@ -479,6 +479,15 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
 
+### The messages that alert ([`0051`](migrations/0051_alerts_at_volume.sql))
+
+`api.alert_messages` gives the messages of an environment that need a person: failed, in a step for
+too long, or sent and not acknowledged. It is the one definition for the worker's sweep
+(`api.worker_alert_messages`, which adds the reference) and for the console's list (#698), and it
+starts from what waits, never from all the messages of the period: the index of the failed ones,
+`api.messages_in_progress`, and `api.interchanges.acknowledgement_awaited_since`, which a trigger sets
+when a message is delivered and clears when it moves on. With a limit, it gives the oldest of each kind.
+
 ### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
 
 - `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
@@ -661,8 +670,8 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
   flows and mappings, and the messages received over 365 days up to now (`--days`, `--partners`,
   `--until`), with their moves, interchanges, documents, outputs and when each was delivered, the
   rows of the archive (no file is written), the alerts sent and acknowledged, dead letters, and
-  the audit log. What no service writes stays empty: `api.deliveries`, `api.message_files` and the
-  interchange of a document.
+  the audit log. Left empty: `api.deliveries`, `api.message_files` with the acknowledgements
+  (`api.acknowledgements`), and the interchange of a document.
 - The proportions are those of a busy installation: office days, with a batch at night; the first
   partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half
   of the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a
