@@ -124,8 +124,8 @@ export class ArchiveReferences {
   }
 
   /**
-   * Some of the messages that need a file, the latest first: a file may be that of many. One more
-   * than REFERRERS says that there are others.
+   * Some of the messages that need a file, which may be that of many: REFERRERS of them, and one more
+   * to say that there are others.
    */
   async referrers(sha256: Sha256): Promise<Referrer[]> {
     const { rows } = await this.#query<Referrer>(

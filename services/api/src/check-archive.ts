@@ -248,8 +248,10 @@ export async function run(
     // the copy. And for one part: no reference in it is not none at all.
     const unknown = counts.orphans + counts.recent;
     if (counts.references === 0 && unknown > 0 && !(await database.any())) {
-      err("check-archive: the database refers to no file at all: is it the one of this archive?");
-      return 2;
+      err(
+        "check-archive: the database refers to no file at all: is it the one of this archive? (A new installation has none before its first message.)",
+      );
+      return bad > 0 ? 3 : 2;
     }
     return bad > 0 ? 3 : 0;
   } catch (error) {

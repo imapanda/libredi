@@ -398,22 +398,22 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
       for (const lower of await inside([upper], from, isPair)) {
         const isObject = (name: string) => isAddress(name) && name.startsWith(upper + lower);
         const found = await inside([upper, lower], after, isObject);
-        /** What the disk said of the first object that it gives the name of, and no more. */
-        let error: unknown;
+        let whole = true;
         for (let at = 0; at < found.length; at += STATS_AT_ONCE) {
           const batch = found.slice(at, at + STATS_AT_ONCE).filter((name) => name !== after);
           const objects = await Promise.allSettled(
             batch.map((name) => listing(() => this.#listed(name))),
           );
+          // A disk that gives the name of an object and no more: told once, before the others.
+          const refused = objects.find((object) => object.status === "rejected");
+          if (refused && whole) await failed([upper, lower], refused.reason);
+          whole &&= refused === undefined;
           for (const [i, object] of objects.entries()) {
-            if (object.status === "rejected") {
-              if (!options.unlisted) throw object.reason;
-              error ??= object.reason;
-            } else if (object.value === "stray") stray(upper, lower, batch[i] ?? "");
-            else if (object.value !== undefined) yield object.value;
+            if (object.status === "rejected" || object.value === undefined) continue;
+            if (object.value === "stray") stray(upper, lower, batch[i] ?? "");
+            else yield object.value;
           }
         }
-        if (error !== undefined) await failed([upper, lower], error);
       }
     }
   }

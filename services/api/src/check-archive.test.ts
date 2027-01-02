@@ -209,12 +209,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
   });
 
   it("says that a file is that of more messages than it names", async () => {
-    const { sha256 } = await store("an order that came many times", { message: true });
+    const { sha256, id } = await store("an order that came many times", { message: true });
     const again = () =>
       owner.query(
-        `INSERT INTO api.messages (environment_id, direction, file_sha256, state)
-          VALUES ($1, 'inbound', decode($2, 'hex'), 'received')`,
-        [environment, sha256],
+        `INSERT INTO api.messages (environment_id, direction, file_sha256, state, duplicate_of)
+          VALUES ($1, 'inbound', decode($2, 'hex'), 'duplicate', $3)`,
+        [environment, sha256, id],
       );
     for (let i = 0; i < 4; i++) await again();
     await archive.remove(sha256);
