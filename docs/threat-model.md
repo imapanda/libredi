@@ -189,9 +189,12 @@ On `main`:
   server makes to the api, up to its limit; never secrets, file contents, e-mail addresses or the
   URLs of webhooks (it does keep names, ids, the short parameters of an MCP call and the note of a
   person who acknowledges an alert); no write route; an admin page in the console. Every write route
-  declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
-  replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
-  period (#460).
+  declares its entry, and a test fails otherwise (#460); a change of the configuration, of a token or
+  of the alert settings is made with its entry or not at all, and a promotion has one in each of the
+  two environments (#696), while a file received, a replay, a connection test and the reading of a
+  specification go on when theirs cannot be written, with an error in the api's log; the log is in
+  the database, shared by the replicas and append-only for the api (#484). API tokens rotate without
+  downtime, with a grace period (#460).
 - **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
   `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
   `Authentication-Results` headers it writes at the top of the mail with its configured
@@ -328,7 +331,7 @@ on `main` but its test partner (#342).
 | I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one, lists and reports (usage included) of the token's environments only (#361, #149) | Scope archive references to an environment, as for the translator below (#671) |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs from `info` up, spans and alerts keep the name, code and position of an error; its text only in debug lines, the dead-letter row and the console (#277, #400, [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); logs are customer data, rotated by size | |
-| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion, its check and a mapping run) and per SQL statement (#396); uploads 60 a minute per token and 4 at once per replica, 2 of them per token, mapping runs 10 a minute per token with a place of the pool kept for promotions, ids that are no UUID answered without a query (#469) | A timed-out route is answered, not cancelled; a token that trickles its bodies holds its 2 places for as long as a request may last (30 s), and two such tokens hold a replica's; the mappings the api runs (fixtures, runs in test) are in threads of its own process, not in the translator's processes |
+| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion, its check and a mapping run) and per SQL statement (#396); uploads 60 a minute per token and 4 at once per replica, 2 of them per token, mapping runs 10 a minute per token with a place of the pool kept for promotions, ids that are no UUID answered without a query (#469); a replica handles 6 files that come in, 16 files sent and 32 other requests at once, each kind apart from the others, and refuses the rest; a client that sends or reads slowly holds none of these places, files being sent apart ([overload](operations.md#when-more-comes-than-a-replica-can-handle)) | A timed-out route is answered, not cancelled; a token that trickles its bodies holds its 2 places for as long as a request may last (30 s), and two such tokens hold a replica's; the mappings the api runs (fixtures, runs in test) are in threads of its own process, not in the translator's processes |
 | I | A viewer of production reads the mapping drafts and fixtures made in test | Mappings are shared by the environments by design ([permissions](permissions.md)); fixtures are fictitious or anonymized samples | Limit drafts to tokens of test if fixtures ever hold real data |
 | E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
@@ -361,7 +364,7 @@ on `main` but its test partner (#342).
 | T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; the tools that act work in test only, which the api enforces for every call of the MCP server; each tool reaches only the operations of the api it declares (#442); promotion, tokens and secrets are a person's (ADR 8) | A steered assistant can do in test what its token may: give it the least role it needs. Each new tool that acts is to be reviewed against this row |
 | R | An assistant's action cannot be traced | Every request a tool makes to the api recorded under the caller's token, up to the 300 a minute it may make (#345, #344), in the database (#484) | |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343); a specification kept on an instance is read by operators of its test environment only (#513) | |
-| D | An assistant floods the api | 300 requests of the MCP server to the api a minute per token (#344); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
+| D | An assistant floods the api | 300 requests of the MCP server to the api a minute per token (#344); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused; it handles 16 requests at once, half of what the api gives it and the console | |
 | E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file | Started without a folder, it serves the current one: always give it one ([local MCP server](mcp-local.md)) |
 
 ### `web`

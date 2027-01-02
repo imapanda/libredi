@@ -316,14 +316,31 @@ scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   fail "scripts/verify-backup.sh failed"
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
+# What an upgrade to a newer version leaves in the database (docs/upgrades.md, "Rolling back").
+psql_smoke --command="create table api.smoke_newer (note text);
+  insert into libredi_migrations.applied (version, name, checksum, duration_ms) values (9999, 'smoke', 'smoke', 0);"
 # As docs/backup.md says: the services that write stop during a restore.
 docker compose stop api worker connectors sftp-gateway >/dev/null 2>&1
 scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
-  --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
+  --identity "$saved/key/identity.txt" --archive "$saved/archive" --keep-numbering --yes >/dev/null ||
   fail "scripts/restore.sh failed"
 [ "$(psql_smoke --command='select note from smoke_backup;')" = kept ] ||
   fail "the restored database lacks the row it was backed up with"
 [ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
 chmod -R u+w "$saved" && rm -r "$saved"
+[ "$(psql_smoke --command="select to_regclass('api.smoke_newer') is null
+    and not exists (select from libredi_migrations.applied where version = 9999)")" = t ] ||
+  fail "the restored database keeps what a newer version added"
+aside=$(psql_smoke --command="select datname from pg_database where datname ~ '^libredi_before_[0-9]{14}$'")
+[ -n "$aside" ] && [ "$(docker compose exec -T postgres psql --username=libredi --dbname="$aside" \
+  --tuples-only --no-align --command="select to_regclass('api.smoke_newer') is not null")" = t ] ||
+  fail "the database in use before the restore was not set aside whole"
+# The stack starts on the restored database: its migrations, login roles and rights are those of
+# before.
+docker compose up --detach --scale "worker=$workers" --wait --wait-timeout 180 ||
+  fail "the stack does not start on the restored database"
+code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+  --header "Authorization: Bearer $unknown_token" "$base/api/messages")
+[ "$code" = 401 ] || fail "the api answered $code on the restored database, expected 401"
 
 echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored"
