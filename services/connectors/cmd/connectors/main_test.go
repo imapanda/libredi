@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -589,6 +590,18 @@ func TestCheckConfig(t *testing.T) {
 	code, lines = check(strings.Replace(config, `"deliver": {}`, `"deliver": {"concurrency": 200}`, 1), whole)
 	if code != 1 || !strings.Contains(lines[0], "deliver.concurrency") {
 		t.Errorf("a value out of bounds: exit code %d, %q", code, lines)
+	}
+	// The settings of the AS2 gateway come from the environment: the start reads them too.
+	as2 := maps.Clone(whole)
+	as2["LIBREDI_AS2_EXCHANGE_DIR"], as2["LIBREDI_AS2_CONFIG_DIR"] = dir, dir
+	as2["LIBREDI_AS2_RELAY_PORT"] = strconv.Itoa(freePort(t))
+	as2["LIBREDI_AS2_PUBLIC_URL"] = "https://edi.invalid/as2"
+	if code, lines = check(config, as2); code != 0 || len(lines) != 1 {
+		t.Errorf("with the AS2 gateway: exit code %d, %q", code, lines)
+	}
+	as2["LIBREDI_AS2_PUBLIC_URL"] = "edi.invalid"
+	if code, lines = check(config, as2); code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "LIBREDI_AS2_PUBLIC_URL") {
+		t.Errorf("an address of AS2 that is none: exit code %d, %q", code, lines)
 	}
 	// A mailbox that the start would leave off, and say so in its log only.
 	mailbox := strings.Replace(config, `"endpoints": [`, `"endpoints": [{"name": "orders", "kind": "imap", "environment": "test",

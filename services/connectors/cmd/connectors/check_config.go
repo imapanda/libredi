@@ -78,6 +78,12 @@ func checkConfig(getenv func(string) string, stdout io.Writer) int {
 			}
 		}
 		opts := service.Options{Queue: noQueue{}, Shadow: shadow}
+		// The AS2 gateway, whose settings are in the environment (compose.as2.yaml).
+		if as2, err := service.AS2FromEnv(getenv); err != nil {
+			note(err)
+		} else {
+			opts.AS2 = as2
+		}
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
 		if err != nil {
 			note(err)

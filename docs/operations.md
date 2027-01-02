@@ -153,7 +153,7 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `clocks` | A container's clock is more than 2 seconds from the machine's (the machine's clock not synchronised: a warning) |
 | `proxy`, `https` | A route does not answer; the certificate of `LIBREDI_DOMAIN` is refused, or has less than a tenth of its life left (a quarter: a warning; Caddy renews at a third) |
 | `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
-| `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning |
+| `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning. The endpoints of AS2 are not tested: [`LibrediAs2EndpointNotReady`](runbook.md#libredias2endpointnotready) tells of them |
 | `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
 | `connectors` | They do not start, with each thing of their configuration that keeps them from it ([`check-config`](connectors.md#checking-a-configuration)): a secret that cannot be read, or that is sealed to a key `.env` no longer has; they gave up on an endpoint after an error that they do not try again, and no file is taken from it until they restart; or `connectors.json` changed since they started (a warning) |
 | `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
@@ -343,8 +343,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
   its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
-  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
-  configuration too: a larger file is then not even downloaded.
+  connectors' archive. Not over AS2, whose [limit](as2-gateway.md#limits) is one for all. For a remote
+  server, set the endpoint's `maxSize` in the connectors' configuration too: a larger file is then not
+  even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
   SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
@@ -1406,7 +1407,8 @@ of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days be
   the next check. `LibrediEndpointUntrusted` fires while
   `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
   again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
-- Uploading our own certificates and rotating them (AS2) is not built yet.
+- The certificates of AS2, ours and the partners', have a page of their own, with how to change one
+  without a stop: [AS2](as2-gateway.md#changing-a-certificate).
 
 ## API tokens
 

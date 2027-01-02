@@ -214,4 +214,20 @@ esac
 if [ "$(id -u)" = 0 ]; then
   chown -R "$owner" "$alertmanager_data" "$config/alertmanager" "$metrics"
 fi
+# For compose.as2.yaml: the messages on their way, for the connectors and the AS2 gateway only.
+case ":$(setting COMPOSE_FILE):" in
+  *:compose.as2.yaml:*)
+    as2=$(setting LIBREDI_AS2_PATH)
+    as2=${as2:-./data/as2}
+    mkdir -p "$as2"
+    chmod 700 "$as2"
+    if [ "$(id -u)" = 0 ]; then
+      chown "$owner" "$as2"
+    fi
+    case "$(setting LIBREDI_AS2_PUBLIC_URL)" in
+      https://?* | http://?*) ;;
+      *) echo "Warning: set LIBREDI_AS2_PUBLIC_URL in .env, the address partners reach this installation at (docs/as2-gateway.md)." >&2 ;;
+    esac
+    ;;
+esac
 echo "The archive is in $archive and the configuration in $config."

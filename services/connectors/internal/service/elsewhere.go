@@ -53,24 +53,29 @@ type presence interface {
 	Present(ctx context.Context, name string) (bool, error)
 }
 
+// servesNow reports whether this deployment delivers for an environment: to an endpoint of its
+// configuration, or to one of AS2, which are in the database.
+func (s *Service) servesNow(environment string) bool {
+	return s.serves[environment] || s.as2.serves(environment)
+}
+
 // lookElsewhere says which environments this deployment delivers for, while it takes jobs, and looks
 // for those of the others, every elsewhereInterval until ctx is done.
 func (s *Service) lookElsewhere(ctx context.Context, there presence, taking func() bool) {
 	// A queue has deployments of its own.
 	name := func(environment string) string { return "deliver:" + s.queueNm + ":" + environment }
-	var here, others []string
-	for _, environment := range environments {
-		if s.serves[environment] {
-			here = append(here, name(environment))
-		} else {
-			others = append(others, environment)
-		}
-	}
 	ticker := time.NewTicker(elsewhereInterval)
 	defer ticker.Stop()
 	failing := false
 	for ctx.Err() == nil {
-		var names []string
+		var names, here, others []string
+		for _, environment := range environments { // each time: an AS2 endpoint may have been added
+			if s.servesNow(environment) {
+				here = append(here, name(environment))
+			} else {
+				others = append(others, environment)
+			}
+		}
 		if taking() {
 			names = here
 		}
