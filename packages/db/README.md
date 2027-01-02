@@ -52,7 +52,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
-| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
+| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), how the SFTP gateway takes each of its users (#646), and when each of its sources is due next (`turns`) |
 
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
@@ -373,6 +373,36 @@ From the production review of `0021`:
   its database role.
 - A policy without a default is compared on the types it names only.
 
+### The lists of the api at volume ([`0039`](migrations/0039_lists_at_volume.sql))
+
+What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
+they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+
+- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
+  for a partner, for the failed messages and for the duplicates; and one of the groups of three
+  letters of the file names (`pg_trgm`, in the schema `extensions` unless the database had it
+  already), for a search of any part of them.
+- `api.messages_in_progress` has the messages between their reception and the end of their processing
+  (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
+  for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.
+- A failed message has an error, and only a failed one (`messages_failed_error`): the index of the
+  failed messages relies on it, since none may have `state` (below). A move to `failed` that gives no
+  error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
+  messages in a hundred.
+- `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
+
+### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
+
+- `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
+  reads the messages past their retention in the order of reception and stops at the limit, and
+  with `p_continue` goes on from where the job before stopped (`worker.retention_progress`). The
+  former stays for a worker of the version before.
+- `api.messages.replay` says that a message is a replay, for good (#683): its original may go
+  before it, and `replay_of` with it. The rule on equal contents and the one on the mapping
+  versions of a replay read this column; they read `replay_of` before, and stopped retention at
+  the first message that a younger one replays.
+- `messages_held`, a partial index, has the messages on legal hold.
+
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
 The second duplicate key of ADR 5, for inbound files (#556): the same interchange (environment,
@@ -406,35 +436,14 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### The lists of the api at volume ([`0039`](migrations/0039_lists_at_volume.sql))
+### The turns of the connectors' sources ([`0035`](migrations/0035_connectors_turns.sql))
 
-What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
-they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
-
-- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
-  for a partner, for the failed messages and for the duplicates; and one of the groups of three
-  letters of the file names (`pg_trgm`, in the schema `extensions` unless the database had it
-  already), for a search of any part of them.
-- `api.messages_in_progress` has the messages between their reception and the end of their processing
-  (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
-  for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.
-- A failed message has an error, and only a failed one (`messages_failed_error`): the index of the
-  failed messages relies on it, since none may have `state` (below). A move to `failed` that gives no
-  error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
-  messages in a hundred.
-- `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
-
-### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
-
-- `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
-  reads the messages past their retention in the order of reception and stops at the limit, and
-  with `p_continue` goes on from where the job before stopped (`worker.retention_progress`). The
-  former stays for a worker of the version before.
-- `api.messages.replay` says that a message is a replay, for good (#683): its original may go
-  before it, and `replay_of` with it. The rule on equal contents and the one on the mapping
-  versions of a replay read this column; they read `replay_of` before, and stopped retention at
-  the first message that a younger one replays.
-- `messages_held`, a partial index, has the messages on legal hold.
+`connectors.turns` says when each source the connectors look at again and again (a partner's server
+or mailbox, a folder, the sweep of the SFTP gateway) is due next, for every replica: an endpoint
+polled every five minutes is, whatever the number of replicas
+([scaling](../../docs/scaling.md#who-polls-an-endpoint)). One row for each source, updated at each
+turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
+PostgreSQL frees with the connection of a replica that dies.
 
 ## What the load test of PR #201 changed
 

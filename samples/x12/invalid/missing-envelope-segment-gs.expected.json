@@ -1,0 +1,22 @@
+{
+  "sample": "missing-envelope-segment-gs.x12",
+  "kind": "invalid",
+  "description": "The transaction set is not in a group: GS was lost, and GE is there.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "MISSING_ENVELOPE_SEGMENT",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 2,
+        "tag": "ST",
+        "element": null,
+        "component": null
+      },
+      "expected": "GS",
+      "found": "ST"
+    }
+  ]
+}
