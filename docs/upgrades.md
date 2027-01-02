@@ -178,7 +178,8 @@ For an installation that runs it (profile `sftp`) and was made by 1.0.0-rc.1:
 5. Close the administration. `scripts/check-go-live.sh` (7, SFTP gateway) says what is missing.
 
 The sweeper then sends what was left in the `in/` folders, in about ten minutes. A file that kept a
-client's temporary name is logged after a day, for a person to rename.
+client's temporary name is set aside in `in/.rejected/` after half an hour, for a person to look at
+([why](sftp-gateway.md#temporary-names-and-renames)).
 
 ### An installation made by install.sh
 
