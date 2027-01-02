@@ -33,7 +33,7 @@ func checkPolicy(t *testing.T, store Store) {
 	if !p.Failed(ctx, key, "FAILED", false) {
 		t.Fatal("not set aside after 3 failures in a row")
 	}
-	if err := p.SetAside(ctx, key, "FAILED", "/quarantine/orders.edi"); err != nil {
+	if err := p.SetAside(ctx, key, "FAILED", ""); err != nil {
 		t.Fatal(err)
 	}
 	if !p.Skip(ctx, key) || len(set) != 1 {
@@ -99,9 +99,38 @@ func checkRelease(t *testing.T, store Store, release func(Key)) {
 	}
 }
 
+// #907: a file that was moved aside and is back at its source, as it was, was put back by someone: it is
+// offered again, and counted from scratch. It goes aside again the same way.
+func checkPutBack(t *testing.T, store Store) {
+	t.Helper()
+	ctx := t.Context()
+	p := &Policy{Store: store, MaxFailures: 2}
+	k := key
+	k.Name = "put-back.edi"
+	for round := 1; round <= 2; round++ {
+		if p.Failed(ctx, k, "FAILED", false) {
+			t.Fatalf("round %d: set aside after one failure of 2", round)
+		}
+		if !p.Failed(ctx, k, "FAILED", false) {
+			t.Fatalf("round %d: not set aside after 2 failures", round)
+		}
+		if err := p.SetAside(ctx, k, "FAILED", "/quarantine/put-back.edi"); err != nil {
+			t.Fatal(err)
+		}
+		if p.Skip(ctx, k) || p.Skipper(ctx, k.Endpoint)(k) {
+			t.Fatalf("round %d: a file put back where it was is passed over", round)
+		}
+	}
+	// Set aside once more, and left in place this time: it is passed over, as any other.
+	if err := p.SetAside(ctx, k, "REFUSED", ""); err != nil || !p.Skip(ctx, k) || !p.Skipper(ctx, k.Endpoint)(k) {
+		t.Fatalf("left in place, and not passed over: %v", err)
+	}
+}
+
 func TestReleaseInMemory(t *testing.T) {
 	m := &Memory{}
 	checkRelease(t, m, func(k Key) { _ = m.Release(t.Context(), k) })
+	checkPutBack(t, m)
 }
 
 // failing is a store that cannot answer.
@@ -223,6 +252,7 @@ func TestPolicyOnPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	checkPutBack(t, store)
 	// Names PostgreSQL's text cannot hold, or longer than the column, an endpoint longer than
 	// its column and a size a server got wrong are counted all the same.
 	for _, k := range []Key{
