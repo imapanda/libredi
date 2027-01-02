@@ -661,6 +661,17 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     );
   });
 
+  it("notes a gateway that its users can fill, and the connectors not get in", () => {
+    const users = gatewayUsers("retail|0|1|100|1|0|1||0|0|", "wholesale|0|2|89|1|0|1||0|0|");
+    const full = check({ STUB_SFTP_USERS: users });
+    expect(problems(full.out)).toEqual([]);
+    expect(full.out).toContain(
+      "note     the gateway's users may hold 189 sessions at once, and it takes 200 connections, 12 of them for the connectors",
+    );
+    appendFileSync(join(install, ".env"), "LIBREDI_SFTP_CONNECTIONS=201 # with 768m\n");
+    expect(check({ STUB_SFTP_USERS: users }).out).not.toContain("sessions at once");
+  });
+
   it("names a user of the gateway the sweeper is not told of", () => {
     const run = check({
       STUB_SFTP_USERS: gatewayUsers(

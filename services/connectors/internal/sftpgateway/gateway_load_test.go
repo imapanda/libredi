@@ -21,6 +21,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 /*
@@ -327,68 +329,83 @@ func (b *countedBody) Read(p []byte) (int, error) {
 }
 
 // The deliveries of a busy hour: thousands for a partner that never takes its files, and a few for each
-// of the others, which take theirs and delete them as they come. Each file is taken once, whole, and the
-// folder that fills slows nobody down.
+// of the others, which come every 2 seconds, take theirs and delete them. All of them connected at once
+// fill the gateway, and the deliveries refused then are tried again, as their jobs do. Each file is taken
+// once, whole, and the folder that fills slows nobody down.
 func TestGatewayLoadDeliveries(t *testing.T) {
 	g := testGateway(t)
 	partners, files, patience := load(t)
 	const each, atOnce = 5, 8
 	users := g.crowd(t, "r", partners)
 	store := &archive.Memory{}
+	api := &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}
 	type delivery struct{ user, name string }
 	todo := make(chan delivery)
 	content := func(user, name string) string { return "UNB+" + user + "+" + name + "'" }
+	deadline := time.Now().Add(patience)
 
+	// visit is a partner's job: it takes what is there, deletes it, and leaves.
+	visit := func(user string, taken map[string]bool) error {
+		c, err := g.dialPatiently(user)
+		if err != nil {
+			return fmt.Errorf("log in: %w", err)
+		}
+		defer func() { _ = c.Close() }()
+		entries, err := c.ReadDir(OutDir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if !Recordable(InDir + "/" + e.Name()) { // a name that is not final
+				continue
+			}
+			name := path.Join(OutDir, e.Name())
+			f, err := c.Open(name)
+			if err != nil {
+				return fmt.Errorf("take %s: %w", name, err)
+			}
+			got, err := io.ReadAll(f)
+			_ = f.Close()
+			if err != nil || string(got) != content(user, e.Name()) || taken[e.Name()] {
+				return fmt.Errorf("%s: %q, %w; taken before: %v", name, got, err, taken[e.Name()])
+			}
+			if err := c.Remove(name); err != nil {
+				return fmt.Errorf("delete %s: %w", name, err)
+			}
+			taken[e.Name()] = true
+		}
+		return nil
+	}
 	var partnersDone, deliveries sync.WaitGroup
-	began := time.Now()
 	for _, user := range users {
 		partnersDone.Go(func() {
-			c, err := g.dialPatiently(user)
-			if err != nil {
-				t.Errorf("%s logs in: %v", user, err)
-				return
-			}
-			defer func() { _ = c.Close() }()
 			taken := map[string]bool{}
-			for deadline := time.Now().Add(patience); len(taken) < each; time.Sleep(200 * time.Millisecond) {
-				if time.Now().After(deadline) {
-					t.Errorf("%s has %d files, want %d", user, len(taken), each)
+			for ; len(taken) < each; time.Sleep(2 * time.Second) {
+				if err := visit(user, taken); err != nil || time.Now().After(deadline) {
+					t.Errorf("%s has %d files, want %d: %v", user, len(taken), each, err)
 					return
-				}
-				entries, err := c.ReadDir(OutDir)
-				if err != nil {
-					t.Errorf("%s: %v", user, err)
-					return
-				}
-				for _, e := range entries {
-					if !Recordable(InDir + "/" + e.Name()) { // a name that is not final
-						continue
-					}
-					name := path.Join(OutDir, e.Name())
-					f, err := c.Open(name)
-					if err != nil {
-						t.Errorf("%s takes %s: %v", user, name, err)
-						return
-					}
-					got, err := io.ReadAll(f)
-					_ = f.Close()
-					if err != nil || string(got) != content(user, e.Name()) || taken[e.Name()] {
-						t.Errorf("%s took %s: %q, %v; taken before: %v", user, name, got, err, taken[e.Name()])
-					}
-					taken[e.Name()] = true
-					if err := c.Remove(name); err != nil {
-						t.Errorf("%s deletes %s: %v", user, name, err)
-					}
 				}
 			}
 		})
 	}
+	began := time.Now()
+	var again atomic.Int64
 	for range atOnce {
 		deliveries.Go(func() {
 			for d := range todo {
 				ref, _, err := store.Put(t.Context(), strings.NewReader(content(d.user, d.name)))
-				if err == nil {
-					_, err = g.outbox(d.user, store).Push(t.Context(), d.name, ref)
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				pusher := &remote.Pusher{Dial: api.Outbox(d.user), Dir: OutDir, Archive: store,
+					Retry: retry.Policy{MaxAttempts: 2, Initial: 100 * time.Millisecond, Max: time.Second}}
+				for {
+					if _, err = pusher.Push(t.Context(), d.name, ref); err == nil || retry.IsPermanent(err) || time.Now().After(deadline) {
+						break
+					}
+					again.Add(1)
+					time.Sleep(time.Second)
 				}
 				if err != nil {
 					t.Errorf("%s for %s: %v", d.name, d.user, err)
@@ -412,6 +429,6 @@ func TestGatewayLoadDeliveries(t *testing.T) {
 	if left := names(t, g.login(t, "never-collects"), OutDir); len(left) != files {
 		t.Errorf("%d files wait for the partner that takes none, want %d", len(left), files)
 	}
-	t.Logf("%d deliveries, %d at once, in %v; each of %d partners took its %d files once, and %d wait for one that takes none",
-		files+each*partners, atOnce, took.Round(time.Second/10), partners, each, files)
+	t.Logf("%d deliveries, %d at once, in %v, %d tries refused or failed; %d partners come for %d files each, and %d files wait for one that takes none",
+		files+each*partners, atOnce, took.Round(time.Second/10), again.Load(), partners, each, files)
 }

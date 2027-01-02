@@ -168,16 +168,19 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   `docker compose restart sftp-gateway connectors` lifts a ban.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`), the calls of its REST API included: a gateway that is full
-  refuses the sweeper too, which then tries again at its next sweep. A replica of the connectors makes
-  at most 12 calls at once, 4 of the sweeper and 8 of the deliveries into `out/`: keep the cap per
-  address above that, or they would be banned. An address opens at most 10
-  SFTP connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that
-  runs every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to
-  2 minutes (SFTPGo's fixed handshake timeout, not configurable) and counts toward the total cap
-  meanwhile. The
-  total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
-  unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
-  front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
+  refuses the sweeper too, which then tries again at its next sweep. A replica of the connectors
+  makes at most 12 calls at once, 4 of the sweeper and 8 of the deliveries into `out/`: keep the
+  cap per address above that, or they would be banned. They share the cap in all with the partners:
+  while the partners fill it, files for them wait, and go once one leaves. 200 connections took
+  some 310 MiB of the 512 the gateway may have: give it more memory with more connections (the
+  go-live check compares the cap with the sessions of the users). An address opens at most 10 SFTP
+  connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that runs
+  every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to 2
+  minutes (SFTPGo's fixed handshake timeout, not configurable) and counts toward the total cap
+  meanwhile. The total cap keeps the gateway within its memory, at a price: addresses that hold
+  many idle or unauthenticated connections can fill it for that time, and a wide attack can keep it
+  full. A front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no
+  limit.
 - **Each user to its addresses**, when the partner has fixed ones, and keys only.
   `scripts/sftp-gateway.sh user` ([install](install.md#first-partner-over-sftp)) gives a user these
   filters:

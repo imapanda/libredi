@@ -474,6 +474,12 @@ SQL
     elif [ "$bad" -eq 0 ]; then
       ok "$count active users log in with keys only, each with a session limit, and overwrite nothing in in/"
     fi
+    # 12 are for the connectors (docs/sftp-gateway.md#against-password-guessing-and-floods).
+    capacity=$(setting LIBREDI_SFTP_CONNECTIONS | tr -cd '0-9')
+    capacity=${capacity:-200}
+    opened=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += $4 } END { print n + 0 }')
+    [ "$((opened + 12))" -le "$capacity" ] ||
+      note "the gateway's users may hold $opened sessions at once, and it takes $capacity connections, 12 of them for the connectors: once it is full, logins are refused, and the files for partners wait (LIBREDI_SFTP_CONNECTIONS, with more memory for the gateway)"
     # The rules, which SFTPGo keeps in its database: an upgrade of Libredi does not change them.
     rules=$(query sftpgo <<'SQL'
 SELECT count(*) FROM events_rules AS r WHERE r.status = 1 AND r.deleted_at = 0

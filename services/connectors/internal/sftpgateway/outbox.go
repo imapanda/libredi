@@ -33,7 +33,7 @@ const outboxesAtOnce = 8
 // How long no delivery calls after SFTPGo took no more connections, and after it did not answer.
 // refusalPause and banPause say it of the other refusals.
 const (
-	fullPause   = 30 * time.Second
+	fullPause   = 5 * time.Second
 	silentPause = 10 * time.Second
 )
 
