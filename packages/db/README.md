@@ -26,6 +26,9 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
 - **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops
   there. (A statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, would
   need a file marked as such; none needs it yet.)
+- **No long wait for a lock**: a migration waits 5 seconds at most for each lock it takes, since
+  every query of a table queues behind a migration that waits for it. The migration may set a limit
+  of its own (`SET LOCAL lock_timeout`).
 - **Several replicas at once**: the runner holds a PostgreSQL advisory lock while it works. The
   first replica applies what is missing; the others wait (at most 5 minutes by default), then find
   nothing left to do. Each migration is applied once, and the database never sees two runners.
@@ -40,6 +43,55 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
   `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). In Compose, the one-shot `migrate`
   service runs [`src/main.ts`](src/main.ts), bundled in the api's image as `dist/migrate.js`, before
   the services start.
+
+### The linter
+
+A migration that is instant on the empty database of a test can stop an installation of 2 million
+messages for minutes. [`src/lint`](src/lint) reads the migrations with PostgreSQL's own parser
+([libpg-query](https://github.com/constructive-io/libpg-query-node), a development dependency: the
+grammar of PostgreSQL 18 in WebAssembly) and refuses:
+
+| Rule | Refuses |
+| --- | --- |
+| `large-index` | An index built on a large table, whose writes wait meanwhile |
+| `table-rewrite` | A large table written again: a default that differs by row, a stored generated or numbered column, another type |
+| `one-step-constraint` | A constraint checked on every row of a large table under a strong lock, where `NOT VALID` then `VALIDATE` exists; a `NOT NULL` column without a value, on any table |
+| `large-data-change` | The rows of a large table read or changed in the migration's transaction |
+| `lock-timeout` | No limit to the wait for a lock, or one over 10 seconds |
+| `outside-transaction` | What cannot run in the migration's transaction (`CONCURRENTLY`, `VACUUM`) or ends it (`COMMIT`) |
+| `definer-search-path` | A `SECURITY DEFINER` function without a fixed `search_path` that ends with `pg_temp` |
+| `excess-grant` | More than a service's own work takes (`0032`): a table outside its schema, a function that only functions call, one of the worker's for another service, `ALL`, a role, a table to own, anything to `PUBLIC`, a new `SECURITY DEFINER` function left open to everyone |
+| `contract-step` | A table, column, function or schema dropped, renamed or emptied, or a right taken from a service, that the previous release may still use. It does not see what only narrows a table: a dropped index or constraint, a new check |
+| `unchecked-sql` | What the linter cannot judge: SQL built at run time, a function or procedure called, another `search_path`, and any statement it has no rule for |
+
+A large table is any table that was there before the migration, except those that
+[`src/lint/tables.ts`](src/lint/tables.ts) lists with what bounds them. The migrations of the first
+release (up to `0021`) only ever run on an empty database: the rules about size and about the
+previous release start after them.
+
+A statement that is safe all the same says why, in a comment above it that the reviewer reads with
+it. The reason goes on in the comment lines that follow; an allowance that allows nothing is
+refused too. About a large table, the reason gives the time it takes, measured on
+[a database of a year](#a-database-of-a-year) (100,000 rows at least), in this form:
+`<seconds> s on <rows> rows of <table>`.
+
+```sql
+-- lint: allow large-index: 6 s on 2,000,000 rows of api.messages, with the services stopped
+CREATE INDEX messages_by_name ON api.messages (file_name);
+```
+
+The migrations merged before the linter cannot change: their reasons are in
+[`src/lint/allowed.ts`](src/lint/allowed.ts). To check a migration before it has its number:
+
+```bash
+pnpm --filter @libredi/db lint:migrations path/to/add_index.sql
+```
+
+The linter reads the text; `src/lint/observe.test.ts` checks it against PostgreSQL. Every sample of
+a rule about size runs there: what the linter refuses must read or rewrite the large table, and the
+form it accepts must not. Each migration since the first release runs there too, and a large table
+that it rewrites, or reads in a sequential scan, without a finding fails the test, SQL built at run
+time included. (A table read whole through an index is not seen there.)
 
 ## Roles and schemas
 
@@ -417,9 +469,9 @@ PostgreSQL frees with the connection of a replica that dies.
 - **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
   (`packages/queue/src/claims.ts` and the connectors): two partial indexes on
   `(group, vt)`, one for the jobs never read (`last_read_at IS NULL`) and one for the jobs read
-  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in the queue. **A migration that
-  creates a queue calls it after `pgmq.create`**, except for a dead-letter queue;
-  `src/queues.test.ts` fails otherwise. It is the migrations' alone.
+  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in
+  the queue. **A migration that creates a queue calls it after `pgmq.create`**, except for a
+  dead-letter queue; `src/queues.test.ts` fails otherwise. It is the migrations' alone.
 - **`api.notify_queue_listeners()`** replaces pgmq's trigger function on the queues whose consumers
   are woken (0013). pgmq's locked the one row of the queue in `pgmq.notify_insert_throttle` from the
   first job sent to the end of the sender's transaction: with 8 senders whose transactions went on
@@ -427,9 +479,8 @@ PostgreSQL frees with the connection of a replica that dies.
   transaction, and skips the row when another sender is committing with it. So a job whose
   transaction lasted is notified when it commits, not when it was sent. The table is `UNLOGGED`, and
   a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
-  one again (#699). A sender uses READ
-  COMMITTED, the default: at a stricter level, a row updated since its snapshot fails its commit, as
-  it failed the send before.
+  one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
+  since its snapshot fails its commit, as it failed the send before.
 
 ### The state of a queue ([`0046`](migrations/0046_queue_state.sql))
 
@@ -527,7 +578,12 @@ works in a database of its own, copied from a template.
 
 - **Migrations**: an empty database gets all of them, then a second run applies nothing; 8 runners
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
-  a changed or misnumbered migration is refused; versions from a newer release are reported.
+  a changed or misnumbered migration is refused; versions from a newer release are reported; a
+  migration that waits for a lock gives up and leaves nothing.
+- **The linter**: each rule refuses a sample and accepts its other form, the migrations of the
+  package have nothing unexplained, and PostgreSQL agrees on what reads or rewrites a large table
+  (above); no `SECURITY DEFINER` function is open to everyone or without its `search_path`, and
+  each queue has one service that reads it.
 - **Constraints and privileges**: one original per content and per interchange reference, with
   duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
   that claims another environment; a partner, its name and identifiers per environment, and an
