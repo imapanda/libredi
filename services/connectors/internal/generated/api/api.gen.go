@@ -17,14 +17,17 @@ import (
 
 // Defines values for AlertIncidentKind.
 const (
-	AlertIncidentKindFailed                 AlertIncidentKind = "failed"
-	AlertIncidentKindMissingAcknowledgement AlertIncidentKind = "missing-acknowledgement"
-	AlertIncidentKindStuck                  AlertIncidentKind = "stuck"
+	AlertIncidentKindAcknowledgementNotDelivered AlertIncidentKind = "acknowledgement-not-delivered"
+	AlertIncidentKindFailed                      AlertIncidentKind = "failed"
+	AlertIncidentKindMissingAcknowledgement      AlertIncidentKind = "missing-acknowledgement"
+	AlertIncidentKindStuck                       AlertIncidentKind = "stuck"
 )
 
 // Valid indicates whether the value is a known member of the AlertIncidentKind enum.
 func (e AlertIncidentKind) Valid() bool {
 	switch e {
+	case AlertIncidentKindAcknowledgementNotDelivered:
+		return true
 	case AlertIncidentKindFailed:
 		return true
 	case AlertIncidentKindMissingAcknowledgement:
@@ -1071,7 +1074,7 @@ type AlertAcknowledgement struct {
 type AlertIncident struct {
 	Acknowledged *AlertAcknowledgement `json:"acknowledged"`
 
-	// Error Why the message failed, when it did.
+	// Error Why the message failed, or why its acknowledgement was not delivered.
 	Error *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -1086,7 +1089,8 @@ type AlertIncident struct {
 	// Partner The name of the partner, when the message has one.
 	Partner *string `json:"partner"`
 
-	// Since When the message entered its state.
+	// Since When the message entered its state; for `acknowledgement-not-delivered`, when the delivery
+	// of its acknowledgement was given up.
 	Since time.Time `json:"since"`
 
 	// State The state of the message.

@@ -519,7 +519,12 @@ export const AlertTestResult = z.strictObject({
   id: z.string().regex(/^[0-9a-f]{64}$/),
   channels: z.int().min(1),
 });
-export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
+export const AlertIncidentKind = z.enum([
+  "failed",
+  "stuck",
+  "missing-acknowledgement",
+  "acknowledgement-not-delivered",
+]);
 export const AlertAcknowledgement = z.strictObject({
   at: DateTime,
   tokenId: z.string(),

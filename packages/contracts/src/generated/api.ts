@@ -277,7 +277,8 @@ export type AlertChannelInput =
        */
       endpoint: string;
     };
-export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
+export type AlertIncidentKind =
+  "failed" | "stuck" | "missing-acknowledgement" | "acknowledgement-not-delivered";
 
 export interface Components {
   schemas: {
@@ -1738,11 +1739,13 @@ export interface AlertIncident {
    */
   state: string;
   /**
-   * When the message entered its state.
+   * When the message entered its state; for `acknowledgement-not-delivered`, when the delivery
+   * of its acknowledgement was given up.
+   *
    */
   since: string;
   /**
-   * Why the message failed, when it did.
+   * Why the message failed, or why its acknowledgement was not delivered.
    */
   error: {
     code: string;
