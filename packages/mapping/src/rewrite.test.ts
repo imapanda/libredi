@@ -489,14 +489,24 @@ describe("the two forms, nested in one another", () => {
       fc.asyncProperty(fc.integer(), async (seed) => {
         const { expression, document } = nested(seed);
         const copy = structuredClone(document);
-        const evaluated = jsonata(expression).evaluate(copy, { root: copy });
-        const expected: unknown = await evaluated.then(
-          (value: unknown) => (value == null ? undefined : JSON.parse(JSON.stringify(value))),
-          failed,
-        );
+        // Only the limit on the output is left: three functions, one in another, can give the whole
+        // document thousands of times, which the runner refuses and JSONata does not.
+        const limits = {
+          ...DEFAULT_LIMITS,
+          timeoutMs: 20_000,
+          maxExpressionLength: 20_000,
+          maxValueSize: Number.POSITIVE_INFINITY,
+        };
+        const expected: unknown = await jsonata(expression)
+          .evaluate(copy, { root: copy })
+          .then((value: unknown) => {
+            if (value == null) return undefined;
+            const text = JSON.stringify(value);
+            return text.length > limits.maxOutputSize ? { fails: true } : JSON.parse(text);
+          })
+          .catch(failed);
         // Where JSONata wrote into the document, what it gives after is not to be followed.
         if (JSON.stringify(copy) !== JSON.stringify(document)) return;
-        const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000, maxExpressionLength: 20_000 };
         const mapping = compileMapping({ fields: { v: { expression } } }, limits);
         const found = await mapping.run(document).then(({ v }) => v, failed);
         expect(found, `${expression}\n${JSON.stringify(document)}`).toEqual(expected);
