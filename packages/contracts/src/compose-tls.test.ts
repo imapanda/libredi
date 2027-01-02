@@ -194,6 +194,30 @@ describe("the Caddyfiles", () => {
     expect(text("infra/caddy/main.go")).toContain('_ "github.com/mholt/caddy-ratelimit"');
   });
 
+  it("limit the connections open at once, and those of an address where it is the client's own", () => {
+    const connections = (file: string) =>
+      /^\t\tlistener_wrappers \{\n\t\t\tconnection_limit \{\n([\s\S]*?)^\t\t\t\}\n(\t\t\ttls\n)?\t\t\}/m.exec(
+        globalOf(file),
+      );
+    const total = "\t\t\t\ttotal {$LIBREDI_PROXY_CONNECTIONS:2000}\n";
+    // A front opens the connections of every client from one address.
+    expect(connections(plainFile)?.[1]).toBe(total);
+    // Counted before TLS, which takes most of the memory of a connection.
+    const [, limits, tls] = connections(tlsFile) ?? [];
+    expect(limits).toBe(
+      `\t\t\t\tper_address {$LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS:200}\n${total}`,
+    );
+    expect(tls).toBe("\t\t\ttls\n");
+    // Port 80 of the tls profile too: the server that Caddy makes by itself for it has no options.
+    expect(tlsFile).toMatch(/^http:\/\/\{\$LIBREDI_DOMAIN:localhost\} \{$/m);
+    expect(text("infra/caddy/main.go")).toContain(
+      '_ "github.com/imapanda/libredi/infra/caddy/connlimit"',
+    );
+    expect(plain.environment?.["LIBREDI_PROXY_CONNECTIONS"]).toBe(
+      "${LIBREDI_PROXY_CONNECTIONS:-2000}",
+    );
+  });
+
   it("have no admin endpoint", () => {
     expect(plainFile).toMatch(/^\tadmin off$/m);
     expect(tlsFile).toMatch(/^\tadmin off$/m);
