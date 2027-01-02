@@ -54,9 +54,9 @@ In the release candidate:
   `libredi convert` turns an EDIFACT file into the files of an ERP and back through a flow, and
   `libredi compare` compares the ERP files of two tools ([CLI](packages/cli/README.md)).
 - **MCP servers**: an AI assistant inspects and validates files and runs a mapping's tests on your
-  machine ([local MCP server](docs/mcp-local.md)), or reads the messages, partners and flows of a
-  running instance and tries things in its test environment, with an API token
-  ([remote MCP server](docs/mcp-remote.md)).
+  machine ([local MCP server](docs/mcp-local.md)), or reads a running instance and works in its
+  test environment, from a partner's specification to a flow that a person promotes, with an API
+  token ([remote MCP server](docs/mcp-remote.md)).
 
 Not in v1.0: AS2, French e-invoicing through a *plateforme agréée* (Libredi is not one), and
 several machines with Kubernetes ([production readiness](docs/production-readiness.md)).
