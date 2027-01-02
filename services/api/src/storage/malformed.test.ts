@@ -256,6 +256,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         mappings: [],
       }),
     };
+    /** Where a page starts: after this id and name, which are of no row (configuration/pages.ts). */
+    const aPage = Buffer.from(JSON.stringify(["1", "A"])).toString("base64url");
     /** A token of its own for each request that ends one. */
     const aToken = () => create("/tokens", { name: "victim", role: "viewer" });
     const content = bytes("UNA:+.? 'UNB+UNOC:3+A+B+261211:2300+1'");
@@ -304,7 +306,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         body: { graceHours: 1, expiresInDays: 30 },
       }),
       listEnvironments: () => ({}),
-      listPartners: () => ({ parameters: { environment } }),
+      listPartners: () => ({
+        parameters: { environment, name: "Sample Retail", limit: "10", cursor: aPage },
+      }),
+      getPartner: () => ({ parameters: { environment, id: partner } }),
       createPartner: () => ({
         parameters: { environment },
         body: {
@@ -320,7 +325,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000011" }],
         },
       }),
-      listEndpoints: () => ({ parameters: { environment } }),
+      listEndpoints: () => ({
+        parameters: { environment, name: "drop", partnerId: partner, limit: "10", cursor: aPage },
+      }),
+      getEndpoint: () => ({ parameters: { environment, id: endpoint } }),
       createEndpoint: () => ({
         parameters: { environment },
         body: {
@@ -378,12 +386,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         },
         body: { input: { documentNumber: "PO-1", lines: [{ quantity: 1 }] } },
       }),
-      listMappings: () => ({}),
+      listMappings: () => ({ parameters: { name: "orders", limit: "10", cursor: aPage } }),
+      getMapping: () => ({ parameters: { id: mapping } }),
       createMapping: () => ({ body: { name: unique("mapping") } }),
       listMappingVersions: () => ({ parameters: { id: mapping, limit: "10", cursor: "5" } }),
       createMappingVersion: () => ({ parameters: { id: mapping }, body: { document: MAPPING } }),
       getMappingVersion: () => ({ parameters: { id: mapping, version: "1" } }),
-      listFlows: () => ({ parameters: { environment } }),
+      listFlows: () => ({
+        parameters: {
+          environment,
+          name: "Orders",
+          partnerId: partner,
+          endpointId: endpoint,
+          limit: "10",
+          cursor: aPage,
+        },
+      }),
+      getFlow: () => ({ parameters: { environment, id: flow } }),
       createFlow: async () => ({
         parameters: { environment },
         body: {

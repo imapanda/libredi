@@ -29,7 +29,7 @@ export const TOOL_OPERATIONS = {
   create_partner: acting("listPartners", "createPartner"),
   update_partner: acting("listPartners", "updatePartner"),
   list_endpoints: ["listEndpoints"],
-  get_endpoint: ["listEndpoints", "listEndpointSecrets"],
+  get_endpoint: ["getEndpoint", "listEndpointSecrets"],
   create_endpoint: acting("listEndpoints", "listPartners", "createEndpoint"),
   update_endpoint: acting("listEndpoints", "updateEndpoint"),
   test_endpoint: acting("listEndpoints", "testEndpoint"),
@@ -45,7 +45,7 @@ export const TOOL_OPERATIONS = {
   ],
   run_mapping: acting("getMappingVersion", "runMappingVersion"),
   list_flows: ["listFlows"],
-  get_flow: ["listFlows"],
+  get_flow: ["getFlow"],
   create_flow: acting(
     "listFlows",
     "listPartners",
@@ -114,6 +114,8 @@ export const WITHOUT_TOOL: Partial<Record<keyof LibrediApi, string>> = {
   setEndpointSecret: SECRET,
   deleteEndpointSecret:
     "No tool can store a secret, so none removes one that only a person can put back.",
+  getPartner: "`list_partners` gives each with its identifiers.",
+  getMapping: "`list_mappings` gives each with its newest version.",
   receiveArchivedMessage:
     "For the services of the deployment, on its private network; `send_test_file` sends a file in test.",
   getHealth: PROBE,

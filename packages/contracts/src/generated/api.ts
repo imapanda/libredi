@@ -503,6 +503,10 @@ export interface Partner {
 }
 export interface PartnerList {
   items: Partner[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewPartner {
   name: string;
@@ -543,6 +547,10 @@ export interface Endpoint {
 }
 export interface EndpointList {
   items: Endpoint[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewEndpoint {
   partnerId?: string | null;
@@ -601,6 +609,10 @@ export interface Mapping {
 }
 export interface MappingList {
   items: Mapping[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewMapping {
   name: string;
@@ -685,6 +697,10 @@ export interface Flow {
 }
 export interface FlowList {
   items: Flow[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewFlow {
   partnerId: string;

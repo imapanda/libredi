@@ -73,9 +73,11 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `listEnvironments` | `GET /environments` | viewer | None: the names of the environments |
 | `listPartners` | `GET /environments/{environment}/partners` | viewer | The one of the path |
 | `createPartner` | `POST /environments/{environment}/partners` | admin | The one of the path |
+| `getPartner` | `GET /environments/{environment}/partners/{id}` | viewer | The one of the path |
 | `updatePartner` | `PATCH /environments/{environment}/partners/{id}` | admin | The one of the path |
 | `listEndpoints` | `GET /environments/{environment}/endpoints` | viewer | The one of the path |
 | `createEndpoint` | `POST /environments/{environment}/endpoints` | admin | The one of the path |
+| `getEndpoint` | `GET /environments/{environment}/endpoints/{id}` | viewer | The one of the path |
 | `updateEndpoint` | `PATCH /environments/{environment}/endpoints/{id}` | admin | The one of the path |
 | `listEndpointSecrets` | `GET /environments/{environment}/endpoints/{id}/secrets` | viewer | The one of the path |
 | `setEndpointSecret` | `PUT /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path |
@@ -90,11 +92,13 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `runMappingVersion` | `POST /environments/{environment}/mappings/{id}/versions/{version}/run` | operator | The one of the path |
 | `listMappings` | `GET /mappings` | viewer | None: mappings are shared by the environments, and reach production by promotion |
 | `createMapping` | `POST /mappings` | admin | None: mappings are shared by the environments, and reach production by promotion |
+| `getMapping` | `GET /mappings/{id}` | viewer | None: mappings are shared by the environments, and reach production by promotion |
 | `listMappingVersions` | `GET /mappings/{id}/versions` | viewer | None: mappings are shared by the environments, and reach production by promotion |
 | `createMappingVersion` | `POST /mappings/{id}/versions` | admin | None: a new version is a draft; it reaches production by promotion |
 | `getMappingVersion` | `GET /mappings/{id}/versions/{version}` | viewer | None: mappings are shared by the environments, and reach production by promotion |
 | `listFlows` | `GET /environments/{environment}/flows` | viewer | The one of the path |
 | `createFlow` | `POST /environments/{environment}/flows` | admin | The one of the path |
+| `getFlow` | `GET /environments/{environment}/flows/{id}` | viewer | The one of the path |
 | `updateFlow` | `PATCH /environments/{environment}/flows/{id}` | admin | The one of the path |
 | `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too |
@@ -160,7 +164,7 @@ calls, and the api records each call in its audit log under that token.
 | `create_partner` | `listPartners`, `createPartner` | admin | The one the call names | Creates a partner, in a test environment only |
 | `update_partner` | `listPartners`, `updatePartner` | admin | The one the call names | Changes a partner, in a test environment only |
 | `list_endpoints` | `listEndpoints` | viewer | The one the call names | No |
-| `get_endpoint` | `listEndpoints`, `listEndpointSecrets` | viewer | The one the call names | No |
+| `get_endpoint` | `getEndpoint`, `listEndpointSecrets` | viewer | The one the call names | No |
 | `create_endpoint` | `listEndpoints`, `listPartners`, `createEndpoint` | admin | The one the call names | Creates an endpoint, in a test environment only |
 | `update_endpoint` | `listEndpoints`, `updateEndpoint` | admin | The one the call names | Changes an endpoint, in a test environment only |
 | `test_endpoint` | `listEndpoints`, `testEndpoint` | operator | The one the call names | Connects to an endpoint, in a test environment only; `write` adds a file there and removes it |
@@ -171,7 +175,7 @@ calls, and the api records each call in its audit log under that token.
 | `create_mapping_version` | `listMappingVersions`, `getMappingVersion`, `createMappingVersion` | admin | None | Adds a draft version, which runs in test only until a person promotes it |
 | `run_mapping` | `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
 | `list_flows` | `listFlows` | viewer | The one the call names | No |
-| `get_flow` | `listFlows` | viewer | The one the call names | No |
+| `get_flow` | `getFlow` | viewer | The one the call names | No |
 | `create_flow` | `listFlows`, `listPartners`, `listEndpoints`, `getMappingVersion`, `createFlow` | admin | The one the call names | Creates a flow, in a test environment only |
 | `update_flow` | `listFlows`, `getMappingVersion`, `updateFlow` | admin | The one the call names | Changes a flow, in a test environment only |
 | `check_promotion` | `checkFlowPromotion` | admin | The one the call names, and production too | Nothing: the checks of a promotion, without promoting |
@@ -200,9 +204,11 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `listEnvironments` | `get_connection` | - |
 | `listPartners` | `message_statistics`, `send_test_file`, `list_partners`, `create_partner`, `update_partner`, `create_endpoint`, `create_flow` | - |
 | `createPartner` | `create_partner` | - |
+| `getPartner` | None | `list_partners` gives each with its identifiers. |
 | `updatePartner` | `update_partner` | - |
-| `listEndpoints` | `list_endpoints`, `get_endpoint`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` | - |
+| `listEndpoints` | `list_endpoints`, `create_endpoint`, `update_endpoint`, `test_endpoint`, `create_flow` | - |
 | `createEndpoint` | `create_endpoint` | - |
+| `getEndpoint` | `get_endpoint` | - |
 | `updateEndpoint` | `update_endpoint` | - |
 | `listEndpointSecrets` | `get_endpoint` | - |
 | `setEndpointSecret` | None | A secret would pass through the assistant and its model: a person enters it in the console (ADR 8: what an assistant reads goes to the model of its user). |
@@ -217,11 +223,13 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `runMappingVersion` | `run_mapping` | - |
 | `listMappings` | `list_mappings`, `create_mapping` | - |
 | `createMapping` | `create_mapping` | - |
+| `getMapping` | None | `list_mappings` gives each with its newest version. |
 | `listMappingVersions` | `list_mapping_versions`, `create_mapping_version` | - |
 | `createMappingVersion` | `create_mapping_version` | - |
 | `getMappingVersion` | `get_mapping_version`, `create_mapping_version`, `run_mapping`, `create_flow`, `update_flow` | - |
-| `listFlows` | `list_flows`, `get_flow`, `create_flow`, `update_flow` | - |
+| `listFlows` | `list_flows`, `create_flow`, `update_flow` | - |
 | `createFlow` | `create_flow` | - |
+| `getFlow` | `get_flow` | - |
 | `updateFlow` | `update_flow` | - |
 | `checkFlowPromotion` | `check_promotion` | - |
 | `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |

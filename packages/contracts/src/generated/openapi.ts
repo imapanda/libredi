@@ -362,7 +362,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the partners of an environment",
-        "description": "A partner belongs to one environment: its identifiers decide which partner a file comes\nfrom, so test and production never share one. The same partner in both is two partners\nwith the same name.\n",
+        "description": "A partner belongs to one environment: its identifiers decide which partner a file comes\nfrom, so test and production never share one. The same partner in both is two partners\nwith the same name.\n\nBy name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as\n`cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added\nor renamed between two pages can be missing from them, or be in both.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -372,6 +372,34 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The partners of this exact name.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Partners per page, 1 to 100. Without it, all of them.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page, sent with the same `limit` and filters.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,2000}$"
             }
           }
         ],
@@ -439,6 +467,48 @@ export const openapi: { readonly [key: string]: unknown } = {
       }
     },
     "/environments/{environment}/partners/{id}": {
+      "get": {
+        "operationId": "getPartner",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Read a partner of an environment",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The partner.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Partner"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "patch": {
         "operationId": "updatePartner",
         "tags": [
@@ -501,7 +571,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the endpoints of an environment",
-        "description": "The settings of an endpoint hold no secret: they name them by reference. An address in\nthem (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an\nadmin only; the other roles read where it goes (`https://host/…`).\n",
+        "description": "The settings of an endpoint hold no secret: they name them by reference. An address in\nthem (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an\nadmin only; the other roles read where it goes (`https://host/…`).\n\nBy name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as\n`cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added\nor renamed between two pages can be missing from them, or be in both.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -511,6 +581,44 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The endpoints of this exact name.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "partnerId",
+            "in": "query",
+            "description": "The endpoints of this partner.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Endpoints per page, 1 to 100. Without it, all of them.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page, sent with the same `limit` and filters.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,2000}$"
             }
           }
         ],
@@ -578,6 +686,49 @@ export const openapi: { readonly [key: string]: unknown } = {
       }
     },
     "/environments/{environment}/endpoints/{id}": {
+      "get": {
+        "operationId": "getEndpoint",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Read an endpoint of an environment",
+        "description": "Its addresses are returned whole to an admin only, as in the list.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The endpoint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Endpoint"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "patch": {
         "operationId": "updateEndpoint",
         "tags": [
@@ -1208,8 +1359,39 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the mappings",
+        "description": "By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as\n`cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added\nor renamed between two pages can be missing from them, or be in both.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The mappings of this exact name.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Mappings per page, 1 to 100. Without it, all of them.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page, sent with the same `limit` and filters.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,2000}$"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Every mapping, by name.",
@@ -1248,6 +1430,43 @@ export const openapi: { readonly [key: string]: unknown } = {
         "responses": {
           "201": {
             "description": "The mapping, without any version yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mapping"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/mappings/{id}": {
+      "get": {
+        "operationId": "getMapping",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Read a mapping",
+        "description": "Its name and the number of its newest version, without any version.\n",
+        "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mapping.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1421,6 +1640,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the flows of an environment",
+        "description": "By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as\n`cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added\nor renamed between two pages can be missing from them, or be in both.\n\nEach flow is whole, with its settings (the format of the ERP's files, the envelope): with\nhundreds of flows, read them a page at a time.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -1430,6 +1650,54 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The flows of this exact name.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "partnerId",
+            "in": "query",
+            "description": "The flows of this partner.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "endpointId",
+            "in": "query",
+            "description": "The flows that use this endpoint, to take files from it, or to send files or CONTRLs to it.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Flows per page, 1 to 100. Without it, all of them.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page, sent with the same `limit` and filters.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,2000}$"
             }
           }
         ],
@@ -1497,6 +1765,48 @@ export const openapi: { readonly [key: string]: unknown } = {
       }
     },
     "/environments/{environment}/flows/{id}": {
+      "get": {
+        "operationId": "getFlow",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Read a flow of an environment",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The flow.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Flow"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "patch": {
         "operationId": "updateFlow",
         "tags": [
@@ -3017,6 +3327,13 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/Partner"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `limit`, where the next page starts, or null on the last page."
           }
         }
       },
@@ -3141,6 +3458,13 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/Endpoint"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `limit`, where the next page starts, or null on the last page."
           }
         }
       },
@@ -3296,6 +3620,13 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/Mapping"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `limit`, where the next page starts, or null on the last page."
           }
         }
       },
@@ -3586,6 +3917,13 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/Flow"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `limit`, where the next page starts, or null on the last page."
           }
         }
       },

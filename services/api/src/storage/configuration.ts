@@ -10,6 +10,7 @@ import type {
   PartnerIdentifier,
   RoutedMessage,
 } from "../configuration/model.ts";
+import type { ListQuery } from "../configuration/pages.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import { change, inOpenTransaction, sharedPool } from "./transaction.ts";
 
@@ -96,6 +97,26 @@ const versionInfo = (row: VersionRow): MappingVersionInfo => ({
   promotedAt: row.promoted_at === null ? null : new Date(row.promoted_at),
 });
 
+/**
+ * The conditions of a list on the table `t`, whose parameters 1 to 5 are {@link listed}: by name,
+ * then by id, from a position on. The environment is found first, so that the index of (environment,
+ * name) of the partners and the endpoints gives a page in order, without the rest of the list. The
+ * flows, whose names are not unique, have none: their rows are sorted, and a page of them read whole.
+ */
+const inList = (t: string) =>
+  `${t}.environment_id = (SELECT id FROM api.environments WHERE key = $1) AND ${page(t, 2)}`;
+const page = (t: string, first: number) =>
+  `($${first}::text IS NULL OR ${t}.name = $${first})
+    AND ($${first + 1}::text IS NULL OR (${t}.name, ${t}.id) > ($${first + 1}, $${first + 2}::bigint))`;
+const listed = ({ name, after }: ListQuery) => [
+  name ?? null,
+  after?.name ?? null,
+  after?.id ?? null,
+];
+/** A filter by id: one that can name no row gives none (0 is no id), and no filter gives all. */
+const wanted = (id: string | undefined): string | null =>
+  id === undefined ? null : isRowId(id) ? id : "0";
+
 export class PgConfigurationRepository implements ConfigurationRepository {
   readonly #pool: pg.Pool;
   readonly #lockTimeoutMs: number;
@@ -151,7 +172,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   // Partners, with their identifiers: each in one environment (#237, #389).
 
-  async #partners(where: string, values: unknown[]): Promise<Partner[]> {
+  async #partners(where: string, values: unknown[], limit?: number): Promise<Partner[]> {
     const { rows } = await this.#pool.query<{
       id: string;
       environment: string;
@@ -164,8 +185,9 @@ export class PgConfigurationRepository implements ConfigurationRepository {
       `SELECT p.id::text AS id, e.key AS environment, p.name, p.active, p.created_at, p.updated_at,
           (SELECT json_agg(json_build_object('scheme', i.scheme, 'qualifier', i.qualifier, 'value', i.value) ORDER BY i.id)
           FROM api.partner_identifiers i WHERE i.partner_id = p.id) AS identifiers
-        FROM api.partners p JOIN api.environments e ON e.id = p.environment_id ${where} ORDER BY p.name`,
-      values,
+        FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+        ${where} ORDER BY p.name, p.id LIMIT $${values.length + 1}`,
+      [...values, limit ?? null],
     );
     return rows.map((row) => ({
       id: row.id,
@@ -178,8 +200,17 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     }));
   }
 
-  listPartners(environment: string) {
-    return this.#partners("WHERE e.key = $1", [environment]);
+  listPartners(environment: string, query: ListQuery = {}) {
+    return this.#partners(`WHERE ${inList("p")}`, [environment, ...listed(query)], query.limit);
+  }
+
+  partnersIdentifiedBy(environment: string, values: readonly string[]) {
+    return this.#partners(
+      `WHERE p.id IN (SELECT i.partner_id FROM api.partner_identifiers i
+          WHERE i.environment_id = (SELECT id FROM api.environments WHERE key = $1)
+            AND i.value = ANY($2::text[]))`,
+      [environment, values],
+    );
   }
 
   async getPartner(environment: string, id: string) {
@@ -220,7 +251,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   // Endpoints.
 
-  async #endpoints(where: string, values: unknown[]): Promise<Endpoint[]> {
+  async #endpoints(where: string, values: unknown[], limit?: number): Promise<Endpoint[]> {
     const { rows } = await this.#pool.query<{
       id: string;
       environment: string;
@@ -235,8 +266,8 @@ export class PgConfigurationRepository implements ConfigurationRepository {
       `SELECT en.id::text AS id, e.key AS environment, en.partner_id::text AS partner_id, en.name,
           en.kind, en.settings, en.enabled, en.created_at, en.updated_at
         FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
-        ${where} ORDER BY en.name`,
-      values,
+        ${where} ORDER BY en.name, en.id LIMIT $${values.length + 1}`,
+      [...values, limit ?? null],
     );
     return rows.map((row) => ({
       id: row.id,
@@ -251,8 +282,12 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     }));
   }
 
-  listEndpoints(environment: string) {
-    return this.#endpoints("WHERE e.key = $1", [environment]);
+  listEndpoints(environment: string, query: ListQuery = {}) {
+    return this.#endpoints(
+      `WHERE ${inList("en")} AND ($5::bigint IS NULL OR en.partner_id = $5)`,
+      [environment, ...listed(query), wanted(query.partnerId)],
+      query.limit,
+    );
   }
 
   async getEndpoint(environment: string, id: string) {
@@ -322,7 +357,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   // Mappings and their versions, newest version first as in memory.
 
   /** With the newest version's number, from the index of (mapping_id, version): no row is read. */
-  async #mappings(where: string, values: unknown[]): Promise<ListedMapping[]> {
+  async #mappings(where: string, values: unknown[], limit?: number): Promise<ListedMapping[]> {
     const { rows } = await this.#pool.query<{
       id: string;
       name: string;
@@ -331,8 +366,8 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     }>(
       `SELECT m.id::text AS id, m.name, m.created_at,
           (SELECT max(v.version) FROM api.mapping_versions v WHERE v.mapping_id = m.id) AS latest_version
-        FROM api.mappings m ${where} ORDER BY m.name`,
-      values,
+        FROM api.mappings m ${where} ORDER BY m.name, m.id LIMIT $${values.length + 1}`,
+      [...values, limit ?? null],
     );
     return rows.map((row) => ({
       id: row.id,
@@ -342,8 +377,8 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     }));
   }
 
-  listMappings() {
-    return this.#mappings("", []);
+  listMappings(query: ListQuery = {}) {
+    return this.#mappings(`WHERE ${page("m", 1)}`, listed(query), query.limit);
   }
 
   async getMapping(id: string) {
@@ -438,7 +473,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   // Flows, with the chain of their mapping versions.
 
-  async #flows(where: string, values: unknown[]): Promise<Flow[]> {
+  async #flows(where: string, values: unknown[], limit?: number): Promise<Flow[]> {
     const { rows } = await this.#pool.query<Record<string, unknown>>(
       `SELECT f.id::text AS id, e.key AS environment, f.partner_id::text AS partner_id, f.name,
           f.direction, f.syntax, f.message_type, f.message_version, f.association_code,
@@ -449,8 +484,8 @@ export class PgConfigurationRepository implements ConfigurationRepository {
           FROM api.flow_mappings fm JOIN api.mapping_versions v ON v.id = fm.mapping_version_id
           WHERE fm.flow_id = f.id) AS mappings
         FROM api.flows f JOIN api.environments e ON e.id = f.environment_id
-        ${where} ORDER BY f.name`,
-      values,
+        ${where} ORDER BY f.name, f.id LIMIT $${values.length + 1}`,
+      [...values, limit ?? null],
     );
     return rows.map(
       (row) =>
@@ -477,8 +512,17 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     );
   }
 
-  listFlows(environment: string) {
-    return this.#flows("WHERE e.key = $1", [environment]);
+  listFlows(environment: string, query: ListQuery = {}) {
+    return this.#flows(
+      `WHERE ${inList("f")} AND ($5::bigint IS NULL OR f.partner_id = $5)
+          AND ($6::bigint IS NULL OR $6 IN (f.source_endpoint_id, f.destination_endpoint_id)
+            OR (f.direction = 'inbound' AND f.acknowledgement = 'contrl'
+              AND jsonb_typeof(f.settings #> '{acknowledgements,endpoint}') = 'string'
+              AND f.settings #>> '{acknowledgements,endpoint}' = (SELECT en.name
+                FROM api.endpoints en WHERE en.id = $6 AND en.environment_id = f.environment_id)))`,
+      [environment, ...listed(query), wanted(query.partnerId), wanted(query.endpointId)],
+      query.limit,
+    );
   }
 
   async flowsFor({ environment, direction, partnerId, endpointId }: RoutedMessage) {

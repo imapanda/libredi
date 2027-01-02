@@ -1253,6 +1253,9 @@ type EndpointKind string
 // EndpointList defines model for EndpointList.
 type EndpointList struct {
 	Items []Endpoint `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // EndpointSecret defines model for EndpointSecret.
@@ -1382,6 +1385,9 @@ type FlowValidation string
 // FlowList defines model for FlowList.
 type FlowList struct {
 	Items []Flow `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // FlowMapping A mapping version of a flow's chain, in the order they run.
@@ -1446,6 +1452,9 @@ type MappingCheck struct {
 // MappingList defines model for MappingList.
 type MappingList struct {
 	Items []Mapping `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // MappingRunInput defines model for MappingRunInput.
@@ -1920,6 +1929,9 @@ type PartnerIdentifierScheme string
 // PartnerList defines model for PartnerList.
 type PartnerList struct {
 	Items []Partner `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // PartnerUpdate defines model for PartnerUpdate.
