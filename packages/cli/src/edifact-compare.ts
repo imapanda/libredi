@@ -162,8 +162,8 @@ export interface MessageSide {
   readonly message: Message;
   /** How many messages its interchange holds. */
   readonly messagesInInterchange: number;
-  /** What is between its segments: none, CRLF, LF... */
-  readonly lineBreak: string;
+  /** How it is written, by what: the line breaks, UNA, and what else changes no value. */
+  readonly written: Readonly<Record<string, string>>;
   /** UNE and UNZ of the group and of the interchange it is in, as far as the file has them. */
   readonly trailers: readonly Segment[];
   /** What is wrong with its envelope. */
@@ -324,7 +324,7 @@ function linesOf({ message, trailers }: MessageSide, options: EdifactOptions): L
           const raw = component.text();
           // A count is checked with what it counts on its own side (MessageSide.problems): a
           // segment more or less is a difference already. How it is written: see compareMessages.
-          if (raw === "" || (COUNTED.has(tag) && e === 0)) continue;
+          if (raw === "" || (COUNTED.has(tag) && e === 0 && r === 0 && c === 0)) continue;
           const place = { element: e + 1, repetition: r + 1, component: c + 1 };
           cells.set(`${e + 1}.${r + 1}.${c + 1}`, {
             ...place,
@@ -529,7 +529,9 @@ export function compareMessages(
     serviceCharacters(ours.message.interchange.separators),
     serviceCharacters(theirs.message.interchange.separators),
   );
-  writing("separators", "between segments", ours.lineBreak, theirs.lineBreak);
+  for (const [what, mine] of Object.entries(ours.written)) {
+    writing("separators", what, mine, theirs.written[what] ?? "");
+  }
   writing(
     "batching",
     "messages in the interchange",

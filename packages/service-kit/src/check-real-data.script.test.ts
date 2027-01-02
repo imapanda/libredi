@@ -121,6 +121,15 @@ describe("scripts/check-real-data.mjs", () => {
     expect(check(dir).status).toBe(0);
   });
 
+  it("does not read a piece of a segment in a program as a segment", () => {
+    const piece = `["NAD+SN+", "NAD+QQQ+", /UNKNOWN_CODE/], ['0200000000', "40123456"]`;
+    expect(check(repository({ "a.test.ts": piece, "b.ts": "x(`UNB+`, 4012345678)" })).status).toBe(
+      0,
+    );
+    // A whole one in a text is still read.
+    expect(check(repository({ "c.ts": `"NAD+BY+${REAL}::9'"` })).status).toBe(1);
+  });
+
   it.each(["orders.zip", "a/prices.XLSX", "mail.eml"])(
     "refuses a file that it cannot read: %s",
     (path) => {

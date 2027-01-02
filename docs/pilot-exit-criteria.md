@@ -138,8 +138,8 @@ Each morning, cron compares the day before, with the cron lines of
     `quiet: [{ date: 2030-10-15, reason: … }]` in the flow explains that day, and at the top of the
     file it does for every flow (a public holiday); `mayBeEmpty: <reason>` is for a flow that often
     has nothing;
-  - an entry of the day that is no file to compare (a subfolder, a hidden file, a link to nothing):
-    move it;
+  - an entry of the day that is no file to compare (a subfolder, a hidden file, a link to nothing),
+    or a file of that day left next to the folder of the day: move it;
   - messages of a type that no flow compares: add a flow, or say why not with
     `notCompared: [{ type: APERAK, reason: … }]`.
 - **The exit status** is 0 when every flow is identical, or has nothing to compare as expected, 1

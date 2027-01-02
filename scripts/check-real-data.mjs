@@ -90,9 +90,10 @@ function namesParty(text) {
   for (const [, number] of text.matchAll(/gln["'\]]{0,3}\s?[:=]\s?["']?([0-9]{13})(?![0-9])/gi)) {
     if (!HARMLESS.test(number)) return true;
   }
-  // The separator is one that an interchange may have, and not the punctuation of a program.
+  // The separator is one that an interchange may have, and not the punctuation of a program; the
+  // segment ends at its terminator, or at the quote of a program whose text holds a piece of one.
   for (const [, tag, separator, rest] of text.matchAll(
-    /(UNB|UNG|UCI|NAD)([+*|~^#%!$&/=])([^']{0,1000})/g,
+    /(UNB|UNG|UCI|NAD)([+*|~^#%!$&/=])([^'"`]{0,1000})/g,
   )) {
     const elements = rest.split(separator);
     const places = PARTY[tag];

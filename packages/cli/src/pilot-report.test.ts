@@ -955,6 +955,20 @@ flows:
     );
   });
 
+  it("count a file of the day that is next to its folder, in the summary of the day", async () => {
+    await write("theirs/2030-10-15/1.edi", invoice("162.36"));
+    expect(await compareDay()).toBe(0);
+    await write("theirs/lost.edi", invoice("9.99"));
+    await utimes(
+      join(root, "theirs/lost.edi"),
+      new Date("2030-10-15T09:00Z"),
+      new Date("2030-10-15T09:00Z"),
+    );
+    expect(await compareDay()).toBe(1);
+    expect(out).toContain("Result: **not confirmed**");
+    expect(out).toContain("invoices (0 ours, 1 theirs)");
+  });
+
   it("do not take a file sent again on a day that nobody compared for the one of before", async () => {
     await compareDay();
     await write(

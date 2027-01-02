@@ -243,6 +243,40 @@ function valueAt(message: Message, target: Target): string | undefined {
 const DOCUMENT_NUMBER = parseTarget("BGM.2.1");
 const ANSWERED_INTERCHANGE = parseTarget("UCI.1.1");
 
+/** How a message is written, in all that changes no value: what the rule `separators` takes as equal. */
+function writtenOf(bytes: Uint8Array, message: Message): Record<string, string> {
+  const { una, unb, separators } = message.interchange;
+  const gaps = new Set<string>();
+  let before = unb?.end ?? message.start;
+  for (const { start, end } of message.segments) {
+    // Of the group or the other messages before it, only what touches this one.
+    const from = Math.max(before, start - 8);
+    const gap = Buffer.from(bytes.subarray(from, start)).toString("latin1");
+    gaps.add(/[\r\n \t]*$/.exec(gap)?.[0] ?? "");
+    before = end;
+  }
+  const service = new Set([
+    ...[separators.component, separators.element, separators.terminator, separators.release],
+    separators.repetition ?? separators.release,
+  ]);
+  let needless = 0;
+  // A space for the release character says that there is none.
+  for (let i = message.start; separators.release !== 0x20 && i < message.end; i++) {
+    if (bytes[i] !== separators.release) continue;
+    i++;
+    if (!service.has(bytes[i] as number)) needless++;
+  }
+  return {
+    "between segments": [...gaps]
+      .map((gap) => (gap === "" ? "nothing" : JSON.stringify(gap)))
+      .join(" and "),
+    "service string advice (UNA)": una === null ? "absent" : "present",
+    "byte order mark":
+      bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "present" : "absent",
+    "release characters that nothing needs": String(needless),
+  };
+}
+
 /** Most errors read of a file. One with more says so: what comes after them is not known. */
 const MAX_ERRORS = 10_000;
 
@@ -268,8 +302,6 @@ function messagesOf(
               .map((message) => ({ message, une: item.une }))
           : [],
     );
-    const end = interchange.unb?.end ?? 0;
-    const gap = /^[\r\n]*/.exec(Buffer.from(bytes.subarray(end, end + 8)).toString("latin1"))?.[0];
     const unb = interchange.unb;
     const party = (element: number) =>
       [1, 2].map((component) => unb?.text(element, component) ?? "").join(":");
@@ -283,7 +315,7 @@ function messagesOf(
         document: valueAt(message, place) ?? "",
         parties: `${party(2)} ${party(3)}`,
         messagesInInterchange: messages.length,
-        lineBreak: gap === "" || gap === undefined ? "nothing" : JSON.stringify(gap),
+        written: writtenOf(bytes, message),
         trailers: [une, interchange.unz].filter((segment) => segment !== null),
         problems: [],
         otherErrors: counts(),

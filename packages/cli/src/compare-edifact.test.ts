@@ -332,6 +332,31 @@ describe("libredi compare-edifact", () => {
     ]);
   });
 
+  it("says what else is written otherwise, though it changes no value", async () => {
+    const ours = text(invoice);
+    const said = async (theirs: string) => {
+      const { status, report } = await compare(ours, theirs);
+      expect(status, theirs.slice(0, 40)).toBe(0);
+      return absorbed(report).filter(({ rule }) => rule === "separators");
+    };
+    expect(await said(ours)).toEqual([]);
+    expect(await said(`UNA:+.? '\n${ours}`)).toMatchObject([
+      { what: "service string advice (UNA)", ours: "absent", theirs: "present" },
+    ]);
+    expect(await said(ours.replace("SAMPLE TEXT", "S?AMPLE ?TEXT"))).toMatchObject([
+      { what: "release characters that nothing needs", ours: "0", theirs: "2" },
+    ]);
+    expect(await said(ours.replace("'\nCNT", "'CNT"))).toMatchObject([
+      { what: "between segments", ours: '"\\n"', theirs: '"\\n" and nothing' },
+    ]);
+    const marked = await compare(ours, ours, "--no-rule", "separators");
+    expect(marked.status).toBe(0);
+    // A second component of a count is a value that the other does not have.
+    const unt = invoice.at(-2) as string;
+    const more = text(invoice).replace(unt, unt.replace("+1'", ":9+1'"));
+    expect((await compare(ours, more)).status).toBe(1);
+  });
+
   it("compares the segments that end a message and an interchange, and says how a count is written", async () => {
     const last = invoice.at(-1) as string;
     const more = await compare(

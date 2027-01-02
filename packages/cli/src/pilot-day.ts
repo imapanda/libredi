@@ -27,8 +27,8 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 
  * Copies the files of a day into `target`: those of `<folder>/<day>/` when it exists, else the
  * files of `folder` last modified that day. Returns how many, and how many entries of the day
  * were not copied, to be said: in the folder of the day, a subfolder, a hidden entry or a link to
- * what is not a file; at the top of the folder, a hidden file of that day (subfolders there are
- * the folders of the days).
+ * what is not a file, and the files of that day that are next to it; at the top of the folder, a
+ * hidden file of that day (subfolders there are the folders of the days).
  */
 async function gather(
   folder: string,
@@ -73,6 +73,16 @@ async function gather(
       throw error;
     }
     count++;
+  }
+  if (dated) {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      if (entry.isDirectory()) continue;
+      const found = await stat(join(folder, entry.name)).catch((error: unknown) => {
+        if (isMissing(error)) return undefined;
+        throw error;
+      });
+      if (found?.isFile() && dayOf(found.mtime, timeZone) === day) skipped++;
+    }
   }
   return { count, skipped };
 }
@@ -433,7 +443,7 @@ export function summaryText(summary: DaySummary): string {
   if (withSkipped.length > 0) {
     lines.push(
       "",
-      `Not compared, in the files of the day: ${withSkipped.map((f) => `${f.name} (${f.skipped.ours} ours, ${f.skipped.theirs} theirs)`).join(", ")}: a subfolder, a hidden file or a link to no file. Move what belongs to the day into its folder, and the rest out of it, then compare the day again.`,
+      `Not compared, in the files of the day: ${withSkipped.map((f) => `${f.name} (${f.skipped.ours} ours, ${f.skipped.theirs} theirs)`).join(", ")}: a subfolder, a hidden file, a link to no file, or a file next to the folder of the day. Move what belongs to the day into its folder, and the rest out of it, then compare the day again.`,
     );
   }
   // Why is in summary.json: an error can name a file, and a file name can hold a reference.
