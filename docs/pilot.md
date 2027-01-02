@@ -118,20 +118,24 @@ The services run as you (`LIBREDI_UID` in `libredi/.env`): the folders they read
 yours, which is what makes the connectors able to move a file once taken.
 
 **Libredi**, with the [install script](install.md#install-with-the-script), checked against the
-release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it from outside.
+release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it from outside. It
+must be a release **after v1.0.0-rc.1**, which has no shadow mode:
+
+<!-- x-release-please-start-version -->
 
 ```bash
-version=vX.Y.Z   # a release after v1.0.0-rc.1, which has no shadow mode
-sh install.sh --version "$version" --dir /srv/pilot/libredi
+sh install.sh --version v1.0.0-rc.1 --dir /srv/pilot/libredi
 ```
 
 **The command line**, from a clone at the same release:
 
 ```bash
-git clone --depth 1 --branch "$version" https://github.com/imapanda/libredi.git /srv/pilot/cli
+git clone --depth 1 --branch v1.0.0-rc.1 https://github.com/imapanda/libredi.git /srv/pilot/cli
 cd /srv/pilot/cli && pnpm install --frozen-lockfile
 alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
 ```
+
+<!-- x-release-please-end -->
 
 **The folders of the copies**, for the connectors, in `libredi/compose.override.yaml` (the file of
 your changes, which upgrades keep), replacing its `services: {}`:

@@ -50,8 +50,8 @@ Everyone taking part in Libredi's issues, pull requests and discussions follows 
    resolved.
 5. **Mark it ready for review.** A maintainer reviews it and squash-merges it.
 
-Releases are automated: merged changes accumulate in a release pull request, and merging that
-pull request publishes the version.
+Merged changes accumulate in a release pull request, which release-please keeps up to date; a
+maintainer merges it, then cuts the release ([release checklist](docs/release-checklist.md)).
 
 ## Pull requests from outside
 
