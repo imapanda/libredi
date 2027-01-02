@@ -236,7 +236,7 @@ with an invented partner: a test runs it against the api on every change, up to 
 
 1. **Read.** `ingest_specification` keeps the guide and the samples; `read_specification` gives them
    back; `validate_sample` checks the samples; `read_reference` says how a mapping is written, and
-   the canonical document it gives.
+   the canonical document it gives, or the format of an electronic invoice.
 2. **Describe.** `create_partner` with the identifier its interchanges have as sender, and
    `create_endpoint`, whose secret a person stores in the console.
 3. **Draft.** `create_mapping`, then `create_mapping_version`: every field with its confidence and the

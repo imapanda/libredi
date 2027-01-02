@@ -11,6 +11,8 @@ import { join } from "node:path";
 
 const folder = process.argv[2];
 if (folder === undefined) throw new Error("usage: check-reports.ts <folder>");
+/** The random invoices that write-random.ts wrote, by syntax. */
+const expected = JSON.parse(readFileSync(join(folder, "random.json"), "utf8"));
 let fatal = 0;
 let checked = 0;
 const lines: string[] = [];
@@ -22,6 +24,14 @@ for (const syntax of ["ubl", "cii"]) {
   for (const name of missing) lines.push(`| ${syntax} | ${name} |  | fatal: no report |  |`);
   if (!names.some((name) => name.endsWith(".xml"))) missing.push("any invoice");
   fatal += missing.length;
+  let random = 0;
+  const found = names.filter((name) => /^random-.*\.svrl$/.test(name)).length;
+  if (found === 0 || found !== expected[syntax]) {
+    fatal++;
+    lines.push(
+      `| ${syntax.toUpperCase()} | random invoices |  | fatal: ${found} reports for ${expected[syntax]} |  |`,
+    );
+  }
   for (const name of readdirSync(join(folder, syntax))
     .filter((file) => file.endsWith(".svrl"))
     .sort()) {
@@ -39,6 +49,11 @@ for (const syntax of ["ubl", "cii"]) {
     }));
     const errors = failures.filter((failure) => failure.flag === "fatal");
     fatal += errors.length + (fired === 0 ? 1 : 0);
+    // The random invoices are one row for all, unless a rule fails.
+    if (name.startsWith("random-") && failures.length === 0 && fired > 0) {
+      random++;
+      continue;
+    }
     lines.push(
       `| ${syntax.toUpperCase()} | ${name.replace(/\.svrl$/, "")} | ${fired} | ${errors.length} | ${failures.length - errors.length} |`,
     );
@@ -46,6 +61,7 @@ for (const syntax of ["ubl", "cii"]) {
       lines.push(`|  |  |  | ${failure.flag} | ${failure.id}: ${failure.text.slice(0, 200)} |`);
     if (fired === 0) lines.push("|  |  |  | fatal | no rule fired: the validation did not run |");
   }
+  if (random > 0) lines.push(`| ${syntax.toUpperCase()} | ${random} random invoices |  | 0 | 0 |`);
 }
 // The invoices that break one rule each, on purpose: their report must fail that rule.
 let broken = 0;

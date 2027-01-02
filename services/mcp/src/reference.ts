@@ -1,8 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
+import common from "../../../contracts/canonical/v1/common.schema.json" with { type: "json" };
+import formats from "../../../contracts/erp-formats/v1/common.schema.json" with { type: "json" };
+import format from "../../../contracts/erp-formats/v1/einvoice.schema.json" with { type: "json" };
 
 /*
  * What an assistant must know to draft a mapping, and cannot read anywhere through the api: how a
  * mapping is written (docs/mapping-reference.md) and the documents it gives (contracts/canonical).
+ * And the format of an electronic invoice (contracts/erp-formats), which create_flow only names.
  *
  * Read once, when the service starts, from the pages of the repository, so that they are never those
  * of yesterday: three folders up from this one, or from the bundle of the image (/app/dist), whose
@@ -24,6 +28,13 @@ function canonical(file: string): string {
   return JSON.stringify({ [file]: read(file), common: read("common") });
 }
 
+/** The format of an electronic invoice, with the definitions it uses, by the names it refers to them. */
+const einvoice = JSON.stringify({
+  "einvoice.schema.json": { ...format, $schema: undefined, $id: undefined },
+  "common.schema.json": { $defs: { name: formats.$defs.name } },
+  [common.$id]: { $defs: common.$defs },
+});
+
 /** The canonical documents by the names mappings give them: `order-response` is `orderResponse`. */
 const documents = readdirSync(at(CANONICAL))
   .filter((file) => file.endsWith(SCHEMA) && file !== `common${SCHEMA}`)
@@ -39,6 +50,7 @@ const REFERENCE: Readonly<Record<string, string>> = {
       canonical(file),
     ]),
   ),
+  einvoice,
 };
 
 export const TOPICS = Object.keys(REFERENCE) as [string, ...string[]];

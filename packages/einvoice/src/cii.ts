@@ -8,6 +8,7 @@ import {
   exemptionReason,
   type Invoice,
   idsOf,
+  itemName,
   legalIdOf,
   number,
   Problems,
@@ -107,8 +108,8 @@ function allowanceCharge(a: Adjustment, withTax: boolean): string {
 }
 
 /**
- * The invoice as UN/CEFACT Cross Industry Invoice (D16B), in the syntax of EN 16931 that Factur-X
- * and ZUGFeRD use (without the PDF). Checks the invoice first ({@link checkInvoice}).
+ * The invoice as UN/CEFACT Cross Industry Invoice (D16B), in the syntax of EN 16931. Checks the
+ * invoice first ({@link checkInvoice}).
  */
 export function toCii(invoice: Invoice, options: WriteOptions = {}): string {
   const totals = checkInvoice(invoice);
@@ -125,6 +126,7 @@ export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions
   const { order, corrected, despatchAdvice: despatch, contract, others } = referencesOf(invoice);
   const { supplier, buyer, shipTo } = invoice.parties;
   const adjustments = invoice.adjustments ?? [];
+  const accounting = invoice.accountingTax;
 
   const lines = invoice.lines.map((line, i) =>
     el(
@@ -144,13 +146,7 @@ export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions
           : text("ram:GlobalID", line.product.gtin, { schemeID: "0160" }),
         text("ram:SellerAssignedID", line.product.supplierItemId),
         text("ram:BuyerAssignedID", line.product.buyerItemId),
-        text(
-          "ram:Name",
-          line.product.description ??
-            line.product.supplierItemId ??
-            line.product.buyerItemId ??
-            line.product.gtin,
-        ),
+        text("ram:Name", itemName(line)),
       ),
       el(
         "ram:SpecifiedLineTradeAgreement",
@@ -255,6 +251,7 @@ export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions
       el(
         "ram:ApplicableHeaderTradeSettlement",
         {},
+        text("ram:TaxCurrencyCode", accounting?.currency),
         text("ram:InvoiceCurrencyCode", currency),
         invoice.payment?.iban === undefined
           ? ""
@@ -301,6 +298,17 @@ export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions
             : "",
           text("ram:TaxBasisTotalAmount", amount(totals.net)),
           text("ram:TaxTotalAmount", amount(totals.tax), { currencyID: currency }),
+          // The tax in the currency it is accounted for, next to the one of the invoice.
+          accounting === undefined
+            ? ""
+            : text(
+                "ram:TaxTotalAmount",
+                amount(cents(accounting.taxTotal, "accountingTax.taxTotal")),
+                { currencyID: accounting.currency },
+              ),
+          invoice.totals.roundingAmount === undefined
+            ? ""
+            : text("ram:RoundingAmount", amount(totals.rounding)),
           text("ram:GrandTotalAmount", amount(totals.gross)),
           invoice.totals.prepaidAmount === undefined
             ? ""

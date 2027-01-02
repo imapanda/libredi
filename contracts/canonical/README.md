@@ -13,7 +13,7 @@ meet directly and a new partner or a new ERP format costs one mapping, not one p
 | Despatch advice | [`despatch-advice.schema.json`](v1/despatch-advice.schema.json) | [`despatch-advice.json`](v1/examples/despatch-advice.json) | Despatched lines and, optionally, the nested logistic units with their SSCC, contents and batch numbers |
 | Receiving advice | [`receiving-advice.schema.json`](v1/receiving-advice.schema.json) | [`receiving-advice.json`](v1/examples/receiving-advice.json) | What was received and accepted per line, and the reason of each difference with what was announced |
 | Order change | [`order-change.schema.json`](v1/order-change.schema.json) | [`order-change.json`](v1/examples/order-change.json) | The lines added, changed or cancelled in an order, with their values after the change; or the whole order again, or its cancellation |
-| Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms; optionally, what is invoiced (goods, services or both) and whether the supplier opted for the VAT on debits |
+| Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms; optionally, what is invoiced (goods, services or both) and whether the supplier opted for the VAT on debits, the total tax in a second currency and the rounding of the amount due |
 
 [`common.schema.json`](v1/common.schema.json) holds what they share: party, address,
 reference, product, quantity, price, tax, adjustment and package. All schemas are JSON Schema

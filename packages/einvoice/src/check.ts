@@ -1,16 +1,23 @@
 import type { Adjustment, Invoice, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
+import { isCountry, isCurrency, unitCode } from "./codes.ts";
 import {
   amount,
   CATEGORY,
   cents,
+  type Exact,
+  isBlank,
+  itemName,
   legalIdOf,
   number,
   Problems,
   readCents,
+  readExact,
   sameParty,
   type Totals,
   vatOf,
 } from "./model.ts";
+import { checkSize } from "./size.ts";
+import { hasForbidden } from "./xml.ts";
 
 /*
  * A part of what EN 16931 requires of an invoice, checked on the canonical document before any XML
@@ -31,6 +38,9 @@ const RULE: Record<TaxCategory, string> = {
 };
 
 const sum = (values: readonly bigint[]) => values.reduce((a, b) => a + b, 0n);
+
+const all = <T>(values: readonly (T | undefined)[]): values is readonly T[] =>
+  !values.includes(undefined);
 
 /** What the lines and the adjustments of one category and rate add up to. */
 interface Group {
@@ -57,12 +67,42 @@ function taxOf(base: bigint, rate: string): bigint {
   return base < 0n ? -rounded : rounded;
 }
 
+const abs = (value: bigint) => (value < 0n ? -value : value);
+
+/** The decimals a price shows at least: 12 and 12.0 are 12.00. */
+const PRICE_DECIMALS = 2;
+
+/**
+ * Whether an amount, in cents and before the discounts and charges of the line, is the quantity
+ * times the price. Partners send a price with the decimals their system shows, and an amount
+ * computed with more: a price is taken as rounded to the decimals it has, two at least, and the
+ * amount may be a cent away from what such a price gives. So the room grows with the quantity, half
+ * a cent per unit for a price of two decimals: what this finds is a price that is for something
+ * else, such as a hundred units, or a discount counted twice, not a cent lost on a line.
+ */
+function explains(given: bigint, quantity: Exact, price: Exact, basis: Exact): boolean {
+  const power = (n: number) => 10n ** BigInt(n);
+  const scale = Math.max(price.scale, PRICE_DECIMALS);
+  const units = price.units * power(scale - price.scale);
+  // Everything times twice the denominator of quantity * price / basis, so that nothing is divided.
+  const denominator = 2n * power(quantity.scale + scale) * basis.units;
+  const exact = 2n * 100n * quantity.units * units * power(basis.scale);
+  const halfUnitOfPrice = 100n * abs(quantity.units) * power(basis.scale);
+  return abs(given * denominator - exact) <= halfUnitOfPrice + denominator;
+}
+
 /**
  * The totals of an invoice, and its problems against the rules of EN 16931 checked here, added to
  * `problems` in the order of the document: the same invoice always gives the same first one. The
- * totals are undefined when one of its amounts cannot be read.
+ * totals are undefined when one of its amounts cannot be read. `units` are codes to take as they
+ * are, besides those known here: those that a format gives.
  */
-export function checkEn16931(invoice: Invoice, problems: Problems): Totals | undefined {
+export function checkEn16931(
+  invoice: Invoice,
+  problems: Problems,
+  units: readonly string[] = [],
+): Totals | undefined {
+  if (!checkSize(invoice, problems)) return undefined;
   const add = problems.add.bind(problems);
   let unreadable = false;
   const read = (value: string, path: string): bigint | undefined => {
@@ -71,6 +111,16 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     unreadable = true;
     add("AMOUNT_PRECISION", path, found, "BR-DEC");
     return undefined;
+  };
+
+  /** A quantity or a price, which has as many decimals as its sender wants. */
+  const readNumber = (value: string, path: string): Exact | undefined => {
+    const found = readExact(value);
+    if (found === undefined) {
+      unreadable = true;
+      add("AMOUNT_PRECISION", path, `${value.slice(0, 32)} is not a decimal`);
+    }
+    return found;
   };
 
   const { supplier, buyer, shipTo } = invoice.parties;
@@ -84,13 +134,51 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
   for (const { category } of invoice.taxSubtotals) categories.add(category);
   const first = (...wanted: TaxCategory[]) => wanted.find((category) => categories.has(category));
 
+  if (!isCurrency(invoice.currency)) {
+    add(
+      "INVALID_CURRENCY",
+      "currency",
+      `${invoice.currency} is not the code of a currency (ISO 4217)`,
+      "BR-CL-04",
+    );
+  }
+  const inCountry = (role: "supplier" | "buyer" | "shipTo") => {
+    const country = invoice.parties[role]?.address?.country;
+    if (country === undefined || isCountry(country)) return;
+    add(
+      "INVALID_COUNTRY",
+      `parties.${role}.address.country`,
+      `${country} is not the code of a country (ISO 3166-1, such as GB and not UK)`,
+      "BR-CL-14",
+    );
+  };
+
+  // In a text, a character that XML cannot carry becomes a space. A number would become another one.
+  const identifier = (value: string | undefined, path: string) => {
+    if (value === undefined || !hasForbidden(value)) return;
+    add(
+      "FORBIDDEN_CHARACTER",
+      path,
+      "a number has a control character, which an electronic invoice cannot hold",
+    );
+  };
+  identifier(invoice.documentNumber, "documentNumber");
+  for (const [i, { value }] of (invoice.references ?? []).entries()) {
+    identifier(value, `references[${i}].value`);
+  }
+  for (const role of ["supplier", "buyer", "shipTo"] as const) {
+    for (const [i, { value }] of (invoice.parties[role]?.identifiers ?? []).entries()) {
+      identifier(value, `parties.${role}.identifiers[${i}].value`);
+    }
+  }
+
   // The parties: who they are, where they are, and how the tax administration knows them.
   for (const [role, party, name, country] of [
     ["supplier", supplier, "BR-06", "BR-09"],
     ["buyer", buyer, "BR-07", "BR-11"],
   ] as const) {
     const who = role === "supplier" ? "seller" : "buyer";
-    if (party.name === undefined) {
+    if (isBlank(party.name)) {
       add("MISSING_NAME", `parties.${role}.name`, `the ${who}'s name is required`, name);
     }
     if (party.address?.country === undefined) {
@@ -101,8 +189,10 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
         country,
       );
     }
+    inCountry(role);
     const vat = vatOf(party);
-    if (vat !== undefined && !/^[A-Z]{2}/.test(vat)) {
+    // Greece has EL here: the rule says so, and the official artefacts 1.3.17 only know GR.
+    if (vat !== undefined && !isCountry(vat.slice(0, 2)) && !vat.startsWith("EL")) {
       add(
         "INVALID_VAT_ID",
         `parties.${role}.identifiers`,
@@ -187,6 +277,8 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     );
   }
 
+  inCountry("shipTo");
+
   // The lines and the adjustments, added up by category and rate.
   const groups = new Map<string, Group>();
   const count = (tax: Tax, value: bigint | undefined) => {
@@ -214,12 +306,53 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     }
   };
   const net = invoice.lines.map((line, i) => {
-    for (const [j, adjustment] of (line.adjustments ?? []).entries()) {
-      read(adjustment.amount, `lines[${i}].adjustments[${j}].amount`);
+    const own = (line.adjustments ?? []).map((adjustment, j) => {
+      const value = read(adjustment.amount, `lines[${i}].adjustments[${j}].amount`);
+      return adjustment.kind === "charge" || value === undefined ? value : -value;
+    });
+    if (itemName(line) === undefined) {
+      add("MISSING_ITEM_NAME", `lines[${i}].product`, "the name of the item is required", "BR-25");
+    }
+    identifier(line.product.supplierItemId, `lines[${i}].product.supplierItemId`);
+    identifier(line.product.buyerItemId, `lines[${i}].product.buyerItemId`);
+    const { unit } = line.quantity;
+    if (unit !== undefined && unitCode(unit) === undefined && !units.includes(unit)) {
+      add(
+        "INVALID_UNIT",
+        `lines[${i}].quantity.unit`,
+        `${unit} is not one of the units known here: the data of the format says which code of UN/ECE Recommendations 20 and 21 to write for it (units)`,
+        "BR-CL-23",
+      );
     }
     needsRate(line.tax, `lines[${i}].tax.rate`, "BR-S-05");
     const value = read(line.lineAmount, `lines[${i}].lineAmount`);
     count(line.tax, value);
+    const { amount: price, basisQuantity: basis } = line.unitPrice;
+    const exact = {
+      quantity: readNumber(line.quantity.value, `lines[${i}].quantity.value`),
+      price: readNumber(price, `lines[${i}].unitPrice.amount`),
+      basis: readNumber(basis ?? "1", `lines[${i}].unitPrice.basisQuantity`),
+    };
+    if (exact.basis?.units === 0n) {
+      add(
+        "LINE_AMOUNT_MISMATCH",
+        `lines[${i}].unitPrice.basisQuantity`,
+        "a price is for a quantity above zero",
+      );
+    } else if (
+      value !== undefined &&
+      exact.quantity !== undefined &&
+      exact.price !== undefined &&
+      exact.basis !== undefined &&
+      all(own) &&
+      !explains(value - sum(own), exact.quantity, exact.price, exact.basis)
+    ) {
+      add(
+        "LINE_AMOUNT_MISMATCH",
+        `lines[${i}].lineAmount`,
+        `the quantity times the price${own.length > 0 ? ", with the discounts and charges of the line," : ""} does not give the ${amount(value)} given`,
+      );
+    }
     return value;
   });
   const amounts: Record<Adjustment["kind"], bigint[]> = { allowance: [], charge: [] };
@@ -331,6 +464,27 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     );
   }
 
+  if (invoice.accountingTax !== undefined) {
+    read(invoice.accountingTax.taxTotal, "accountingTax.taxTotal");
+    if (!isCurrency(invoice.accountingTax.currency)) {
+      add(
+        "INVALID_CURRENCY",
+        "accountingTax.currency",
+        `${invoice.accountingTax.currency} is not the code of a currency (ISO 4217)`,
+        "BR-CL-05",
+      );
+    }
+    if (invoice.accountingTax.currency === invoice.currency) {
+      // BR-CO-15 is about the gross total: the artefacts take the two taxes of the one currency for it.
+      add(
+        "ACCOUNTING_CURRENCY",
+        "accountingTax.currency",
+        "the tax is given a second time in the currency it is accounted for only when that is another one",
+        "BR-CO-15",
+      );
+    }
+  }
+
   // The totals of the invoice.
   const total = (name: keyof Invoice["totals"]) => {
     const value = invoice.totals[name];
@@ -341,10 +495,9 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     tax: total("taxTotal"),
     gross: total("grossTotal"),
     prepaid: total("prepaidAmount"),
+    rounding: total("roundingAmount"),
     payable: total("payableAmount"),
   };
-  const all = <T>(values: readonly (T | undefined)[]): values is readonly T[] =>
-    !values.includes(undefined);
   const check = (path: string, what: string, expected: bigint, found: bigint, rule: string) => {
     if (expected === found) return;
     add(
@@ -381,11 +534,18 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
       "BR-CO-15",
     );
   }
-  if (given.gross !== undefined && given.prepaid !== undefined && given.payable !== undefined) {
+  if (
+    given.gross !== undefined &&
+    given.prepaid !== undefined &&
+    given.rounding !== undefined &&
+    given.payable !== undefined
+  ) {
     check(
       "totals.payableAmount",
-      "the gross total minus what was prepaid",
-      given.gross - given.prepaid,
+      given.rounding === 0n
+        ? "the gross total minus what was prepaid"
+        : "the gross total minus what was prepaid, rounded",
+      given.gross - given.prepaid + given.rounding,
       given.payable,
       "BR-CO-16",
     );
@@ -415,6 +575,7 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     tax: given.tax as bigint,
     gross: given.gross as bigint,
     prepaid: given.prepaid as bigint,
+    rounding: given.rounding as bigint,
     payable: given.payable as bigint,
   };
 }

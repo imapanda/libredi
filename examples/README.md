@@ -48,7 +48,10 @@ Each folder holds:
   canonical document itself, an **ERP mapping** between the rows of the ERP file and the
   canonical document;
 - the ERP format ([`contracts/erp-formats`](../contracts/erp-formats/README.md));
-- `fixtures/`, the files a conversion reads and the files it must give, byte for byte.
+- `fixtures/`, the files a conversion reads and the files it must give, byte for byte;
+- in `invoic-to-einvoice` only, `cases/`: thirteen other INVOIC messages, which the CI converts to both
+  syntaxes and gives to the
+  [official EN 16931 rules](../packages/einvoice/README.md#check-the-invoices-against-the-official-en-16931-rules).
 
 Run a flow with [`libredi convert`](../packages/cli/README.md#libredi-convert):
 

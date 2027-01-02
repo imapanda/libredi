@@ -34,7 +34,8 @@ function prepare(format: EInvoiceFormat, document: unknown, problems: Problems):
   const completed = completeInvoice(document as Invoice, format.data);
   for (const { code, path, message } of completed.problems) problems.add(code, path, message);
   const before = problems.kept.length;
-  const totals = checkEn16931(completed.invoice, problems);
+  const units = Object.values(format.data.units ?? {});
+  const totals = checkEn16931(completed.invoice, problems, units);
   if (format.requirements === "france") checkFrance(completed.invoice, problems);
   if (format.syntax === "cii") checkCii(completed.invoice, problems);
   // The format has the address of a party and it was not used, because the invoice gives another:
