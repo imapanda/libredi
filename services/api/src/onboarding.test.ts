@@ -87,8 +87,8 @@ describe("from a partner's specification to a flow in test, ready for a person t
       name: "fictitious-grocer",
     });
     expect(taken).toContain("Taken in: 3 pages");
-    const specification = /path "([^"]+)"/.exec(taken)?.[1] as string;
-    const cited = /specRef\.source "([^"]+)"/.exec(taken)?.[1];
+    const specification = /"path": "([^"]+)"/.exec(taken)?.[1] as string;
+    const cited = /"source": "([^"]+)"/.exec(taken)?.[1];
     expect(cited).toBe("fictitious-grocer.txt");
     expect(
       await call("ingest_samples", {

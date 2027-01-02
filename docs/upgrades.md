@@ -585,6 +585,14 @@ earlier version gives the versions in jsonb's order, so the command, which compa
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
 
+### Tokens made for an AI assistant (migration 0047)
+
+The tokens of before keep what they may do: none is an assistant's. Replace the one an assistant uses
+by a token made for it ([remote MCP server](mcp-remote.md#connect)), then revoke the old one. An api
+of an earlier version does not know the difference, and gives such a token all that its role allows:
+make the first once every replica of the api is upgraded, and revoke them before an earlier api is
+started on this database, which [rolling back](#rolling-back) never does.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous

@@ -1191,8 +1191,10 @@ curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/
 ```
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
-"expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
-revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
+"expiresInDays":…,"assistant":…}`), or on the console's *API tokens* page; `assistant` is for an [AI
+assistant](mcp-remote.md), to which the api refuses what is left to a person. The last active admin
+token cannot be revoked, and the bootstrap token of `.env` is not rotated: create a named admin
+token instead.
 
 **Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
 create your own admin token with it at once (the bootstrap token stops working when you do).
