@@ -53,9 +53,10 @@ export interface Criteria {
     readonly exchanges: readonly string[];
     /** Why no acknowledgement of this partner is compared. */
     readonly noAcknowledgements?: string;
+    /** The folder that the copies of its files come into; without one, why it sends nothing. */
+    readonly inbound?: string;
+    readonly sendsNothing?: string;
   }[];
-  /** The folders that the copies of the partners' files come into. */
-  readonly inbound: readonly string[];
   /** The one person who may agree with their own explanation, when they work alone. */
   readonly alone?: string;
 }
@@ -207,21 +208,16 @@ const named = (value: unknown, where: string) => {
 function criteriaOf(value: unknown, folder: string): Criteria {
   const where = "criteria";
   if (!isObject(value)) throw new PilotError(`${where} is a mapping`);
-  known(value, ["start", "busiestWeekday", "types", "partners", "inbound", "alone"], where);
+  known(value, ["start", "busiestWeekday", "types", "partners", "alone"], where);
   const start = text(value["start"], `${where}.start`);
   if (!isDay(start)) throw new PilotError(`${where}.start is a day such as 2030-10-01`);
   const busiestWeekday = text(value["busiestWeekday"], `${where}.busiestWeekday`);
   if (!WEEKDAYS.includes(busiestWeekday)) {
     throw new PilotError(`${where}.busiestWeekday is a day such as monday`);
   }
-  const { partners, inbound } = value;
+  const { partners } = value;
   if (!Array.isArray(partners) || partners.length === 0) {
     throw new PilotError(`${where}.partners is a list of at least one partner`);
-  }
-  if (!Array.isArray(inbound) || inbound.length === 0) {
-    throw new PilotError(
-      `${where}.inbound is a list of the folders the partners' copies come into`,
-    );
   }
   const names: string[] = [];
   return {
@@ -231,21 +227,29 @@ function criteriaOf(value: unknown, folder: string): Criteria {
     partners: partners.map((partner, i) => {
       const at = `${where}.partners[${i}]`;
       if (!isObject(partner)) throw new PilotError(`${at} is { name, exchanges }`);
-      known(partner, ["name", "exchanges", "noAcknowledgements"], at);
+      known(partner, ["name", "exchanges", "noAcknowledgements", "inbound", "sendsNothing"], at);
       const name = named(partner["name"], `${at}.name`);
       const taken = names.indexOf(name);
       if (taken >= 0) throw new PilotError(`${at}.name is taken by ${where}.partners[${taken}]`);
       names.push(name);
       const without = partner["noAcknowledgements"];
+      const { inbound, sendsNothing } = partner;
+      if ((inbound === undefined) === (sendsNothing === undefined)) {
+        throw new PilotError(
+          `${at} has inbound (the folder that the copies of its files come into) or sendsNothing (why there is none), one of them`,
+        );
+      }
       return {
         name,
         exchanges: types(partner["exchanges"], `${at}.exchanges`),
         ...(without === undefined
           ? {}
           : { noAcknowledgements: text(without, `${at}.noAcknowledgements`) }),
+        ...(inbound === undefined
+          ? { sendsNothing: text(sendsNothing, `${at}.sendsNothing`) }
+          : { inbound: resolve(folder, text(inbound, `${at}.inbound`)) }),
       };
     }),
-    inbound: inbound.map((path, i) => resolve(folder, text(path, `${where}.inbound[${i}]`))),
     ...(value["alone"] === undefined ? {} : { alone: text(value["alone"], `${where}.alone`) }),
   };
 }
@@ -436,7 +440,9 @@ export async function readPilot(path: string): Promise<Pilot> {
     await outsideGit(ours, `flows[${i}].ours`);
     await outsideGit(theirs, `flows[${i}].theirs`);
   }
-  for (const path of criteria?.inbound ?? []) await outsideGit(path, "criteria.inbound");
+  for (const [i, { inbound }] of (criteria?.partners ?? []).entries()) {
+    if (inbound !== undefined) await outsideGit(inbound, `criteria.partners[${i}].inbound`);
+  }
   if (pilot.log !== undefined) await outsideGit(pilot.log, "log");
   return pilot;
 }

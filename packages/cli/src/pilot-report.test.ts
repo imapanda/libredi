@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -60,6 +60,13 @@ const summary = (date: string, flows: readonly FlowSummary[]): DaySummary => ({
   differences: { present: 0, gone: 0 },
 });
 
+/** A day on which no flow has anything to compare, as expected. */
+const quietDay = (date: string) =>
+  summary(
+    date,
+    pilot.flows.map(({ name }) => flow(name, "ORDERS", 0)),
+  );
+
 /** Five weeks, from Tuesday 1 October to Monday 4 November 2030: every criterion is met. */
 function complete(): { -readonly [K in keyof Recorded]: Recorded[K] } & { days: RecordedDay[] } {
   const days = Array.from({ length: 35 }, (_, i): RecordedDay => {
@@ -80,14 +87,21 @@ function complete(): { -readonly [K in keyof Recorded]: Recorded[K] } & { days: 
       busiestWeekday: "monday",
       types: ["ORDERS", "INVOIC"],
       partners: [
-        { name: "retail", exchanges: ["ORDERS", "INVOIC"] },
-        { name: "wholesale", exchanges: ["ORDERS"], noAcknowledgements: "it reads none" },
+        { name: "retail", exchanges: ["ORDERS", "INVOIC"], inbound: "/inbound/retail" },
+        {
+          name: "wholesale",
+          exchanges: ["ORDERS"],
+          noAcknowledgements: "it reads none",
+          sendsNothing: "it orders by telephone",
+        },
       ],
-      inbound: ["/inbound/retail"],
     },
     days,
     log: new Map(),
-    inbound: [{ folder: "/inbound/retail", waiting: 0, refused: 0 }],
+    inbound: [{ partner: "retail", folder: "/inbound/retail", waiting: 0, refused: 0 }],
+    unseen: [],
+    earlier: new Set(),
+    today: "2030-11-05",
   };
 }
 
@@ -181,7 +195,7 @@ describe("the exit criteria of the pilot", () => {
         change(r, day("2030-10-31"), ({ date }) => ({
           date,
           differences: [],
-          summary: summary(date, [flow("orders", "ORDERS", 0)]),
+          summary: quietDay(date),
         })),
       "no month end with files",
     ],
@@ -242,6 +256,38 @@ describe("the exit criteria of the pilot", () => {
         r.log = new Map([["d-1", entry()]]);
       },
       "2030-10-08, orders: 1 only in theirs",
+    ],
+    [
+      "a file that could not be read, even explained",
+      4,
+      (r) => {
+        const broken = { identical: 19, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 1 };
+        change(r, day("2030-10-08"), (one) =>
+          withDifferences(difference("d-1", { flow: "orders" }))(
+            withFlow("orders", { summary: broken })(one),
+          ),
+        );
+        r.log = new Map([["d-1", entry()]]);
+      },
+      "2030-10-08, orders: 1 not readable",
+    ],
+    [
+      "a file of a Saturday that no comparison has",
+      4,
+      (r) => {
+        r.unseen = [{ flow: "orders", side: "theirs", date: "2030-10-12", names: ["9.csv"] }];
+      },
+      "2030-10-12, orders, theirs: 1 file on one side that no comparison has (9.csv)",
+    ],
+    [
+      "later days that were not compared",
+      1,
+      (r) => {
+        const late = (date: string) => ({ flow: "orders", side: "ours", date, names: ["9.csv"] });
+        r.unseen = ["2030-11-05", "2030-11-06", "2030-11-07"].map(late) as Recorded["unseen"];
+        r.today = "2030-11-07"; // what comes in today is compared tomorrow
+      },
+      "2 later days with files, not compared (2030-11-05, 2030-11-06)",
     ],
     [
       "an entry left aside",
@@ -316,12 +362,38 @@ describe("the exit criteria of the pilot", () => {
           withDifferences(difference("d-1", { present: false }))({
             date,
             differences: [],
-            summary: summary(date, [flow("orders", "ORDERS", 0)]),
+            summary: quietDay(date),
           }),
         );
         r.log = new Map([["d-1", entry({ category: "libredi" })]]);
       },
       "(the one before: 2030-10-25, a day when Libredi was wrong)",
+    ],
+    [
+      "a fault of Libredi on a weekend of the last ten days",
+      5,
+      (r) => {
+        change(r, day("2030-10-26"), ({ date }) =>
+          withDifferences(difference("d-1", { present: false }))({
+            date,
+            differences: [],
+            summary: quietDay(date),
+          }),
+        );
+        r.log = new Map([["d-1", entry({ category: "libredi" })]]);
+      },
+      "6 working days in a row without a difference at the end, of the 10 required (the one before: 2030-10-26, a day when Libredi was wrong)",
+    ],
+    [
+      "days compared with a rule that was taken back since",
+      5,
+      (r) => {
+        const rules = [{ rule: "ignore line.QUANTITY", reason: "a try" }];
+        for (const date of ["2030-10-08", "2030-10-09"]) {
+          change(r, day(date), withFlow("orders", { rules }));
+        }
+      },
+      "2 days compared with a rule that is no longer in the pilot file: to compare again (orders: ignore line.QUANTITY)",
     ],
     [
       "an entry of the log for a difference that no day has",
@@ -363,17 +435,17 @@ describe("the exit criteria of the pilot", () => {
       "a copy that Libredi did not take in",
       6,
       (r) => {
-        r.inbound = [{ folder: "/inbound/retail", waiting: 1, refused: 0 }];
+        r.inbound = [{ partner: "retail", folder: "/inbound/retail", waiting: 1, refused: 0 }];
       },
-      "/inbound/retail: 1 file of a partner not taken in by Libredi",
+      "retail, /inbound/retail: 1 file of a partner not taken in by Libredi",
     ],
     [
       "a copy that Libredi set aside",
       6,
       (r) => {
-        r.inbound = [{ folder: "/inbound/retail", waiting: 0, refused: 2 }];
+        r.inbound = [{ partner: "retail", folder: "/inbound/retail", waiting: 0, refused: 2 }];
       },
-      "/inbound/retail: 2 files of a partner that Libredi set aside, in error/",
+      "retail, /inbound/retail: 2 files of a partner that Libredi set aside, in error/",
     ],
   ];
   it.each(CASES)("are not met with %s", (_what, number, spoil, message) => {
@@ -395,7 +467,10 @@ describe("the exit criteria of the pilot", () => {
         date,
         differences: [],
         summary: {
-          ...summary(date, [flow("orders", "ORDERS", 1, { result: "failed" })]),
+          ...summary(date, [
+            flow("orders", "ORDERS", 1, { result: "failed" }),
+            ...quietDay(date).flows.filter(({ name }) => name !== "orders"),
+          ]),
           result: "failed",
         },
       }));
@@ -405,6 +480,113 @@ describe("the exit criteria of the pilot", () => {
       expect(report.criteria[3]?.missing[0]?.text).toBe(`${date}, orders: not compared`);
     },
   );
+
+  it("are not met by days compared before a flow joined the pilot file", () => {
+    const recorded = complete();
+    const without = (one: RecordedDay): RecordedDay => {
+      const flows = (one.summary as DaySummary).flows.filter(({ name }) => name !== "orders");
+      return { ...one, summary: { ...(one.summary as DaySummary), flows } };
+    };
+    change(recorded, "2030-10-08", without);
+    change(recorded, "2030-11-01", without);
+    const report = evaluate(recorded);
+    const missing = (number: number) =>
+      report.criteria[number - 1]?.missing.map(({ text }) => text) ?? [];
+    expect(missing(1)).toEqual(["not in a row: 2 days not compared (2030-10-08, 2030-11-01)"]);
+    expect(missing(4)[0]).toBe(
+      "2030-10-08, orders: not compared that day, when the pilot file did not have the flow",
+    );
+    expect(missing(5)).toEqual([
+      expect.stringContaining("1 working day in a row without a difference at the end"),
+    ]);
+  });
+
+  it("are not met by a day compared before it was over, nor by one called identical without a file", () => {
+    const recorded = complete();
+    change(recorded, "2030-10-08", (one) => ({
+      ...one,
+      summary: { ...(one.summary as DaySummary), result: "unconfirmed", unfinished: true },
+    }));
+    const missing = evaluate(recorded).criteria.map(({ missing }) => missing.length);
+    expect(missing).toEqual([1, 0, 0, 1, 0, 0]);
+
+    const old = complete();
+    change(old, "2030-11-01", ({ date }) => ({
+      date,
+      differences: [],
+      summary: { ...quietDay(date), result: "identical" },
+    }));
+    expect(evaluate(old).criteria[4]?.missing[0]?.text).toContain("1 working day in a row");
+  });
+
+  it("say of a last day that was chosen what came after it, and how old it is", () => {
+    const recorded = complete();
+    recorded.unseen = [{ flow: "orders", side: "ours", date: "2030-11-05", names: ["9.csv"] }];
+    recorded.today = "2030-11-10";
+    recorded.until = "2030-11-04";
+    const report = evaluate(recorded);
+    expect(report.met).toBe(true);
+    expect(report.criteria[0]?.facts.map(({ text }) => text)).toEqual(
+      expect.arrayContaining([
+        "the last day compared was 6 days ago",
+        "1 later day with files, not compared (2030-11-05)",
+      ]),
+    );
+  });
+
+  it("list every rule that a day used, with its days, and leave to a person what no file says", () => {
+    const recorded = complete();
+    const rule = (rule: string, reason: string) => ({ rule, reason });
+    const now = rule("ignore UNB.7", "nobody reads it");
+    recorded.pilot = {
+      ...pilot,
+      flows: pilot.flows.map((one) =>
+        one.name === "invoices" ? { ...one, rules: [{ ...now, option: "" }] } : one,
+      ),
+    };
+    change(
+      recorded,
+      "2030-10-08",
+      withFlow("invoices", { rules: [rule("batching off", "a try")] }),
+    );
+    change(recorded, "2030-10-09", withFlow("invoices", { rules: [now] }));
+    const report = evaluate(recorded);
+    expect(report.rules).toEqual([
+      {
+        flow: "invoices",
+        ...rule("batching off", "a try"),
+        days: ["2030-10-08"],
+        current: false,
+      },
+      { flow: "invoices", ...now, days: ["2030-10-09"], current: true },
+    ]);
+    const text = reportText(report);
+    expect(text).toContain(
+      "- invoices: batching off, because a try (on 1 day, 2030-10-08 to 2030-10-08, no longer in the pilot file)",
+    );
+    for (const shown of [text, reportText(report, true)]) {
+      expect(shown).toContain("- [ ] the copies of both sides are complete");
+    }
+  });
+
+  it("take an explanation of a day before the first one, when the pilot was started again", () => {
+    const recorded = complete();
+    recorded.log = new Map([["d-9", entry()]]);
+    recorded.earlier = new Set(["d-9"]);
+    expect(evaluate(recorded).met).toBe(true);
+  });
+
+  it("do not take acknowledgements for messages of a partner", () => {
+    const recorded = complete();
+    recorded.days = recorded.days.map((one) =>
+      one.summary === undefined || one.date === "2030-10-01"
+        ? one
+        : withFlow("wholesale-orders", { types: { CONTRL: { both: 5, oneSide: 0 } } })(one),
+    );
+    expect(evaluate(recorded).criteria[2]?.facts.map(({ text }) => text)).toContain(
+      "with fewer than 10 messages: wholesale (1)",
+    );
+  });
 
   it("say which messages do not count, when a flow is no longer in the pilot file", () => {
     const recorded = complete();
@@ -462,7 +644,10 @@ describe("the exit criteria of the pilot", () => {
       ),
     );
     change(recorded, "2030-10-09", ({ date }) => ({ date, differences: [] }));
-    recorded.inbound = [{ folder: "/inbound/retail", waiting: 1, refused: 1 }];
+    recorded.inbound = [{ partner: "retail", folder: "/inbound/retail", waiting: 1, refused: 1 }];
+    recorded.unseen = [
+      { flow: "orders", side: "theirs", date: "2030-10-12", names: ["INV-1.csv"] },
+    ];
     recorded.pilot = {
       ...pilot,
       flows: pilot.flows.map((one) => ({
@@ -486,12 +671,14 @@ describe("libredi pilot report and differences", () => {
   let root: string;
   let out = "";
   let err = "";
+  let now = new Date();
   const run = (...args: string[]) => {
     out = "";
     err = "";
     return pilotCommand(args, {
       env: {},
       cwd: root,
+      now: () => now,
       stdout: (text) => {
         out += text;
       },
@@ -506,8 +693,7 @@ criteria:
   start: 2030-10-15
   busiestWeekday: monday
   types: [INVOIC]
-  partners: [{ name: retail, exchanges: [INVOIC], noAcknowledgements: it reads none }]
-  inbound: [inbound]
+  partners: [{ name: retail, exchanges: [INVOIC], noAcknowledgements: it reads none, inbound: inbound }]
 flows:
   - { name: invoices, partner: retail, edifact: [INVOIC], ours: ours, theirs: theirs }
 `;
@@ -519,6 +705,7 @@ flows:
   };
 
   beforeEach(async () => {
+    now = new Date("2030-12-01T06:00:00Z");
     root = await mkdtemp(join(tmpdir(), "libredi-pilot-report-"));
     await write("pilot.yaml", PILOT);
     await write("differences.yaml", "");
@@ -613,7 +800,22 @@ flows:
       "flows[0].partner is not one of criteria.partners",
     ],
     ["pilot.yaml", PILOT.replace("monday", "Monday"), "busiestWeekday is a day such as monday"],
-    ["pilot.yaml", PILOT.replace("[inbound]", "[nowhere]"), "criteria.inbound cannot be read"],
+    [
+      "pilot.yaml",
+      PILOT.replace("inbound: inbound", "inbound: nowhere"),
+      "the inbound folder of a partner cannot be read",
+    ],
+    ["pilot.yaml", PILOT.replace(", inbound: inbound", ""), "criteria.partners[0] has inbound"],
+    [
+      "pilot.yaml",
+      PILOT.replace("inbound: inbound", "inbound: inbound, sendsNothing: no"),
+      "criteria.partners[0] has inbound",
+    ],
+    [
+      "pilot.yaml",
+      PILOT.replace("theirs: theirs", "theirs: gone"),
+      "flows[0].theirs cannot be read",
+    ],
     ["pilot.yaml", PILOT.replace("types: [INVOIC]", "types: []"), "criteria.types is a list"],
   ])("refuse a %s that holds %j", async (path, content, message) => {
     await write(path, content);
@@ -638,7 +840,7 @@ flows:
     for (const [from, to] of [
       ["ours: ours", "ours: checkout/files"],
       ["reports: reports", "reports: checkout/not/there/yet"],
-      ["inbound: [inbound]", "inbound: [link]"],
+      ["inbound: inbound", "inbound: link"],
       ["log: differences.yaml", "log: link/differences.yaml"],
     ] as const) {
       await symlink(join(checkout, "files"), join(root, "link")).catch(() => {});
@@ -655,6 +857,77 @@ flows:
     expect(err).toContain("the pilot file is in a Git checkout");
   });
 
+  it("list the folders again, and name the files that no day was compared with", async () => {
+    await write("ours/2030-10-15/b.edi", invoice("1.00").replace("INV-1", "INV-2"));
+    await write("theirs/2030-10-15/2.edi", invoice("1.00").replace("INV-1", "INV-2"));
+    await compareDay();
+    const missing = async (...args: string[]) => {
+      await run("report", "pilot.yaml", "--json", ...args);
+      const { criteria } = JSON.parse(out) as { criteria: { missing: { text: string }[] }[] };
+      return [criteria[0], criteria[3]].flatMap((one) =>
+        (one?.missing ?? [])
+          .map(({ text }) => text)
+          .filter((text) => /no comparison|later/.test(text)),
+      );
+    };
+    expect(await missing()).toEqual([]);
+
+    // After the comparison, a file that came late, and one that changed; next to the folders of the
+    // days, one of a time in the pilot; and two days that nobody compared, with a file each.
+    await write("theirs/2030-10-15/late.edi", invoice("2.00"));
+    await write("ours/2030-10-15/b.edi", invoice("3.00"));
+    await write("theirs/top.edi", invoice("4.00"));
+    await utimes(
+      join(root, "theirs/top.edi"),
+      new Date("2030-10-15T09:00Z"),
+      new Date("2030-10-15T09:00Z"),
+    );
+    await write("theirs/2030-10-17/3.edi", invoice("5.00"));
+    await write("theirs/2030-10-19/4.edi", invoice("6.00"));
+    await write("theirs/2030-10-01/5.edi", invoice("7.00")); // before the pilot
+    expect(await missing()).toEqual([
+      "2 later days with files, not compared (2030-10-17, 2030-10-19)",
+      "2030-10-15, invoices, ours: 1 file on one side that no comparison has (b.edi)",
+      "2030-10-15, invoices, theirs: 2 files on one side that no comparison has (late.edi, top.edi)",
+    ]);
+    expect(await missing("--until", "2030-10-18")).toEqual([
+      "2030-10-15, invoices, ours: 1 file on one side that no comparison has (b.edi)",
+      "2030-10-15, invoices, theirs: 2 files on one side that no comparison has (late.edi, top.edi)",
+      "2030-10-17, invoices, theirs: 1 file on one side that no comparison has (3.edi)",
+    ]);
+    // Put in the folder of its day, and the day compared again: nothing is left.
+    await rename(join(root, "theirs/top.edi"), join(root, "theirs/2030-10-15/top.edi"));
+    await compareDay();
+    expect(await missing("--until", "2030-10-16")).toEqual([]);
+  });
+
+  it("do not take a day that is not over for a clean one", async () => {
+    await write("theirs/2030-10-15/1.edi", invoice("162.36"));
+    now = new Date("2030-10-15T16:00:00Z");
+    expect(await compareDay()).toBe(1);
+    expect(out).toContain("Result: **not confirmed**");
+    expect(out).toContain("**The day is not over**");
+    now = new Date("2030-10-15T22:05:00Z"); // the day after, in Paris
+    await write("pilot.yaml", `timeZone: Europe/Paris\n${PILOT}`);
+    expect(await compareDay()).toBe(0);
+  });
+
+  it("start the clean days again when a flow joins the pilot file", async () => {
+    for (const day of ["2030-10-15", "2030-10-16"]) {
+      await write(`ours/${day}/a.edi`, invoice("162.36"));
+      await write(`theirs/${day}/1.edi`, invoice("162.36"));
+    }
+    expect(await compareDay()).toBe(0);
+    await mkdir(join(root, "more"));
+    await write(
+      "pilot.yaml",
+      `${PILOT}  - { name: more, partner: retail, edifact: [DESADV], ours: ours, theirs: more, mayBeEmpty: rare }\n`,
+    );
+    await run("day", "pilot.yaml", "--date", "2030-10-16");
+    expect(out).toContain("Working days in a row without a difference: 1 (");
+    expect(out).toContain("2030-10-15: compared without more: compare it again.");
+  });
+
   it("refuse two flows that read the same messages: each would count twice", async () => {
     const second = (types: string, folders = "ours: ours, theirs: theirs") =>
       `${PILOT}  - { name: again, partner: retail, edifact: [${types}], ${folders} }\n`;
@@ -669,7 +942,8 @@ flows:
   });
 
   it("name a place of the pilot file, and never a partner, when a name is wrong", async () => {
-    const partner = "{ name: retail, exchanges: [INVOIC], noAcknowledgements: it reads none }";
+    const partner =
+      "{ name: retail, exchanges: [INVOIC], noAcknowledgements: it reads none, inbound: inbound }";
     const flow = PILOT.slice(PILOT.indexOf("flows:\n") + "flows:\n".length);
     for (const [content, message] of [
       [PILOT.replace(partner, `${partner}, ${partner}`), "criteria.partners[1].name is taken"],

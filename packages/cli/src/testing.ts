@@ -28,6 +28,7 @@ export async function cli(
     env?: CliContext["env"];
     cwd?: string;
     fetch?: typeof fetch;
+    now?: () => Date;
   } = {},
 ): Promise<Ran> {
   let out = "";
@@ -46,6 +47,7 @@ export async function cli(
     },
     stdin: async () => options.stdin ?? new Uint8Array(),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   });
   return { status, out, err, bytes: Buffer.concat(chunks) };

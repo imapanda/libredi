@@ -26,7 +26,8 @@ describe("a rehearsal of the pilot, two weeks", () => {
   let wrongOrder = "";
   let orderCut: Order;
 
-  const pilot = (...args: string[]) => cli(["pilot", ...args], { cwd: folder });
+  const now = () => new Date(`${addDays(START, DAYS)}T06:00:00Z`);
+  const pilot = (...args: string[]) => cli(["pilot", ...args], { cwd: folder, now });
   const openDifferences = async () => {
     const ran = await pilot("differences", "pilot.yaml", "--json");
     return JSON.parse(ran.out) as (DayDifference & { date: string; why: string })[];

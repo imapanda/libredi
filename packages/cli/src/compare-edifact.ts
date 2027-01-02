@@ -261,9 +261,11 @@ function messagesOf(
   for (const interchange of interchanges) {
     const messages = interchange.items.flatMap((item) =>
       item.kind === "message"
-        ? [item]
+        ? [{ message: item, une: null }]
         : item.kind === "group"
-          ? item.items.filter((inner) => inner.kind === "message")
+          ? item.items
+              .filter((inner) => inner.kind === "message")
+              .map((message) => ({ message, une: item.une }))
           : [],
     );
     const end = interchange.unb?.end ?? 0;
@@ -271,7 +273,7 @@ function messagesOf(
     const unb = interchange.unb;
     const party = (element: number) =>
       [1, 2].map((component) => unb?.text(element, component) ?? "").join(":");
-    for (const message of messages) {
+    for (const { message, une } of messages) {
       const type = message.unh.text(2, 1) ?? "";
       const place = pairBy ?? (type === "CONTRL" ? ANSWERED_INTERCHANGE : DOCUMENT_NUMBER);
       found.push({
@@ -282,6 +284,7 @@ function messagesOf(
         parties: `${party(2)} ${party(3)}`,
         messagesInInterchange: messages.length,
         lineBreak: gap === "" || gap === undefined ? "nothing" : JSON.stringify(gap),
+        trailers: [une, interchange.unz].filter((segment) => segment !== null),
         problems: [],
         otherErrors: counts(),
       });
@@ -333,8 +336,50 @@ export interface NamedFile {
   readonly bytes: Uint8Array;
 }
 
+/**
+ * The references that one side gives twice: of its interchanges to one recipient, and of the
+ * messages of one interchange. Each side numbers its own way, which the rules take as equal; a
+ * partner takes the second one for a duplicate, and drops it.
+ */
+function repeatedReferences(all: readonly Found[]): void {
+  const interchanges = new Map<string, Found>();
+  const messages = new Map<string, Found>();
+  let current: Found | undefined;
+  let interchange = 0;
+  for (const found of all) {
+    const { message, file, parties } = found;
+    const { unb } = message.interchange;
+    if (message.interchange !== current?.message.interchange) {
+      interchange++;
+      const reference = unb?.text(5, 1) ?? "";
+      const key = JSON.stringify([parties, reference]);
+      const first = interchanges.get(key);
+      if (reference !== "" && first !== undefined) {
+        // Said once, with the first message of it that is compared.
+        const told = all.find(
+          (other) => other.compared && other.message.interchange === message.interchange,
+        );
+        told?.problems.push({
+          code: "INTERCHANGE_REFERENCE_REPEATED",
+          message: `another interchange to the same recipient has its reference, ${reference} (${first.file}): a partner takes the second for a duplicate`,
+        });
+      } else interchanges.set(key, found);
+    }
+    current = found;
+    const reference = message.unh.text(1, 1) ?? "";
+    const key = JSON.stringify([interchange, message.ung?.text(5, 1) ?? "", reference]);
+    if (reference !== "" && messages.has(key)) {
+      found.problems.push({
+        code: "MESSAGE_REFERENCE_REPEATED",
+        message: `another message of the interchange has its reference, ${reference} (${file})`,
+      });
+    } else messages.set(key, found);
+  }
+}
+
 function sideOf(files: readonly NamedFile[], name: SideName, scope: Scope): Side {
   const side: Side = { messages: [], unreadable: [], others: counts() };
+  const all: Found[] = [];
   for (const file of files) {
     const read = messagesOf(file.bytes, file.name, scope.pairBy);
     if (typeof read === "string") {
@@ -349,7 +394,9 @@ function sideOf(files: readonly NamedFile[], name: SideName, scope: Scope): Side
     }
     giveErrors(read, compared);
     side.messages.push(...compared);
+    all.push(...read.found);
   }
+  repeatedReferences(all);
   return side;
 }
 

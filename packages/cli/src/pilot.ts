@@ -22,10 +22,11 @@ const PILOT_FILE = `The pilot file (YAML; paths are relative to it):
     start: 2030-10-01           # the first day of the pilot
     busiestWeekday: monday
     types: [ORDERS, INVOIC]     # the types of messages in scope
-    partners:                   # each with the types it exchanges, in either direction
-      - { name: retail, exchanges: [ORDERS, INVOIC] }
-      - { name: wholesale, exchanges: [ORDERS], noAcknowledgements: it reads none }
-    inbound: [inbound/retail]   # the folders that the copies of the partners' files come into
+    partners:                   # each with the types it exchanges, in either direction, and the
+                                # folder that the copies of its files come into
+      - { name: retail, exchanges: [ORDERS, INVOIC], inbound: inbound/retail }
+      - { name: wholesale, exchanges: [INVOIC], sendsNothing: it orders by telephone,
+          noAcknowledgements: it reads none }
     alone: C. Example           # only for who works alone: may agree with their own explanations
   quiet:                        # optional: days on which no flow needs files, each with its reason
     - { date: 2030-12-25, reason: a public holiday }
@@ -94,7 +95,8 @@ replaced; the days after keep their count until they are compared again.
 What was not compared is never identical. A working day is not clean while a flow has nothing to
 compare on either side (no file, or no message of its types) and the pilot file does not say why,
 for that day (quiet) or for the flow (mayBeEmpty); while an entry of the day is no file to compare;
-and while a folder holds messages of a type that no flow compares (notCompared says why not).
+while the day is not over; and while a folder holds messages of a type that no flow compares
+(notCompared says why not).
 
 Options:
   --date <YYYY-MM-DD>   The day. Default: yesterday, in the time zone of the pilot file.
@@ -140,9 +142,10 @@ const REPORT_USAGE = `Usage: libredi pilot report <pilot.yaml> [--until <YYYY-MM
 
 Computes each exit criterion of the pilot (docs/pilot-exit-criteria.md) from what
 \`libredi pilot day\` recorded and from the log of differences, and says whether it is met, why not,
-and which files show it. What cannot be established is not met. It is written in <reports>/end/:
-report.md and report.json, for the private environment, and outside.md, which holds counts and no
-name, for an issue.
+and which files show it. What cannot be established is not met. The folders of both sides are listed
+again: a file that no day was compared with is said. It is written in <reports>/end/: report.md and
+report.json, for the private environment, and outside.md, which holds counts and no name, for an
+issue.
 
 Options:
   --until <YYYY-MM-DD>  The last day of the pilot. Default: the last one that was compared.
@@ -193,7 +196,7 @@ async function dayCommand(
 export async function pilotCommand(
   argv: readonly string[],
   context: CliContext,
-  now: () => Date = () => new Date(),
+  now: () => Date = context.now ?? (() => new Date()),
 ): Promise<number> {
   const [name, ...rest] = argv;
   if (name === "-h" || name === "--help" || name === "help") {
@@ -257,6 +260,7 @@ export async function pilotCommand(
           pilot,
           { ...day("until"), outside: on("outside"), json: on("json") },
           context,
+          now(),
         );
   } catch (error) {
     context.stderr(`libredi pilot ${command}: ${reason(error)}\n`);

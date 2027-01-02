@@ -164,6 +164,8 @@ export interface MessageSide {
   readonly messagesInInterchange: number;
   /** What is between its segments: none, CRLF, LF... */
   readonly lineBreak: string;
+  /** UNE and UNZ of the group and of the interchange it is in, as far as the file has them. */
+  readonly trailers: readonly Segment[];
   /** What is wrong with its envelope. */
   readonly problems: readonly { readonly code: string; readonly message: string }[];
 }
@@ -244,6 +246,10 @@ function textValue(raw: string, bytes: () => Uint8Array): Pick<Cell, "value" | "
   };
 }
 
+const INTERCHANGE_REFERENCES = new Set(["UNB.5.1", "UNG.5.1", "UNE.2.1", "UNZ.2.1"]);
+/** The segments that end a message, a group or an interchange: their first value is a count. */
+const COUNTED: ReadonlySet<string> = new Set(["UNT", "UNE", "UNZ"]);
+
 /** The value of a cell under the rules; undefined when none has a say, and the text counts. */
 function byRule(
   { tag, qualifier, decimalMark, dateFormat }: Context,
@@ -262,7 +268,7 @@ function byRule(
   const place = `${tag}.${element}.${component}`;
   // What each side gives on its own is taken as equal only where it is what it must be: a
   // reference that is too long, or a time that is none, still shows. So does one that is missing.
-  if (place === "UNB.5.1" || place === "UNG.5.1") {
+  if (INTERCHANGE_REFERENCES.has(place)) {
     return rules["interchange-reference"] && isReference(raw)
       ? { value: `${VALUE.any}reference`, rule: "interchange-reference" }
       : undefined;
@@ -295,7 +301,7 @@ function byRule(
 }
 
 /** The segments of a message with its envelope, as compared. */
-function linesOf({ message }: MessageSide, options: EdifactOptions): Line[] {
+function linesOf({ message, trailers }: MessageSide, options: EdifactOptions): Line[] {
   const { interchange, ung } = message;
   const decimalMark = String.fromCharCode(interchange.separators.decimalMark);
   let within: string | undefined;
@@ -316,9 +322,9 @@ function linesOf({ message }: MessageSide, options: EdifactOptions): Line[] {
       for (const [r, repetition] of repetitions.entries()) {
         for (const [c, component] of repetition.entries()) {
           const raw = component.text();
-          // The count of UNT is checked with the message of its own side (MessageSide.problems):
-          // a segment more or less is a difference already.
-          if (raw === "" || (tag === "UNT" && e === 0)) continue;
+          // A count is checked with what it counts on its own side (MessageSide.problems): a
+          // segment more or less is a difference already. How it is written: see compareMessages.
+          if (raw === "" || (COUNTED.has(tag) && e === 0)) continue;
           const place = { element: e + 1, repetition: r + 1, component: c + 1 };
           cells.set(`${e + 1}.${r + 1}.${c + 1}`, {
             ...place,
@@ -352,6 +358,7 @@ function linesOf({ message }: MessageSide, options: EdifactOptions): Line[] {
     ...(interchange.unb === null ? [] : [line(interchange.unb, 0)]),
     ...(ung === null ? [] : [line(ung, 0)]),
     ...message.segments.map((segment, i) => line(segment, i + 1)),
+    ...trailers.map((segment, i) => line(segment, message.segments.length + i + 1)),
   ];
 }
 
@@ -530,6 +537,16 @@ export function compareMessages(
     String(theirs.messagesInInterchange),
   );
 
+  // Each count is right for its own side, or a problem of its envelope: what is left is how the
+  // same number is written, as 0009 and 9.
+  const countOf = ({ message, trailers }: MessageSide, tag: string) =>
+    (tag === "UNT" ? message.unt : trailers.find((segment) => segment.tag === tag))?.text(1, 1);
+  for (const tag of COUNTED) {
+    const [mine, other] = [countOf(ours, tag), countOf(theirs, tag)];
+    if (mine === undefined || other === undefined || Number(mine) !== Number(other)) continue;
+    writing("numbers", `count of ${tag}`, mine, other, { segment: tag });
+  }
+
   const a = sortRuns(linesOf(ours, options), rules["qualified-order"]);
   const b = sortRuns(linesOf(theirs, options), rules["qualified-order"]);
   const compareLines = (lines: Line[], side: "ours" | "theirs") =>
@@ -583,16 +600,18 @@ export function compareMessages(
     left.map((line) => line.signature),
     right.map((line) => line.signature),
   );
-  const orderOf = new Map(right.map((line, i) => [line, i]));
+  const orderOf = new Map([...left.entries(), ...right.entries()].map(([i, line]) => [line, i]));
   let gap: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const alone: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const flush = () => {
     const found = pairUp(gap.ours, gap.theirs);
-    for (const [x, y] of found.pairs) pair(x, y);
+    const at = (line: Line) => orderOf.get(line) as number;
+    // pairUp gives them key by key: in the order of ours, so that theirs can be compared to it.
+    const pairs = found.pairs.sort(([x], [y]) => at(x) - at(y));
+    for (const [x, y] of pairs) pair(x, y);
     // They are paired by what they are, not by where: the order is a difference of its own.
-    const places = found.pairs.map(([, y]) => orderOf.get(y) as number);
-    const inOrder = increasing(places);
-    for (const [i, [x, y]] of found.pairs.entries()) {
+    const inOrder = increasing(pairs.map(([, y]) => at(y)));
+    for (const [i, [x, y]] of pairs.entries()) {
       if (!inOrder.has(i)) inside.push(moved(x, y));
     }
     alone.ours.push(...found.ours);

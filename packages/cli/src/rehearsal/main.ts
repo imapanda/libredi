@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { RegistryView } from "@libredi/edifact";
-import { addDays, isDay } from "../pilot-days.ts";
+import { addDays, dayOf, isDay, weekdayOf } from "../pilot-days.ts";
 import { run } from "../run.ts";
 import { layOut } from "./rehearse.ts";
 
@@ -20,7 +20,8 @@ compares every day, and prints the differences left to explain and the report.
 
 Options:
   --registry <folder>   The registries built by \`libredi registry build\`, D.96A among them.
-  --start <YYYY-MM-DD>  The first day, a Monday for the best. Default: 2030-10-14.
+  --start <YYYY-MM-DD>  The first day, a Monday for the best. Default: the last Monday for which
+                        every day is over.
   --days <n>            How many days. Default: 28.
   --customers <n>       Default: 3.
   --orders <n>          Orders a day from each customer. Default: 3.
@@ -31,7 +32,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     registry: { type: "string" },
-    start: { type: "string", default: "2030-10-14" },
+    start: { type: "string" },
     days: { type: "string", default: "28" },
     customers: { type: "string", default: "3" },
     orders: { type: "string", default: "3" },
@@ -45,12 +46,20 @@ if (
   values.help ||
   positionals.length !== 1 ||
   values.registry === undefined ||
-  !isDay(values.start) ||
+  (values.start !== undefined && !isDay(values.start)) ||
   !(days && customers && orders)
 ) {
   process.stderr.write(USAGE);
   process.exit(values.help ? 0 : 2);
 }
+
+/** The last Monday that is this many days before today, or more. */
+function lastMonday(before: number): string {
+  let day = addDays(dayOf(new Date(), "Europe/Paris"), -before);
+  while (weekdayOf(day) !== "monday") day = addDays(day, -1);
+  return day;
+}
+const start = values.start ?? lastMonday(days);
 
 const from = process.env["INIT_CWD"] ?? process.cwd();
 const folder = resolve(from, positionals[0] as string);
@@ -69,7 +78,7 @@ const { mistakes } = await layOut({
   folder,
   registry,
   views,
-  start: values.start,
+  start,
   days,
   customers,
   orders,
@@ -86,7 +95,7 @@ const quiet = {
 };
 const print = { ...quiet, stdout: (text: string) => void process.stdout.write(text) };
 for (let i = 0; i < days; i++) {
-  await run(["pilot", "day", "pilot.yaml", "--date", addDays(values.start, i)], quiet);
+  await run(["pilot", "day", "pilot.yaml", "--date", addDays(start, i)], quiet);
 }
 process.stdout.write(`The provider was made wrong on: ${JSON.stringify(mistakes)}\n\n`);
 await run(["pilot", "differences", "pilot.yaml"], print);

@@ -1,7 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { type CliContext, EXIT } from "./context.ts";
-import type { DayDifference } from "./pilot-differences.ts";
+import { dayOf } from "./pilot-days.ts";
+import { type DayDifference, differencesOf } from "./pilot-differences.ts";
 import { type Pilot, PilotError } from "./pilot-file.ts";
 import { CATEGORIES, type LogEntry, readLog } from "./pilot-log.ts";
 import {
@@ -14,6 +15,7 @@ import {
   type Unsettled,
   unsettled,
 } from "./pilot-report.ts";
+import { unseenOf } from "./pilot-sources.ts";
 import { plain, reason } from "./plain.ts";
 import { writeWhole } from "./write-whole.ts";
 
@@ -105,6 +107,7 @@ export async function reportCommand(
   pilot: Pilot,
   options: { readonly until?: string; readonly outside: boolean; readonly json: boolean },
   context: CliContext,
+  now: Date,
 ): Promise<number> {
   const { criteria } = pilot;
   if (criteria === undefined || pilot.log === undefined) {
@@ -113,12 +116,23 @@ export async function reportCommand(
   const log = await logOf(pilot);
   let inbound: Awaited<ReturnType<typeof inboundOf>>;
   try {
-    inbound = await inboundOf(criteria.inbound);
+    inbound = await inboundOf(criteria.partners);
   } catch (error) {
-    throw new PilotError(`a folder of criteria.inbound cannot be read: ${reason(error)}`);
+    throw new PilotError(`the inbound folder of a partner cannot be read: ${reason(error)}`);
   }
-  const days = await recordedDays(pilot.reports, criteria.start, options.until);
-  const report = evaluate({ pilot, criteria, days, log, inbound });
+  const { start } = criteria;
+  const withReports = await daysWithReports(pilot.reports);
+  const earlier = new Set<string>();
+  for (const date of withReports.filter((date) => date < start)) {
+    for (const { id } of await differencesOf(pilot.reports, date)) earlier.add(id);
+  }
+  const report = evaluate({
+    ...{ pilot, criteria, log, inbound, earlier },
+    days: await recordedDays(pilot.reports, start, options.until),
+    unseen: await unseenOf(pilot, withReports, start),
+    today: dayOf(now, pilot.timeZone),
+    ...(options.until === undefined ? {} : { until: options.until }),
+  });
   const folder = join(pilot.reports, "end");
   await mkdir(folder, { recursive: true });
   const json = `${JSON.stringify(report, null, 2)}\n`;

@@ -261,12 +261,15 @@ describe("libredi compare-edifact", () => {
     const second = changed(invoice, { "BGM+380+INV-2030-0101+9'": "BGM+380+INV-2030-0102+9'" });
     const ours = {
       "1.edi": text(invoice),
-      "2.edi": text(second),
+      "2.edi": text(second).replaceAll("IC000950", "IC000951"),
     };
     const both = text([
       ...invoice.slice(0, -1),
-      ...second.slice(1, -2),
-      "UNT+27+1'",
+      ...changed(second, { "UNH+1+INVOIC:D:96A:UN:EAN008'": "UNH+2+INVOIC:D:96A:UN:EAN008'" }).slice(
+        1,
+        -2,
+      ),
+      "UNT+27+2'",
       "UNZ+2+IC000950'",
     ]);
     const together = await compare(ours, both);
@@ -284,6 +287,91 @@ describe("libredi compare-edifact", () => {
     const written = await compare(text(invoice, ""), text(invoice), "--no-rule", "separators");
     expect(differences(written.report)).toEqual([
       { kind: "writing", what: "between segments", ours: "nothing", theirs: '"\\n"' },
+    ]);
+  });
+
+  it("finds a reference that one side gives twice, which its partner would take for a duplicate", async () => {
+    const number = (n: number) => ({ "BGM+380+INV-2030-0101+9'": `BGM+380+INV-2030-010${n}+9'` });
+    const second = changed(invoice, number(2));
+    const own = (reference: string, file: readonly string[] = second) =>
+      text(file).replaceAll("IC000950", reference);
+    const theirs = { "1.edi": text(invoice), "2.edi": own("501") };
+    const twice = await compare({ "1.edi": text(invoice), "2.edi": text(second) }, theirs);
+    expect(twice.status).toBe(1);
+    expect(differences(twice.report)).toEqual([
+      {
+        kind: "envelope",
+        side: "ours",
+        code: "INTERCHANGE_REFERENCE_REPEATED",
+        message: expect.stringContaining("has its reference, IC000950"),
+      },
+    ]);
+    // The same number to another recipient is another series.
+    const other = (from: string) => from.replaceAll("9520000000011", "9520000000059");
+    const apart = await compare(
+      { "1.edi": text(invoice), "2.edi": other(text(second)) },
+      { "1.edi": text(invoice), "2.edi": other(own("501")) },
+    );
+    expect(apart.status).toBe(0);
+
+    // Two messages of one interchange with the same reference.
+    const batch = (reference: number) =>
+      text([
+        ...invoice.slice(0, -1),
+        ...second
+          .slice(1, -1)
+          .map((segment) =>
+            segment
+              .replace(/^UNH\+1\+/, `UNH+${reference}+`)
+              .replace(/^(UNT\+[0-9]+)\+1'/, `$1+${reference}'`),
+          ),
+        "UNZ+2+IC000950'",
+      ]);
+    const repeated = await compare(batch(1), batch(2));
+    expect(differences(repeated.report)).toMatchObject([
+      { kind: "envelope", side: "ours", code: "MESSAGE_REFERENCE_REPEATED" },
+    ]);
+  });
+
+  it("compares the segments that end a message and an interchange, and says how a count is written", async () => {
+    const last = invoice.at(-1) as string;
+    const more = await compare(text(invoice), text(changed(invoice, { [last]: "UNZ+1+IC000950+X'" })));
+    expect(more.status).toBe(1);
+    expect(differences(more.report)).toMatchObject([
+      { kind: "element", segment: "UNZ", element: 3, ours: { value: "" }, theirs: { value: "X" } },
+    ]);
+    const unt = invoice.at(-2) as string;
+    const padded = { [unt]: unt.replace(/\+([0-9]+)\+/, "+00$1+") };
+    const written = await compare(text(invoice), text(changed(invoice, padded)));
+    expect(written.status).toBe(0);
+    expect(absorbed(written.report)).toMatchObject([
+      { rule: "numbers", segment: "UNT", what: "count of UNT" },
+    ]);
+    const off = await compare(
+      text(invoice),
+      text(changed(invoice, padded)),
+      "--no-rule",
+      "numbers",
+    );
+    expect(differences(off.report)).toMatchObject([{ kind: "writing", what: "count of UNT" }]);
+  });
+
+  it("finds no segment moved when two references before the same date differ", async () => {
+    const reference = invoice.find((segment) => segment.startsWith("RFF+")) as string;
+    const before = (qualifier: string, day: string) =>
+      text(
+        changed(invoice, {
+          [reference]: `RFF+${qualifier}:1'\nDTM+171:203001${day}:102'\n${reference}`,
+          [invoice.at(-2) as string]: (invoice.at(-2) as string).replace(
+            /\+([0-9]+)\+/,
+            (_, count) => `+${Number(count) + 2}+`,
+          ),
+        }),
+      );
+    const { report } = await compare(before("AAK", "01"), before("DQ", "02"));
+    expect(differences(report).map((one) => [one.kind, one.segment])).toEqual([
+      ["element", "RFF"],
+      ["element", "DTM"],
     ]);
   });
 

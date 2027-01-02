@@ -120,6 +120,8 @@ export interface DaySummary {
   readonly flows: readonly FlowSummary[];
   /** The files compared, both sides and every flow. */
   readonly files: number;
+  /** The day was compared before it was over: files may have come in since. */
+  readonly unfinished?: true;
   /** The differences of the day, and those of its earlier comparisons that are gone since. */
   readonly differences: { readonly present: number; readonly gone: number };
   /** The working days in a row, this one included, whose result is identical (criterion 5). */
@@ -304,8 +306,8 @@ function emptyBecause(flow: PilotFlow, day: string): string | undefined {
   return quiet?.reason ?? flow.mayBeEmpty ?? (isWorkingDay(day) ? undefined : "not a working day");
 }
 
-/** The result in the summary of an earlier day, or why there is none. */
-async function resultOf(reports: string, day: string): Promise<string> {
+/** The result in the summary of an earlier day, for the flows of today; or why it says nothing. */
+async function resultOf({ reports, flows }: Pilot, day: string): Promise<string> {
   let summary: unknown;
   try {
     summary = JSON.parse(await readFile(join(reports, day, "summary.json"), "utf8"));
@@ -313,7 +315,14 @@ async function resultOf(reports: string, day: string): Promise<string> {
     return isMissing(error) ? "no summary" : "a summary that cannot be read";
   }
   const result = isObject(summary) ? summary["result"] : undefined;
-  return typeof result === "string" ? result : "a summary that cannot be read";
+  if (!isObject(summary) || typeof result !== "string" || !Array.isArray(summary["flows"])) {
+    return "a summary that cannot be read";
+  }
+  const names = new Set(summary["flows"].map((flow) => (isObject(flow) ? flow["name"] : "")));
+  const missing = flows.filter(({ name }) => !names.has(name)).map(({ name }) => name);
+  if (missing.length > 0) return `compared without ${missing.join(", ")}: compare it again`;
+  // Summaries of an earlier version called a day without a file identical.
+  return result === "identical" && summary["files"] === 0 ? "unconfirmed" : result;
 }
 
 /**
@@ -322,7 +331,7 @@ async function resultOf(reports: string, day: string): Promise<string> {
  * anything to compare, and Saturdays and Sundays, are passed over.
  */
 async function cleanStreak(
-  reports: string,
+  pilot: Pilot,
   day: string,
   result: DaySummary["result"],
 ): Promise<Pick<DaySummary, "cleanWorkingDays" | "stoppedBy">> {
@@ -331,7 +340,7 @@ async function cleanStreak(
   // A year of days at most: the pilot lasts weeks.
   for (let d = previous(day), seen = 0; seen < 366; d = previous(d), seen++) {
     if (!isWorkingDay(d)) continue;
-    const before = await resultOf(reports, d);
+    const before = await resultOf(pilot, d);
     if (before === "identical") cleanWorkingDays++;
     else if (before !== "empty") {
       const why = Object.hasOwn(RESULT_TEXT, before)
@@ -356,6 +365,9 @@ function* notes(summary: DaySummary): Generator<string> {
   const { stoppedBy } = summary;
   if (stoppedBy !== undefined) {
     yield `The day before these working days, ${stoppedBy.date}: ${stoppedBy.why}.`;
+  }
+  if (summary.unfinished === true) {
+    yield "**The day is not over**: files may still come in. Compare it again once it is.";
   }
   const empty = summary.flows.filter((flow) => flow.result === "empty");
   const unexplained = empty.filter((flow) => flow.emptyBecause === undefined);
@@ -511,11 +523,12 @@ async function compareDayAlone(
   const differences = await keepDifferences(pilot.reports, day, found, now.toISOString());
   const present = differences.filter((difference) => difference.present).length;
   const some = (result: FlowResult) => flows.some((flow) => flow.result === result);
+  const unfinished = day >= dayOf(now, pilot.timeZone);
   const result: DaySummary["result"] = some("failed")
     ? "failed"
     : some("different")
       ? "different"
-      : !flows.every(isSettled)
+      : unfinished || !flows.every(isSettled)
         ? "unconfirmed"
         : some("identical")
           ? "identical"
@@ -525,8 +538,9 @@ async function compareDayAlone(
     result,
     flows,
     files: flows.reduce((sum, flow) => sum + flow.files.ours + flow.files.theirs, 0),
+    ...(unfinished ? { unfinished } : {}),
     differences: { present, gone: differences.length - present },
-    ...(await cleanStreak(pilot.reports, day, result)),
+    ...(await cleanStreak(pilot, day, result)),
   };
   await writeWhole(join(folder, "summary.md"), summaryText(summary));
   // summary.json last: it is what the next days read.

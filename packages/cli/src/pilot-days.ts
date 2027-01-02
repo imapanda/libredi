@@ -29,6 +29,9 @@ export function addDays(day: string, count: number): string {
   date.setUTCDate(date.getUTCDate() + count);
   return date.toISOString().slice(0, 10);
 }
+/** How many days from a day to a later one. */
+export const daysBetween = (from: string, to: string): number =>
+  Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86_400_000);
 export const previous = (day: string) => addDays(day, -1);
 
 export const WEEKDAYS = "sunday monday tuesday wednesday thursday friday saturday".split(" ");

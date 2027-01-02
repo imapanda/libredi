@@ -34,6 +34,7 @@ const err: string[] = [];
 const context = () => ({
   env: {},
   cwd: root,
+  now: () => new Date("2031-01-15T06:00:00Z"),
   stdout: (text: string) => {
     out.push(text);
   },

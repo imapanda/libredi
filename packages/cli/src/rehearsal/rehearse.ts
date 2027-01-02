@@ -128,9 +128,8 @@ criteria:
   start: ${rehearsal.start}
   busiestWeekday: monday
   types: [ORDERS, DESADV, INVOIC]
-  inbound: [${all.map(({ name }) => `inbound/${name}`).join(", ")}]
   partners:
-${all.map(({ name }) => `    - { name: ${name}, exchanges: [ORDERS, DESADV, INVOIC] }`).join("\n")}
+${all.map(({ name }) => `    - { name: ${name}, exchanges: [ORDERS, DESADV, INVOIC], inbound: inbound/${name} }`).join("\n")}
 # Nothing is despatched on the first day.
 quiet:
   - { date: ${rehearsal.start}, reason: the first orders are despatched the day after }
