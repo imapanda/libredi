@@ -172,7 +172,9 @@ describe("sending back a message with the versions of its flow", () => {
     await messages.insert(message({ id: LATE, partnerId, endpointId: null, error }));
     // Of a partner that has no flow.
     await refused(ACKNOWLEDGED, { deliverAgain: true }, /^No flow handles this message/);
-    const result = (await bulk("test", { messageIds: [ACKNOWLEDGED], deliverAgain: true })).json();
+    const result = (
+      await bulk("test", { messageIds: [ACKNOWLEDGED], deliverAgain: [ACKNOWLEDGED] })
+    ).json();
     expect(result.items[0]).toMatchObject({ outcome: "refused", status: 422 });
     const [entry] = (await audit.list({ action: "message.replay", limit: 5 })).items;
     expect(entry).toMatchObject({ outcome: "refused", details: { versions: "flow" } });
@@ -245,23 +247,20 @@ describe("sending back a message with the versions of its flow", () => {
     await messages.insert(message({ id: COPY, ...duplicate }));
     await messages.insert(message({ id: NEW, ...duplicate, fileSha256: "c".repeat(64) }));
     for (const id of [COPY, NEW]) messages.setFlow(id, flow.id);
-    const copy = await replay(COPY, { deliverAgain: true });
+    const copy = await replay(COPY, { newOrders: true });
     expect(copy.statusCode).toBe(409);
     expect(copy.json().detail).toMatch(
       new RegExp(`copy of message ${DELIVERED}, with the same bytes: replay that one`),
     );
-    const asked = await replay(NEW, {});
-    expect(asked.json()).toMatchObject({
-      status: 409,
-      code: "WOULD_DELIVER_AGAIN",
-      detail: expect.stringMatching(
-        new RegExp(
-          `references of message ${DELIVERED}, received before\\..*its orders, new or not`,
-        ),
-      ),
-    });
+    for (const body of [{}, { deliverAgain: true }]) {
+      expect((await replay(NEW, body)).json()).toMatchObject({
+        status: 409,
+        code: "DUPLICATE_TO_CONFIRM",
+        detail: expect.stringContaining(`the references of message ${DELIVERED}, received before`),
+      });
+    }
     // Not from a list, where nobody looks at each of them.
-    for (const asked of [{}, { deliverAgain: true }]) {
+    for (const asked of [{}, { deliverAgain: [COPY, NEW] }]) {
       const all = (await bulk("test", { messageIds: [COPY, NEW], ...asked })).json();
       expect(all).toMatchObject({ replayed: 0, refused: 2 });
       expect(all.items[1].detail).toMatch(/^A duplicate is replayed by itself/);
@@ -271,19 +270,23 @@ describe("sending back a message with the versions of its flow", () => {
       outcome: "refused",
     });
     expect(queue.sent).toEqual([]);
-    const done = await replay(NEW, { deliverAgain: true }, "looked-at");
+    const done = await replay(NEW, { newOrders: true }, "looked-at");
     expect(done.statusCode, done.body).toBe(201);
     expect(done.json()).toMatchObject({ state: "received", replayOf: NEW, duplicateOf: null });
+    expect((await audit.list({ limit: 1 })).items[0]?.details).toMatchObject({ newOrders: true });
     // A colleague who comes after is told of the one on its way.
-    expect((await replay(NEW, {}, "colleague")).json().detail).toMatch(
-      new RegExp(`^Message ${done.json().id}, of the same file, is received`),
-    );
+    expect((await replay(NEW, { newOrders: true }, "colleague")).json()).toMatchObject({
+      code: "WOULD_DELIVER_AGAIN",
+      detail: expect.stringMatching(
+        new RegExp(`^Message ${done.json().id}, of the same file, is received`),
+      ),
+    });
   });
 
   it("sends back several messages at once, each with its own flow's versions", async () => {
     const { bulk, queue, audit } = await setup();
     const messageIds = [FAILED, DELIVERED, PRODUCTION];
-    const result = (await bulk("test", { messageIds, deliverAgain: true })).json();
+    const result = (await bulk("test", { messageIds, deliverAgain: [DELIVERED] })).json();
     expect(result).toMatchObject({ replayed: 2, refused: 1 });
     // A message of another environment is not there for this action.
     expect(result.items[2]).toMatchObject({ messageId: PRODUCTION, status: 404 });

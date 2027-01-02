@@ -1567,9 +1567,10 @@ type MessageState string
 
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
-	// DeliverAgain Deliver the file again, when it was delivered already or is on its way: without it, such
-	// a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
-	DeliverAgain *bool `json:"deliverAgain,omitempty"`
+	// DeliverAgain Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+	// is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+	// that somebody else replayed meanwhile included, and the others go on.
+	DeliverAgain *[]string `json:"deliverAgain,omitempty"`
 
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
 	// message runs the versions its own flow runs now.
@@ -1758,6 +1759,10 @@ type MessageReplay struct {
 	// stopped (#439).
 	Mappings *[]FlowMapping `json:"mappings,omitempty"`
 
+	// NewOrders Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+	// refused (409, `DUPLICATE_TO_CONFIRM`).
+	NewOrders *bool `json:"newOrders,omitempty"`
+
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
 }
@@ -1929,8 +1934,8 @@ type Problem struct {
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
 	// `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
 	// `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-	// twice has `WOULD_DELIVER_AGAIN` (409). A replay that several flows could run has
-	// `FLOW_AMBIGUOUS` (422).
+	// twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+	// replay that several flows could run has `FLOW_AMBIGUOUS` (422).
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 

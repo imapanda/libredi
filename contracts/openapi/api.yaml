@@ -1219,9 +1219,11 @@ paths:
         A replay that would deliver again what was delivered, or is on its way, has to ask for it
         (`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was
         delivered or acknowledged, another message of the same file, by replays, did not fail, some
-        of its files were delivered before it failed, or the interchanges of the file, some of them
-        (`INTERCHANGE_RECEIVED_ALREADY`) or all (`duplicate`), carry references received already in
-        another message.
+        of its files were delivered before it failed, or some of the interchanges of the file were
+        received already in another message (`INTERCHANGE_RECEIVED_ALREADY`).
+
+        A `duplicate` holds new orders when the partner's references started again: somebody looks at
+        them, and the request says so (`newOrders: true`), else 409 (`DUPLICATE_TO_CONFIRM`).
 
         A message that had no flow, because its file came before the flow or while it was disabled, is
         replayed with the one that handles it now: the flow of its endpoint, else the only enabled
@@ -3048,6 +3050,11 @@ components:
           description: |
             The flow that handles a message that had none, when several could (422,
             `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+        newOrders:
+          type: boolean
+          description: |
+            Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+            refused (409, `DUPLICATE_TO_CONFIRM`).
         deliverAgain:
           type: boolean
           description: |
@@ -3074,10 +3081,15 @@ components:
       additionalProperties: false
       properties:
         deliverAgain:
-          type: boolean
+          type: array
           description: |
-            Deliver the file again, when it was delivered already or is on its way: without it, such
-            a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
+            Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+            is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+            that somebody else replayed meanwhile included, and the others go on.
+          maxItems: 100
+          items:
+            type: string
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         messageIds:
           type: array
           minItems: 1
@@ -3914,8 +3926,8 @@ components:
             (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
             `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
             `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-            twice has `WOULD_DELIVER_AGAIN` (409). A replay that several flows could run has
-            `FLOW_AMBIGUOUS` (422).
+            twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+            replay that several flows could run has `FLOW_AMBIGUOUS` (422).
         detail:
           type: string
         instance:

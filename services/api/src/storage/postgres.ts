@@ -20,6 +20,7 @@ import type {
 } from "../messages/ports.ts";
 import {
   ContentTaken,
+  checkDuplicate,
   deliversAgain,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
@@ -340,13 +341,12 @@ export class PgMessageRepository implements MessageRepository {
           );
           if (first.rowCount !== 0) throw new SameFile(original.duplicateOf);
         }
+        checkDuplicate(original, record);
         // One still in progress is refused by the function below.
         const again = REPLAYABLE_STATES.includes(original.state)
           ? await this.#deliversAgain(client, original.id)
           : undefined;
-        if (again !== undefined && !record.deliverAgain) {
-          throw new WouldDeliverAgain(again, original.state);
-        }
+        if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
         const versions = (
           await client.query<{ id: string | null }>(
             `SELECT v.id::text AS id
@@ -374,7 +374,7 @@ export class PgMessageRepository implements MessageRepository {
               record.reason,
               record.idempotencyKey,
               rowId(record.flowId),
-              record.deliverAgain,
+              record.newOrders,
             ],
           )
         ).rows;
@@ -430,7 +430,6 @@ export class PgMessageRepository implements MessageRepository {
     const { rows } = await client.query<{
       id: string;
       state: MessageState;
-      duplicateOf: string | null;
       errorCode: string | undefined;
       inPart: boolean;
       deliveredSince: boolean;
@@ -440,7 +439,7 @@ export class PgMessageRepository implements MessageRepository {
           UNION ALL
           SELECT m.id FROM family f JOIN api.messages m ON m.replay_of = f.id
         )
-        SELECT m.id, m.state, m.duplicate_of AS "duplicateOf", m.error->>'code' AS "errorCode", EXISTS (
+        SELECT m.id, m.state, m.error->>'code' AS "errorCode", EXISTS (
             SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
               WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart",
             EXISTS (SELECT FROM api.transitions t, api.messages asked

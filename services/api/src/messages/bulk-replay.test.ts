@@ -112,7 +112,7 @@ describe("replaying several messages at once", () => {
       ...chosen,
       messageIds: [FAILED, RECEIVED, DELIVERED, PRODUCTION, ACKNOWLEDGED],
       reason: "mapping fixed",
-      deliverAgain: true,
+      deliverAgain: [DELIVERED, ACKNOWLEDGED],
     });
     expect(response.statusCode).toBe(200);
     const result = response.json();
@@ -149,7 +149,7 @@ describe("replaying several messages at once", () => {
       details: {
         versions: [`${mappingId}@1`],
         reason: "mapping fixed",
-        deliverAgain: true,
+        deliverAgain: [DELIVERED, ACKNOWLEDGED],
         messageIds: [FAILED, RECEIVED, DELIVERED, PRODUCTION, ACKNOWLEDGED],
         replayed: 3,
         alreadyReplayed: 0,
@@ -165,7 +165,7 @@ describe("replaying several messages at once", () => {
     const { bulk, chosen, queue } = await setup();
     const first = (await bulk("test", { ...chosen, messageIds: [FAILED] })).json();
     const both = { ...chosen, messageIds: [FAILED, DELIVERED] };
-    const again = (await bulk("test", { ...both, deliverAgain: true })).json();
+    const again = (await bulk("test", { ...both, deliverAgain: [DELIVERED] })).json();
     expect(again).toMatchObject({ replayed: 1, alreadyReplayed: 1, refused: 0 });
     expect(again.items[0]).toMatchObject({
       messageId: FAILED,
@@ -182,9 +182,25 @@ describe("replaying several messages at once", () => {
       items: [{ messageId: FAILED, status: 409, code: "WOULD_DELIVER_AGAIN" }],
     });
     expect(queue.sent).toHaveLength(2);
-    const wanted = await other({ deliverAgain: true });
+    const wanted = await other({ deliverAgain: [FAILED] });
     expect(wanted.items[0].outcome).toBe("replayed");
     expect(wanted.items[0].replayId).not.toBe(first.items[0].replayId);
+  });
+
+  it("takes a yes for the messages it names, not for one replayed between the review and the order", async () => {
+    const { bulk, chosen, queue } = await setup();
+    // Somebody ticked the box for the delivered one. Meanwhile a colleague replays the failed one.
+    await bulk("test", { ...chosen, messageIds: [FAILED] }, "colleague");
+    const order = { ...chosen, messageIds: [DELIVERED, FAILED], deliverAgain: [DELIVERED] };
+    expect((await bulk("test", order, "mine")).json()).toMatchObject({
+      replayed: 1,
+      refused: 1,
+      items: [
+        { messageId: DELIVERED, outcome: "replayed" },
+        { messageId: FAILED, outcome: "refused", code: "WOULD_DELIVER_AGAIN" },
+      ],
+    });
+    expect(queue.sent).toHaveLength(2);
   });
 
   it("replays a message named twice once", async () => {

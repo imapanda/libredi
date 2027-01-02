@@ -146,6 +146,8 @@ export interface ReplayRequest {
   readonly reason?: string | undefined;
   /** Whether the file may be delivered again, when it was already (WouldDeliverAgain). */
   readonly deliverAgain?: boolean | undefined;
+  /** Whether somebody looked at the orders of a duplicate, and they are new (#680). */
+  readonly newOrders?: boolean | undefined;
   /** The flow that handles a message that had none, when several could (#680). */
   readonly flowId?: string | undefined;
   readonly idempotencyKey?: string | undefined;
@@ -738,6 +740,7 @@ export class IntakeService {
         reason: request.reason ?? null,
         idempotencyKey: request.idempotencyKey ?? null,
         deliverAgain: request.deliverAgain ?? false,
+        newOrders: request.newOrders ?? false,
         flowId,
         at: now,
       });

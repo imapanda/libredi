@@ -214,7 +214,7 @@ export function fakeApi() {
       const key = new Headers(init?.headers).get("idempotency-key");
       const body = JSON.parse(String(init?.body ?? "{}")) as {
         messageIds: string[];
-        deliverAgain?: boolean;
+        deliverAgain?: string[];
       };
       bulkReplays.push({ environment: bulkRoute[1] ?? "", key, body });
       const items = body.messageIds.map((messageId) => {
@@ -236,7 +236,7 @@ export function fakeApi() {
         }
         if (
           (original.state !== "failed" || config.delivered.has(messageId)) &&
-          body.deliverAgain !== true
+          body.deliverAgain?.includes(messageId) !== true
         ) {
           return {
             messageId,

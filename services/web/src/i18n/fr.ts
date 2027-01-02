@@ -217,7 +217,7 @@ export const fr: Messages = {
     "En production, un message est rejoué par un administrateur de la production, avec une version de mapping promue seulement.",
   "replay.redeliver":
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
-  "replay.redeliverDuplicate":
+  "replay.newOrders":
     "Ses interchanges portent des références déjà reçues. J’ai regardé ses commandes\u00A0: elles sont nouvelles, et seront livrées.",
   "replay.flow": "Plusieurs flux pourraient traiter ce message. Lequel\u00A0?",
   "replay.chooseFlow": "Choisir un flux",

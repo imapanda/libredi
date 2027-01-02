@@ -189,7 +189,7 @@ describe("replaying a message from its page", () => {
     await user.click(screen.getByLabelText(/I looked at its orders: they are new/));
     await user.click(submit);
     await screen.findByText("Replayed as a new message:");
-    expect(api.replays[0]?.body).toEqual({ deliverAgain: true });
+    expect(api.replays[0]?.body).toEqual({ newOrders: true });
   });
 
   it("is not offered on a message still in progress", async () => {

@@ -212,7 +212,7 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
-  "replay.redeliverDuplicate":
+  "replay.newOrders":
     "Its interchanges carry references received before. I looked at its orders: they are new, and will be delivered.",
   "replay.flow": "Several flows could handle this message. Which one?",
   "replay.chooseFlow": "Choose a flow",
