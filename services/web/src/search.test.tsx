@@ -98,7 +98,7 @@ describe("the filters of the messages", () => {
     );
 
     await user.selectOptions(screen.getByLabelText("State"), "");
-    await user.type(screen.getByLabelText("File name or message id"), " ok ");
+    await user.type(screen.getByLabelText("File name, or start of a message id"), " ok ");
     await user.click(screen.getByRole("button", { name: "Show" }));
     await waitFor(() =>
       expect(history.location.href).toBe("/messages?environment=production&partner=17&q=ok"),
