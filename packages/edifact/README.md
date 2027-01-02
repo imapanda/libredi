@@ -609,12 +609,12 @@ rejected) and, when that level is at fault, its first error:
   and is not `0`, `summary.testIndicator`) is marked too. `test: true` marks the others, for a
   receiver whose every file is a test, as the worker's in the test environment.
 - It takes the service characters of the interchange answered, and its character set and syntax
-  version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and come from
-  `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken from the
-  interchange answered are copied as they came, with `?` for a character that the set of the CONTRL
-  cannot hold, and at the end of one that is cut to its place. The `reference` of the CONTRL and
-  `now` are checked: a reference that the set does not allow, or a date that is not one, is a
-  `RangeError`.
+  version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and
+  come from `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken
+  from the interchange answered are copied as they came, with `?` for a character that the set of
+  the CONTRL cannot hold, and at the end of one that is cut to its place. The `reference` of the
+  CONTRL and `now` are checked: a reference that the set does not allow, or a date that is not one,
+  is a `RangeError`.
 - **The error codes** (`0085`) are in one module, `syntax-errors.ts`: `CONTRL_ERROR_CODES` for what
   is written, `DEFAULT_CONTRL_ERROR_CODE` (18, an error that is not specified) for an issue that no
   code describes, such as a limit of Libredi, and `SYNTAX_ERROR_WORDS` (`syntaxErrorWords`) for what
