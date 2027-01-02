@@ -556,6 +556,20 @@ drill_second_day() {
 # ERP send again what they sent after the backup. What came before is not sent again; what came
 # after is, once more, under a new message and a new control reference.
 drill_restore() {
+  # A partner that was sent nothing before the backup has no counter in it for the restore to move
+  # (scripts/restore.sh names them): when nothing ran before this drill, a short day does first.
+  if [ "$(query "SELECT count(*) FROM api.reference_counters WHERE environment_id = 1 AND partner_id IN ($pilot_partner, $pilot_ftp_partner) AND kind = 'interchange'")" != 2 ]; then
+    drill_usual=$drill_rounds
+    drill_rounds=3
+    drill_start "restore, the day before"
+    drill_send
+    drill_settle 240
+    drill_counts
+    drill_checks
+    drill_dead_same
+    drill_end
+    drill_rounds=$drill_usual
+  fi
   drill_backup_keys
   drill_backup_now
   echo "  Last night's backup is taken"
