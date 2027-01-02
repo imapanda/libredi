@@ -349,8 +349,8 @@ scripts/sftp-gateway.sh user retail --key ~/retail.pub --quota 5    # --address 
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
 The partner logs in as `retail` with its key only, from its addresses when `--address` gives them
 (once for each), with two sessions at once at most (`--sessions`), and with files of 50 MiB at most
-that hold in 5 GB in all (`--quota`), so that it cannot fill the disk of the machine; the copies of
-its files go after 30 days (`--keep-processed`), which frees its quota
+that hold in 5 GB in all (`--quota`), a bound to what it takes of the disk; the copies of its files
+go after 30 days (`--keep-processed`), which frees its quota
 ([the gateway's disk](sftp-gateway.md#the-gateways-disk)). It uploads into `in/`, made for
 it, where it may rename its files (a client that uploads under a temporary name, `.filepart` or
 `.tmp`, then renames), and takes files from `out/`; it may do nothing else. It may not overwrite a
