@@ -118,6 +118,10 @@ else
     [ -d "$config" ] || config=""
   fi
 fi
+# The folder of Libredi holds .env (the password of the database, the private sealing keys) and the
+# archive: taken for the configuration, they would go into the backup.
+[ -z "$config" ] || [ ! -f "$config/compose.yaml" ] ||
+  fail "$config is the folder of Libredi, not its configuration folder"
 if [ -n "$config_secrets" ]; then
   [ -z "$plaintext" ] || fail "--config-secrets needs an encrypted backup: passwords and keys never go unencrypted"
   [ -n "$config" ] || fail "--config-secrets: there is no configuration folder to back up"

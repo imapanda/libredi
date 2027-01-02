@@ -208,6 +208,8 @@ export interface Run {
 
 export interface World {
   folder: string;
+  /** The folder of Libredi that the scripts run in: compose.yaml and scripts/. */
+  repo: string;
   /** A signer's private key (its public key is `${key}.pub`), and a second one. */
   key: string;
   otherKey: string;
@@ -247,6 +249,7 @@ export function createWorld(prefix: string): World {
   }
   return {
     folder,
+    repo,
     key,
     otherKey,
     fresh: (label) => mkdtempSync(join(folder, `${label}-`)),

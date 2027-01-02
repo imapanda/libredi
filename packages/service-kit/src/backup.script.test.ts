@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -189,6 +190,12 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh refuses", () => {
       }),
       1,
       "LIBREDI_CONFIG_PATH names",
+    ],
+    [
+      "the folder of Libredi as its configuration, which would take .env",
+      (c) => ({ args: ["--plaintext", "--out", c.out], env: { LIBREDI_CONFIG_PATH: w.repo } }),
+      1,
+      "is the folder of Libredi",
     ],
     [
       "--config-secrets with --plaintext",
@@ -451,6 +458,33 @@ describe.skipIf(!toolsPresent)("scripts/backup.sh, when it succeeds,", () => {
     expect(readFileSync(join(c.out, "backup.txt"), "utf8")).toContain(
       "without secrets/ and alertmanager/",
     );
+  });
+
+  // The password of the database and the private sealing keys: with them, whoever holds a backup
+  // would open the secrets of the endpoints that it holds sealed.
+  it("holds nothing of .env, and backs up the configuration folder that it names", () => {
+    const c = setup();
+    const secrets = ["fictitious-database-password", "2030-10:fictitious-private-sealing-key"];
+    const env = join(w.repo, ".env");
+    writeFileSync(
+      env,
+      `POSTGRES_PASSWORD=${secrets[0]}\nLIBREDI_SEAL_PRIVATE_KEYS=${secrets[1]}\nLIBREDI_CONFIG_PATH=${c.config}\n`,
+    );
+    try {
+      const run = backup(["--plaintext", "--out", c.out, "--archive", c.archive]);
+      expect(run).toMatchObject({ status: 0, stderr: "" });
+    } finally {
+      rmSync(env);
+    }
+    expect(tarList(readFileSync(join(c.out, "config.tar")))).toContain("./flows/a/flow.json");
+    const written = readdirSync(c.out, { recursive: true, withFileTypes: true }).filter((entry) =>
+      entry.isFile(),
+    );
+    expect(written.length).toBeGreaterThanOrEqual(6);
+    for (const entry of written) {
+      const bytes = readFileSync(join(entry.parentPath, entry.name));
+      for (const secret of secrets) expect(bytes.includes(secret), entry.name).toBe(false);
+    }
   });
 
   it("keeps them, encrypted, with --config-secrets", () => {
