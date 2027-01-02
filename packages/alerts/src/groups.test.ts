@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { alertEmail } from "./email.ts";
 import { alertEvent } from "./event.ts";
 import { TOLD_ONE_BY_ONE, tellTogether } from "./groups.ts";
-import { incidentId, type MessageIncident, type MessageIncidentKind } from "./incidents.ts";
+import {
+  incidentId,
+  type MessageIncident,
+  type MessageIncidentKind,
+  undeliveredAcknowledgements,
+} from "./incidents.ts";
 import type { AlertSettings } from "./settings.ts";
 
 const NOW = new Date("2030-10-15T10:20:00Z");
@@ -79,6 +84,28 @@ describe("tellTogether", () => {
     expect(summaries(incidents(11, "P", "missing-acknowledgement"))).toEqual([
       expect.stringMatching(/^Production: 11 messages with P have no acknowledgement, the first/),
     ]);
+  });
+
+  it("tells of the acknowledgements that did not reach a partner, apart from its failures", () => {
+    const refused = { code: "REFUSED", message: "550 No such mailbox." };
+    const undelivered = undeliveredAcknowledgements(
+      incidents(25, "Sample Retail").map(({ message }) => ({
+        ...message,
+        state: "delivered",
+        error: refused,
+      })),
+      settings,
+    );
+    const told = tellTogether([...undelivered, ...incidents(25, "Sample Retail", "failed")], NOW);
+    expect(told.incidents).toHaveLength(2);
+    const event = alertEvent(told.incidents[0] as MessageIncident, settings);
+    expect(event).toMatchObject({
+      kind: "acknowledgement-not-delivered",
+      summary: expect.stringMatching(
+        /^Production: 25 messages with Sample Retail have an acknowledgement \(CONTRL\) that did not reach the partner, the first since 2030-.*Z \(REFUSED\)\.$/,
+      ),
+    });
+    expect(event).not.toHaveProperty("error");
   });
 
   it("says of many messages only what is true of them all, and that they are told together", () => {

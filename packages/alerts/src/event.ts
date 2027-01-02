@@ -79,6 +79,8 @@ function groupSummaryOf(
       return `${what} are stuck, the oldest ${message.state} since ${since}.`;
     case "missing-acknowledgement":
       return `${what} have no acknowledgement, the first delivered at ${since}.`;
+    case "acknowledgement-not-delivered":
+      return `${what} have an acknowledgement (CONTRL) that did not reach the partner, the first since ${since}${message.error === undefined ? "" : ` (${oneLine(message.error.code, 60)})`}.`;
   }
 }
 
