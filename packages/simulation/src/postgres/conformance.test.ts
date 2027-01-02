@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { PgDuplicateCheck, PgMessageRepository } from "@libredi/api/storage";
 import { migrate, PgMessageStore, PgReferences } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -15,6 +16,7 @@ import { World } from "../world/world.ts";
 import { SimClient } from "./client.ts";
 import type { Database, Table } from "./engine.ts";
 import {
+  acknowledgements,
   counters,
   documents,
   endpoints,
@@ -41,6 +43,8 @@ import {
 // Other stories with LIBREDI_CONFORMANCE_FROM and LIBREDI_CONFORMANCE_STORIES.
 const FROM = Number(process.env["LIBREDI_CONFORMANCE_FROM"] ?? 1);
 const STORIES = Number(process.env["LIBREDI_CONFORMANCE_STORIES"] ?? 25);
+/** How often PostgreSQL is asked for a story that it does not tell as the model does. */
+const MOST_TIMES = 5;
 const STEPS = 60;
 const SESSIONS = ["one", "two", "three"];
 const DEADLOCK = "40P01";
@@ -118,7 +122,7 @@ function storyOf(
       state: duplicateOf === null ? ("received" as const) : ("duplicate" as const),
       duplicateOf,
       replayOf: null,
-      receivedAt: new Date(1_900_000_000_000),
+      receivedAt: new Date(1_700_000_000_000),
     });
     const key = (reference: string) => ({
       sender: "9520000000011",
@@ -132,7 +136,7 @@ function storyOf(
       version: 1,
       messageId: id,
       environment: "test",
-      enqueuedAt: new Date(1_900_000_000_000).toISOString(),
+      enqueuedAt: new Date(1_700_000_000_000).toISOString(),
       payload: { fileSha256: content },
     };
     const jobId = pick("job", [1, 2, 3]);
@@ -256,19 +260,85 @@ function storyOf(
       () =>
         as(`senders ${partner}`, async (client) => [
           await store.partnerIdentifiers(client, partner),
-          (
-            await client.query("SELECT api.worker_sender_partners($1, $2, $3) AS count", [
-              "test",
-              "9520000000011",
-              "14",
-            ])
-          ).rows,
+          await store.senderPartners(client, "test", [
+            { value: "9520000000011", qualifier: "14" },
+            { value: "9520000000042", qualifier: "ZZ" },
+          ]),
         ]),
+      () => as(`earlier ${id}`, async (client) => store.earlierReadings(client, id)),
+      () => {
+        const first = { sha256: sha256("v"), size: 1, name: "a", reference: "A1" };
+        const answers = [
+          { ...first, position: 1, interchange: "R1", outcome: "accepted" as const },
+          {
+            ...first,
+            sha256: sha256("w"),
+            position: 2,
+            interchange: "R2",
+            outcome: "rejected" as const,
+          },
+        ].slice(0, pick("answers", [1, 2]));
+        return as(`answers ${id} ${answers.length}`, (client) =>
+          store.recordAcknowledgementsSent(client, id, answers),
+        );
+      },
+      () => {
+        const error = pick("refused", [undefined, { code: "X", message: "x" }]);
+        return as(`answered ${id} ${error?.code}`, (client) =>
+          store.acknowledgementResult(client, id, {
+            sha256: sha256("v"),
+            at: new Date(1_900_000_000_000),
+            ...(error === undefined ? {} : { error }),
+          }),
+        );
+      },
+      () => {
+        const about = uuid(pick("about", [3, 3, 1]));
+        return as(`received ${id} ${about}`, (client) =>
+          store.recordAcknowledgementsReceived(client, id, [
+            { messageId: about, outcome: "accepted", applied: pick("applied", [true, false]) },
+          ]),
+        );
+      },
       () =>
         as(`flow ${partner}2`, async (client) => {
           const flow = await readFlow(client, `${partner}2`);
           return flow?.mappings.map(({ versionId, version, name }) => [versionId, version, name]);
         }),
+      () => {
+        const idempotencyKey = pick("replay key", [null, "r1", "k1"]);
+        const number = pick("version", [1, 1, 1, 9]);
+        const mappings = pick("mappings", [["1"], ["1"], ["2", "3"]]);
+        const again = {
+          deliverAgain: pick("again", [true, true, false]),
+          ...{ newOrders: false, flowId: null },
+        };
+        const says = `replay ${id} ${idempotencyKey} ${mappings} ${number} ${again.deliverAgain}`;
+        return as(says, async (client) => {
+          const repository = new PgMessageRepository(client as unknown as pg.PoolClient);
+          const { message, replayed } = await repository.replay({
+            id: uuid(98),
+            originalId: id,
+            ...again,
+            environment: "test",
+            production: false,
+            versions: mappings.map((mappingId) => ({
+              mappingId,
+              version: number,
+              status: "promoted",
+            })),
+            actor: { kind: "token", id: "person" },
+            reason: null,
+            idempotencyKey,
+            at: new Date(1_700_000_000_000),
+          });
+          // What became of the one it repeats: the worker asks for it by the id of the replay.
+          const earlier = await store.earlierReadings(client, message.id);
+          return [message.state, message.replayOf, message.direction, replayed, earlier];
+        });
+      },
+      () =>
+        statement("SELECT pgmq.delete($1, $2::bigint) AS done", [MESSAGES_QUEUE, `job ${jobId}`]),
       () =>
         as("send", async (client) => {
           await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group });
@@ -290,8 +360,10 @@ function storyOf(
         ),
       () =>
         statement(
-          `UPDATE pgmq."q_messages" SET vt = clock_timestamp() + make_interval(secs => $3)
-      WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+          `UPDATE pgmq."q_messages" SET vt = clock_timestamp() + make_interval(secs => $3)${pick(
+            "reading",
+            ["", ", read_ct = read_ct - 1"],
+          )} WHERE msg_id = $1::bigint AND read_ct = $2${pick("reading", ["", " AND read_ct > 0"])} RETURNING msg_id`,
           [`job ${jobId}`, pick("read", [0, 1, 2]), pick("put off", [0, 600])],
         ),
       () =>
@@ -357,7 +429,7 @@ const PROLOGUE: readonly Step[] = [
         state: "received",
         duplicateOf: null,
         replayOf: null,
-        receivedAt: new Date(1_900_000_000_000),
+        receivedAt: new Date(1_700_000_000_000),
       }),
   })),
   // A job in each form of the send: with a group for the readers (#776), and a delay.
@@ -421,10 +493,10 @@ interface Side {
   tables(): Promise<string[]>;
 }
 
-/** The steps that answer nothing. */
+/** The steps that answer nothing; `earlier` does for a replay, whose id no other step has. */
 const SILENT = new Set([
   ...["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"],
-  ...["insert", "documents", "sent", "send", "deliver"],
+  ...["insert", "documents", "sent", "send", "deliver", "answers", "received", "earlier"],
 ]);
 /** How many answers each kind of step gave, and how many held something. */
 const answered = new Map<string, { all: number; full: number }>();
@@ -447,11 +519,16 @@ async function tell(side: Side, seed: number): Promise<string[]> {
   /** The answers of a step: two that come at the same moment have no order. */
   let answers: string[] = [];
   const jobNames = new Map<string, string>();
-  /** An answer as text, with the keys in order, and each job by the name both sides know it by. */
+  const jobOf = (row: unknown) => Number((row as { msg_id?: string } | null)?.msg_id ?? 0);
+  /**
+   * An answer as text, with the keys in order, and each job by the name both sides know it by. The
+   * jobs of a batch come in no order that pgmq promises: in that of their ids.
+   */
   const plain = (value: unknown) =>
     JSON.stringify(value, (key, inner) => {
+      if (Array.isArray(inner)) return [...inner].sort((a, b) => jobOf(a) - jobOf(b));
       if (key === "msg_id") return jobNames.get(inner as string) ?? "a job of its own";
-      if (typeof inner !== "object" || inner === null || Array.isArray(inner)) return inner;
+      if (typeof inner !== "object" || inner === null) return inner;
       return Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)));
     }) ?? "nothing";
 
@@ -556,8 +633,14 @@ async function tell(side: Side, seed: number): Promise<string[]> {
   return [...told, ...(await side.tables())];
 }
 
+/** The rows as text, in order. A replay has an id that its side draws: it has no name here. */
 const lines = (rows: readonly (readonly unknown[])[]) =>
-  rows.map((row) => row.map((value) => value ?? "-").join(" ")).sort();
+  rows
+    .map((row) => row.map((value) => value ?? "-").join(" "))
+    .map((line) =>
+      line.replaceAll(/\b(?!0{8}-)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g, "replay"),
+    )
+    .sort();
 
 /** The same lines as `TABLES` gives, from the model. */
 const tablesOf = (database: Database): string[] => {
@@ -567,7 +650,7 @@ const tablesOf = (database: Database): string[] => {
       all(messages).map((m) => {
         const { id, direction, state, partnerId, flowId, endpointId, duplicateOf, error } = m;
         const given = [partnerId, flowId, endpointId, duplicateOf, error?.code, m.idempotencyKey];
-        return ["message", id, direction, state, ...given];
+        return ["message", id, direction, state, ...given, m.replayOf];
       }),
     ),
     ...lines(all(transitions).map((t) => ["move", t.messageId, t.from, t.to])),
@@ -591,6 +674,12 @@ const tablesOf = (database: Database): string[] => {
         }),
       ),
     ),
+    ...lines(
+      all(acknowledgements).map((a) => {
+        const { messageId, role, sha256, position, outcome, delivered, applied } = a;
+        return [role, messageId, sha256, position, outcome, delivered, a.contrlMessageId, applied];
+      }),
+    ),
     ...lines(all(partnerDays).map(({ partnerId, files }) => ["day", partnerId, files])),
     ...lines([...database.committed(counters)].map(([key, c]) => ["counter", key, c.next])),
     ...lines(
@@ -607,13 +696,16 @@ const messageOf = (job: unknown) => (job as { messageId: string }).messageId;
 
 const TABLES: readonly string[] = [
   `SELECT 'message', id, direction, state, partner_id, flow_id, endpoint_id, duplicate_of,
-      error->>'code', idempotency_key FROM api.messages`,
+      error->>'code', idempotency_key, replay_of FROM api.messages`,
   "SELECT 'move', message_id, from_state, to_state FROM api.transitions",
   "SELECT 'interchange', message_id, position, sender_id, control_reference FROM api.interchanges",
   `SELECT 'document', message_id, position, encode(edifact_sha256, 'hex'),
       encode(canonical_sha256, 'hex') FROM api.documents`,
   `SELECT 'file', o.message_id, f.file_name, encode(f.sha256, 'hex'), f.delivered_at IS NOT NULL,
       f.receipt ->> 'messageId' FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
+  `SELECT role, message_id, encode(sha256, 'hex'), position, outcome,
+      CASE WHEN delivered_at IS NOT NULL THEN true WHEN failed_at IS NOT NULL THEN false END,
+      contrl_message_id, applied FROM api.acknowledgements`,
   "SELECT 'day', partner_id, files FROM api.partner_days",
   `SELECT 'counter', e.key || ' ' || c.partner_id || ' ' || c.kind, c.next_value
       FROM api.reference_counters c JOIN api.environments e ON e.id = c.environment_id`,
@@ -717,13 +809,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the model of PostgreSQL, beside Postg
     `tells ${STORIES} stories of three sessions as PostgreSQL does`,
     async () => {
       for (let seed = FROM; seed < FROM + STORIES; seed++) {
-        await owner.query(
-          `TRUNCATE api.messages, api.partner_days, api.transitions, api.interchanges, api.outputs, api.documents,
-            api.archive_objects, api.audit_log, pgmq.q_messages CASCADE`,
-        );
-        await owner.query("UPDATE api.reference_counters SET next_value = 1");
-        const real = await tell(side, seed);
         const model = await tellModel(seed);
+        // Two sessions that waited for the end of one transaction wake together, and the first to
+        // come has the row: PostgreSQL may tell a story in two ways. The model tells one of them.
+        let real: string[] = [];
+        for (let time = 1; time <= MOST_TIMES && !isDeepStrictEqual(real, model); time++) {
+          await owner.query(
+            `TRUNCATE api.messages, api.partner_days, api.transitions, api.interchanges, api.outputs,
+              api.documents, api.archive_objects, api.audit_log, pgmq.q_messages CASCADE`,
+          );
+          await owner.query("UPDATE api.reference_counters SET next_value = 1");
+          real = await tell(side, seed);
+        }
         expect(model, `story ${seed}`).toEqual(real);
       }
       if (STORIES < 25) return;

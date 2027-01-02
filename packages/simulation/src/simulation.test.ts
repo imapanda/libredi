@@ -21,8 +21,19 @@ describe("the simulation", () => {
     for (const met of [
       "lock waits",
       "messages retry",
+      "messages dead",
+      "workers ended by a document",
       "messages lost",
       "files that arrived twice",
+      "messages mapped seconds after a promotion",
+      "messages mapped a minute after a promotion",
+      "files refused for their name",
+      "files swept from in",
+      "files swept from waiting",
+      "confirmation acknowledged",
+      "confirmation failed CONTRL_REJECTED",
+      "contrl failed CONTRL_NOT_MATCHED",
+      "mixed failed CONTRL_MIXED",
     ]) {
       expect(found.counts.get(met), met).toBeDefined();
     }
@@ -42,6 +53,43 @@ describe("the simulation", () => {
     // And from the faults that struck, rather than drawn again.
     const script = await simulate({ ...first.plan, faults: first.faults }, { tracing: true });
     expect(script.trace).toEqual(first.trace);
+  });
+
+  it("runs a promoted version at once, because the workers are told, when nothing fails", async () => {
+    // A worker that is never told reads its flows again a minute later: soon enough for most runs.
+    const deaf = ({ database }: World) => {
+      const usual = database.transact.bind(database);
+      database.transact = (who, work) =>
+        usual(who, async (tx) => {
+          await work(tx);
+          if (who === "promotion") tx.notifications.length = 0;
+        });
+    };
+    const late = new Set<number>();
+    for (let seed = 1; seed <= 100; seed++) {
+      const plan = { ...planOf(seed), workers: 1, faults: [] };
+      expect((await simulate(plan)).violation, `seed ${seed}`).toBeUndefined();
+      const { violation } = await simulate(plan, { plant: deaf });
+      if (violation?.invariant === "right-version") late.add(seed);
+    }
+    expect(late.size).toBeGreaterThan(0);
+  });
+
+  it("brings every file to a partner whose server was down for longer than the connectors try", async () => {
+    let sentAgain = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const faults = ["connectors-1", "connectors-2"].flatMap((replica) =>
+        ["partner-1", "partner-2"].map((partner) => ({
+          at: `${replica} ${partner}-server look #1`,
+          kind: "outage" as const,
+          ms: 300_000,
+        })),
+      );
+      const { violation, counts } = await simulate({ ...planOf(seed), faults });
+      expect(violation).toBeUndefined();
+      sentAgain += counts.get("deliveries sent again by a person") ?? 0;
+    }
+    expect(sentAgain).toBeGreaterThan(10);
   });
 
   it("plays other runs for other seeds", async () => {

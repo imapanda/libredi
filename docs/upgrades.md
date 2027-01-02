@@ -477,6 +477,11 @@ docker compose up --wait
 - **What runs again**: the jobs that waited when the backup was made. The upgrade stops the services
   before its backup, so few do; a message delivered since, from a job of the backup, is delivered
   again.
+- **The archive keeps the id of the database set aside**, when the backup is of a version before
+  migration 0055. After the next upgrade, retention would take the two for two installations on one
+  archive, say so at each sweep and remove no file ([retention](operations.md#retention)). Before
+  that upgrade, make the archive forget it: `rm -r data/archive/databases`. `restore.sh` does it
+  when it is given `--archive`.
 - **To which versions**: back to 1.0.0-rc.1 and later.
 - The SFTP gateway's host keys and folders are in volumes of their own, kept; its database is
   restored with the rest.

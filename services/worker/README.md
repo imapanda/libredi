@@ -376,6 +376,9 @@ up to three days (`UnavailableError` of `@libredi/queue`), so that an outage nee
 that the archive has lost is given up at the third attempt: the message fails with
 `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. What the worker does for each thing that can fail
 is in [failure modes](../../docs/failure-modes.md#the-worker).
+
+The transport results are tried for three days, every 5 minutes at most: one given up would leave
+its message `mapped`, though it was delivered.
 A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
 fails the message at once with `ERP_FILE_NOT_WRITTEN` (`EINVOICE_NOT_WRITTEN` for an electronic
 invoice): sending it again would fail the same way.

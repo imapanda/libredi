@@ -1,5 +1,6 @@
 import { runCli as registry } from "@libredi/registry/cli";
 import { compare } from "./compare.ts";
+import { compareEdifact } from "./compare-edifact.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
 import { flowCommand } from "./flow-import.ts";
@@ -24,15 +25,18 @@ Commands:
   compare <ours> <theirs> --flow <flow>
     Compare the ERP files that two tools wrote for the same messages, such as Libredi and the
     provider it replaces, record by record and field by field (text, or JSON with --json).
+  compare-edifact <ours> <theirs>
+    Compare the EDIFACT messages that two tools wrote for the same documents, element by element,
+    with the rules that say what may differ (text, or JSON with --json).
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
   lint <mapping>...
     Read mappings for the mistakes that no fixture needs to show, and, with --unread, list what
     they leave of the input of each fixture.
-  pilot day <pilot.yaml> [--date <day>]
-    Compare the ERP files that Libredi and the EDI provider wrote on one day, for each flow of
-    the shadow pilot, and write the reports of the day.
+  pilot day | differences | report <pilot.yaml>
+    The shadow pilot: compare what Libredi and the EDI provider wrote on one day, list the
+    differences that are not explained, and say whether the pilot may end.
   recheck --api <url>
     Run the fixtures of every promoted and retired mapping version of an instance on this
     release's engine, before upgrading it.
@@ -99,6 +103,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return convert(rest, context);
     case "compare":
       return compare(rest, context);
+    case "compare-edifact":
+      return compareEdifact(rest, context);
     case "test":
       return testMapping(rest, context);
     case "lint":
