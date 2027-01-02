@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ArchiveError } from "@libredi/archive";
 import {
   CANONICAL_INVALID,
   canonicalProblemText,
@@ -6,8 +7,11 @@ import {
 } from "@libredi/contracts/canonical-check";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
-import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
+import { type CompiledMapping, compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
+  type AcknowledgementReceived,
+  type AcknowledgementResult,
+  type AcknowledgementSent,
   type Archive,
   type DocumentRecord,
   type EarlierReading,
@@ -18,6 +22,7 @@ import {
   type Flows,
   type InterchangeKey,
   MappingFailed,
+  type MessageRead,
   type MessageStore,
   type OutputFile,
   type PartnerIdentifier,
@@ -40,12 +45,18 @@ export class MemoryArchive implements Archive {
 
   async get(sha256: string): Promise<Uint8Array> {
     const bytes = this.objects.get(sha256);
-    if (bytes === undefined) throw new Error(`the archive has no object ${sha256}`);
+    if (bytes === undefined) {
+      throw new ArchiveError("NOT_FOUND", `No object ${sha256} in the archive`, sha256);
+    }
     return bytes;
   }
 
   async has(sha256: string): Promise<boolean> {
     return this.objects.has(sha256);
+  }
+
+  async size(sha256: string): Promise<number | undefined> {
+    return this.objects.get(sha256)?.byteLength;
   }
 }
 
@@ -65,6 +76,17 @@ export class MemoryMessageStore implements MessageStore {
       sizes: Record<string, number>;
     }[]
   >();
+
+  /** The flow that reads a message, by its type, when it is not the one the message has (tests). */
+  readonly routes = new Map<string, string>();
+
+  async route(_client: unknown, id: string, { type }: MessageRead): Promise<string> {
+    const message = this.messages.get(id);
+    if (message === undefined) return "";
+    const flowId = message.replayOf === undefined ? this.routes.get(type) : undefined;
+    if (flowId !== undefined) this.messages.set(id, { ...message, flowId });
+    return flowId ?? message.flowId;
+  }
 
   async setDocuments(
     _client: unknown,
@@ -99,9 +121,31 @@ export class MemoryMessageStore implements MessageStore {
    * The message of the original of each interchange claimed, by environment and UNB key. Unlike
    * PostgreSQL (api.worker_claim_interchanges), a claim is not undone when the step that made it
    * throws later, an unknown or outbound message claims nothing instead of raising, and a replay
-   * records no row.
+   * of a file whose interchanges are held records no row.
    */
   readonly interchanges = new Map<string, string>();
+
+  /** A replay whose interchanges another message of its file holds, or that repeats a duplicate. */
+  #heldByItsFile(replay: StoredMessage): boolean {
+    if (replay.replayOf === undefined) return false;
+    let repeated = this.messages.get(replay.replayOf);
+    for (; repeated !== undefined; repeated = this.messages.get(repeated.replayOf ?? "")) {
+      if (repeated.state === "duplicate") return true;
+    }
+    const holders = new Set(this.interchanges.values());
+    return [...this.messages.values()].some(
+      (other) =>
+        other.id !== replay.id &&
+        this.#firstOf(other) === this.#firstOf(replay) &&
+        holders.has(other.id),
+    );
+  }
+
+  /** The first message of a file, of which the others are replays. */
+  #firstOf(message: StoredMessage): string {
+    const repeated = this.messages.get(message.replayOf ?? "");
+    return repeated === undefined ? message.id : this.#firstOf(repeated);
+  }
 
   async claimInterchanges(
     _client: unknown,
@@ -109,7 +153,7 @@ export class MemoryMessageStore implements MessageStore {
     keys: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]> {
     const message = this.messages.get(id);
-    if (message === undefined || message.replayOf !== undefined) return [];
+    if (message === undefined || this.#heldByItsFile(message)) return [];
     const keyOf = (key: InterchangeKey) =>
       JSON.stringify([
         message.environment,
@@ -158,9 +202,77 @@ export class MemoryMessageStore implements MessageStore {
     return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
   }
 
-  async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {
+  /** Whether the interchange of an outbound message asked for a CONTRL, by message. */
+  readonly acknowledgementRequested = new Map<string, boolean>();
+
+  async setSent(
+    _client: unknown,
+    id: string,
+    sent: SentInterchange,
+    acknowledgementRequested: boolean,
+  ): Promise<void> {
     const message = this.messages.get(id);
     if (message !== undefined) this.messages.set(id, { ...message, sent });
+    this.acknowledgementRequested.set(id, acknowledgementRequested);
+  }
+
+  /** The CONTRLs written for each inbound message, with what became of their delivery. */
+  readonly acknowledgementsSent = new Map<
+    string,
+    (AcknowledgementSent & { deliveredAt?: Date; error?: { code: string; message: string } })[]
+  >();
+
+  async recordAcknowledgementsSent(
+    _client: unknown,
+    id: string,
+    acknowledgements: readonly AcknowledgementSent[],
+  ): Promise<void> {
+    const known = this.acknowledgementsSent.get(id) ?? [];
+    for (const given of acknowledgements) {
+      if (known.some((other) => other.position === given.position)) {
+        throw new Error(`interchange ${given.position} of message ${id} has its CONTRL already`);
+      }
+      known.push({ ...given });
+    }
+    this.acknowledgementsSent.set(id, known);
+  }
+
+  async acknowledgementResult(
+    _client: unknown,
+    id: string,
+    result: AcknowledgementResult,
+  ): Promise<boolean> {
+    const known = this.acknowledgementsSent.get(id) ?? [];
+    const i = known.findIndex((given) => given.sha256 === result.sha256);
+    const given = known[i];
+    if (given === undefined) return false;
+    if (given.deliveredAt !== undefined) return true;
+    const { error: _, ...sent } = given;
+    known[i] =
+      result.error === undefined
+        ? { ...sent, deliveredAt: result.at }
+        : { ...sent, error: result.error };
+    return true;
+  }
+
+  /** What the partners' CONTRLs said of each outbound message, in order. */
+  readonly acknowledgementsReceived = new Map<
+    string,
+    { contrl: string; outcome: AcknowledgementReceived["outcome"]; applied: boolean }[]
+  >();
+
+  async recordAcknowledgementsReceived(
+    _client: unknown,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceived[],
+  ): Promise<void> {
+    for (const { messageId, outcome, applied } of acknowledgements) {
+      const known = this.acknowledgementsReceived.get(messageId) ?? [];
+      this.acknowledgementsReceived.set(messageId, [
+        ...known,
+        { contrl: contrlId, outcome, applied },
+      ]);
+    }
   }
 
   async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {
@@ -193,14 +305,10 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async earlierReadings(_client: unknown, id: string): Promise<EarlierReading[]> {
-    const firstOf = (message: StoredMessage): string => {
-      const repeated = this.messages.get(message.replayOf ?? "");
-      return repeated === undefined ? message.id : firstOf(repeated);
-    };
     const replay = this.messages.get(id);
     if (replay === undefined) return [];
     return [...this.messages.values()]
-      .filter((message) => message.id !== id && firstOf(message) === firstOf(replay))
+      .filter((message) => message.id !== id && this.#firstOf(message) === this.#firstOf(replay))
       .flatMap((message) => this.transitions.get(message.id) ?? [])
       .filter((transition) => transition.from === "received")
       .map(({ to, error }) => ({ to, ...(error === undefined ? {} : { errorCode: error.code }) }));
@@ -303,6 +411,8 @@ export class MemoryReferences implements References {
  */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
+  /** Each mapping compiled once: a file of 10,000 messages runs the same one 10,000 times. */
+  readonly #compiled = new WeakMap<Mapping, CompiledMapping>();
   calls = 0;
 
   constructor(archive: Archive) {
@@ -313,7 +423,12 @@ export class LocalTranslator implements Translator {
     this.calls++;
     const input = JSON.parse(new TextDecoder().decode(await this.#archive.get(inputSha256)));
     try {
-      const output = await compileMapping(mapping).run(input);
+      let compiled = this.#compiled.get(mapping);
+      if (compiled === undefined) {
+        compiled = compileMapping(mapping);
+        this.#compiled.set(mapping, compiled);
+      }
+      const output = await compiled.run(input);
       const invalid = outputProblem(mapping, output);
       if (invalid !== null) {
         throw new MappingFailed(

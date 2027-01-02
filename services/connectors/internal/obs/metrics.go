@@ -37,7 +37,10 @@ type Metric struct {
 	labels           []string
 	buckets          []float64
 
+	collect func() // sets the values before each rendering, when they are read rather than told
+
 	mu      sync.Mutex
+	most    int // label sets kept; MostSeries unless AtMost says otherwise
 	series  map[string]*series
 	dropped int
 }
@@ -51,7 +54,10 @@ type series struct {
 }
 
 func (r *Registry) add(name, help, kind string, labels []string, buckets []float64) *Metric {
-	m := &Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, series: map[string]*series{}}
+	return r.register(&Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, most: MostSeries, series: map[string]*series{}})
+}
+
+func (r *Registry) register(m *Metric) *Metric {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.metrics = append(r.metrics, m)
@@ -68,9 +74,26 @@ func (r *Registry) Gauge(name, help string, labels ...string) *Metric {
 	return r.add(name, help, "gauge", labels, nil)
 }
 
+// GaugeFunc adds a gauge without labels of its own but label and its value, whose value is read each
+// time the metrics are.
+func (r *Registry) GaugeFunc(name, help, label, value string, read func() float64) {
+	m := &Metric{name: name, help: help, kind: "gauge", labels: []string{label}, most: MostSeries, series: map[string]*series{}}
+	m.collect = func() { m.Set(read(), value) }
+	r.register(m)
+}
+
 // Histogram adds a histogram with DefaultBuckets.
 func (r *Registry) Histogram(name, help string, labels ...string) *Metric {
 	return r.add(name, help, "histogram", labels, DefaultBuckets)
+}
+
+// AtMost sets how many label sets the metric keeps, for labels whose values are known at start (the
+// endpoints of a configuration) and may be more than MostSeries.
+func (m *Metric) AtMost(n int) *Metric {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.most = n
+	return m
 }
 
 func (m *Metric) get(values []string) *series {
@@ -80,7 +103,7 @@ func (m *Metric) get(values []string) *series {
 	key := strings.Join(values, "\xff")
 	s, ok := m.series[key]
 	if !ok {
-		if len(m.series) >= MostSeries {
+		if len(m.series) >= m.most {
 			m.dropped++
 			return nil
 		}
@@ -97,6 +120,13 @@ func (m *Metric) Add(v float64, labelValues ...string) {
 	if s := m.get(labelValues); s != nil {
 		s.value += v
 	}
+}
+
+// Forget removes every series of the metric: another replica has the figures now.
+func (m *Metric) Forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.series)
 }
 
 // Inc adds 1.
@@ -194,6 +224,9 @@ func (r *Registry) Render() string {
 	metrics := slices.Clone(r.metrics)
 	r.mu.Unlock()
 	for _, m := range metrics {
+		if m.collect != nil {
+			m.collect()
+		}
 		m.render(&b)
 	}
 	var dropped []string

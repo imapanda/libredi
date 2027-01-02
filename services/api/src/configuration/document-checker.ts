@@ -1,15 +1,13 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Busy } from "../busy.ts";
 import type { DocumentJob, DocumentReply } from "./document-worker.ts";
 import { checkNesting, InvalidMappingDocument } from "./mappings.ts";
 
 /** More mapping documents waiting than the api checks (HTTP 503): try again in a moment. */
-export class MappingChecksBusy extends Error {
+export class MappingChecksBusy extends Busy {
   override readonly name = "MappingChecksBusy";
-  readonly statusCode = 503;
-  /** The problem document shows the message: it tells the caller what to do. */
-  readonly expose = true;
   constructor() {
     super("Too many mappings are being checked: try again in a moment.");
   }

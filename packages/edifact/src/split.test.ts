@@ -187,7 +187,7 @@ describe("character sets", () => {
 
   it("report an unsupported character set and read on, unchecked", () => {
     const bytes = Uint8Array.from([
-      ...bytesOf("UNB+UNOK:3+A'UNH+1+X'FTX+AAI+++"),
+      ...bytesOf("UNB+UNOX:3+A'UNH+1+X'FTX+AAI+++"),
       0xe9,
       0x01,
       ...bytesOf("'UNT+2+1'"),
@@ -201,8 +201,8 @@ describe("character sets", () => {
       element: 1,
       component: 1,
     });
-    expect(stream.issues[0]?.message).toContain('"UNOK"');
-    expect(found[0]?.interchange.syntaxIdentifier).toBe("UNOK");
+    expect(stream.issues[0]?.message).toContain('"UNOX"');
+    expect(found[0]?.interchange.syntaxIdentifier).toBe("UNOX");
     expect(found[0]?.interchange.characterSet).toBeNull();
   });
 
@@ -318,7 +318,7 @@ describe("the name of the character set", () => {
   });
 
   it("is cut at 32 characters, however long it is", () => {
-    const long = "X".repeat(100_000);
+    const long = "X".repeat(30_000);
     const stream = splitMessages(bytesOf(`UNB+${long}:${long}'UNH+1+X'UNT+1+1'`));
     const [slice] = [...stream];
     expect(slice?.interchange.syntaxIdentifier).toBe(`${"X".repeat(32)}...`);

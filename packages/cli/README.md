@@ -61,7 +61,7 @@ shown message by message; nothing is written or sent.
 | `--overrides <path>` | A document of [partner overrides](../../docs/partner-overrides.md) ([`contracts/overrides`](../../contracts/overrides/README.md)): the rules a partner changes, applied on top of the registry of its directory, which a `--registry` must give. Repeat for several, the last one winning. Each is checked against its schema and against the registry as the documents before it leave it; one that is not valid, or names what that registry does not have, is refused (exit status 3, up to three problems shown). Rules about a directory need its `--registry`; a document of severities alone does not. A file named twice is applied twice, where it was named |
 | `--no-tree` | Leave out the segments; the interchanges and messages are still listed |
 | `--max-issues <n>` | Most issues to list; all are counted. Default 1000 |
-| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 64 MiB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
+| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 16 MiB, a message of about 4 MB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
 | `--code-lists <mode>` | `closed` (default: the lists that hold every valid value), `all` (open lists too, as warnings) or `off` |
 | `-h`, `--help` | Show the help |
 
@@ -142,9 +142,10 @@ segment or message.
 
 An interchange has `index` (from 0), `reference`, `sender` and `recipient` (`id`, `qualifier`,
 `address`, or null), `syntaxIdentifier`, `syntaxVersion`, `characterSet`, `una`,
-`acknowledgementRequest` (UNB 0031 is 1), `closed` (read to its UNZ), `errorCount`, `firstError`
-(`code`, `segment`, `tag`, `element`, `component`, `offset`, or null) and `messages`. An interchange
-with no readable UNB, or none at all, has null for what it could not give.
+`acknowledgementRequest` (UNB 0031 is 1), `test` (UNB 0035 says that it is a test), `closed` (read
+to its UNZ), `errorCount`, `firstError` (`code`, `segment`, `tag`, `element`, `component`,
+`offset`, or null) and `messages`. An interchange with no readable UNB, or none at all, has null
+for what it could not give.
 
 A message has `number` (from 1 in its interchange), `reference`, `type`, `version`, `release`,
 `agency`, `associationCode` (the parts of the UNH identifier), `firstSegment`, `start`, `end`,
@@ -446,7 +447,9 @@ This command writes a flow file there, through the api, with the admin token in
   ([contracts/flow](../../contracts/flow/README.md#in-the-database)), the versions in its chain, and
   its endpoints, which must exist: `--destination` is where the worker delivers, `--source` where
   the files come from, `--acknowledgements` where the CONTRLs go. The file and the options are
-  what the flow becomes: an update replaces its settings, endpoints and acknowledgement.
+  what the flow becomes: an update replaces its settings, endpoints and acknowledgement. The
+  settings that a flow file cannot hold (`acceptTests`, `fileNames`), set through the api, stay, and
+  the command names them.
 
 Production is reached by promotion only: the api refuses an import there. The exit status is 0
 when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on

@@ -1,3 +1,4 @@
+import { disagreementOf } from "./canonical-rules.ts";
 import { canonicalSchemas } from "./generated/canonical-schemas.ts";
 import * as generated from "./generated/canonical-validators.ts";
 
@@ -29,7 +30,10 @@ export interface CanonicalProblem {
    * `lines[2].unitPrice`, empty for the whole document. What is missing is named, not its parent.
    */
   readonly path: string;
-  /** The rule of the schema that is broken: its JSON Schema keyword, such as `required`. */
+  /**
+   * The rule that is broken: a JSON Schema keyword of the schema, such as `required`, or the name
+   * of a rule between fields (contracts/canonical, "Rules between fields"), such as `netTotal`.
+   */
   readonly rule: string;
   /** What is wrong there, to read after the path: `it is missing, ...`. */
   readonly message: string;
@@ -196,7 +200,10 @@ export class CanonicalChecker {
     let valid = false;
     try {
       valid = validate(document);
-      if (valid) return null;
+      if (valid) {
+        const disagreement = disagreementOf(documentType, document);
+        return disagreement === null ? null : { schema, ...disagreement };
+      }
       // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches; of
       // a condition (`if`), it only says that the condition applied.
       const errors = validate.errors ?? [];

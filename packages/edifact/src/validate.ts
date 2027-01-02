@@ -1,6 +1,6 @@
 import { type CodeListCheck, checkSegment } from "./elements.ts";
 import { EnvelopeChecker, type IssueSink } from "./envelope.ts";
-import { ParseError, TokenizeError } from "./errors.ts";
+import { ParseError, ParseErrorCode, TokenizeError, type TokenizeErrorPosition } from "./errors.ts";
 import {
   ISSUE_CATALOGUE,
   type IssueCode,
@@ -10,6 +10,7 @@ import {
   shown,
   type ValidationIssue,
 } from "./issues.ts";
+import { MAX_ISSUES, MAX_RECORDS } from "./limits.ts";
 import type { LineColumn } from "./line-index.ts";
 import {
   applyOverrides,
@@ -21,11 +22,14 @@ import { type ParseOptions, parseMessages } from "./parser.ts";
 import { findRegistry, type RegistryView } from "./registry.ts";
 import { StructureChecker } from "./structure.ts";
 import { type InterchangeSummary, Summaries } from "./summary.ts";
-import type { Message, Segment } from "./tree.ts";
+import type { Envelope, Message, Segment } from "./tree.ts";
 import type { ParseIssue } from "./types.ts";
 
 export interface ValidateOptions {
-  /** Most issues to keep (all are counted). Default 1000. */
+  /**
+   * Most issues to keep (all are counted). Default 1000. The errors come first: warnings are kept
+   * as far as the errors leave room.
+   */
   readonly maxIssues?: number;
   /** Most memory, in bytes, for the arrays of one message; see {@link ParseOptions}. */
   readonly memoryBudget?: number;
@@ -52,13 +56,14 @@ export interface ValidateOptions {
   readonly codeLists?: CodeListCheck;
   /**
    * Keep, for each interchange and each message, whether it had errors and the first one, in
-   * `report.interchanges`: what a CONTRL needs. Costs a record per message. Default false.
+   * `report.interchanges`: what a CONTRL needs. Costs a record per message, of 100,000 at most:
+   * the check of a file with more stops there (`TOO_MANY_RECORDS`). Default false.
    */
   readonly summary?: boolean;
 }
 
 export interface ValidationReport {
-  /** The first issues found, in file order, at most `maxIssues` of them. */
+  /** The first errors and the first warnings, in file order, at most `maxIssues` of them in all. */
   readonly issues: readonly ValidationIssue[];
   /** How many issues were found, including the ones that were not kept. */
   readonly issueCount: number;
@@ -69,9 +74,14 @@ export interface ValidationReport {
   /**
    * The whole file was read. False when the check stopped on a problem that makes the rest of the
    * file unreadable (a cut-off file, a bad UNA string, a message too large for the memory budget):
-   * the issue says which, and what comes after it has not been checked.
+   * `stopped` says which, and what comes after it has not been checked.
    */
   readonly complete: boolean;
+  /**
+   * The issue that stopped the check, null when `complete`. It is one of the issues counted, and may
+   * not be among the ones kept when there are more than `maxIssues` before it.
+   */
+  readonly stopped: ValidationIssue | null;
   /** Messages and interchanges that were read before the check ended. */
   readonly messageCount: number;
   readonly interchangeCount: number;
@@ -82,19 +92,49 @@ export interface ValidationReport {
 const DEFAULT_MAX_ISSUES = 1000;
 
 /**
- * Keeps the first issues of the file, counts all of them. The checkers find their issues message by
- * message, and the ones of a message in the order of the checks and not of the file, so the kept
- * ones are a list sorted by offset and cut at the limit: an issue that would come after the last
- * one kept, when the list is full, is only counted.
+ * The first issues of a list, by offset, at most `max` of them. The checkers find their issues
+ * message by message, and the ones of a message in the order of the checks and not of the file, so
+ * the list is kept sorted: an issue that would come after the last one, when it is full, is left out.
+ */
+class FirstIssues {
+  readonly #max: number;
+  readonly list: ValidationIssue[] = [];
+
+  constructor(max: number) {
+    this.#max = max;
+  }
+
+  add(draft: IssueDraft, locate: (offset: number) => LineColumn): void {
+    const list = this.list;
+    if (list.length >= this.#max && draft.offset >= (list[list.length - 1]?.offset ?? 0)) {
+      return;
+    }
+    const issue = makeIssue(draft, locate);
+    let at = list.length;
+    while (at > 0 && (list[at - 1] as ValidationIssue).offset > issue.offset) {
+      at--;
+    }
+    list.splice(at, 0, issue);
+    if (list.length > this.#max) {
+      list.pop();
+    }
+  }
+}
+
+/**
+ * Keeps the first issues of the file, counts all of them. Errors and warnings are kept apart, so
+ * that a thousand warnings do not hide the error after them.
  */
 class Collector implements IssueSink {
   readonly #max: number;
-  readonly #kept: ValidationIssue[] = [];
+  readonly #errors: FirstIssues;
+  readonly #warnings: FirstIssues;
   readonly #summaries: Summaries | null;
   readonly #severities: ReadonlyMap<IssueCode, SeverityRule>;
   count = 0;
   errors = 0;
   warnings = 0;
+  stopped: ValidationIssue | null = null;
 
   constructor(
     max: number,
@@ -102,13 +142,15 @@ class Collector implements IssueSink {
     severities: ReadonlyMap<IssueCode, SeverityRule> = new Map(),
   ) {
     this.#max = max;
+    this.#errors = new FirstIssues(max);
+    this.#warnings = new FirstIssues(max);
     this.#summaries = summaries;
     this.#severities = severities;
   }
 
   /** `summarised` is false for an issue that the summary has already counted (see `Summaries.pending`). */
   add(original: IssueDraft, locate: (offset: number) => LineColumn, summarised = true): void {
-    const rule = this.#severities.get(original.code);
+    const rule = original.fixed === true ? undefined : this.#severities.get(original.code);
     if (rule === "off") {
       return;
     }
@@ -116,28 +158,17 @@ class Collector implements IssueSink {
     this.count++;
     if ((draft.severity ?? ISSUE_CATALOGUE[draft.code].severity) === "error") {
       this.errors++;
+      this.#errors.add(draft, locate);
       if (summarised) {
         this.#summaries?.note(draft);
       }
     } else {
       this.warnings++;
-    }
-    const kept = this.#kept;
-    if (kept.length >= this.#max && draft.offset >= (kept[kept.length - 1]?.offset ?? 0)) {
-      return;
-    }
-    const issue = makeIssue(draft, locate);
-    let at = kept.length;
-    while (at > 0 && (kept[at - 1] as ValidationIssue).offset > issue.offset) {
-      at--;
-    }
-    kept.splice(at, 0, issue);
-    if (kept.length > this.#max) {
-      kept.pop();
+      this.#warnings.add(draft, locate);
     }
   }
 
-  /** An issue the splitter found in a value (INVALID_CHARACTER, UNSUPPORTED_CHARSET). */
+  /** An issue the splitter found in a value (INVALID_CHARACTER, UNSUPPORTED_CHARSET...). */
   addParseIssue(issue: ParseIssue): void {
     this.add(
       {
@@ -169,20 +200,43 @@ class Collector implements IssueSink {
       message: error.detail,
       offset: error.offset,
     };
-    this.add(draft, () => ({ line: error.line, column: error.column }), false);
+    const at = () => ({ line: error.line, column: error.column });
+    this.stopped = makeIssue(draft, at);
+    this.add(draft, at, false);
     this.#summaries?.stop(draft);
   }
 
-  /** Issues the splitter counted but did not keep: they are all errors. */
-  addDropped(count: number): void {
-    this.count += count;
-    this.errors += count;
+  /** The severity of a code in this call: what a partner's rules make of it, or the catalogue's. */
+  severityOf(code: IssueCode): SeverityRule {
+    return this.#severities.get(code) ?? ISSUE_CATALOGUE[code].severity;
   }
 
-  /** The kept issues, in file order. */
-  issues(): ValidationIssue[] {
-    return this.#kept;
+  /** Issues of a code that the splitter counted but did not keep. */
+  addDropped(code: IssueCode, count: number): void {
+    const severity = this.severityOf(code);
+    if (severity === "off") {
+      return;
+    }
+    this.count += count;
+    if (severity === "error") {
+      this.errors += count;
+    } else {
+      this.warnings += count;
+    }
   }
+
+  /** The first errors, and the first warnings as far as there is room left, in file order. */
+  issues(): ValidationIssue[] {
+    const errors = this.#errors.list;
+    const warnings = this.#warnings.list.slice(0, this.#max - errors.length);
+    return [...errors, ...warnings].sort((a, b) => a.offset - b.offset);
+  }
+}
+
+/** Where an item starts, for the error of a file that is not checked from there on. */
+function startOf(item: Message | Envelope): TokenizeErrorPosition {
+  const { start, number, tag } = item.kind === "message" ? item.unh : (item.segments[0] as Segment);
+  return { offset: start, ...item.interchange.locate(start), segment: number, tag };
 }
 
 /** The structure and the data of one message, against the registry that describes it. */
@@ -266,11 +320,41 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   }
   const collector = new Collector(maxIssues, summaries, severityRules(overrides));
   const envelope = new EnvelopeChecker(collector);
+  // Counted, not collected: an index is that of the last interchange, or of a new one.
+  let interchangeCount = 0;
+  let lastInterchange = -1;
+  const enter = (index: number): void => {
+    if (index !== lastInterchange) {
+      lastInterchange = index;
+      interchangeCount++;
+    }
+  };
+  /** The issues found in values, by code, to tell those that were not kept. */
+  const inValues = new Map<IssueCode, number>();
   const parseOptions: ParseOptions = {
     maxIssues,
-    ...(summaries === null
-      ? {}
-      : { onIssue: (code, position, offset) => summaries.pending(code, position, offset) }),
+    onIssue: (code, position, offset) => {
+      inValues.set(code, (inValues.get(code) ?? 0) + 1);
+      if (collector.severityOf(code) === "error") {
+        summaries?.pending(code, position, offset);
+      }
+    },
+    onLoneAdvice: (interchange, una) => {
+      const { start } = una;
+      checkRoom(1, () => ({ offset: start, ...interchange.locate(start), segment: 0, tag: "UNA" }));
+      enter(interchange.index);
+      summaries?.lone(interchange, una);
+      collector.add(
+        {
+          code: "MISSING_ENVELOPE_SEGMENT",
+          segment: 1,
+          tag: null,
+          expected: "UNB",
+          offset: una.end,
+        },
+        (offset) => interchange.locate(offset),
+      );
+    },
     ...(options.memoryBudget === undefined ? {} : { memoryBudget: options.memoryBudget }),
   };
   const registries = (options.registries ?? []).map((registry) =>
@@ -281,12 +365,23 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     throw new RangeError(`codeLists must be "closed", "all" or "off", not ${String(codeLists)}`);
   }
   const stream = parseMessages(bytes, parseOptions);
+  /** Ends the check at `at` when the file has more issues, or `records` more records, than it may. */
+  const checkRoom = (records: number, at: () => TokenizeErrorPosition): void => {
+    if (collector.count + stream.issueCount > MAX_ISSUES) {
+      const detail = `The file has more than ${MAX_ISSUES} issues before this point`;
+      throw new ParseError(ParseErrorCode.TooManyIssues, detail, at());
+    }
+    if (summaries !== null && summaries.records + records > MAX_RECORDS) {
+      const detail = `The file holds more than ${MAX_RECORDS} interchanges and messages, the most that one file is answered for`;
+      throw new ParseError(ParseErrorCode.TooManyRecords, detail, at());
+    }
+  };
   let complete = true;
   let messageCount = 0;
-  const interchanges = new Set<number>();
   try {
     for (const item of stream.items()) {
-      interchanges.add(item.interchange.index);
+      enter(item.interchange.index);
+      checkRoom(summaries?.adds(item) ?? 0, () => startOf(item));
       summaries?.begin(item);
       if (item.kind === "message") {
         messageCount++;
@@ -310,8 +405,17 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
 
   for (const issue of stream.issues) {
     collector.addParseIssue(issue);
+    inValues.set(issue.code, (inValues.get(issue.code) ?? 0) - 1);
   }
-  collector.addDropped(stream.issueCount - stream.issues.length);
+  for (const [code, count] of inValues) {
+    collector.addDropped(code, count);
+  }
+  if (complete && interchangeCount === 0) {
+    collector.add({ code: "NO_INTERCHANGE", segment: 1, tag: null, offset: 0 }, () => ({
+      line: 1,
+      column: 1,
+    }));
+  }
 
   return {
     issues: collector.issues(),
@@ -320,8 +424,9 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     warningCount: collector.warnings,
     valid: collector.errors === 0,
     complete,
+    stopped: collector.stopped,
     messageCount,
-    interchangeCount: interchanges.size,
+    interchangeCount,
     interchanges: summaries?.list ?? [],
   };
 }

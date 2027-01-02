@@ -77,6 +77,12 @@ async function kept<T>(call: Promise<T>): Promise<T | undefined> {
   }
 }
 
+/** What is asked of the instance: one call for each message, and one for each of its documents. */
+export type MessagesApi = Pick<
+  LibrediApi,
+  "listEnvironments" | "listMessages" | "getMessageHistory" | "getMessageFile"
+>;
+
 export interface RecheckedMessages {
   readonly lines: string[];
   /** Messages that this release would refuse. */
@@ -92,7 +98,7 @@ export interface RecheckedMessages {
  * said.
  */
 export async function recheckMessages(
-  api: LibrediApi,
+  api: MessagesApi,
   flows: readonly RunningFlow[],
   options: { readonly most: number; readonly timeoutMs: number },
 ): Promise<RecheckedMessages> {

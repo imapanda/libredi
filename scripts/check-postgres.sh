@@ -68,14 +68,24 @@ SELECT 'connections_used ' || count(*) FROM pg_stat_activity WHERE backend_type 
 SELECT 'connections_max ' || (current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int);
 SELECT format('connections{state="%s"} %s', translate(coalesce(state, 'unknown'), '"\', ''), count(*))
   FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY state;
+-- Not the dump of scripts/backup.sh, one transaction that a large database makes long every night:
+-- LibrediBackupMissing says when it does not end.
 SELECT 'longest_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - xact_start))), 0)
   FROM pg_stat_activity
-  WHERE backend_type = 'client backend' AND state NOT LIKE 'idle%' AND pid <> pg_backend_pid();
+  WHERE backend_type = 'client backend' AND state NOT LIKE 'idle%' AND pid <> pg_backend_pid()
+    AND application_name <> 'pg_dump';
 SELECT 'longest_idle_in_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - state_change))), 0)
   FROM pg_stat_activity WHERE state LIKE 'idle in transaction%';
 SELECT 'xid_age ' || max(age(datfrozenxid)) FROM pg_database;
-SELECT format('database_size_bytes{database="%s"} %s', translate(datname, '"\', ''), pg_database_size(datname))
-  FROM pg_database WHERE NOT datistemplate;
+-- The size of a database dropped meanwhile is an error, which would lose every figure: it is asked for
+-- only while the database is there, which pg_describe_object sees as of now, not as of the query.
+SELECT format('database_size_bytes{database="%s"} %s', translate(datname, '"\', ''), size)
+  FROM (
+    SELECT datname, CASE WHEN pg_describe_object('pg_database'::regclass, oid, 0) IS NOT NULL
+        THEN pg_database_size(oid) END AS size
+      FROM pg_database WHERE NOT datistemplate
+  ) AS sizes
+  WHERE size IS NOT NULL;
 SELECT format('deadlocks_total{database="%s"} %s', translate(datname, '"\', ''), deadlocks)
   FROM pg_stat_database WHERE datname IS NOT NULL AND datname NOT LIKE 'template%';
 SELECT 'wal_bytes ' || coalesce(sum(size), 0) FROM pg_ls_waldir();
@@ -84,11 +94,17 @@ SQL
   echo "check-postgres: cannot read the figures of PostgreSQL: $(tail -n 1 "$work.server.err")" >&2
   status=2
 fi
-# The queues, apart: before the first migration there is no pgmq to read.
+# The queues, apart: before the first migration there is no pgmq to read. Their age is how long the
+# job that has been ready the longest has waited to be taken (vt is when it was ready), not the
+# oldest_msg_age_sec of pgmq, since it was sent: a job tried again every few minutes while a
+# partner's server is down is old, and waits for no consumer.
 if [ "$up" -eq 1 ] && ! psql_into "$work.queues" <<'SQL'; then
 SELECT format('queue_length{queue="%s"} %s', queue_name, queue_length) FROM pgmq.metrics_all();
-SELECT format('queue_oldest_message_age_seconds{queue="%s"} %s', queue_name, coalesce(oldest_msg_age_sec, 0))
-  FROM pgmq.metrics_all();
+SELECT format('queue_oldest_message_age_seconds{queue="%s"} %s', queue_name,
+    (xpath('/row/seconds/text()', query_to_xml(format(
+      'SELECT coalesce(round(extract(epoch FROM clock_timestamp() - min(vt))), 0) AS seconds
+        FROM pgmq.%I WHERE vt <= clock_timestamp()', 'q_' || queue_name), false, true, '')))[1])
+  FROM pgmq.list_queues();
 SQL
   echo "check-postgres: cannot read the queues: $(tail -n 1 "$work.queues.err")" >&2
   status=2

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -277,6 +279,63 @@ func TestPollCountsAFileItMayNotReadAndTakesOthersBeforeOneThatBreaksTheSession(
 	}
 }
 
+// Polled tells a poll that went through the whole listing, and whether a file of it failed, from one
+// that stopped on the way: the first endpoint answers, the second does not (#650).
+func TestPollSaysWhetherItWentThroughTheListing(t *testing.T) {
+	refuse := errors.New("unreadable")
+	for name, c := range map[string]struct {
+		deliver func(Received) error
+		statErr error
+		want    string
+	}{
+		"every file taken":           {deliver: func(Received) error { return nil }, want: "clean"},
+		"one file fails":             {deliver: func(r Received) error { return map[bool]error{true: refuse}[path.Base(r.RemotePath) == "b.edi"] }, want: "not clean"},
+		"the intake asks to wait":    {deliver: func(Received) error { return retry.After(refuse, time.Hour) }, want: ""},
+		"the server stops answering": {deliver: func(Received) error { return refuse }, statErr: errors.New("connection reset"), want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStub("a.edi", "b.edi", "c.edi")
+			p, _ := quarantinePoller(s, c.deliver)
+			p.Archive = &statAfterPut{s: s, err: c.statErr}
+			got := ""
+			p.Polled = func(clean bool) { got += map[bool]string{true: "clean", false: "not clean"}[clean] }
+			_, _ = p.PollOnce(t.Context())
+			if got != c.want {
+				t.Fatalf("told %q, want %q", got, c.want)
+			}
+		})
+	}
+	// A server that cannot be reached, and a lease held elsewhere: nothing is told.
+	p, _ := quarantinePoller(newStub("a.edi"), func(Received) error { return nil })
+	p.Polled = func(bool) { t.Error("told of a poll that read nothing") }
+	p.Dial = func(context.Context) (Session, error) { return nil, errors.New("connection refused") }
+	if _, err := p.PollOnce(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
+	if err := lease.Hold(t.Context(), p.Leases, "remote:"+p.Endpoint, "another", time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		_, err := p.PollOnce(ctx)
+		return err
+	}); !errors.Is(err, lease.ErrHeld) {
+		t.Fatalf("held: %v", err)
+	}
+}
+
+// statAfterPut is an archive after which, with err, the server answers nothing more.
+type statAfterPut struct {
+	archive.Memory
+	s   *stubServer
+	err error
+}
+
+func (a *statAfterPut) Put(ctx context.Context, r io.Reader) (archive.Ref, int64, error) {
+	if a.err != nil {
+		a.s.mu.Lock()
+		a.s.statErr = a.err
+		a.s.mu.Unlock()
+	}
+	return a.Memory.Put(ctx, r)
+}
+
 // Files the intake does not take for a reason it says is not theirs stop the poll, without being
 // set aside (#648), but they do not hold the others back: each goes last at the next polls.
 func TestPollTriesTheFilesItStoppedAtLast(t *testing.T) {
@@ -300,5 +359,75 @@ func TestPollTriesTheFilesItStoppedAtLast(t *testing.T) {
 	}
 	if len(*set) != 0 || s.files["/in/a.edi"] == "" || s.files["/in/b.edi"] == "" {
 		t.Fatalf("set aside %v, left %v", *set, s.files)
+	}
+}
+
+// A file that meets a bug of the connectors is a file that fails: the others are taken, the process
+// goes on, and the file is set aside like any other that keeps failing.
+func TestPollTakesTheOtherFilesWhenOneMeetsABug(t *testing.T) {
+	s := newStub("bad.edi", "good.edi")
+	var taken []string
+	p, set := quarantinePoller(s, func(r Received) error {
+		if path.Base(r.RemotePath) == "bad.edi" {
+			var none []string
+			_ = none[len(r.RemotePath)]
+		}
+		taken = append(taken, path.Base(r.RemotePath))
+		return nil
+	})
+	for poll := 1; poll <= 3; poll++ {
+		_, err := p.PollOnce(t.Context())
+		var bug *obs.PanicError
+		if !errors.As(err, &bug) || retry.IsPermanent(err) {
+			t.Fatalf("poll %d: %v, want the bug, and a poller that goes on", poll, err)
+		}
+	}
+	if !slices.Equal(taken, []string{"good.edi"}) {
+		t.Errorf("took %v, want the good file once", taken)
+	}
+	if !slices.Equal(*set, []string{"bad.edi FAILED"}) {
+		t.Errorf("set aside %v, want the bad file once", *set)
+	}
+}
+
+// A server whose answer leads to a bug fails its own poll: nothing else of the service stops.
+func TestPollOutlivesABugInTheSession(t *testing.T) {
+	p, _ := quarantinePoller(newStub("a.edi"), func(Received) error { return nil })
+	p.Dial = func(context.Context) (Session, error) { panic("an answer nobody expected") }
+	var bug *obs.PanicError
+	if _, wait, err := p.pollOnce(t.Context(), time.Minute); !errors.As(err, &bug) || wait != time.Minute {
+		t.Fatalf("%v, want the bug as an error; the next poll in %v, want a minute", err, wait)
+	}
+	// The other replicas leave the endpoint alone for as long.
+	if _, err := p.PollOnce(t.Context()); !errors.Is(err, lease.ErrHeld) {
+		t.Errorf("%v, want a poll that is not due", err)
+	}
+	p.Leases = &lease.Memory{}
+	p.Dial = newStub("a.edi").dial
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 1 {
+		t.Errorf("the next poll took %v, %v; want the file", got, err)
+	}
+}
+
+// buggySession is a server whose answer to a removal leads to a bug.
+type buggySession struct{ *stubServer }
+
+func (buggySession) Remove(string) error         { panic("a bug") }
+func (buggySession) Rename(string, string) error { panic("a bug") }
+
+// A bug that comes once the file is delivered is no failure of the file: it is not set aside, and the
+// intake knows it when it is offered again.
+func TestPollDoesNotSetAsideADeliveredFile(t *testing.T) {
+	s := newStub("a.edi")
+	p, set := quarantinePoller(s, func(Received) error { return nil })
+	p.Dial = func(context.Context) (Session, error) { return buggySession{s}, nil }
+	for poll := 1; poll <= 5; poll++ {
+		var bug *obs.PanicError
+		if got, err := p.PollOnce(t.Context()); !errors.As(err, &bug) || len(got) != 1 {
+			t.Fatalf("poll %d: %v, %v; want the file delivered, and the bug", poll, got, err)
+		}
+	}
+	if len(*set) != 0 {
+		t.Errorf("set aside %v", *set)
 	}
 }

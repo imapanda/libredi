@@ -84,7 +84,7 @@ exists, and removes what it wrote if it fails half-way:
 | File | Content |
 | --- | --- |
 | `database.dump.age` | `pg_dump` of the database, in its custom format (compressed, restored object by object), with the owner of each object |
-| `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`, `ALTER ROLE ... SET`), which Libredi's roles do not use, are not |
+| `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`), which Libredi's roles do not use, are not, nor is `ALTER ROLE ... SET`, which `migrate` sets again at the next start |
 | `sftpgo.dump.age`, `sftpgo-keys.tar.age`, `sftpgo-folders.tar.age` | The SFTP gateway, when the stack has one (profile `sftp`): its database (the partners' users, their keys, the upload rule); its host keys, which partners pin (a server restored with new host keys would be refused by every partner); and the folders of its files, without the files, because SFTPGo refuses a partner whose home folder is missing |
 | `config.tar.age` | The configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default, or `--config`): `connectors.json` with every endpoint and the SFTP gateway's users, the registries and the alert settings that the worker reads (the flows are in the database, #452). Without `secrets/` and `alertmanager/`, which hold passwords and keys (below), unless `--config-secrets`. `--no-config` leaves the folder out |
 | `archive.tar.age` | The objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes: the script checks every one first and refuses to back up a damaged archive |
@@ -119,6 +119,20 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
 
+### At volume
+
+The database of 332,000 messages, 1.7 GB with its indexes, measured with the limits of
+`compose.yaml` ([how](performance.md#the-database-at-a-year-of-production-2027-01-01)): the dump
+is 274 MB and takes 26 seconds; its restore takes 183 seconds, and 77 (one run each) when
+PostgreSQL has 256 MB instead of 64 to build indexes (`maintenance_work_mem`). A year of 2.2
+million messages is 9 GB, and nothing there was measured: count on times at least in proportion.
+
+- **The dump reads the tables whole, in one transaction.** The services go on meanwhile, but
+  PostgreSQL cannot forget the jobs done since it began, and each worker that takes a job reads past
+  them: back up at a quiet hour.
+- **The restore is one transaction too**, and more than half of it builds the indexes and checks the
+  foreign keys.
+
 ## Verify
 
 ```bash
@@ -149,9 +163,24 @@ its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.l
 ```bash
 docker compose stop api worker connectors sftp-gateway
 scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key --archive ./data/archive --yes
+  --identity ~/libredi-backup.key --archive ./data/archive --keep-numbering --yes
 docker compose up --wait
 ```
+
+**Say what becomes of the numbering.** The backup takes the counters of interchanges and messages
+(UNB 0020, UNH 0062) back to when it was made. What partners were sent since would be numbered
+again, and a partner takes a reference used twice for a duplicate and drops the new one. So the
+script asks for one of these, and applies it before any service numbers again:
+
+| Option | When |
+| --- | --- |
+| `--keep-numbering` | The database in use is the one that numbered what was sent since: data deleted by mistake, a [rollback](upgrades.md#rolling-back). Each counter goes on from there. Refused when that database is behind the backup: it is another one, of a new machine for example |
+| `--advance-numbering <n>` | That database is lost or damaged: each counter moves `n` past the backup's, more than any partner was sent since ([disaster recovery](disaster-recovery.md#on-the-new-machine), step 4) |
+| `--no-advance` | Nothing was sent to a partner since the backup |
+
+The jobs that waited in the queues when the backup was made are back too, and run again at the
+start: a message that was delivered since is delivered again, under a new reference. Tell the
+partners and the ERP of the period, or look at the messages in flight before you start the worker.
 
 1. **Everything is checked first**: the signature (`--signer`; `--unsigned` restores an unsigned
    backup, such as one older than signatures, knowingly), the checksums, and that the folder holds
@@ -162,11 +191,22 @@ docker compose up --wait
    damaged or forged backup is refused before anything changes.
 2. **Without `--yes`**, the script stops there and says what it would do.
 3. **The roles** that are missing are created; a role that exists is not changed.
-4. **The database is replaced** by the one of the backup, in a single transaction
-   (`pg_restore --clean --single-transaction --exit-on-error`), with its owners: if anything fails,
-   the data is left as it was (the roles that were missing stay created). Then the SFTP gateway's,
-   the same way; its host keys replace those of its volume, and its folders are made again. Its
-   volumes must exist (start the gateway once on a new machine) and not be in use.
+4. **The database is replaced** by the one of the backup. It is restored into an empty database
+   beside the one in use, with its owners, then takes its place, with the SFTP gateway's, in one
+   transaction: until then nothing is changed, whatever fails (the roles that were missing stay
+   created), and nothing of the one in use is mixed with the backup's. No service may be connected
+   meanwhile; the script says which is. The gateway's host keys then replace those of its volume,
+   and its folders are made again. Its volumes must exist (start the gateway once on a new machine)
+   and not be in use.
+
+   **What was in use is set aside**, not deleted: `libredi_before_<time>` (and
+   `sftpgo_before_<time>`), on the same server. What came in since the backup can be read there
+   (`docker compose exec postgres psql -U libredi -d libredi_before_<time>`). It takes its room on
+   the disk until you drop it, with the command that the script prints. Backups leave it out.
+
+   When a later step fails (the gateway's volumes, the configuration, the archive), fix the cause
+   and run the same command again, with the same numbering option: it goes on after the databases,
+   which are in place, and names the ones set aside again.
 5. **The configuration folder** gets back the files of the backup, with their modes, which
    replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
    left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,
@@ -192,6 +232,24 @@ folder and the installation's own files in an empty folder; `scripts/install.sh`
 starts PostgreSQL only, with the other containers created for their volumes; restore with
 `--advance-numbering`, then `docker compose up --wait`. Not the whole stack before the restore:
 its connectors would take partners' files into a database that the restore replaces.
+
+### When the disk has no room for both
+
+The restored databases are written beside those in use. The script stops before it changes anything
+when the disk has less room than it needs: an estimate, from the size of those in use and of the dumps
+(three times them, since they are compressed), and 1 GiB for the journal. `--skip-room-check` goes on
+all the same. Grow the volume, or drop a database set aside by an
+earlier restore. Failing that, once `verify-backup.sh` has shown that the backup restores, give up the
+database in use, for good, and restore into a new one:
+
+```bash
+docker compose down                           # keeps the volumes
+docker volume ls | grep postgres-data         # <project>_postgres-data, libredi_ by default
+docker volume rm libredi_postgres-data        # the database, and the SFTP gateway's: the backup holds both
+docker compose up --detach --wait postgres    # an empty database, and nothing that takes files
+```
+
+Then `restore.sh` as above, with `--advance-numbering <n>`: the counters went with the database.
 
 Backups made before the roles were saved (no `roles.sql`) restore on a cluster that has the roles
 already, such as the one they came from. Backups made before the configuration folder was saved
@@ -237,9 +295,8 @@ Two ways, which work together:
   [node_exporter](https://github.com/prometheus/node_exporter)
   (`--collector.textfile.directory`), which the job `libredi-host` of
   [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) scrapes (its target is
-  `host.docker.internal:9100`: on Linux, give the Prometheus container
-  `extra_hosts: ["host.docker.internal:host-gateway"]`, or put the address of the machine). The
-  rules of
+  `node-exporter:9100`, that of [`compose.monitoring.yaml`](monitoring.md); put the address of your
+  own if you run one elsewhere). The rules of
   [`alerts.yml`](../infra/observability/prometheus/alerts.yml), tested by
   [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml):
 
@@ -248,7 +305,7 @@ Two ways, which work together:
 | `LibrediStorageFilling` (warning) | A volume (`database`, `archive`, `backups`) is more than 80 % full for 15 minutes |
 | `LibrediStorageAlmostFull` (critical) | More than 90 % full for 5 minutes |
 | `LibrediStorageOutOfFiles` (warning) | More than 80 % of its files (inodes) used |
-| `LibrediStorageFillsWithinThreeDays` (warning) | Free space has fallen for six hours at a pace that fills it within three days (not for the backups, which fall every night) |
+| `LibrediStorageFillsWithinThreeDays` (warning) | A volume more than half full fills within three days at the pace of the last six hours and of the last day (not the backups, whose free space falls every night) |
 | `LibrediStorageNotChecked` (warning) | `check-storage.sh` has not measured every volume for 30 minutes, or never while node_exporter is scraped |
 | `LibrediBackupMissing` (critical) | No backup has succeeded for 26 hours, or none ever while node_exporter is scraped |
 | `LibrediBackupNotVerified` (warning) | No backup has been checked by `verify-backup.sh` for 8 days |

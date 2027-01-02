@@ -2,11 +2,15 @@ import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { saveBytes } from "../../download.ts";
+import { useI18n } from "../../i18n/i18n.tsx";
 import { decodeFile, decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
+import { FILE_CALL } from "../../slow-calls.ts";
+import { messageTypeName } from "../message-types/names.ts";
 import { FileProblem } from "./FileProblem.tsx";
 import { JsonTree } from "./JsonTree.tsx";
 import { type DetailKey, useDetailText } from "./messages.ts";
+import { MOST_LISTED } from "./timeline.ts";
 
 type Message = Components["schemas"]["Message"];
 type History = Components["schemas"]["MessageHistory"];
@@ -50,7 +54,8 @@ function DocumentForm({
   const file = document[form];
   const content = useQuery({
     queryKey: ["message-file", message.id, file?.sha256],
-    queryFn: () => api.getMessageFile({ params: { id: message.id, sha256: file?.sha256 ?? "" } }),
+    queryFn: () =>
+      api.getMessageFile({ params: { id: message.id, sha256: file?.sha256 ?? "" } }, FILE_CALL),
     enabled: file !== null,
     // The bytes of an archived file never change.
     staleTime: Number.POSITIVE_INFINITY,
@@ -82,7 +87,7 @@ function DocumentForm({
             <>
               <p className="hint">{dt("detail.documents.notJson")}</p>
               {read?.truncated === true && (
-                <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
+                <p className="hint">{dt("detail.text.truncated", { count: MOST_TEXT })}</p>
               )}
               <pre className="file-text">{read?.text}</pre>
             </>
@@ -105,10 +110,12 @@ function DocumentItem({
   initiallyOpen: boolean;
 }) {
   const dt = useDetailText();
+  const { language } = useI18n();
   const [open, setOpen] = useState(initiallyOpen);
   // Once opened, kept: closing and opening again keeps what was unfolded in its trees.
   const [opened, setOpened] = useState(initiallyOpen);
   const about = [
+    messageTypeName(document.messageType, language) ?? "",
     [document.messageType, document.messageVersion].filter((part) => part !== null).join(" "),
     document.reference === null
       ? ""
@@ -171,6 +178,9 @@ export function DocumentsPanel({ message, history }: { message: Message; history
       ) : (
         <>
           <p className="hint">{dt("detail.documents.intro")}</p>
+          {history.documents.length >= MOST_LISTED && (
+            <p>{dt("detail.documents.cut", { count: MOST_LISTED })}</p>
+          )}
           <ul className="documents">
             {history.documents.map((document) => (
               <DocumentItem

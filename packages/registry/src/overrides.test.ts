@@ -195,12 +195,17 @@ describe("contracts/overrides/overrides.schema.json", () => {
   it("does not let the severity of a file that cannot be read be changed", () => {
     for (const code of [
       "INVALID_UNA",
+      "NO_INTERCHANGE",
       "UNEXPECTED_END_OF_FILE",
       "INVALID_SEGMENT_TAG",
       "INVALID_CHARACTER",
       "UNSUPPORTED_CHARSET",
+      "WRONG_ENCODING",
       "MESSAGE_TOO_LARGE",
       "TOO_MANY_ELEMENT_REPETITIONS",
+      "SEGMENT_TOO_LONG",
+      "TOO_MANY_RECORDS",
+      "TOO_MANY_ISSUES",
     ]) {
       expect(messages(edit((o) => (o["severity"][code] = "off"))).join(), code).toContain(
         `"${code}"`,
@@ -211,6 +216,8 @@ describe("contracts/overrides/overrides.schema.json", () => {
       "UNT_COUNT_MISMATCH",
       "MESSAGE_NOT_CHECKED",
       "VALUE_TOO_SHORT",
+      "SUSPECT_ENCODING",
+      "UNNEEDED_RELEASE_CHARACTER",
     ]) {
       expect(validateOverrides(edit((o) => (o["severity"][code] = "warning"))), code).toEqual([]);
     }

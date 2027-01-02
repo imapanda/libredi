@@ -23,13 +23,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/steady"
 )
 
 // Pickup modes.
@@ -282,10 +285,18 @@ type Watcher struct {
 	// Quarantine, when set, counts the failures of each file and moves one that keeps failing,
 	// or that the intake refuses for good (#275), to the error folder, where a person sees it.
 	Quarantine *quarantine.Policy
+	// Polled, when set, is told of each scan that went through the whole folder, clean when every
+	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
+	// intake or the archive no longer answered.
+	Polled func(clean bool)
+	// Changing, when set, is told of each file that changed at every scan for an hour or more, so that it
+	// is never taken: once for each, with its name, and how many there are at each scan.
+	Changing func(name string, files int)
 
-	mu      sync.Mutex
-	seen    map[string]observation
-	stopped map[string]bool // the files earlier scans stopped at: they go last
+	mu       sync.Mutex
+	seen     map[string]observation
+	changing steady.Files
+	stopped  map[string]bool // the files earlier scans stopped at: they go last
 }
 
 type observation struct {
@@ -310,13 +321,15 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 	}
 	var got []Received
 	err := lease.Hold(ctx, w.Leases, w.LeaseKey(), w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
-		var err error
-		got, err = w.scan(ctx, h)
+		err := obs.Caught(func() (err error) { got, err = w.scan(ctx, h); return err })
 		if w.Interval > 0 {
 			h.Rest(retry.Wait(err, w.Interval))
 		}
 		return err
 	})
+	if errors.Is(err, lease.ErrHeld) && w.Changing != nil {
+		w.Changing("", 0) // the replica that scans says it
+	}
 	return got, err
 }
 
@@ -366,6 +379,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	var errs []error
 	endpoint := cmp.Or(w.Name, c.Dir)
 	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
+	cutShort := false
+	started := time.Now()
+	w.changing.Look()
 	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
@@ -381,27 +397,38 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if err != nil {
 			continue // removed meanwhile
 		}
+		var marker fs.FileInfo // what announced the file, in the marker mode
 		if c.Pickup == PickupMarker {
 			if !names[name+c.MarkerSuffix] {
 				continue
+			}
+			if marker, err = root.Lstat(name + c.MarkerSuffix); err != nil {
+				continue // removed meanwhile
 			}
 		} else {
 			now := observation{info.Size(), info.ModTime()}
 			seen[name] = now
 			if before, ok := w.seen[name]; !ok || before != now {
+				if ok {
+					w.changed(name, started)
+				}
 				continue // new or still changing: look again next scan
 			}
 		}
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
-			w.observe(seen, entries[i+1:])
+			w.observe(seen, entries[i+1:], started)
+			cutShort = true
 			break
 		}
 		key := quarantine.Key{Endpoint: endpoint, Name: name, Size: info.Size(), ModTime: info.ModTime()}
 		if setAside(key) {
 			continue // set aside and left in place: until released, or until it changes
 		}
-		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
+		var r Received
+		err = obs.Caught(func() error {
+			return w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker, &r)
+		})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -410,18 +437,21 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			w.Quarantine.Taken(ctx, key)
 			continue
 		}
-		if _, later := retry.AfterOf(err); later || errors.Is(err, archive.ErrUnavailable) {
-			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
-			// not the file's failure, and the next file would get the same. The scan stops here.
+		if _, later := retry.AfterOf(err); later || errors.Is(err, archive.ErrUnavailable) || shareDown(err) {
+			// The intake asked to wait (a partner's quota), or it, the archive or the folder itself
+			// is unavailable: not the file's failure, and the next file would get the same. The scan
+			// stops here.
 			errs = append(errs, err)
 			w.stopped[name] = true
-			w.observe(seen, entries[i+1:])
+			w.observe(seen, entries[i+1:], started)
+			cutShort = true
 			break
 		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
 			// Delivered, then not moved to done (the intake knows it: taken again, it gives the
 			// same message), or the scan's problem: not a failure of the file.
 			errs = append(errs, err)
+			cutShort = cutShort || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		if _, statErr := root.Lstat(name); errors.Is(statErr, fs.ErrNotExist) {
@@ -431,12 +461,18 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
+	if w.Changing != nil {
+		w.Changing("", w.changing.Told())
+	}
+	if w.Polled != nil && !cutShort {
+		w.Polled(len(errs) == 0)
+	}
 	return got, errors.Join(errs...)
 }
 
 // observe records the size and time of the files a scan stopped before, so that they need not
 // wait one more scan to be seen stable.
-func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
+func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry, at time.Time) {
 	if w.Config.Pickup == PickupMarker {
 		return
 	}
@@ -445,8 +481,19 @@ func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
 			continue
 		}
 		if info, err := e.Info(); err == nil {
-			seen[e.Name()] = observation{info.Size(), info.ModTime()}
+			now := observation{info.Size(), info.ModTime()}
+			seen[e.Name()] = now
+			if before, ok := w.seen[e.Name()]; ok && before != now {
+				w.changed(e.Name(), at)
+			}
 		}
+	}
+}
+
+// changed counts a file that is not as the scan before found it, and tells of one that never stays.
+func (w *Watcher) changed(name string, at time.Time) {
+	if w.changing.Changed(name, at) && w.Changing != nil {
+		w.Changing(name, w.changing.Told())
 	}
 }
 
@@ -465,7 +512,10 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	if !w.Quarantine.Failed(ctx, key, code, forGood) {
 		return retry.NotPermanent(err)
 	}
-	where, moveErr := moveAsideTo(root, key.Name, c.ErrorDir)
+	where, moveErr := moveListed(root, key.Name, c.ErrorDir, observation{key.Size, key.ModTime})
+	if errors.Is(moveErr, errRewritten) {
+		return retry.NotPermanent(err) // another file under that name: the next scan looks at it
+	}
 	if moveErr == nil && c.Pickup == PickupMarker {
 		_ = root.Remove(key.Name + c.MarkerSuffix) // the marker of a file that is not there
 	}
@@ -476,39 +526,97 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
+// take archives a file, delivers it and moves it aside. It says in got that the file was delivered as
+// soon as it was, whatever comes after.
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo, got *Received) error {
 	c := w.Config
-	f, err := root.Open(name)
+	f, err := openRegular(root, name)
 	if err != nil {
-		return Received{}, err
+		return err
 	}
+	defer func() { _ = f.Close() }() // a bug in between; otherwise closed below, before the file moves
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
 		// failed sends a refusal that will not change (too large) to the error folder; a
 		// transient failure (disk full, backend unreachable) leaves it for the next scan.
-		return Received{}, fmt.Errorf("archive %s: %w", name, err)
+		return fmt.Errorf("archive %s: %w", name, err)
 	}
 	// The ERP may have rewritten the file while it was read: leave it for the next scan.
 	if size != listed.size || !unchanged(root, name, listed) {
-		return Received{}, nil
+		return nil
 	}
 	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
-		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
+		return fmt.Errorf("deliver %s: %w", name, err)
 	}
+	*got = r
 	if h != nil {
 		if err := h.Confirm(ctx); err != nil {
-			return r, fmt.Errorf("%s left in place: %w", name, err)
+			return fmt.Errorf("%s left in place: %w", name, err)
 		}
 	}
-	if err := moveAside(root, name, c.DoneDir); err != nil {
-		return r, err
+	// Delivered. A file written meanwhile under the same name is another one, which nothing took yet: it
+	// stays for the next scan, instead of going to the done folder unread (#682).
+	if _, err := moveListed(root, name, c.DoneDir, listed); errors.Is(err, errRewritten) {
+		if marker == nil {
+			return nil
+		}
+		return removeServed(root, name, c.MarkerSuffix, marker)
+	} else if err != nil {
+		return err
 	}
 	if c.Pickup == PickupMarker {
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
-	return r, nil
+	return nil
+}
+
+// removeServed removes the marker of a file that was taken and then written again, and says so: it
+// announced the first file, and the next one may be half written. A marker written since is the next
+// file's, and stays. Its modification time does not tell: an ERP may copy the same marker each time,
+// with its times.
+func removeServed(root *os.Root, name, suffix string, served fs.FileInfo) error {
+	now, err := root.Lstat(name + suffix)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(now, served) || now.Size() != served.Size() || !now.ModTime().Equal(served.ModTime()) ||
+		!changedAt(now).Equal(changedAt(served)) {
+		return nil
+	}
+	if err := root.Remove(name + suffix); err != nil {
+		return err
+	}
+	if _, err := root.Lstat(name); err != nil {
+		return nil // the file was taken away, and no other one waits
+	}
+	return fmt.Errorf("%s changed after it was taken: left until its marker %s is written again", name, name+suffix)
+}
+
+// errNotRegular is a name of the folder that is no longer a regular file when it is opened.
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens a file of the folder to read it, and refuses anything else, whatever the
+// listing said: what the name holds may have changed since. It never waits for it, as the open of
+// a FIFO would.
+func openRegular(root *os.Root, name string) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s: %w", name, errNotRegular)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func unchanged(root *os.Root, name string, listed observation) bool {
@@ -516,10 +624,61 @@ func unchanged(root *os.Root, name string, listed observation) bool {
 	return err == nil && info.Size() == listed.size && info.ModTime().Equal(listed.modTime)
 }
 
-// moveAside moves name into the subfolder sub, adding a timestamp when the name is taken.
-func moveAside(root *os.Root, name, sub string) error {
-	_, err := moveAsideTo(root, name, sub)
-	return err
+// shareDown reports whether reading a file failed as it does when the folder is a network share
+// that went away for a moment, rather than for the file. A file that fails so alone goes last
+// (Watcher.stopped), and is not set aside.
+func shareDown(err error) bool {
+	for _, e := range []syscall.Errno{syscall.EIO, syscall.ESTALE, syscall.ENOTCONN, syscall.ETIMEDOUT, syscall.EHOSTDOWN,
+		syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.ECONNRESET, syscall.ENODEV} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// errRewritten is a name that holds another file than the one listed: it is left where it is.
+var errRewritten = errors.New("rewritten since it was listed")
+
+// link is os.Root.Link, for the tests of a share that has no hard links.
+var link = (*os.Root).Link
+
+// putBack looks at a file moved to where, and moves it back to name when it is not the file listed
+// (errRewritten).
+func putBack(root *os.Root, name, where string, listed observation) error {
+	if unchanged(root, where, listed) {
+		return nil
+	}
+	// Link fails when the name is taken again, where a rename would replace that third file.
+	if err := link(root, where, name); err != nil {
+		// A share without hard links (SMB): a rename, while the name is free.
+		if _, taken := root.Lstat(name); errors.Is(taken, fs.ErrNotExist) && root.Rename(where, name) == nil {
+			return errRewritten
+		}
+		return fmt.Errorf("a file written under the name of another while it was taken is in %s, unread: %w", where, err)
+	}
+	if err := root.Remove(where); err != nil {
+		return err
+	}
+	return errRewritten
+}
+
+// moveListed moves the file that was listed under name, and no other, into the subfolder sub: an ERP
+// that exports under one fixed name may write the next file while the intake answers for this one,
+// and that file, moved unread, would be lost. What was moved is looked at once more, and put back
+// when it is not the file listed.
+func moveListed(root *os.Root, name, sub string, listed observation) (string, error) {
+	if !unchanged(root, name, listed) {
+		return "", errRewritten
+	}
+	where, err := moveAsideTo(root, name, sub)
+	if err != nil {
+		if _, gone := root.Lstat(name); errors.Is(gone, fs.ErrNotExist) {
+			return "", errRewritten // taken away meanwhile
+		}
+		return "", err
+	}
+	return where, putBack(root, name, where, listed)
 }
 
 // moveAsideTo moves name into the subfolder sub, and returns where it went: a name already

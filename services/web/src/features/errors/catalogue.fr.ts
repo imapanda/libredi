@@ -12,6 +12,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "La chaîne de service UNA n’est pas valide",
     hint: "Écrire UNA suivi de six signes de ponctuation différents : séparateur de composants, séparateur d’éléments, marque décimale (. ou ,), caractère d’échappement, séparateur de répétitions (une espace avant la version 4 de la syntaxe) et terminateur de segment. La chaîne habituelle est UNA:+.? '.",
   },
+  NO_INTERCHANGE: {
+    title: "Le fichier ne contient aucun échange",
+    hint: "Vérifier que le fichier a été écrit et reçu en entier : un fichier vide est souvent un fichier relevé avant la fin de son écriture.",
+  },
   UNEXPECTED_END_OF_FILE: {
     title: "Le fichier se termine trop tôt",
     hint: "Le fichier a probablement été coupé. Vérifier qu’il a été reçu ou copié en entier, et que chaque segment se termine par son terminateur.",
@@ -26,7 +30,19 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   UNSUPPORTED_CHARSET: {
     title: "Le jeu de caractères n’est pas pris en charge",
-    hint: "Déclarer UNOA, UNOB, UNOC ou UNOW dans le premier composant du premier élément de UNB, et écrire le fichier dans ce jeu.",
+    hint: "Déclarer l’un des jeux UNOA à UNOL, ou UNOW, dans le premier composant du premier élément de UNB, et écrire le fichier dans ce jeu.",
+  },
+  WRONG_ENCODING: {
+    title: "Le fichier est en UTF-8, et UNB dit autre chose",
+    hint: "Demander à l’expéditeur de nommer UNOW, qui est l’UTF-8, ou d’écrire le fichier dans le jeu de caractères que nomme UNB, sans marque d’ordre des octets.",
+  },
+  SUSPECT_ENCODING: {
+    title: "Le fichier est probablement en UTF-8, et UNB dit autre chose",
+    hint: "Demander à l’expéditeur d’écrire le fichier dans le jeu de caractères que nomme UNB, ou de nommer UNOW, qui est l’UTF-8.",
+  },
+  UNNEEDED_RELEASE_CHARACTER: {
+    title: "Un caractère d’échappement précède un caractère qui n’en a pas besoin",
+    hint: "Si ce caractère fait partie du texte, l’expéditeur doit l’écrire deux fois. Sinon, il ne manque rien.",
   },
   MESSAGE_TOO_LARGE: {
     title: "Un message dépasse la mémoire permise",
@@ -36,9 +52,21 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "Un élément est répété trop de fois",
     hint: "Chercher un séparateur de répétitions employé comme texte ordinaire (le faire précéder du caractère d’échappement), ou un terminateur de segment manquant.",
   },
+  SEGMENT_TOO_LONG: {
+    title: "Un segment est trop long",
+    hint: "Vérifier que le segment se termine par le terminateur que déclare la chaîne UNA, ou par une apostrophe sans elle : quand un terminateur manque, ce qui suit est lu comme le même segment.",
+  },
+  TOO_MANY_RECORDS: {
+    title: "Le fichier contient trop de messages pour qu’il y soit répondu",
+    hint: "Demander à l’expéditeur d’envoyer les messages dans plusieurs fichiers.",
+  },
+  TOO_MANY_ISSUES: {
+    title: "Le fichier a trop de problèmes pour continuer",
+    hint: "Corriger les premiers problèmes et contrôler le fichier à nouveau : quand il y en a autant, ils ont souvent une seule cause, comme un fichier qui n’est pas de l’EDIFACT ou qui est écrit avec un autre séparateur.",
+  },
   UNSUPPORTED_SYNTAX_VERSION: {
     title: "La version de la syntaxe n’est pas prise en charge",
-    hint: "Employer la version 3 ou 4 de la syntaxe, en deuxième composant du premier élément de UNB (par exemple UNOC:3).",
+    hint: "Employer la version 3 ou 4 de la syntaxe (les versions 1 et 2 sont lues aussi), en deuxième composant du premier élément de UNB (par exemple UNOC:3).",
   },
   MISSING_ENVELOPE_SEGMENT: {
     title: "Un segment d’enveloppe manque",
@@ -51,6 +79,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   EMPTY_GROUP: {
     title: "Un groupe ne contient aucun message",
     hint: "N’envoyer un groupe qu’avec les messages qu’il transporte, ou ne pas utiliser de groupe.",
+  },
+  GROUPS_AND_MESSAGES_MIXED: {
+    title: "Un échange a des messages dans des groupes et d’autres hors de tout groupe",
+    hint: "Mettre tous les messages dans des groupes, ou aucun.",
   },
   UNEXPECTED_SEGMENT: {
     title: "Un segment se trouve là où aucun segment ne peut être",
@@ -80,13 +112,17 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "UNZ ferme un autre échange que celui ouvert par UNB",
     hint: "Écrire la référence de contrôle de l’échange de UNB (son cinquième élément) comme deuxième élément de UNZ.",
   },
+  INVALID_DATE_TIME: {
+    title: "La date ou l’heure de préparation n’en est pas une",
+    hint: "Écrire la date sous la forme AAMMJJ avant la version 4 de la syntaxe et SSAAMMJJ dans celle-ci, et l’heure sous la forme HHMM.",
+  },
   MISSING_MANDATORY_ELEMENT: {
     title: "Un élément ou un composant obligatoire est vide",
     hint: "Donner une valeur à l’élément, même sans rien de particulier à transmettre : un élément obligatoire ne peut pas être omis.",
   },
   INVALID_DATA_TYPE: {
     title: "Une valeur n’est pas du bon type",
-    hint: "Comparer la valeur au type de l’élément : un élément numérique contient des chiffres (avec un signe moins et la marque décimale de la chaîne UNA), un élément alphabétique des lettres.",
+    hint: "Comparer la valeur au type de l’élément : un élément numérique contient des chiffres, avec un signe moins devant et une marque décimale (celle de la chaîne UNA ; sans chaîne UNA, ou en version 4 de la syntaxe, un point ou une virgule), un élément alphabétique des lettres.",
   },
   MESSAGE_NOT_CHECKED: {
     title: "Un message n’a pas de définition et n’a donc pas été vérifié",
@@ -118,15 +154,19 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   REPETITION_NOT_ALLOWED: {
     title: "Un élément est répété en version 3 de la syntaxe",
-    hint: "Employer la version 4 de la syntaxe dans UNB, ou ne déclarer aucun séparateur de répétitions dans la chaîne UNA (une espace en septième position) et envoyer les valeurs dans des segments distincts.",
+    hint: "Employer la version 4 de la syntaxe dans UNB, ou ne déclarer aucun séparateur de répétitions dans la chaîne UNA (une espace juste avant le terminateur de segment) et envoyer les valeurs dans des segments distincts.",
   },
   ELEMENT_REPEATED_TOO_OFTEN: {
     title: "Un élément est répété plus souvent que permis",
     hint: "Retirer les répétitions en trop.",
   },
+  AMBIGUOUS_NUMBER: {
+    title: "Un nombre peut se lire de deux façons",
+    hint: "Demander à l’émetteur de ne jamais séparer les milliers, et de déclarer dans sa chaîne UNA la marque qu’il écrit devant les décimales. Ainsi, 1,500 vaut un et demi, ou mille cinq cents pour un émetteur qui sépare les milliers : rien n’est deviné.",
+  },
   VALUE_TOO_LONG: {
     title: "Une valeur est plus longue que son élément ne le permet",
-    hint: "Raccourcir la valeur à la longueur de l’élément de données, ou l’envoyer dans un élément plus long si le message en a un.",
+    hint: "Raccourcir la valeur à la longueur de l’élément de données. Dans un message, un élément plus long peut parfois la recevoir ; une référence ou un identifiant de l’enveloppe doit être plus court.",
   },
   VALUE_TOO_SHORT: {
     title: "Une valeur est plus courte que son élément ne l’exige",
@@ -177,6 +217,6 @@ export const MAPPING_GUIDE_FR: Record<MappingErrorCode, Guide> = {
   },
   CANONICAL_INVALID: {
     title: "Le document construit à partir de ce fichier n’est pas valide",
-    hint: "Le document canonique entre les deux côtés du flux n’a pas une valeur attendue, ou en a une que son schéma refuse : le message nomme l’endroit et la règle, et rien n’a été envoyé. Si la valeur manque dans le fichier, demander à son émetteur de le renvoyer complet. Si elle y est, ajouter le fichier aux fixtures du mapping, corriger le champ, puis rejouer le message avec la nouvelle version.",
+    hint: "Le document canonique entre les deux côtés du flux n’a pas une valeur attendue, ou en a une que son schéma refuse : le message nomme l’endroit et la règle, et rien n’a été envoyé. Si la valeur manque dans le fichier, ou si ses montants ne tombent pas juste, demander à son émetteur un fichier corrigé, sous une nouvelle référence : le même, renvoyé, est un doublon. Si le fichier est juste, ajouter le fichier aux fixtures du mapping, corriger le champ, puis rejouer le message avec la nouvelle version.",
   },
 };

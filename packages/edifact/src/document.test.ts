@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildInterchange, type EnvelopeSettings, type MessageToBuild } from "./build.ts";
+import {
+  buildInterchange,
+  type EnvelopeSettings,
+  type MessageToBuild,
+  writeInterchange,
+} from "./build.ts";
 import { type MessageDocument, readMessage } from "./document.ts";
 import { parseInterchanges } from "./parser.ts";
 import type { RegistryView } from "./registry.ts";
@@ -45,6 +50,8 @@ const message = (type: string, document: MessageDocument, release = "96A"): Mess
 /** Builds, writes and checks an interchange. */
 function build(messages: MessageToBuild[], envelope = ENVELOPE, registries = corpusRegistries) {
   const bytes = serializeData(buildInterchange(envelope, messages, registries));
+  // Written message by message, it is the same.
+  expect(writeInterchange(envelope, messages, registries)).toEqual(bytes);
   const report = validate(bytes, { registries: [...registries] });
   expect(report.issues, text(bytes)).toEqual([]);
   return bytes;
@@ -223,6 +230,25 @@ describe("buildInterchange", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("writes the longest values the settings of a flow may have, which the validator takes", () => {
+    // The limits of contracts/flow/flow.schema.json.
+    const limits = (version: 3 | 4): EnvelopeSettings => ({
+      ...ENVELOPE,
+      syntax: { identifier: "UNOC", version },
+      sender: { id: "S".repeat(35), qualifier: "QUAL", routingAddress: "A".repeat(14) },
+      recipient: { id: "É".repeat(35), qualifier: "QUAL", routingAddress: "B".repeat(14) },
+      reference: "R".repeat(14),
+      applicationReference: "P".repeat(14),
+      acknowledgementRequest: true,
+      test: true,
+    });
+    const order = messagesOf(readSample("valid", ORDRSP))[0] as Message;
+    for (const version of [3, 4] as const) {
+      // `build` expects no issue, not even a warning.
+      build([message("ORDRSP", readMessage(order, corpusRegistries))], limits(version));
+    }
   });
 
   it("orders the segments as the structure does, whatever the order of the properties", () => {
@@ -422,6 +448,41 @@ describe("buildInterchange", () => {
     const data = buildInterchange(ENVELOPE, [message("ORDRSP", { SG26: lines })], corpusRegistries);
     expect(data.segments.length).toBe(150_004);
     expect(data.segments.at(-2)).toEqual({ tag: "UNT", elements: ["150002", "1"] });
+  });
+
+  it("writes many messages one at a time: each document is read once, when its turn comes", () => {
+    const events: string[] = [];
+    const messages = Array.from({ length: 50 }, (_, i): MessageToBuild => {
+      const number = String(i + 1);
+      return {
+        ...message("ORDRSP", {}),
+        reference: number,
+        get document() {
+          events.push(`document ${number}`);
+          // An accessor is a value like any other for who writes the document.
+          const BGM = {
+            e1: { c1: "231" },
+            get e2() {
+              events.push(`written ${number}`);
+              return `R${number}`;
+            },
+          };
+          return { BGM, UNS: { e1: "S" } };
+        },
+      };
+    });
+    const bytes = writeInterchange(ENVELOPE, messages, corpusRegistries);
+    expect(events).toEqual(
+      messages.flatMap(({ reference }) => [`document ${reference}`, `written ${reference}`]),
+    );
+    expect(messagesOf(bytes)).toHaveLength(50);
+    expect(text(bytes)).toContain("UNH+50+ORDRSP:D:96A:UN'BGM+231+R50'UNS+S'UNT+4+50'UNZ+50+");
+    // And an error still says which message it is in.
+    const last = messages.length - 1;
+    messages[last] = { ...message("ORDRSP", { XXX: {} }), reference: "50" };
+    expect(() => writeInterchange(ENVELOPE, messages, corpusRegistries)).toThrow(
+      "messages[49].XXX: is not a segment or group at this place",
+    );
   });
 
   it("leaves out empty values, as readMessage does", () => {

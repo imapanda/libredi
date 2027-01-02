@@ -94,18 +94,26 @@ async function instance(
         })),
       });
     }
-    const id = /^\/api\/mappings\/([^/]+)\/versions$/.exec(url.pathname)?.[1];
+    const [, id, number] =
+      /^\/api\/mappings\/([^/]+)\/versions(?:\/(\d+))?$/.exec(url.pathname) ?? [];
     if (id !== undefined && versions[id] !== undefined) {
+      const all = versions[id].map((v, i) => ({
+        mappingId: id,
+        version: i + 1,
+        status: v.status,
+        sha256: "0".repeat(64),
+        createdAt: "2030-10-15T08:00:00Z",
+        promotedAt: v.status === "promoted" ? "2030-10-15T09:00:00Z" : null,
+      }));
+      if (number !== undefined) {
+        const index = Number(number) - 1;
+        return json(200, { ...all[index], document: versions[id][index]?.document });
+      }
+      // One version a page, newest first, without its document (#581).
+      const before = Number(url.searchParams.get("cursor") ?? all.length + 1);
       return json(200, {
-        items: versions[id].map((v, i) => ({
-          mappingId: id,
-          version: i + 1,
-          status: v.status,
-          sha256: "0".repeat(64),
-          document: v.document,
-          createdAt: "2030-10-15T08:00:00Z",
-          promotedAt: v.status === "promoted" ? "2030-10-15T09:00:00Z" : null,
-        })),
+        items: [all[before - 2]],
+        nextCursor: before > 2 ? String(before - 1) : null,
       });
     }
     if (url.pathname === "/api/messages") {
@@ -199,7 +207,10 @@ describe("libredi recheck", () => {
       "/api/environments/production/flows",
       "/api/mappings",
       "/api/mappings/1/versions",
+      "/api/mappings/1/versions",
+      "/api/mappings/1/versions/1",
       "/api/mappings/2/versions",
+      "/api/mappings/2/versions/1",
       "/api/environments",
       ...Array.from({ length: 6 }, () => "/api/messages"),
     ]);
@@ -280,6 +291,80 @@ describe("libredi recheck", () => {
     );
   });
 
+  it("stops at a page that fails or does not move on, and says nothing passed", async () => {
+    const good = parse(await readFile(example, "utf8"));
+    const { fetch: paged } = await instance({
+      "1": Array.from({ length: 3 }, () => ({ status: "promoted" as const, document: good })),
+    });
+    for (const [answer, status] of [
+      [() => new Response("{}", { status: 503 }), 4],
+      [
+        () =>
+          Response.json({
+            items: [{ mappingId: "1", version: 3, status: "draft", sha256: "0".repeat(64) }],
+            nextCursor: "3",
+          }),
+        4,
+      ],
+    ] as const) {
+      const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        return url.searchParams.has("cursor") ? answer() : paged(input, init);
+      }) as typeof globalThis.fetch;
+      const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+        env: { LIBREDI_API_TOKEN: TOKEN },
+        fetch,
+      });
+      expect(ran.status).toBe(status);
+      expect(ran.out).not.toContain("Result:");
+    }
+  });
+
+  it("goes at the pace of an instance that asks to wait, and reads no document twice", async () => {
+    const good = parse(await readFile(example, "utf8")) as Record<string, unknown>;
+    const versions = [
+      { status: "promoted", document: good },
+      { status: "promoted", document: good },
+    ];
+    const { fetch, calls } = await instance({ "1": versions });
+    let asked = 0;
+    const waits: number[] = [];
+    const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      // One call in two is one too many.
+      fetch: (async (...args: Parameters<typeof globalThis.fetch>) =>
+        ++asked % 2 === 1
+          ? new Response("{}", { status: 429 })
+          : fetch(...args)) as typeof globalThis.fetch,
+      wait: async (ms) => void waits.push(ms),
+    });
+    expect(ran.status).toBe(0);
+    expect(ran.out).toContain("the 2 versions that enabled flows run pass");
+    expect(waits).toHaveLength(calls.length);
+
+    // An instance from before the pages lists the versions with their documents.
+    const old = (async (input: string | URL | Request, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (!pathname.endsWith("/versions")) return fetch(input, init);
+      const items = versions.map((version, index) => ({
+        ...version,
+        mappingId: "1",
+        version: index + 1,
+      }));
+      return new Response(JSON.stringify({ items }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof globalThis.fetch;
+    calls.length = 0;
+    const before = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch: old,
+    });
+    expect(before.status).toBe(0);
+    expect(calls.filter((path) => path.startsWith("/api/mappings"))).toEqual(["/api/mappings"]);
+  });
+
   it("passes when every promoted version passes, and changes nothing", async () => {
     const good = parse(await readFile(example, "utf8"));
     const { fetch } = await instance({ "1": [{ status: "promoted", document: good }] });
@@ -331,6 +416,7 @@ describe("libredi recheck", () => {
     const waited = await cli(["recheck", "--api", "https://x.test/api"], {
       env: { LIBREDI_API_TOKEN: TOKEN },
       fetch: busy,
+      wait: async () => {},
     });
     expect(waited.status).toBe(4);
     // An instance without a promoted version checked nothing: no pass, in case it is the wrong
@@ -599,6 +685,28 @@ describe("libredi recheck", () => {
         /FAIL message llll \(production, flow Flow 1\): FLOW_NOT_CONFIGURED: mapping ".+" is outbound, and number 1 of an inbound flow gives the canonical document/,
       );
       expect(ran.out).toContain("Result: 2 messages mapped lately would fail");
+    });
+
+    it("goes at the pace of an instance that asks to wait, message by message", async () => {
+      const { mapping, tree } = await order();
+      const { fetch, calls } = await instance(
+        { "1": [{ status: "promoted", document: mapping }] },
+        { production: [{ direction: "inbound", runs: ["1.1"] }] },
+        [{ id: "mmmm", flow, documents: [{ edifact: tree }] }],
+      );
+      let asked = 0;
+      const ran = await cli(["recheck", "--api", "https://edi.example.test/api"], {
+        env: { LIBREDI_API_TOKEN: TOKEN },
+        // One call in two is one too many.
+        fetch: (async (...args: Parameters<typeof globalThis.fetch>) =>
+          ++asked % 2 === 1
+            ? new Response("{}", { status: 429 })
+            : fetch(...args)) as typeof globalThis.fetch,
+        wait: async () => {},
+      });
+      expect([ran.status, ran.err]).toEqual([0, ""]);
+      expect(ran.out).toContain("Messages: 1 documents of 1 messages");
+      expect(calls).toContain("/api/messages/mmmm/history");
     });
 
     it("leaves the messages alone with --messages 0, and takes at most a page", async () => {

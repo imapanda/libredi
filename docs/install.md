@@ -39,8 +39,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 - **A user allowed to use Docker** (the group `docker`), who will own the installation. Not
   `root`: the services run as that user, and the script never runs `sudo`. Membership of `docker`
   is as powerful as `root`: give it to the operators only.
-- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images) and Let's Encrypt, and to your
-  partners' servers.
+- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images), `*.sigstore.dev` (the
+  [signatures](#signatures)) and Let's Encrypt, and to your partners' servers.
 - **For partners to reach it**: a DNS name (such as `edi.example.org`) whose `A` or `AAAA` record
   points to the machine, and the TCP ports **80 and 443** open to the Internet; and, for the SFTP
   gateway, the port you choose for it ([First partner](#first-partner-over-sftp)).
@@ -65,9 +65,28 @@ sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example
 
 Take the script from the release you install, as above. The release's `SHA256SUMS` lists the
 SHA-256 of `install.sh` and of the archive of the release, `libredi-<version>.tar.gz`, which the
-script downloads and checks against it before it uses a file of it. `SHA256SUMS` itself is signed
-by the workflow that builds the releases: with [cosign](https://docs.sigstore.dev/cosign/)
-installed, the script checks that signature too, and you can check it before you run the script:
+script downloads and checks against it before it uses a file of it.
+
+### Signatures
+
+The script also checks **who made** what it runs, and installs nothing when a check fails:
+
+- `SHA256SUMS`, signed by the workflow that builds the releases of this repository (`bundle.yml`);
+- each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
+  version. The tag of an image can move; its digest cannot: the script writes the digests it checked
+  to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
+  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first. Nor
+  export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
+  `docker compose` that you type takes them before those of `.env`.
+
+It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
+pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
+If it cannot, check the files and the images from a machine that can
+([CI/CD](ci-cd.md#verifying-an-image)), then add `--skip-signatures`: the images then run by their
+tag, and the script says that nothing was checked.
+
+`install.sh` itself is what you trust first: its checksum only proves that it is the one of the
+release page. With cosign 3 or later on any machine, check the signature before you run it:
 
 ```bash
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
@@ -77,15 +96,13 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
   --certificate-github-workflow-trigger workflow_dispatch
 ```
 
-It needs cosign 3 or later. Without cosign, the checksums only prove that the files are the ones of
-the release page: a release page that was tampered with would pass. The
-images are signed by the workflow that built them, and [CI/CD](ci-cd.md#verifying-an-image) says
-how to check them before you start the stack.
+### What the script does
 
-What it does, in `~/libredi` unless `--dir` says otherwise:
+In `~/libredi`, unless `--dir` says otherwise, it:
 
 1. **Checks** Linux, the processor, Docker Engine 28+, Compose 2.24+, and that you may use Docker.
-2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
+2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub, and
+   checks them.
 3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
    role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
    a bootstrap admin token, the sealing key pair of the endpoints' stored secrets
@@ -95,9 +112,10 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
    **Keep a copy of the private keys apart from the machine and from its backups** (a password
    manager): without them, the passwords and keys stored for the endpoints cannot be opened
    ([sealing keys](operations.md#the-sealing-keys-of-the-secrets)).
-4. **Sets** the published images of the release
+4. **Checks the signature** of each published image of the release, and **sets** them
    (`COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml`, or
-   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`), and what its options
+   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`, and the digests), and
+   what its options
    ask for: HTTPS for `--domain`, the address for Let's
    Encrypt with `--email`, the SFTP gateway with `--sftp`, the port of the local proxy with `--port`.
 5. **Pulls** the images from `ghcr.io/imapanda` and **starts** the stack, waiting until every service
@@ -120,7 +138,11 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--email <address>` | The address Let's Encrypt writes to before a certificate expires |
 | `--sftp` | Also starts the SFTP gateway for partners |
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
+| `--project <name>` | The name of its Compose project, for a second installation on the same machine: `libredi` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
+| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
+| `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
+| `--skip-signatures` | Installs without checking the [signatures](#signatures), when you checked them yourself |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
 | `--source <checkout> --images <tag>` | Installs a checkout with the published images of a tag, such as `edge` (the last of `main`) |
@@ -311,7 +333,7 @@ none, with a warning at start): a production endpoint is a second entry, with
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
 printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of its
 own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of those
-users every 5 minutes (`interval`); until step 5 makes that folder, the connectors' log says once
+users every minute (`interval`); until step 5 makes that folder, the connectors' log says once
 that the gateway has no in folder of this user (`SFTPGO_NO_IN_FOLDER`). `erp-orders`
 is the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
@@ -341,14 +363,17 @@ rules that hand every file uploaded under `in/`, or renamed into it, to the conn
 move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`):
 
 ```bash
-scripts/sftp-gateway.sh rules
-scripts/sftp-gateway.sh user retail --key ~/retail.pub     # --address 198.51.100.10/32, when it has one
+scripts/sftp-gateway.sh rules --keep-processed 30          # days a file already taken stays on the gateway
+scripts/sftp-gateway.sh user retail --key ~/retail.pub --quota 5    # --address 198.51.100.10/32, when it has one
 ```
 
 `~/retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
 The partner logs in as `retail` with its key only, from its addresses when `--address` gives them
-(once for each), with two sessions at once at most (`--sessions`). It uploads into `in/`, made for
+(once for each), with two sessions at once at most (`--sessions`), and with files of 50 MiB at most
+that hold in 5 GB in all (`--quota`), a bound to what it takes of the disk; the copies of its files
+go after 30 days (`--keep-processed`), which frees its quota
+([the gateway's disk](sftp-gateway.md#the-gateways-disk)). It uploads into `in/`, made for
 it, where it may rename its files (a client that uploads under a temporary name, `.filepart` or
 `.tmp`, then renames), and takes files from `out/`; it may do nothing else. It may not overwrite a
 file that is still in `in/`: it is there for a fraction of a second, and its client gets an error
@@ -414,7 +439,7 @@ post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' |
 ```
 
 Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has seven to start from, listed in [starting flows](starting-flows.md)) into test with the
+has several to start from, listed in [starting flows](starting-flows.md)) into test with the
 command line, on a workstation with Node.js and a
 checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
 versions, and the flow of the partner, with the endpoint its files come through and the one it
@@ -577,8 +602,9 @@ start:
    version needs. The old version keeps running.
 2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
    on the database of the running stack, reading only. When one lists something, it stops there,
-   with what to fix, and the old version keeps running: fix it, then run the same command again.
-3. **Its images**: pulled while the old version runs.
+   with what to fix, and the old version keeps running: fix it, then run the same command again
+   (`--accept-checks` goes on when all of it is past and cannot be fixed).
+3. **Its images**: their [signatures](#signatures) checked, then pulled, while the old version runs.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
    encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
@@ -592,14 +618,14 @@ start:
    the jobs that waited in the queues go on.
 
 An older release than the one installed is refused: its images would run on a database that the
-newer one migrated forward. Going back is a restore of the backup of the older version
-([upgrades](upgrades.md)), then `--allow-downgrade`.
+newer one migrated forward. Going back is a restore of the backup of the older version, which sets
+the newer database aside, then `--allow-downgrade`
+([rolling back](upgrades.md#rolling-back)).
 
 If the backup fails, the services that were stopped start again and nothing is migrated: fix the
 cause and run the same command again. A run stopped after the backup takes up where it was, without
-backing up twice. To go back to the earlier version, restore that backup into a fresh database of
-the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
-the new version has run for a while.
+backing up twice. Keep the backup until the new version has run for a while: it is the way back to
+the earlier one ([rolling back](upgrades.md#rolling-back)).
 
 ## Everyday commands
 
@@ -646,11 +672,12 @@ What runs, and how it is protected:
 
 **One installation per machine**, as it comes: `compose.yaml` names its Compose project
 `libredi`, so a second installation in another folder would take over the first one's containers
-and volumes. To run two (a test one beside production, say), give the second its own project
-name and ports in its `.env` before its first start: `COMPOSE_PROJECT_NAME=libredi-test`, and
-another `LIBREDI_PORT` (and `LIBREDI_SFTP_PORT` with `--sftp`; only one of them can answer on 80
-and 443 with `--domain`). The scripts run `docker compose` in their folder, so they follow its
-`.env`, `COMPOSE_PROJECT_NAME` included.
+and volumes, and the script refuses it. To run two (a test one beside production, say), install the
+second with a project name and a port of its own: `--dir ~/libredi-test --project libredi-test
+--port 8081`. For an SFTP gateway of its own, set another `LIBREDI_SFTP_PORT` in its `.env` after that,
+then run the script again with `--sftp`; only one of them can answer on 80 and 443 with `--domain`.
+`.env` keeps the name (`COMPOSE_PROJECT_NAME`), which the scripts follow, since they run
+`docker compose` in their folder. It cannot change afterwards: the volumes, and so the data, go by it.
 
 To run it from a clone instead, for development: `scripts/init-env.sh`, then
 `docker compose up --build --wait` ([development](development.md)); or

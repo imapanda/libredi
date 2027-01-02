@@ -128,6 +128,36 @@ describe("the incidents of an environment", () => {
     ]);
   });
 
+  it("lists a message whose acknowledgement did not reach the partner, beside its own incident", async () => {
+    const order = message("failed", 10, { error: { code: "MAPPING_FAILED", message: "No date." } });
+    const { call, source } = await setup([order]);
+    const unanswered = {
+      ...order,
+      snapshot: {
+        ...order.snapshot,
+        since: minutesAgo(60),
+        error: { code: "REFUSED", message: "The server refused the password." },
+      },
+    };
+    source.unanswered.push(unanswered);
+    const { items } = (await call("GET", "/environments/test/alerts", "viewer")).json();
+    expect(items).toMatchObject([
+      {
+        incident: incidentId("acknowledgement-not-delivered", unanswered.snapshot),
+        kind: "acknowledgement-not-delivered",
+        messageId: order.snapshot.id,
+        fileName: order.fileName,
+        since: minutesAgo(60).toISOString(),
+        error: { code: "REFUSED" },
+      },
+      { kind: "failed", messageId: order.snapshot.id },
+    ]);
+    // Someone says they are on it, as for any other.
+    const url = `/environments/test/alerts/${items[0].incident}/acknowledge`;
+    const taken = await call("POST", url, "operator", {});
+    expect(taken.statusCode).toBe(201);
+  });
+
   it("applies the thresholds of the alert settings of the environment", async () => {
     const messages = [message("parsed", 40), message("delivered", 40), message("failed", 5)];
     const strict = await setup(messages, { failed: true, stuck: 30, ack: 30 });
@@ -179,6 +209,65 @@ describe("the incidents of an environment", () => {
     expect((await call("GET", "/environments/test/alerts?limit=501")).statusCode).toBe(400);
     expect((await call("GET", "/environments/test/alerts?limit=0")).statusCode).toBe(400);
   });
+
+  it("gives each kind its share, so that many of one do not hide the others (#698)", async () => {
+    // Of each kind, the newest first.
+    const waiting = Array.from({ length: 5_001 }, (_, index) => message("delivered", 300 + index));
+    const stuck = Array.from({ length: 60 }, (_, index) => message("mapped", 40 + index));
+    const failures = [message("failed", 1), message("failed", 2)];
+    const refused = message("validated", 5);
+    const { call, source } = await setup([...waiting, ...stuck, ...failures]);
+    source.unanswered.push(refused);
+    const oldest = (messages: ReturnType<typeof message>[], count: number) =>
+      messages.toReversed().slice(0, count);
+    const listed = async (limit: number) => {
+      const page = (await call("GET", `/environments/test/alerts?limit=${limit}`)).json();
+      expect(page.truncated).toBe(true);
+      return page.items.map((item: { messageId: string }) => item.messageId);
+    };
+    const ids = (...messages: ReturnType<typeof message>[]) =>
+      messages
+        .toSorted((a, b) => a.snapshot.since.getTime() - b.snapshot.since.getTime())
+        .map((item) => item.snapshot.id);
+    const few = [...failures, refused];
+    expect(await listed(100)).toEqual(ids(...few, ...oldest(stuck, 49), ...oldest(waiting, 48)));
+    // What a kind leaves goes to the others.
+    expect(await listed(500)).toEqual(ids(...few, ...stuck, ...oldest(waiting, 437)));
+    // The failures have the first place.
+    expect(await listed(1)).toEqual(ids(failures[1] as (typeof failures)[0]));
+  }, 30_000);
+
+  it("says that it does not read all of a kind, whose newest cannot be acknowledged", async () => {
+    const waiting = Array.from({ length: 5_001 }, (_, index) => message("delivered", 300 + index));
+    const service = new AlertIncidentService(
+      await (async () => {
+        const settings = new AlertSettingsService(new MemoryAlertSettingsRepository());
+        await settings.save("test", {
+          failed: true,
+          stuckAfterMinutes: null,
+          acknowledgementWithinMinutes: 120,
+          consoleUrl: "https://libredi.example.com",
+          channels: [],
+        });
+        return settings;
+      })(),
+      {
+        // As the database gives them: oldest first.
+        candidates: async () => waiting.toReversed(),
+        undelivered: async () => [],
+      },
+      undefined,
+      () => NOW,
+    );
+    const acknowledge = ({ snapshot }: ReturnType<typeof message>) =>
+      service.acknowledge("test", incidentId("missing-acknowledgement", snapshot), {
+        tokenId: "token",
+        note: null,
+      });
+    expect((await service.list("test", 5_000)).truncated).toBe(true);
+    expect(await acknowledge(waiting[0] as (typeof waiting)[0])).toBeUndefined();
+    expect((await acknowledge(waiting[1] as (typeof waiting)[0]))?.created).toBe(true);
+  }, 30_000);
 });
 
 describe("acknowledging an incident", () => {

@@ -657,6 +657,40 @@ describe("compileMapping", () => {
       });
     });
 
+    it("groups thousands of rows, which are side by side and not nested (#724)", async () => {
+      const rows = Array.from({ length: 5_000 }, (_, i) => ({ line: i % 2_500, kind: `K${i}` }));
+      const grouped = { a: { expression: "$count($keys(rows{$string(line): kind}))" } };
+      expect(await compileMapping({ fields: grouped }).run({ rows })).toEqual({ a: 2_500 });
+    });
+
+    it("does not start any number of groups at once", async () => {
+      const rows = Array.from({ length: 60_000 }, (_, i) => ({ line: i }));
+      const fields = { a: { expression: "$count($keys(rows{$string(line): line}))" } };
+      await expect(
+        compileMapping({ fields }, { ...DEFAULT_LIMITS, timeoutMs: 60_000 }).run({ rows }),
+      ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a", limit: "maxAtOnce" });
+      // A setting like the others, which the message names with its value.
+      const few = { ...DEFAULT_LIMITS, maxAtOnce: 100 };
+      await expect(
+        compileMapping({ fields }, few).run({ rows: rows.slice(0, 200) }),
+      ).rejects.toThrow("more than 100 evaluations under way at once");
+    });
+
+    it.each([
+      ["a function that calls itself", "($f := function($n){ $f($n + 1) + 1 }; $f(1))"],
+      ["one called by a built-in", "($f := function($n){ $map([$n], $f) + 1 }; $f(1))"],
+      ["a transform that applies itself", '($t := |$|{"a": $t($)}|; $t({"b": 1}))'],
+      ["a syntax tree deeper than the limit", `${"[".repeat(600)}1${"]".repeat(600)}`],
+    ])("still stops %s", async (_name, expression) => {
+      // Within the group of an expression too: one function is enough to keep the limit.
+      const limits = { ...DEFAULT_LIMITS, maxExpressionLength: 2_000 };
+      for (const source of [expression, `{"a": ${expression}}`]) {
+        await expect(
+          (async () => compileMapping({ fields: { a: { expression: source } } }, limits).run({}))(),
+        ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a", limit: "maxDepth" });
+      }
+    });
+
     it("stops a runaway expression after the time limit", async () => {
       const mapping = { fields: { a: { expression: "($f := function($n){ $f($n) }; $f(1))" } } };
       const started = Date.now();

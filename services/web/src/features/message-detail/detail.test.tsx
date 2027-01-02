@@ -197,7 +197,7 @@ describe("the detail page of a message", () => {
     await user.click(screen.getByRole("tab", { name: "Documents" }));
     const panel = screen.getByRole("tabpanel", { name: "Documents" });
     // One document: open at once.
-    expect(within(panel).getByText("Document 1 (ORDERS D.96A, reference 1)")).toBeTruthy();
+    expect(within(panel).getByText("Document 1 (order, ORDERS D.96A, reference 1)")).toBeTruthy();
     const edifact = await within(panel).findByRole("region", {
       name: "EDIFACT message, read from the file",
     });
@@ -290,6 +290,38 @@ describe("the detail page of a message", () => {
     expect(within(failure).queryByRole("button", { name: "See where in the file" })).toBeNull();
     expect(screen.getByRole("region", { name: "Replay" })).toBeTruthy();
     expect(await audit()).toEqual([]);
+  });
+
+  it("advises against the replay of a file whose interchanges were partly received, and asks to confirm it (#665)", async () => {
+    const api = fakeApi();
+    const error = {
+      code: "INTERCHANGE_RECEIVED_ALREADY",
+      message: "2 of the 3 interchanges of the file were received already.",
+    };
+    const id = api.addMessage({ fileName: "mixed.edi", state: "failed", error }, VALID);
+    api.histories.set(id, { error: { ...error, issues: [], issueCount: null } });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(
+      within(failure).getByText(/Do not replay it: .* Ask the partner for the new/),
+    ).toBeTruthy();
+    expect(within(failure).queryByText(/replay this message/)).toBeNull();
+
+    const replay = screen.getByRole("region", { name: "Replay" });
+    const button = within(replay).getByRole("button", { name: "Replay in test" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await user.click(
+      within(replay).getByLabelText(
+        "Some interchanges of this file were processed before: a replay delivers them again. I confirm the replay.",
+      ),
+    );
+    await user.click(button);
+    await within(replay).findByText(/Replayed as a new message:/);
+    expect(api.replays).toHaveLength(1);
   });
 
   it.each([

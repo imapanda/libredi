@@ -94,6 +94,9 @@ export SFTPGO_DB_PASSWORD
 SFTPGO_DB_PASSWORD=$(random)
 export E2E_HOOK_PASSWORD
 E2E_HOOK_PASSWORD=$(random)
+# The secret of the api and the connectors, without which no endpoint is tested.
+export CONNECTORS_API_SECRET
+CONNECTORS_API_SECRET=$(random)
 free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
 export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT E2E_API_PORT
 LIBREDI_SFTP_PORT=$(free_port)
@@ -321,7 +324,7 @@ until printf '%s\n' 'ls in/.processed' | partner_sftp | grep -q 'po-0421.edi'; d
 done
 recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
 [ "$recorded" = 2 ] || { echo "Expected 2 messages through sftp-gateway, got $recorded" >&2; exit 1; }
-compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
+compose logs --no-color connectors | grep -q 'uploads wait in the in folder' ||
   { echo "The connectors did not report the upload that waited" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
 

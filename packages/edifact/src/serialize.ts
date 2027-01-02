@@ -1,10 +1,10 @@
 import {
+  CHARACTER_SETS,
   CharacterChecker,
+  CharacterEncoder,
   type CharacterSet,
   decodeText,
-  encodeText,
   explainInvalidCharacter,
-  findUnencodable,
 } from "./charset.ts";
 import { describeByte, SerializeError, SerializeErrorCode } from "./errors.ts";
 import type { ParseResult } from "./parser.ts";
@@ -78,6 +78,9 @@ export interface InterchangeData {
   readonly bom?: boolean;
 }
 
+/** How an interchange is written, whatever its segments. */
+export type InterchangeSettings = Omit<InterchangeData, "segments">;
+
 export interface SerializeOptions {
   /** Check text and bytes against the character set, as the parser does. Default true. */
   readonly checkCharacters?: boolean;
@@ -86,7 +89,7 @@ export interface SerializeOptions {
 }
 
 const DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
-const SETS: readonly string[] = ["UNOA", "UNOB", "UNOC", "UNOW"];
+const SETS: readonly string[] = CHARACTER_SETS;
 const TAG = /^[A-Z0-9]{3}$/;
 const UNA_TAG = "UNA";
 
@@ -235,7 +238,7 @@ function readerSeesSyntax4(unb: SegmentData | undefined): boolean {
   return announcesSyntax4(Uint8Array.from(bytes), 0);
 }
 
-function characterSetOfData(data: InterchangeData, name: string | null): CharacterSet {
+function characterSetOfData(data: InterchangeSettings, name: string | null): CharacterSet {
   if (data.characterSet !== undefined) {
     return data.characterSet;
   }
@@ -251,7 +254,7 @@ function serviceString(separators: Separators): Uint8Array {
     separators.component,
     separators.element,
     separators.decimalMark,
-    separators.release,
+    separators.release ?? 0x20,
     separators.repetition ?? 0x20,
     separators.terminator,
   ]);
@@ -273,6 +276,7 @@ class Writer {
   length = 0;
   readonly #separators: Separators;
   readonly #set: CharacterSet;
+  readonly #encoder: CharacterEncoder;
   readonly #checker: CharacterChecker | null;
   readonly #max: number;
   /** 1 for a byte that a value must not hold unreleased. */
@@ -287,6 +291,7 @@ class Writer {
   ) {
     this.#separators = separators;
     this.#set = set;
+    this.#encoder = new CharacterEncoder(set);
     this.#checker = checker;
     this.#max = max;
     for (const byte of [
@@ -361,7 +366,7 @@ class Writer {
   value(value: ValueData): void {
     let bytes: Uint8Array;
     if (typeof value === "string") {
-      const bad = findUnencodable(value, this.#set);
+      const bad = this.#encoder.find(value);
       if (bad !== -1) {
         const code = value.codePointAt(bad) as number;
         throw this.error(
@@ -369,7 +374,7 @@ class Writer {
           `The character U+${code.toString(16).toUpperCase().padStart(4, "0")} cannot be written in ${this.#set}`,
         );
       }
-      bytes = encodeText(value, this.#set);
+      bytes = this.#encoder.encode(value);
     } else {
       bytes = value;
     }
@@ -392,6 +397,12 @@ class Writer {
     for (let i = 0; i < bytes.length; i++) {
       const byte = bytes[i] as number;
       if (special[byte] === 1) {
+        if (release === null) {
+          throw this.error(
+            SerializeErrorCode.InvalidCharacter,
+            `A value has the service character ${describeByte(byte)}, and these service characters have no release character to write it with`,
+          );
+        }
         out[n++] = release;
       }
       out[n++] = byte;
@@ -411,6 +422,18 @@ class Writer {
  * separator.
  */
 export function serializeData(data: InterchangeData, options: SerializeOptions = {}): Uint8Array {
+  return serializeSegments(data, data.segments, options);
+}
+
+/**
+ * {@link serializeData} for segments that are made as they are written, so that an interchange of
+ * many messages is never whole in memory as objects: it takes one segment at a time and keeps none.
+ */
+export function serializeSegments(
+  data: InterchangeSettings,
+  segments: Iterable<SegmentData>,
+  options: SerializeOptions = {},
+): Uint8Array {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   if (!Number.isInteger(maxBytes) || maxBytes < 1) {
     throw new RangeError(`maxBytes must be a positive integer, not ${maxBytes}`);
@@ -424,7 +447,9 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     );
   }
 
-  const unb = data.segments[0]?.tag === "UNB" ? data.segments[0] : undefined;
+  const source = segments[Symbol.iterator]();
+  let step = source.next();
+  const unb = step.done !== true && step.value.tag === "UNB" ? step.value : undefined;
   const announced = {
     set: componentText(unb?.elements?.[0], 0),
     version: componentText(unb?.elements?.[0], 1),
@@ -446,7 +471,7 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     separators.component,
     separators.element,
     separators.decimalMark,
-    separators.release,
+    separators.release ?? 0x20,
     separators.repetition ?? 0x20,
     separators.terminator,
   ];
@@ -458,10 +483,12 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
     );
   }
   const probe = readServiceStringAdvice(serviceString(separators), 0);
-  if (!probe.ok) {
+  // A UNA string says "none" with a space: as a character of its own it would not be read back.
+  const space = separators.release === 0x20 || separators.repetition === 0x20;
+  if (!probe.ok || space) {
     throw new SerializeError(
       SerializeErrorCode.InvalidSeparators,
-      `The service characters cannot be written: ${probe.reason}`,
+      `The service characters cannot be written: ${probe.ok ? "a space in a UNA string means no release character, or no repetition separator; give null for none" : probe.reason}`,
       { segment: 0, tag: UNA_TAG, element: null, component: null },
     );
   }
@@ -485,9 +512,8 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
   }
 
   const { component, element: elementSeparator, repetition, terminator } = separators;
-  for (let s = 0; s < data.segments.length; s++) {
-    const segment = data.segments[s] as SegmentData;
-    const number = s + 1;
+  for (let number = 1; step.done !== true; number++, step = source.next()) {
+    const segment = step.value;
     out.at(number, null, null, null);
     if (!TAG.test(segment.tag) || segment.tag === UNA_TAG) {
       throw out.error(
@@ -563,8 +589,9 @@ function writeComponents(
 }
 
 function describeAssumed(implied: Separators): string {
-  const chars = [implied.component, implied.element, implied.decimalMark, implied.release]
-    .concat(implied.repetition === null ? [] : [implied.repetition], [implied.terminator])
-    .map(describeByte);
-  return chars.join(" ");
+  const { component, element, decimalMark, release, repetition, terminator } = implied;
+  return [component, element, decimalMark, release, repetition, terminator]
+    .filter((byte) => byte !== null)
+    .map(describeByte)
+    .join(" ");
 }

@@ -90,7 +90,16 @@ fields:
           unit: { expression: 'QTY.e1[c1 = "113"].c3' }
       unitPrice:
         fields:
-          amount: { expression: 'SG30.PRI.e1[c1 = "AAA"].c2' }
+          amount:
+            expression: >-
+              (
+                $price := SG30.PRI.e1[c1 = "AAA"];
+                $unit := (QTY.e1[c1 in ["21", "113"]].c3)[0];
+                $price.c6 and $price.c6 != $unit
+                  ? $error("line " & LIN.e1 & ": the price is for " & $price.c6 & ", and the quantity is in " & ($unit ?? "no unit"))
+                  : $price.c2
+              )
+          basisQuantity: { expression: 'SG30.PRI.e1[c1 = "AAA"].c5' }
 fixtures:
   - name: one line accepted, one changed, one rejected
     input:

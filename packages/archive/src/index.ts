@@ -29,3 +29,4 @@ export {
   type RetentionResult,
 } from "./retention.ts";
 export { S3Archive, type S3ArchiveOptions, type S3Client } from "./s3.ts";
+export { storageFault } from "./storage-fault.ts";

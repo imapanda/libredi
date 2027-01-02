@@ -6,12 +6,13 @@ drafted by an AI assistant and run in a hosted service for many customers, so th
 sandbox ([ADR 6](../../docs/adr/0006-declarative-mappings-with-jsonata.md)): no function that runs
 text as code or reads the clock, and limits on time, recursion depth, sequence length and memory.
 
-It has two layers, so that the browser preview runs exactly what the translator runs
-([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)):
+It has two layers, and the digest of a document, so that the browser preview runs exactly what the
+translator runs ([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)):
 
 | Import | Runs in | What it does |
 | --- | --- | --- |
 | `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
+| `@libredi/mapping/digest` | Node.js | `documentSha256`, the SHA-256 the api gives a mapping version by, whatever the order of its fields |
 | `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
 ```ts
@@ -29,10 +30,9 @@ Both throw a `MappingError`, and nothing partial is kept. It has a `code`, a `me
 acted on, the output `field` being computed (such as `lines[2].unit`) and the `position` in its
 expression; and, when they are known, the `limit` that was reached, the `reason` an expression
 failed, the `expression` itself, the part of it that `reads` the value at fault, and the value
-`found`, 32 characters of it at most ([ADR
-14](../../docs/adr/0014-what-errors-logs-and-alerts-quote.md)). [Errors of a
-mapping](../../docs/validation-errors.md#errors-of-a-mapping) lists the codes and the reasons, which
-are stable. `libredi test <mapping>` runs the fixtures of a mapping with the pool
+`found`, 32 characters of it at most ([ADR 14](../../docs/adr/0014-what-errors-logs-and-alerts-quote.md)).
+[Errors of a mapping](../../docs/validation-errors.md#errors-of-a-mapping) lists the codes and the
+reasons, which are stable. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 ([CLI](../cli/README.md#libredi-test)).
 
 ## What a mapping cannot do
@@ -49,6 +49,7 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 | --- | --- | --- | --- |
 | `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation, and at every call of a function. In a pool, the time of a processor: see below | `TIMEOUT` |
 | `maxDepth` | 500 | Nested evaluations: about 100 levels of a recursive function | `TOO_DEEP` |
+| `maxAtOnce` | 100,000 | In an expression that writes no function, and so cannot recurse: the evaluations under way at once. JSONata starts the groups of `rows{key: value}` together, and this lets it group tens of thousands of rows; with a function in the expression, `maxDepth` counts them, and a few hundred groups are too many | `TOO_DEEP` |
 | `maxSequence` | 1,000,000 | The items of a list, ranges `[1..n]` included | `TOO_LONG` |
 | `maxPadLength` | 100,000 | The characters that `$pad` adds | `TOO_LONG` |
 | `maxPictureLength` | 1,000 | The picture of a date or of a number, which JSONata reads in quadratic time | `TOO_LONG` |

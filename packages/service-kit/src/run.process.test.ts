@@ -72,6 +72,7 @@ function run(env: Record<string, string>, args: string[] = []) {
     exit,
     says,
     listening: () => says('"msg":"listening"'),
+    stdout: () => stdout,
     stderr: () => stderr,
   };
 }
@@ -144,8 +145,53 @@ describe("the service process", () => {
   it("refuses to start with an invalid PORT", async () => {
     const service = run({ PORT: "not-a-port" });
     const { code } = await service.exit;
-    expect(code).not.toBe(0);
-    expect(service.stderr()).toMatch(/PORT must be an integer/);
+    expect(code).toBe(1);
+    expect(service.stdout()).toMatch(/"msg":"cannot start".*"reason":"PORT must be an integer/);
+  });
+
+  it("answers what it cannot finish by the end of the drain, and exits with 0", async () => {
+    const port = await freePort();
+    const service = run({ PORT: String(port), DRAIN_MS: "300" }, ["hold"]);
+    await service.listening();
+    const answer = fetch(`http://127.0.0.1:${port}/hold`);
+    await service.says('"msg":"holding"');
+    service.child.kill("SIGTERM");
+    const response = await answer;
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "INTERRUPTED" });
+    expect(await service.exit).toEqual({ code: 0, signal: null });
+    expect(service.stdout()).toMatch(/"msg":"requests were cut[^"]*".*"cut":1/);
+  });
+
+  describe("with work of its own to start", () => {
+    it("listens and is not ready until the work has started, and then is", async () => {
+      const port = await freePort();
+      const service = run({ PORT: String(port) }, ["start"]);
+      await service.listening();
+      expect(await checkHealth(port)).toBe(true);
+      expect((await run({ PORT: String(port) }, ["healthcheck"]).exit).code).toBe(1);
+      service.child.kill("SIGUSR2");
+      await service.says('"msg":"working"');
+      expect((await run({ PORT: String(port) }, ["healthcheck"]).exit).code).toBe(0);
+      service.child.kill("SIGTERM");
+      expect(await service.exit).toEqual({ code: 0, signal: null });
+      expect(service.stdout()).toContain('"msg":"closed"');
+    });
+
+    it("stops well when it is told to while it still waits to start", async () => {
+      const port = await freePort();
+      const service = run({ PORT: String(port) }, ["start"]);
+      await service.says('"msg":"waiting for the database to start"');
+      service.child.kill("SIGTERM");
+      expect(await service.exit).toEqual({ code: 0, signal: null });
+      expect(service.stdout()).not.toContain("cannot start");
+    });
+
+    it("says why it cannot start, and exits with 1", async () => {
+      const service = run({ PORT: String(await freePort()) }, ["start-fails"]);
+      expect(await service.exit).toEqual({ code: 1, signal: null });
+      expect(service.stdout()).toMatch(/"msg":"cannot start".*"reason":"no such setting"/);
+    });
   });
 
   describe("observability", () => {

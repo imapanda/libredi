@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,5 +147,48 @@ func TestAGivenBackJobWaitsLongerTheLongerItWaited(t *testing.T) {
 				t.Fatalf("base %v, waited %v: %v, want from %v to twice that", c.base, c.waited, got, c.from)
 			}
 		}
+	}
+}
+
+// The deliveries to an endpoint that has all it may take stay in the queue, until it is stuck: they
+// are then taken again and fail, so that a person sees it.
+func TestBusyEndpointsAreLeftOutUntilTheyAreStuck(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	s := &Service{perEndpoint: 2, now: func() time.Time { return now }, senders: map[string]sender{
+		"test/slow": nil, "test/quick": nil}}
+	running := map[string]int{"test/slow": 2, "test/quick": 1, "": 4, "test/unknown": 3}
+	expect := func(when string, want ...string) {
+		t.Helper()
+		if got := s.busyGroups(running); !slices.Equal(got, want) {
+			t.Fatalf("%s: busy %q, want %q", when, got, want)
+		}
+	}
+	take := func() (release func()) {
+		t.Helper()
+		release, _, ok := s.slot("test/slow")
+		if !ok {
+			t.Fatal("no slot")
+		}
+		return release
+	}
+	expect("two deliveries taken, not started yet", "test/slow")
+	first, second := take(), take()
+	expect("its two slots taken", "test/slow")
+	now = now.Add(MaxBusyWait)
+	expect("for as long as it may", "test/slow")
+	now = now.Add(time.Second)
+	expect("for longer: it is stuck")
+
+	// One ends. Its job still runs for a moment, to be completed.
+	first()
+	expect("once a slot was freed", "test/slow")
+	second()
+	expect("and the other", "test/slow")
+	// Quiet for an hour, then a burst: a healthy endpoint, whose third delivery only has to wait.
+	now = now.Add(time.Hour)
+	_, _ = take(), take()
+	expect("full again, for a moment", "test/slow")
+	if _, fullFor, ok := s.slot("test/slow"); ok || fullFor > time.Minute {
+		t.Fatalf("a third delivery: %v, the endpoint full for %v", ok, fullFor)
 	}
 }

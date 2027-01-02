@@ -14,6 +14,12 @@
     "queue": "connectors_deliver",
     "concurrency": 2
   },
+  "connectionTest": {
+    "allowedDirs": ["/srv/partner/keys"]
+  },
+  "egress": {
+    "allow": ["sftp-gateway"]
+  },
   "endpoints": [
     {
       "name": "partner-drop",

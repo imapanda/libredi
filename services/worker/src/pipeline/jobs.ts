@@ -20,6 +20,25 @@ export const DELIVER_QUEUE = "connectors_deliver";
 /** The queue the worker reads what others tell it: the results of deliveries. */
 export const EVENTS_QUEUE = "worker_events";
 
+/*
+ * Whose job it is (#811): the groups of a queue are served in turn, so that one partner's 100,000
+ * files, or one slow server, do not hold the others back.
+ */
+
+/**
+ * The group of a job of MESSAGES_QUEUE: its partner, as the api names it at the intake, or its flow
+ * when no partner is known (the api, which does not know the flow yet, names the endpoint then).
+ */
+export const partnerGroup = (message: {
+  readonly environment: string;
+  readonly partner?: string;
+  readonly flowId: string;
+}): string => `${message.environment}/${message.partner ?? `flow/${message.flowId}`}`;
+
+/** The group of a job of DELIVER_QUEUE: its endpoint, as the connectors name it (senderKey). */
+export const endpointGroup = (environment: string, endpoint: string): string =>
+  `${environment}/${endpoint}`;
+
 const sha256 = { type: "string", pattern: "^[0-9a-f]{64}$" } as const;
 
 export const pipelineJobs = new JobTypes([
@@ -40,6 +59,22 @@ export const pipelineJobs = new JobTypes([
       type: "object",
       required: ["documents"],
       properties: { documents: { type: "array", minItems: 1, items: sha256 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    // The documents of a message that an earlier job left: a job maps for a few seconds, and sends
+    // the next with what was made of the first documents (`outputs`) by which mapping versions.
+    type: "message.map",
+    version: 2,
+    payloadSchema: {
+      type: "object",
+      required: ["documents", "outputs", "mappedWith"],
+      properties: {
+        documents: { type: "array", minItems: 1, items: sha256 },
+        outputs: { type: "array", items: sha256 },
+        mappedWith: { type: "array", maxItems: 16, items: { type: "string", maxLength: 300 } },
+      },
       additionalProperties: false,
     },
   },

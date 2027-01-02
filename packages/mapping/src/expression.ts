@@ -216,6 +216,30 @@ function analyse(ast: unknown): Analysis {
   };
 }
 
+/**
+ * How deep the evaluations of an expression can nest: as deep as its syntax tree, unless it writes
+ * a function, which may call itself (`function`, and the transform operator, whose parts are
+ * evaluated at each call). `Infinity` then, or for a tree that holds itself.
+ */
+function nesting(ast: unknown): number {
+  const known = new Map<object, number>();
+  const visit = (node: unknown): number => {
+    if (!isNode(node)) return 0;
+    const before = known.get(node);
+    if (before !== undefined) return before;
+    const { type } = node;
+    if (type === "lambda" || type === "transform") return Number.POSITIVE_INFINITY;
+    known.set(node, Number.POSITIVE_INFINITY); // while it is being read: met again, it holds itself
+    let deepest = 0;
+    for (const child of Object.values(node)) deepest = Math.max(deepest, visit(child));
+    // An array is not evaluated, its items are.
+    const depth = Array.isArray(node) ? deepest : deepest + 1;
+    known.set(node, depth);
+    return depth;
+  };
+  return visit(ast);
+}
+
 const isLiteral = (node: object): boolean => (node as { type?: unknown }).type === "unary";
 
 const unavailable = (name: string, details: Partial<MappingErrorData> = {}): MappingError =>
@@ -407,8 +431,16 @@ export function compileExpression(
   let analysis: Analysis;
   try {
     // No `timeout`: JSONata would count it for each expression, where the limit is the document's.
-    expression = jsonata(source, { stack: limits.maxDepth, sequence: limits.maxSequence });
-    analysis = analyse(expression.ast());
+    const guardrails = { stack: limits.maxDepth, sequence: limits.maxSequence };
+    expression = jsonata(source, guardrails);
+    const ast = expression.ast();
+    analysis = analyse(ast);
+    // JSONata counts the evaluations that have started and not ended, and it starts the groups of
+    // `rows{key: value}` all at once: more than a few hundred groups would count as a recursion
+    // (#724). For an expression that cannot nest deeper than the limit, that count is only of what
+    // is under way at once, and has a limit of its own. JSONata reads its options at each
+    // evaluation, so the expression is not parsed again.
+    if (nesting(ast) <= limits.maxDepth) guardrails.stack = limits.maxAtOnce;
   } catch (thrown) {
     throw explained(thrown, source, limits, functions);
   }

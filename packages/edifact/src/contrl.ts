@@ -1,5 +1,6 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
-import { ParseError, TokenizeError } from "./errors.ts";
+import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
+import { MAX_KEPT_TEXT, MAX_PARTS, MAX_RESPONSES } from "./limits.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
 import {
@@ -8,6 +9,7 @@ import {
   type SegmentData,
   serializeData,
 } from "./serialize.ts";
+import { isSimpleElement } from "./service-segments.ts";
 import type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
 import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE } from "./syntax-errors.ts";
 import type { Message, Segment } from "./tree.ts";
@@ -67,13 +69,14 @@ export interface ContrlOptions {
   readonly characterSet?: CharacterSet;
   /** Syntax version of the CONTRL. Default: that of the interchange answered, 3 if unknown. */
   readonly syntaxVersion?: "3" | "4";
-  /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
-  readonly always?: boolean;
   /**
-   * Mark the CONTRL as a test (UNB 0035 = 1), as a writer that sends nothing but tests does. The
-   * CONTRL of an interchange marked as a test always is one. Default false.
+   * Mark the CONTRL as a test (UNB 0035 is 1), as a writer that sends nothing but tests does. The
+   * CONTRL of an interchange that is a test always is one, so that a partner never takes the answer
+   * to a test for a real one. Default false.
    */
   readonly test?: boolean;
+  /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
+  readonly always?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
   readonly lineBreak?: string;
   /**
@@ -132,26 +135,28 @@ const SERVICE_TAGS: ReadonlySet<string> = new Set([
   "UNT",
 ]);
 
-/** The simple data elements of the service segments: an error there has no component. */
-const SIMPLE_ELEMENTS: Readonly<Record<string, readonly number[]>> = {
-  UNB: [5],
-  UNZ: [1, 2],
-  UNG: [1, 5, 6],
-  UNE: [1, 2],
-  UNH: [1],
-  UNT: [1, 2],
-};
+/** Whether a value can be written in these service characters: it needs no release character, or there is one. */
+function writable(value: string, separators: Separators): boolean {
+  const { component, element, release, repetition, terminator } = separators;
+  return (
+    release !== null ||
+    ![component, element, repetition, terminator].some(
+      (byte) => byte !== null && value.includes(String.fromCharCode(byte)),
+    )
+  );
+}
 
 /**
  * A value taken from the interchange answered, as the CONTRL may hold it: a character that the set
  * does not allow in data, or cannot encode (a control character, a lowercase letter in UNOA, a
  * letter outside the set), is "?". The file answered may hold such a character and be rejected for
- * it; the answer must not repeat it, or the CONTRL would not be valid itself.
+ * it; the answer must not repeat it, or the CONTRL would not be valid itself. So is a service
+ * character when there is no release character to write it with.
  */
 function echoer(set: CharacterSet, separators: Separators): (value: string) => string {
   const checker = new CharacterChecker(set, separators);
   const allowed = (char: string): boolean => {
-    if (findUnencodable(char, set) !== -1) {
+    if (findUnencodable(char, set) !== -1 || !writable(char, separators)) {
       return false;
     }
     const bytes = encodeText(char, set);
@@ -180,7 +185,8 @@ function position(note: ErrorNote): ElementData | null {
   if (note.element === null) {
     return null;
   }
-  const simple = note.tag !== null && SIMPLE_ELEMENTS[note.tag]?.includes(note.element) === true;
+  // A simple data element of a service segment has no component to name, not even one too many.
+  const simple = note.tag !== null && isSimpleElement(note.tag, note.element);
   const element = String(note.element + 1);
   return note.component === null || simple ? [element] : [element, String(note.component)];
 }
@@ -209,7 +215,11 @@ function messageSegments(
   echo: (value: string) => string,
   refused: string | null = null,
 ): SegmentData[] {
-  const head: ElementData[] = [echo(summary.reference), summary.identifier.slice(0, 4).map(echo)];
+  const identifier = summary.identifier.slice(0, MOST_OF_IDENTIFIER.length);
+  const head: ElementData[] = [
+    echo(cut(summary.reference, MAX_REFERENCE)),
+    identifier.map((part, i) => echo(cut(part, MOST_OF_IDENTIFIER[i]))),
+  ];
   const bad = summary.errorCount > 0 ? summary.firstError : null;
   if (bad === null) {
     return [
@@ -236,6 +246,25 @@ function messageSegments(
   ];
 }
 
+const MAX_REFERENCE = 14;
+/**
+ * The most characters of the identification and the qualifier of S002 and S003. The internal
+ * addresses after them are never cut: a network delivers the CONTRL by them.
+ */
+const MOST_OF_PARTY = [35, 4, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+/** ... and of the first four components of S009. */
+const MOST_OF_IDENTIFIER = [6, 3, 3, 3];
+
+/**
+ * What fits of a value of the interchange answered, which the CONTRL itself must not have longer
+ * than its place. "?" stands for the rest, as it does for a character that cannot be written: the
+ * first characters alone could be the name of another interchange, and reject that one.
+ */
+function cut(text: string, most = MAX_REFERENCE): string {
+  const characters = [...text];
+  return characters.length > most ? `${characters.slice(0, most - 1).join("")}?` : text;
+}
+
 const two = (n: number): string => String(n).padStart(2, "0");
 
 function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
@@ -243,8 +272,6 @@ function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
   const date = `${version === "4" ? year : year.slice(2)}${two(now.getUTCMonth() + 1)}${two(now.getUTCDate())}`;
   return [date, `${two(now.getUTCHours())}${two(now.getUTCMinutes())}`];
 }
-
-const MAX_REFERENCE = 14;
 
 /** The options are the caller's: a reference that cannot be written, or a date that is not one, is refused. */
 function checkOptions(
@@ -257,6 +284,7 @@ function checkOptions(
     reference.length === 0 ||
     reference.length > MAX_REFERENCE ||
     findUnencodable(reference, set) !== -1 ||
+    !writable(reference, summary.separators) ||
     new CharacterChecker(set, summary.separators).find(
       encodeText(reference, set),
       0,
@@ -264,7 +292,7 @@ function checkOptions(
     ) !== -1;
   if (bad) {
     throw new RangeError(
-      `reference must be 1 to ${MAX_REFERENCE} characters that ${set} allows, not ${JSON.stringify(reference)}`,
+      `reference must be 1 to ${MAX_REFERENCE} characters that ${set} and the service characters allow, not ${JSON.stringify(reference)}`,
     );
   }
   if (options.now !== undefined && Number.isNaN(options.now.getTime())) {
@@ -294,14 +322,15 @@ export function contrlData(
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
-  const party = (parts: readonly string[]): string[] => parts.map(echo);
+  const party = (parts: readonly string[]): string[] =>
+    parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
   // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).
   const uci: SegmentData = {
     tag: "UCI",
     elements: [
-      echo(summary.reference as string),
+      echo(cut(summary.reference as string, MAX_REFERENCE)),
       party(sender),
       party(recipient),
       ...(outcome !== "rejected"
@@ -440,12 +469,15 @@ export interface SegmentError {
   readonly position: number | null;
   /** The error that concerns the segment as a whole. */
   readonly code: string | null;
-  readonly elements: readonly {
-    readonly code: string | null;
-    /** In Libredi's numbering, as in {@link ErrorReport}. */
-    readonly element: number | null;
-    readonly component: number | null;
-  }[];
+  readonly elements: readonly ElementError[];
+}
+
+/** What a UCD says: a data element of the segment of its UCS. */
+export interface ElementError {
+  readonly code: string | null;
+  /** In Libredi's numbering, as in {@link ErrorReport}. */
+  readonly element: number | null;
+  readonly component: number | null;
 }
 
 export interface MessageAcknowledgement extends ErrorReport {
@@ -483,8 +515,21 @@ function statusOf(action: string): AcknowledgementStatus {
   return STATUS[action] ?? "unknown";
 }
 
+/** The value of a simple data element; "" when there is none. */
+const keptText = (segment: Segment, element: number): string =>
+  segment.excerpt(element, 1, MAX_KEPT_TEXT) ?? "";
+
+/** The first components of a composite, as written: {@link MAX_PARTS} of them at most. */
 function parts(segment: Segment, element: number): string[] {
-  return segment.element(element)?.components.map((component) => component.text()) ?? [];
+  const out: string[] = [];
+  for (let c = 1; c <= MAX_PARTS; c++) {
+    const text = segment.excerpt(element, c, MAX_KEPT_TEXT);
+    if (text === undefined) {
+      break;
+    }
+    out.push(text);
+  }
+  return out;
 }
 
 function whole(text: string | undefined): number | null {
@@ -499,8 +544,8 @@ function elementOf(text: string | undefined): number | null {
 }
 
 function errorOf(segment: Segment, first: number): ErrorReport {
-  const code = segment.text(first) ?? "";
-  const tag = segment.text(first + 1) ?? "";
+  const code = keptText(segment, first);
+  const tag = keptText(segment, first + 1);
   return {
     code: code === "" ? null : code,
     segment: tag === "" ? null : tag,
@@ -517,132 +562,153 @@ export interface ContrlReading {
    * too when a CONTRL message says something of no interchange (it has no UCI, or a UCM before it).
    */
   readonly complete: boolean;
-}
-
-interface Open {
-  head: InterchangeAcknowledgement;
-  messages: MessageAcknowledgement[];
-  segmentErrors: SegmentError[];
+  /** What stopped the reading, and where; null when the file was read to its end. */
+  readonly stopped: TokenizeError | ParseError | null;
 }
 
 /**
  * The acknowledgements in the CONTRL messages of a file, in file order: one for each UCI, with the
  * UCM segments that follow it and the UCS and UCD segments under those. Other messages are left
  * alone, and so is the group a message may be in. A file that is damaged does not throw: what was
- * read before the damage is returned, and `complete` is false.
+ * read before the damage is returned, and `complete` is false. So does a file of more than 100,000
+ * responses (`TOO_MANY_ACKNOWLEDGEMENTS`). An acknowledgement that was not read to its end is not
+ * returned: it might accept what the rest of it rejects.
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
-  const found: InterchangeAcknowledgement[] = [];
-  let complete = true;
+  const reader = new ResponseReader();
+  let whole = true;
+  let stopped: TokenizeError | ParseError | null = null;
   try {
     for (const message of parseMessages(bytes, options)) {
       if (message.unh.text(2, 1) === "CONTRL") {
-        if (!readMessage(message, found)) complete = false;
+        if (!reader.read(message)) whole = false;
       }
     }
   } catch (error) {
     if (!(error instanceof TokenizeError || error instanceof ParseError)) {
       throw error;
     }
-    complete = false;
+    stopped = error;
   }
-  return { acknowledgements: found, complete };
+  return { acknowledgements: reader.found, complete: whole && stopped === null, stopped };
 }
 
-/** False when a part of the message is under no UCI. */
-function readMessage(message: Message, found: InterchangeAcknowledgement[]): boolean {
-  let current: Open | null = null;
-  const before = found.length;
-  let orphan = false;
-  const closeMessage = (): void => {
-    const last = current?.messages.at(-1);
-    if (current !== null && last !== undefined && current.segmentErrors.length > 0) {
-      current.messages[current.messages.length - 1] = {
-        ...last,
-        segmentErrors: current.segmentErrors,
-      };
+/** An acknowledgement while its segments are read: each segment adds to a list, and copies none. */
+class ResponseReader {
+  readonly found: InterchangeAcknowledgement[] = [];
+  #head: InterchangeAcknowledgement | null = null;
+  #messages: MessageAcknowledgement[] = [];
+  /** Where a UCS goes: the errors of the last UCM; null before the first. */
+  #segmentErrors: SegmentError[] | null = null;
+  /** Where a UCD goes: the data elements of the last UCS; null before the first of a UCM. */
+  #elements: ElementError[] | null = null;
+  #responses = 0;
+  /** A UCM came before any UCI. */
+  #orphan = false;
+
+  /** False when a part of the message is under no UCI. */
+  read(message: Message): boolean {
+    const before = this.found.length;
+    this.#orphan = false;
+    for (let i = 1; i < message.segmentCount; i++) {
+      this.#segment(message.segment(i) as Segment, message);
     }
-    if (current !== null) {
-      current.segmentErrors = [];
+    this.#close();
+    return !this.#orphan && this.found.length > before;
+  }
+
+  #close(): void {
+    if (this.#head !== null) {
+      this.found.push(withOutcome(this.#head, this.#messages));
     }
-  };
-  const closeInterchange = (): void => {
-    closeMessage();
-    if (current !== null) {
-      found.push(withOutcome(current.head, current.messages));
-    }
-    current = null;
-  };
-  for (let i = 1; i < message.segmentCount; i++) {
-    const segment = message.segment(i) as Segment;
+    this.#head = null;
+    this.#messages = [];
+    this.#segmentErrors = null;
+    this.#elements = null;
+  }
+
+  #segment(segment: Segment, message: Message): void {
     switch (segment.tag) {
-      case "UCI": {
-        closeInterchange();
-        const action = segment.text(4) ?? "";
-        current = {
-          head: {
-            reference: segment.text(1) ?? "",
-            sender: parts(segment, 2),
-            recipient: parts(segment, 3),
-            action,
-            status: statusOf(action),
-            messages: [],
-            outcome: "unknown",
-            ...errorOf(segment, 5),
-          },
-          messages: [],
-          segmentErrors: [],
-        };
+      case "UCI":
+        this.#count(segment, message);
+        this.#close();
+        this.#head = interchangeResponse(segment);
         break;
-      }
-      case "UCM": {
-        if (current === null) {
-          orphan = true;
+      case "UCM":
+        this.#count(segment, message);
+        if (this.#head === null) {
+          this.#orphan = true;
         } else {
-          closeMessage();
-          const action = segment.text(3) ?? "";
-          current.messages.push({
-            reference: segment.text(1) ?? "",
-            identifier: parts(segment, 2),
-            action,
-            status: statusOf(action),
-            segmentErrors: [],
-            ...errorOf(segment, 4),
-          });
+          const segmentErrors: SegmentError[] = [];
+          this.#messages.push(messageResponse(segment, segmentErrors));
+          this.#segmentErrors = segmentErrors;
+          this.#elements = null;
         }
         break;
-      }
-      case "UCS": {
-        const code = segment.text(2) ?? "";
-        current?.segmentErrors.push({
-          position: whole(segment.text(1)),
-          code: code === "" ? null : code,
-          elements: [],
+      case "UCS":
+        this.#count(segment, message);
+        if (this.#segmentErrors !== null) {
+          const elements: ElementError[] = [];
+          this.#segmentErrors.push({
+            position: whole(segment.text(1)),
+            code: keptText(segment, 2) || null,
+            elements,
+          });
+          this.#elements = elements;
+        }
+        break;
+      case "UCD":
+        this.#count(segment, message);
+        this.#elements?.push({
+          code: keptText(segment, 1) || null,
+          element: elementOf(segment.text(2, 1)),
+          component: whole(segment.text(2, 2)),
         });
         break;
-      }
-      case "UCD": {
-        const last = current?.segmentErrors.at(-1);
-        const code = segment.text(1) ?? "";
-        if (current !== null && last !== undefined) {
-          current.segmentErrors[current.segmentErrors.length - 1] = {
-            ...last,
-            elements: [
-              ...last.elements,
-              {
-                code: code === "" ? null : code,
-                element: elementOf(segment.text(2, 1)),
-                component: whole(segment.text(2, 2)),
-              },
-            ],
-          };
-        }
-        break;
-      }
     }
   }
-  closeInterchange();
-  return !orphan && found.length > before;
+
+  #count(segment: Segment, message: Message): void {
+    this.#responses++;
+    if (this.#responses > MAX_RESPONSES) {
+      throw new ParseError(
+        ParseErrorCode.TooManyAcknowledgements,
+        `The file holds more than ${MAX_RESPONSES} UCI, UCM, UCS and UCD segments, the most that are read of one file`,
+        {
+          offset: segment.start,
+          ...message.interchange.locate(segment.start),
+          segment: segment.number,
+          tag: segment.tag,
+        },
+      );
+    }
+  }
+}
+
+function interchangeResponse(uci: Segment): InterchangeAcknowledgement {
+  const action = keptText(uci, 4);
+  return {
+    reference: keptText(uci, 1),
+    sender: parts(uci, 2),
+    recipient: parts(uci, 3),
+    action,
+    status: statusOf(action),
+    messages: [],
+    outcome: "unknown",
+    ...errorOf(uci, 5),
+  };
+}
+
+function messageResponse(ucm: Segment, segmentErrors: SegmentError[]): MessageAcknowledgement {
+  const action = keptText(ucm, 3);
+  return {
+    reference: keptText(ucm, 1),
+    identifier: parts(ucm, 2),
+    action,
+    status: statusOf(action),
+    segmentErrors,
+    ...errorOf(ucm, 4),
+  };
 }
 
 function withOutcome(
@@ -728,6 +794,44 @@ function sameParty(id: string, qualifier: string | undefined, written: readonly 
 }
 
 /**
+ * The interchanges sent under one reference, from one party to another, with the same qualifiers, in
+ * the order they were sent: an acknowledgement fits all of them or none.
+ */
+class SentAlike {
+  readonly #like: SentInterchange;
+  readonly #sent: { readonly one: SentInterchange; readonly at: number }[] = [];
+  #next = 0;
+
+  constructor(like: SentInterchange) {
+    this.#like = like;
+  }
+
+  add(one: SentInterchange, at: number): void {
+    this.#sent.push({ one, at });
+  }
+
+  fits({ sender, recipient }: InterchangeAcknowledgement): boolean {
+    const like = this.#like;
+    return (
+      sameParty(like.sender, like.senderQualifier, sender) &&
+      sameParty(like.recipient, like.recipientQualifier, recipient)
+    );
+  }
+
+  /** The first that no acknowledgement has matched; one that is listed twice is matched once. */
+  open(matched: ReadonlySet<SentInterchange>): { one: SentInterchange; at: number } | undefined {
+    while (this.#next < this.#sent.length && matched.has(this.#sent[this.#next]?.one as never)) {
+      this.#next++;
+    }
+    return this.#sent[this.#next];
+  }
+}
+
+/** One key for the three: JSON, so that no value can run into the next. */
+const nameOf = (reference: string, sender: string, recipient: string): string =>
+  JSON.stringify([reference, sender, recipient]);
+
+/**
  * Matches acknowledgements with the interchanges that were sent, by reference and parties. Each
  * sent interchange is matched once; a second acknowledgement of it is a problem, and what no
  * acknowledgement names is `pending`.
@@ -736,34 +840,40 @@ export function correlate(
   acknowledgements: readonly InterchangeAcknowledgement[],
   sent: readonly SentInterchange[],
 ): CorrelationResult {
-  const byReference = new Map<string, SentInterchange[]>();
-  for (const candidate of sent) {
-    const list = byReference.get(candidate.reference);
-    if (list === undefined) {
-      byReference.set(candidate.reference, [candidate]);
-    } else {
-      list.push(candidate);
-    }
-  }
+  // By reference and parties, then by qualifiers, so that an acknowledgement looks at what it can
+  // name, and not at every interchange of a reference that senders use again and again.
+  const references = new Set<string>();
+  const byName = new Map<string, Map<string, SentAlike>>();
+  sent.forEach((one, at) => {
+    references.add(one.reference);
+    const name = nameOf(one.reference, one.sender, one.recipient);
+    const groups = byName.get(name) ?? new Map<string, SentAlike>();
+    byName.set(name, groups);
+    const qualifiers = JSON.stringify([one.senderQualifier, one.recipientQualifier]);
+    const alike = groups.get(qualifiers) ?? new SentAlike(one);
+    groups.set(qualifiers, alike);
+    alike.add(one, at);
+  });
   const matched = new Set<SentInterchange>();
   const correlations = acknowledgements.map((acknowledgement): Correlation => {
-    const named = byReference.get(acknowledgement.reference) ?? [];
-    const same = named.filter(
-      (candidate) =>
-        sameParty(candidate.sender, candidate.senderQualifier, acknowledgement.sender) &&
-        sameParty(candidate.recipient, candidate.recipientQualifier, acknowledgement.recipient),
-    );
-    const open = same.find((candidate) => !matched.has(candidate));
+    const { reference, sender, recipient } = acknowledgement;
+    const groups = byName.get(nameOf(reference, sender[0] ?? "", recipient[0] ?? ""));
+    const fitting = [...(groups?.values() ?? [])].filter((alike) => alike.fits(acknowledgement));
+    const [open] = fitting
+      .map((alike) => alike.open(matched))
+      .filter((first) => first !== undefined)
+      .sort((a, b) => a.at - b.at);
     if (open !== undefined) {
-      matched.add(open);
-      return { acknowledgement, sent: open, problems: messageProblems(acknowledgement, open) };
+      matched.add(open.one);
+      const problems = messageProblems(acknowledgement, open.one);
+      return { acknowledgement, sent: open.one, problems };
     }
     const problem =
-      same.length > 0
+      fitting.length > 0
         ? "DUPLICATE_ACKNOWLEDGEMENT"
-        : named.length === 0
-          ? "UNKNOWN_INTERCHANGE"
-          : "PARTIES_DIFFER";
+        : references.has(reference)
+          ? "PARTIES_DIFFER"
+          : "UNKNOWN_INTERCHANGE";
     return { acknowledgement, sent: null, problems: [problem] };
   });
   return { correlations, pending: sent.filter((candidate) => !matched.has(candidate)) };
