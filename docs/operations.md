@@ -836,7 +836,8 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
-  identifier has no qualifier, and those whose reference is longer than 14 characters.
+  identifier has no qualifier. One whose reference is longer than 14 characters is now refused
+  (`VALUE_TOO_LONG`).
 
 ## Backups and restore
 
@@ -1183,8 +1184,10 @@ curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/
 ```
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
-"expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
-revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
+"expiresInDays":…,"assistant":…}`), or on the console's *API tokens* page; `assistant` is for an [AI
+assistant](mcp-remote.md), to which the api refuses what is left to a person. The last active admin
+token cannot be revoked, and the bootstrap token of `.env` is not rotated: create a named admin
+token instead.
 
 **Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
 create your own admin token with it at once (the bootstrap token stops working when you do).

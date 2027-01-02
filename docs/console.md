@@ -413,6 +413,10 @@ expiry dates, and whether they are revoked.
 - **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
   empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
   it*. Only a hash of it is kept.
+- **For an AI assistant**: tick the box. Whatever its role, such a token changes nothing in
+  production, promotes nothing, and manages no token and no secret; its calls are in the audit log
+  ([remote MCP server](mcp-remote.md)). It is an assistant's for good: a token made without the box
+  is replaced by another, then revoked.
 - **Replace** a token before it expires, or to change a secret: a new one is made with the same
   name, role and environments, for as many days, and shown once. The old one works for 24 hours
   more, the time to give the new one to its user, and is then refused

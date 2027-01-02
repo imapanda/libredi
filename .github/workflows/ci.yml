@@ -243,10 +243,14 @@ jobs:
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
+              - 'packages/mcp-text/**'
               # Its tests drive the real api, with the contracts of a mapping and a flow.
+              - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'
+              - 'contracts/overrides/**'
+              - 'docs/mapping-reference.md'
               - 'examples/onboarding/**'
               - 'services/api/**'
               - 'services/mcp/**'
@@ -428,7 +432,7 @@ jobs:
       - name: The pages of docs/ that tests of the services keep
         run: |
           pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts
-          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts src/docs.test.ts
+          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts src/docs.test.ts src/reference.test.ts
           pnpm --filter @libredi/web exec vitest run src/features/errors/catalogue.test.ts
       - name: The API types and client regenerate to what is committed
         run: |
