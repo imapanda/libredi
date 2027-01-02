@@ -11,6 +11,7 @@ import {
   ArchivedFile,
   DateTimeInput,
   Message,
+  MessageAcknowledgements,
   MessageBulkReplay,
   type MessageBulkReplayItem,
   MessageBulkReplayResult,
@@ -134,6 +135,19 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
         : processingOf(history.transitions),
     ),
     replayedWith: history.replayedWith?.map((ref) => ({ ...ref })) ?? null,
+    acknowledgements: {
+      requested: history.acknowledgements.requested,
+      awaitedSince: history.acknowledgements.awaitedSince?.toISOString() ?? null,
+      count: history.acknowledgements.count,
+      items: history.acknowledgements.items.map((item) => ({
+        ...item,
+        at: item.at.toISOString(),
+        file: { ...item.file },
+        deliveredAt: item.deliveredAt?.toISOString() ?? null,
+        failedAt: item.failedAt?.toISOString() ?? null,
+        error: item.error === null ? null : { ...item.error },
+      })),
+    },
   };
 }
 
@@ -452,7 +466,7 @@ export function registerMessageRoutes(
     api.post(
       "/messages",
       {
-        config: { access: "operator", readsBody: true },
+        config: { access: "operator", assistant: true, readsBody: true },
         schema: {
           querystring: IntakeQuery,
           headers: IntakeHeaders,
@@ -676,7 +690,7 @@ export function registerMessageRoutes(
           : await intake.file(message.id, request.params.sha256);
       if (file === undefined) {
         return sendProblem(request, reply, 404, {
-          detail: "This message has no document or output file with this SHA-256.",
+          detail: "This message has no document, output file or acknowledgement with this SHA-256.",
         });
       }
       return sendFile(reply, file.name, file);
@@ -684,13 +698,17 @@ export function registerMessageRoutes(
   );
 
   /**
-   * Who may replay in an environment, decided for #98 on 2026-12-04: operators in test, admins of
-   * production there. The reason of a refusal, or undefined.
+   * Who may replay, or send a CONTRL again, in an environment, decided for #98 on 2026-12-04:
+   * operators in test, admins of production there. The reason of a refusal, or undefined.
    */
-  const roleRefusal = (request: FastifyRequest, environment: string): string | undefined => {
+  const roleRefusal = (
+    request: FastifyRequest,
+    environment: string,
+    what = "A message of production is replayed",
+  ): string | undefined => {
     const role = request.token?.role ?? "viewer";
     return replayPolicy.isProduction(environment) && !roleAllows(role, "admin")
-      ? `A message of production is replayed by an admin of production; the token has the ${role} role.`
+      ? `${what} by an admin of production; the token has the ${role} role.`
       : undefined;
   };
 
@@ -796,7 +814,7 @@ export function registerMessageRoutes(
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/:id/replay",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({
           environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -833,10 +851,72 @@ export function registerMessageRoutes(
     },
   );
 
+  /** Why a CONTRL is not sent again. */
+  const NOT_SENT_AGAIN = {
+    "not-failed":
+      "The delivery of this acknowledgement was not given up: it is under way, or the partner has it.",
+    "no-job":
+      "The delivery of this acknowledgement is no longer in the dead-letter queue of the connectors: it was sent again, or removed, by hand.",
+  } as const;
+
+  app.withTypeProvider<ZodTypeProvider>().post(
+    "/environments/:environment/messages/:id/acknowledgements/:sha256/resend",
+    {
+      config: { access: "operator" },
+      schema: {
+        params: z.strictObject({
+          environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+          id: z.string(),
+          sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        }),
+        response: { 200: MessageAcknowledgements },
+      },
+    },
+    async (request, reply) => {
+      const { environment, id, sha256 } = request.params;
+      const audited = (outcome: "success" | "refused", details: Record<string, string>) =>
+        log === undefined
+          ? undefined
+          : audit(log, request, {
+              action: "message.resend-acknowledgement",
+              environment,
+              targetType: "message",
+              targetId: id,
+              outcome,
+              details: { sha256, ...details },
+            });
+      const unknown = () =>
+        sendProblem(request, reply, 404, {
+          detail: "This message sent no acknowledgement with this SHA-256.",
+        });
+      if (!MESSAGE_ID.test(id)) return unknown();
+      const refusal = roleRefusal(
+        request,
+        environment,
+        "An acknowledgement of production is sent again",
+      );
+      if (refusal !== undefined) {
+        await audited("refused", { refusal: "role" });
+        return sendProblem(request, reply, 403, { detail: refusal });
+      }
+      const outcome = await intake.resendAcknowledgement(environment, id, sha256);
+      if (outcome === "unknown") return unknown();
+      if (outcome !== "sent") {
+        await audited("refused", { refusal: outcome });
+        return sendProblem(request, reply, 409, { detail: NOT_SENT_AGAIN[outcome] });
+      }
+      await audited("success", {});
+      const history = await intake.history(id);
+      // Removed by retention between the two: there is nothing left to show.
+      if (history === undefined) return unknown();
+      return historyView(history).acknowledgements;
+    },
+  );
+
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/replays",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({ environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/) }),
         headers: BulkHeaders,
