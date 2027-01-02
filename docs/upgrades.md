@@ -45,15 +45,30 @@ run. So:
   Never `VALIDATE` that constraint while any is left: it would fail.
 
 **The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
-connectors from before it refuse a job with a field they do not know. Upgrade the connectors
-before the worker, or both together, as a normal upgrade does.
+connectors from before it refuse a job with a field they do not know. The other way round, the
+connectors since #486 refuse the file name that a worker from before gave its alert mails
+(`[Libredi] Production: message ….txt`, with a colon): such a job fails as `INVALID_JOB`, and the
+alert is lost. So neither order is safe while deliveries wait. Upgrade the worker and the
+connectors together, as a normal upgrade does, with no alert left to deliver. `install.sh
+--upgrade` stops both at once and does not wait: before you run it, stop the worker, leave the
+connectors running, and wait until this gives 0. It counts the alert mails of the former version
+that still wait, not the files.
+
+```bash
+docker compose stop worker
+docker compose exec -T postgres psql -U libredi -d libredi -Atc "SELECT count(*) FROM pgmq.q_connectors_deliver WHERE message -> 'payload' ->> 'fileName' LIKE '[Libredi]%:%'"
+```
+
+When it does not reach 0, the mail server does not take them: upgrade all the same, and read on the
+console the messages they are about. A letter in `connectors_deliver_dlq` that the connectors
+refused for its name is an alert nobody received: the message it is about is on the console.
 
 ## Running an upgrade
 
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade (and files set aside while the api
+Since 1.0.0-rc.1, these changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
@@ -76,6 +91,21 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   `deliver.foreignWait`.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
+  ends with a space or a dot, runs no more: the `file-names` check lists them
+  ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Partner overrides** (#711): the worker now applies those in the settings of a flow
+  (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
+  test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
+  `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
+  api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
+- **What goes to partners** (#604, #608, migration 0036): the test environment marks every
+  interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
+  marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
+  whose settings hold `envelope.test`, or a `fileNames` it does not know, which 1.0.0-rc.1 took:
+  remove them from the documents and scripts you send. In production the names change only where two
+  partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
+  reads the names of your test files.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -222,6 +252,7 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
 
 ## Rules for changes
 
