@@ -1,5 +1,7 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
+import { EnvelopeChecker } from "./envelope.ts";
 import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
+import { type IssueCode, makeIssue } from "./issues.ts";
 import { MAX_KEPT_TEXT, MAX_PARTS, MAX_RESPONSES } from "./limits.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
@@ -12,7 +14,7 @@ import {
 import { isSimpleElement } from "./service-segments.ts";
 import type { ErrorNote, GroupSummary, InterchangeSummary, MessageSummary } from "./summary.ts";
 import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE, TOO_MANY_GROUPS } from "./syntax-errors.ts";
-import type { Message, Segment } from "./tree.ts";
+import type { Envelope, Message, Segment } from "./tree.ts";
 import { type ValidateOptions, type ValidationReport, validate } from "./validate.ts";
 
 /*
@@ -83,8 +85,8 @@ export interface ContrlOptions {
    * Reject the interchange whatever its own validation says: the file it came in is not taken. A
    * receiver that processes a file whole or not at all, as the worker does, must not accept the
    * good messages of a file it fails. The UCI says 4, with the interchange's own error if it has
-   * one; the UCMs name the messages at fault only, since a rejected interchange rejects all of its
-   * messages. Default false.
+   * one; below it come the groups and the messages at fault only, each with its error, since a
+   * rejected interchange rejects all of its messages. Default false.
    */
   readonly rejected?: boolean;
   /**
@@ -100,15 +102,16 @@ export interface ContrlOptions {
   readonly refusedInterchange?: (interchange: InterchangeSummary) => string | null;
 }
 
-/** How the interchange was received: accepted whole, in part, or rejected. */
+/**
+ * How the interchange was received: accepted whole, in part, or rejected. A CONTRL message at fault
+ * counts here, for the receiver to know, though no answer says it to the partner.
+ */
 export function outcomeOf(summary: InterchangeSummary): AcknowledgementOutcome {
   if (summary.errorCount > 0) {
     return "rejected";
   }
   const bad = ({ errorCount }: { readonly errorCount: number }) => errorCount > 0;
-  return summary.groups.some(bad) || answerable(summary).some(bad)
-    ? "partially_rejected"
-    : "accepted";
+  return summary.groups.some(bad) || summary.messages.some(bad) ? "partially_rejected" : "accepted";
 }
 
 /**
@@ -621,10 +624,12 @@ export interface ContrlReading {
   /** The acknowledgements found, in file order. */
   readonly acknowledgements: readonly InterchangeAcknowledgement[];
   /**
-   * The whole file was read, and each of its CONTRL messages was whole. False when it is damaged:
-   * what comes before the damage is here, and after a CONTRL that has no UNT, what follows it. False
-   * too when a part of a CONTRL is about nothing: it has no UCI, or a UCM comes before it, or a UCS
-   * before any UCM. It could be a rejection.
+   * The whole file was read, and all of it understood. False when it is damaged: what comes before
+   * the damage is here, and after a message that is not whole (it has no UNT, or a UNT that counts
+   * more segments), what follows it. False when the envelopes say that something is missing: no UNZ,
+   * a wrong count or reference, a segment outside the messages. False too when a part of a CONTRL is
+   * about nothing: it has no UCI, or a UCM comes before it, or a UCS before any UCM. What is missing
+   * or not understood could be a rejection.
    */
   readonly complete: boolean;
   /** What is wrong, first of all, and where; null when `complete`. */
@@ -641,15 +646,21 @@ export interface ContrlReading {
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
   const reader = new ResponseReader();
+  const whole = new Wholeness();
   let stopped: TokenizeError | ParseError | null = null;
   try {
-    for (const message of parseMessages(bytes, options)) {
-      if (message.unh.excerpt(2, 1, MAX_KEPT_TEXT) !== "CONTRL") {
-        continue;
+    for (const item of parseMessages(bytes, options).items()) {
+      // Every message is read, whatever was wrong with one before it.
+      const isWhole = whole.item(item);
+      stopped ??= whole.found;
+      if (
+        isWhole &&
+        item.kind === "message" &&
+        item.unh.excerpt(2, 1, MAX_KEPT_TEXT) === "CONTRL"
+      ) {
+        const orphan = reader.read(item);
+        stopped ??= orphan;
       }
-      // Each is read, whatever was wrong with one before it.
-      const wrong = message.closed ? reader.read(message) : noUnt(message);
-      stopped ??= wrong;
     }
   } catch (error) {
     if (!(error instanceof TokenizeError || error instanceof ParseError)) {
@@ -657,21 +668,58 @@ export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): Contr
     }
     stopped ??= error;
   }
+  whole.end(stopped === null);
+  stopped ??= whole.found;
   return { acknowledgements: reader.found, complete: stopped === null, stopped };
 }
 
-/** A CONTRL without its UNT may have been cut between two segments, before the one that rejects. */
-function noUnt({ unh, interchange }: Message): ParseError {
-  return new ParseError(
-    ParseErrorCode.MessageNotClosed,
-    "The CONTRL message that starts here has no UNT: what it says may not be all that it had to say",
-    {
-      offset: unh.start,
-      ...interchange.locate(unh.start),
-      segment: unh.number,
-      tag: unh.tag,
+/** The issues of an envelope that say that a part of the file is missing, or not where it was. */
+const NOT_WHOLE: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  "MISSING_ENVELOPE_SEGMENT",
+  "UNEXPECTED_SEGMENT",
+  "UNT_COUNT_MISMATCH",
+  "UNT_REFERENCE_MISMATCH",
+  "UNE_COUNT_MISMATCH",
+  "UNE_REFERENCE_MISMATCH",
+  "UNZ_COUNT_MISMATCH",
+  "UNZ_REFERENCE_MISMATCH",
+]);
+
+/**
+ * Whether the file is whole, by its envelopes: one cut between two segments reads well to its end,
+ * and the segment that rejects may have been after the cut.
+ */
+class Wholeness {
+  /** What is wrong, first of all. */
+  found: ParseError | null = null;
+  /** The UNT of the message being read does not agree with it. */
+  #wrongUnt = false;
+  readonly #envelopes = new EnvelopeChecker({
+    add: (draft, locate) => {
+      this.#wrongUnt ||= draft.code.startsWith("UNT_");
+      if (this.found === null && NOT_WHOLE.has(draft.code)) {
+        const { offset, segment, tag } = draft;
+        const detail = `${makeIssue(draft, locate).message} What the CONTRL says may not be all that it had to say`;
+        const at = { offset, ...locate(offset), segment, tag };
+        this.found = new ParseError(ParseErrorCode.NotWhole, detail, at);
+      }
     },
-  );
+  });
+
+  /** Reads the next item, and says whether it is whole itself. */
+  item(item: Message | Envelope): boolean {
+    this.#wrongUnt = false;
+    if (item.kind === "message") {
+      this.#envelopes.message(item);
+      return item.closed && !this.#wrongUnt;
+    }
+    this.#envelopes.envelope(item);
+    return true;
+  }
+
+  end(complete: boolean): void {
+    this.#envelopes.finish(complete);
+  }
 }
 
 /** The segments of a CONTRL that say something of an interchange, or of a part of it. */

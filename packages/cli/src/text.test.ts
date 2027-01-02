@@ -31,7 +31,7 @@ describe("the text of an issue", () => {
       interchanges: [],
     };
     const out = [
-      ...textReport({ file: "f.edi", bytes: 0, directories: [], overrides: [] }, report, [], []),
+      ...textReport({ file: "f.edi", bytes: 0, directories: [], overrides: [] }, report, [], null),
     ].join("");
     expect(out).toContain("\n  NAD has ?[31mQQQ? and?error FORGED at line 1\n");
     expect(out).toContain("Hint: Hint with ? bell");

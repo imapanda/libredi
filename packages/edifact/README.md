@@ -178,6 +178,7 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
 | `TOO_MANY_RECORDS` | The file has more than 1,000,000 messages and runs of segments between messages; or, for `validate` with `summary` and `acknowledge`, more than 100,000 interchanges and messages together. |
 | `TOO_MANY_ISSUES` | `validate`: the file has more than 1,000,000 issues. |
 | `TOO_MANY_ACKNOWLEDGEMENTS` | `readContrl`: the file has more than 100,000 `UCI`, `UCF`, `UCM`, `UCS` and `UCD` segments together. |
+| `ACKNOWLEDGEMENT_NOT_WHOLE` | `readContrl`: the envelopes of the file say that a part of it is missing or out of its place: no `UNT` or `UNZ`, a wrong count or reference, a segment outside the messages. |
 | `RESPONSE_OF_NOTHING` | `readContrl`: a CONTRL message, or a segment of one, does not say what it answers: no `UCI` is above it, or no `UCM` for a `UCS` or a `UCD`. |
 
 ### Limits
@@ -588,8 +589,8 @@ rejected) and, when that level is at fault, its first error:
   record of what it was (`notAnswered: "no_address"`).
 - **Rejected with the file** (`rejected: true`, #540): for a receiver that takes a file whole or not
   at all, as the worker does. Every interchange answered is rejected, whatever its own validation
-  says: `UCI` action 4, with the interchange's own first error if it has one, and below it only the
-  groups and the messages at fault, which say why. A message without fault is not accepted: a
+  says: `UCI` action 4, with the interchange's own first error if it has one, and below it only
+  the groups and the messages at fault, each with its own error. A message without fault is not accepted: a
   rejected interchange rejects all of its messages, and the partner sends it again whole.
 - **UNB 0031 is honoured**: a CONTRL is written for an interchange whose UNB asks for one (its ninth
   element is `1`). With `2`, of syntax 4, the sender only wants to know that it arrived: a `UCI` with
@@ -599,7 +600,8 @@ rejected) and, when that level is at fault, its first error:
   `summary` is there to log.
 - **An acknowledgement is not acknowledged**: an interchange that holds CONTRL messages only is never
   answered (`"only_acknowledgements"`), whatever it asks and whatever is wrong with it, or two
-  systems would answer each other for ever. One with other messages too is answered for those.
+  systems would answer each other for ever. One with other messages too is answered for
+  those. An error in a CONTRL message is in the report and in the `outcome`, for the receiver.
 - It takes the service characters of the interchange answered, and its character set and syntax
   version unless `characterSet` and `syntaxVersion` say otherwise, and is marked as a test when the
   interchange is one (`testIndicator`), or with `test: true`; the date and time are UTC and come from
@@ -624,9 +626,10 @@ messages it names, each with its action and its error, and an `outcome`:
 - `rejected`; `received` (action 8), which says nothing of what became of it;
 - `unknown`: an action is none of 4, 7 and 8. It could be a rejection.
 
-A file that is cut gives the acknowledgements that are whole, and `complete` is false; so it is for
-a CONTRL without its UNT, and for a part that does not say what it answers. Do not apply such a
-file without a person: what is missing could reject what the rest accepts.
+A file that is cut gives the acknowledgements that are whole, and `complete` is false; so it is when
+the envelopes say that something is missing (a CONTRL without its UNT, or with a wrong count in it,
+a file without its UNZ), and when a part does not say what it answers. Do not apply such a file
+without a person: what is missing could reject what the rest accepts.
 
 `correlate(acknowledgements, sent)` finds the interchange that each one answers, by its reference and
 its parties (`UNKNOWN_INTERCHANGE`, `PARTIES_DIFFER`), once: a second answer is a

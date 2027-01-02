@@ -1,8 +1,8 @@
 import {
+  type ContrlReading,
   type ErrorReport,
   formatIssue,
   type GroupSummary,
-  type InterchangeAcknowledgement,
   type InterchangeSummary,
   type MessageSummary,
   type Segment,
@@ -97,9 +97,12 @@ function reason({ code, segment }: ErrorReport): string {
     : `, error ${plain(code)}${segment === null ? "" : ` in ${plain(segment)}`}`;
 }
 
-function* acknowledgements(found: readonly InterchangeAcknowledgement[]): Generator<string> {
+function* acknowledgements({ acknowledgements, stopped }: ContrlReading): Generator<string> {
   yield "\nAcknowledgements (CONTRL)\n";
-  for (const one of found) {
+  if (stopped !== null) {
+    yield `  Not all of it could be read: ${plain(stopped.detail)} (line ${stopped.line}, column ${stopped.column})\n`;
+  }
+  for (const one of acknowledgements) {
     yield `  Interchange ${plain(one.reference)} (${party(one.sender)} -> ${party(one.recipient)}): ${one.outcome.replace("_", " ")}${reason(one)}\n`;
     for (const group of one.groups) {
       yield `    Group ${plain(group.reference)}: ${group.status}${reason(group)}\n`;
@@ -116,7 +119,7 @@ export function* textReport(
   head: Head,
   report: ValidationReport,
   events: Iterable<Event>,
-  found: readonly InterchangeAcknowledgement[],
+  found: ContrlReading | null,
 ): Generator<string> {
   yield `${plain(head.file)}: ${count(head.bytes, "byte")}, ${count(report.interchanges.length, "interchange")}, ${count(report.messageCount, "message")}\n`;
   const tail = [
@@ -173,7 +176,7 @@ export function* textReport(
         break;
     }
   }
-  if (found.length > 0) {
+  if (found !== null) {
     yield* acknowledgements(found);
   }
 }

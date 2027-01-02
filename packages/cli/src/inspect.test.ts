@@ -883,6 +883,25 @@ describe("the JSON", () => {
     );
   });
 
+  it("says when a CONTRL is not whole, or has a part that answers nothing", async () => {
+    const file = `${UNB}UNH+1+CONTRL:D:3:UN'UCM+1+ORDERS:D:96A:UN+4+12'UCI+R9+B:1+A:1+7'UNT+4+1'UNZ+1+R1'`;
+    const report = await json(file);
+    expect(report.acknowledgements).toMatchObject([{ reference: "R9", outcome: "accepted" }]);
+    expect(report.acknowledgementsStopped).toMatchObject({
+      code: "RESPONSE_OF_NOTHING",
+      segment: 3,
+      tag: "UCM",
+      line: 1,
+    });
+    const { out } = await cli(["inspect", "-", "--no-tree"], {
+      stdin: new TextEncoder().encode(file),
+    });
+    expect(out).toMatch(
+      /Not all of it could be read: The UCM segment here .* \(line 1, column \d+\)/,
+    );
+    expect((await json(`${UNB}${MSG}UNZ+1+R1'`)).acknowledgementsStopped).toBeNull();
+  });
+
   it("names the registries it used", async () => {
     const { out } = await cli([
       "inspect",

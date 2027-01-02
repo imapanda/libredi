@@ -207,7 +207,8 @@ export class Summaries {
     const pending = this.#pendingInGroups.get(segment.number);
     if (pending !== undefined) {
       this.#pendingInGroups.delete(segment.number);
-      this.#merge(this.#groupOf(interchange, segment.number) ?? interchange, pending);
+      const group = this.#group === null ? undefined : interchange.groups[this.#group];
+      this.#merge(group ?? interchange, pending);
     }
     if (tag === "UNE") {
       this.#group = null;

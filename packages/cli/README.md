@@ -139,6 +139,7 @@ segment or message.
 | `issues` | The first issues in file order, as `validate` gives them: `code`, `severity`, `layer`, `position` (`segment`, `tag`, `element`, `component`, `repetition`), `expected`, `found`, `message`, `hint`, `offset`, `line`, `column` |
 | `interchanges` | One object for each interchange, below |
 | `acknowledgements` | What the CONTRL messages of the file say, as [`readContrl`](../edifact/README.md#acknowledge-contrl) gives them; `[]` for a file with none |
+| `acknowledgementsStopped` | Null when all of these messages was read. Otherwise the first thing wrong (`code`, `message`, `segment`, `tag`, `offset`, `line`, `column`): something may be missing above, such as a rejection |
 
 An interchange has `index` (from 0), `reference`, `sender` and `recipient` (`id`, `qualifier`,
 `address`, or null), `syntaxIdentifier`, `syntaxVersion`, `characterSet`, `una`,

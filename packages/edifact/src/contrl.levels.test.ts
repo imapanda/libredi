@@ -225,6 +225,14 @@ describe("an interchange with groups", () => {
     expect(last.slice(0, -1)).toEqual([`${UCI}+7`, `${UCF("G2")}+7`, `${UCM(2)}+7`]);
   });
 
+  it("charges what is wrong with a UNE that closes nothing to no group", () => {
+    const stray = "UNE+1+G\x01'";
+    const file = `${unb()}${group("G1", order(1))}${stray}${unz(1)}`;
+    const { interchanges } = validate(bytesOf(file), { summary: true });
+    expect(interchanges[0]?.groups).toMatchObject([{ reference: "G1", errorCount: 0 }]);
+    expect(interchanges[0]?.errorCount).toBe(2);
+  });
+
   it("names, in a file that is not taken, the groups and messages at fault only", () => {
     const bad = order(1).replace("UNT+9", "UNT+8");
     const file = `${unb()}${group("G1", order(1))}${group("G2", bad, order(2))}${unz(2)}`;
@@ -286,9 +294,27 @@ describe("interchanges that hold acknowledgements", () => {
   });
 
   it("are answered as if they had none when they hold business messages too", () => {
+    expect(saysOf(`${unb()}${order(1)}${contrl(2)}${unz(2)}`)).toEqual([`${UCI}+7`, `${UCM(1)}+7`]);
+  });
+
+  it("tell the receiver of their own errors, and not the partner", () => {
     const broken = contrl(2).replace("UNT+3", "UNT+4");
-    const file = `${unb()}${order(1)}${broken}${unz(2)}`;
-    expect(saysOf(file)).toEqual([`${UCI}+7`, `${UCM(1)}+7`]);
+    const answers = (file: string) =>
+      acknowledge(bytesOf(file), { reference: "C1", now: NOW }).interchanges[0];
+    const mixed = answers(`${unb()}${order(1)}${broken}${unz(2)}`);
+    expect(mixed?.outcome).toBe("partially_rejected");
+    expect(textOf(mixed?.contrl as Uint8Array)).not.toContain("CONTRL:D:3:UN+4");
+    expect(readContrl(mixed?.contrl as Uint8Array).acknowledgements).toMatchObject([
+      { status: "accepted", messages: [{ reference: "1", status: "accepted" }] },
+    ]);
+    expect(answers(`${unb()}${broken}${unz(1)}`)).toMatchObject({
+      outcome: "partially_rejected",
+      contrl: null,
+    });
+    expect(answers(`${unb()}${contrl(1)}${unz(2)}`)).toMatchObject({
+      outcome: "rejected",
+      contrl: null,
+    });
   });
 });
 
@@ -500,9 +526,13 @@ describe("a CONTRL as partners write them", () => {
         acknowledgements.map((a) => a.outcome),
         `cut at ${cut}`,
       ).toEqual(cut >= whole ? ["partially_rejected"] : []);
-      if (cut > start && cut < whole) {
-        expect(complete, `cut at ${cut}`).toBe(false);
-        expect(stopped?.code).toMatch(/^(UNEXPECTED_END_OF_FILE|MISSING_ENVELOPE_SEGMENT)$/);
+      // Whole only with its UNZ: another CONTRL may have been before it, or after the cut.
+      if (cut > start) {
+        expect(complete, `cut at ${cut}`).toBe(cut === text.length);
+        expect(stopped === null).toBe(complete);
+        expect(stopped?.code ?? "").toMatch(
+          /^(UNEXPECTED_END_OF_FILE|ACKNOWLEDGEMENT_NOT_WHOLE|)$/,
+        );
       }
     }
   });
@@ -516,7 +546,30 @@ describe("a CONTRL as partners write them", () => {
     expect(reading.acknowledgements.map((a) => a.reference)).toEqual(["IC2"]);
     expect(reading).toMatchObject({
       complete: false,
-      stopped: { code: "MISSING_ENVELOPE_SEGMENT", offset: head.length, segment: 2, tag: "UNH" },
+      stopped: { code: "ACKNOWLEDGEMENT_NOT_WHOLE", segment: 4, tag: "UNH" },
     });
+    expect(reading.stopped?.message).toContain("UNT");
+  });
+
+  it("is not whole when its envelopes say that something is missing, or out of its place", () => {
+    const head = "UNB+UNOA:3+THEM:14+US:14+301015:0900+C1'";
+    const body = `UNH+1+CONTRL:D:3:UN'${UCI}+7'${UCM(1)}+7'`;
+    for (const [name, text, found, tag] of [
+      // Lines were lost: one of them may have rejected a message.
+      ["the count of UNT", `${head}${body}UNT+6+1'UNZ+1+C1'`, 0, "UNT"],
+      ["the reference of UNT", `${head}${body}UNT+4+2'UNZ+1+C1'`, 0, "UNT"],
+      ["the count of UNZ", `${head}${body}UNT+4+1'UNZ+2+C1'`, 1, "UNZ"],
+      ["no UNZ", `${head}${body}UNT+4+1'`, 1, null],
+      ["a segment after UNT", `${head}${body}UNT+4+1'${UCM(2)}+4+12'UNZ+1+C1'`, 1, "UCM"],
+    ] as const) {
+      const { complete, stopped, acknowledgements } = readContrl(bytesOf(text));
+      expect(complete, name).toBe(false);
+      expect(stopped, name).toMatchObject({ code: "ACKNOWLEDGEMENT_NOT_WHOLE" });
+      if (tag !== null) {
+        expect(stopped?.tag, name).toBe(tag);
+      }
+      // What is whole is given, and a message that is not is left out.
+      expect(acknowledgements, name).toHaveLength(found);
+    }
   });
 });
