@@ -113,6 +113,21 @@ that backup with the new private key where that key is (`verify-backup.sh --iden
 token still works until the end of the grace period and cannot be rotated again. Create a new one
 with the same role before then, and revoke the one whose secret was lost.
 
+### A rotation that cannot end
+
+A rotation that was under way when the database was lost has nothing to go on from, and a restore does
+not start before it ends. Its file in `.rotation/` holds the old and the new secret: move it to a place
+that only you read, [restore](backup.md#restore), and then:
+
+| Its file | After the restore |
+| --- | --- |
+| `database-passwords` | Nothing to do, on a new volume: PostgreSQL starts with the passwords of `.env` |
+| `connectors-token` | The backup does not know the new token. Put the old one, after `# old SECRET=`, back in the file of the connectors' token (`intake.token.file` of `connectors.json`), and restart the connectors |
+| `sealing-keys-finish` | What is stored is sealed to the old keys again. Put those you kept back in `LIBREDI_SEAL_PRIVATE_KEYS`, after the one in use, before you start the services |
+| The others | Move the file back, and run the same command again: it goes on |
+
+Delete the file once the services run.
+
 ### New host keys for the SFTP gateway
 
 Every partner has pinned the fingerprint of the gateway's host key: on the day it changes, their

@@ -160,7 +160,7 @@ fi
 rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
 again=$(sed -n 's/^COMMAND=//p' "$repo/.rotation/$rotation" 2>/dev/null | head -n 1)
 [ -z "$rotation" ] ||
-  fail "a rotation of the secrets did not end: run scripts/rotate.sh ${again:-$rotation} again first (docs/security-operations.md#rotations)"
+  fail "a rotation of the secrets did not end: run scripts/rotate.sh ${again:-$rotation} again first. With a database that is lost, it cannot end: move .rotation/$rotation to a place that only you read, then restore (docs/security-operations.md#a-rotation-that-cannot-end)"
 
 # 1. Check the backup: where it comes from, then the checksums of its files, without the key. All on a
 # copy that only the caller can write, so that what is restored, as the superuser, is what was checked,
