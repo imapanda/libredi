@@ -238,6 +238,7 @@ export function compileMapping(
       const run: Run = {
         time: new Allowance(limits.timeoutMs, spent),
         scale: new Scale(limits),
+        indexes: new WeakMap(),
         over: false,
         last: undefined,
       };

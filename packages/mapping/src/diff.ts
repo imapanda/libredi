@@ -13,7 +13,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-const member = (path: string, key: string): string =>
+/** A path and the name of a property after it, in quotes when a dot would not do. */
+export const member = (path: string, key: string): string =>
   IDENTIFIER.test(key) ? (path === "" ? key : `${path}.${key}`) : `${path}[${JSON.stringify(key)}]`;
 
 /**

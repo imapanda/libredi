@@ -495,6 +495,13 @@ function clashingIdentifier(partner: Partner, others: readonly Partner[]): strin
 type Settings = Readonly<Record<string, unknown>>;
 
 /**
+ * The workers of the services that are given none, as in the tests: the same for all of them, since
+ * each starts a process. They start with the first mapping, stop after a while without one, and
+ * keep nothing alive.
+ */
+const SHARED = { fixtures: new PooledFixtureRunner(), checker: new MappingChecker() };
+
+/**
  * Partners, endpoints, mappings and flows. Configuration is made in a test environment and
  * reaches production by promotion only, through the fixtures of its mappings
  * (docs/architecture.md): flows cannot be created or changed in production directly.
@@ -503,6 +510,8 @@ export class ConfigurationService {
   readonly #repository: ConfigurationRepository;
   readonly #fixtures: FixtureRunner;
   readonly #checker: MappingChecker;
+  /** Its own workers, to stop with it. */
+  readonly #given: readonly ({ close?(): Promise<void> } | undefined)[];
   readonly #environments: readonly Environment[];
   readonly #now: () => Date;
 
@@ -516,8 +525,9 @@ export class ConfigurationService {
     } = {},
   ) {
     this.#repository = options.repository ?? new InMemoryConfigurationRepository();
-    this.#fixtures = options.fixtures ?? new PooledFixtureRunner();
-    this.#checker = options.checker ?? new MappingChecker();
+    this.#given = [options.fixtures, options.checker];
+    this.#fixtures = options.fixtures ?? SHARED.fixtures;
+    this.#checker = options.checker ?? SHARED.checker;
     this.#environments = options.environments ?? DEFAULT_ENVIRONMENTS;
     this.#now = options.now ?? (() => new Date());
   }
@@ -551,7 +561,7 @@ export class ConfigurationService {
 
   /** Stops the workers that check mappings and run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
-    await Promise.all([this.#fixtures.close?.(), this.#checker.close()]);
+    await Promise.all(this.#given.map((workers) => workers?.close?.()));
   }
 
   /** The value of a mapping file in YAML, to add as a version. */

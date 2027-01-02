@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
 import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@libredi/mapping";
+import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { mappingVersions } from "./mapping-versions.ts";
@@ -128,6 +129,8 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
 
   const print = (line: string) => stdout(`${plain(line)}\n`);
   const { timeoutMs, messages: most } = options;
+  // The same workers for every version: an instance can hold hundreds.
+  const pool = createMappingPool({ size: 4, limits: { timeoutMs } });
   let result: Tally;
   let refused = 0;
   let unchecked = "no message was checked (--messages 0)";
@@ -135,7 +138,7 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     const flows = await flowsOf(api);
     await print(`Engine: ${MAPPING_ENGINE}.`);
     const mappings = new Map<string, MappingDocument>();
-    result = await checkAll(api, flows, timeoutMs, mappings, print);
+    result = await checkAll(api, flows, pool, mappings, print);
     if (result.running > 0 && most > 0) {
       const running = flows.enabledFlows.map(({ steps, ...flow }): RunningFlow => {
         const chain = steps.flatMap((step) => mappings.get(step) ?? []);
@@ -160,6 +163,8 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     return error.status >= 500 || error.status === 408 || error.status === 429
       ? EXIT.failed
       : EXIT.unreadable;
+  } finally {
+    await pool.close();
   }
   const { promoted, running, failing, others, failingOthers } = result;
   // Nothing to check is no pass: the upgrade gate would say yes having read nothing.
@@ -236,7 +241,7 @@ async function flowsOf(api: Api): Promise<Flows> {
 async function checkAll(
   api: Api,
   flows: Flows,
-  timeoutMs: number,
+  pool: MappingPool,
   running: Map<string, MappingDocument>,
   print: (line: string) => unknown,
 ): Promise<Tally> {
@@ -252,7 +257,7 @@ async function checkAll(
           : await api.getMappingVersion({ params: { id, version: String(stored.version) } });
       const step = `${id} ${stored.version}`;
       const decides = flows.enabled.has(step);
-      const checked = await checkVersion(document, timeoutMs);
+      const checked = await checkVersion(document, pool);
       const { passes, warns, name, says, details } = checked;
       if (decides && checked.mapping !== undefined) running.set(step, checked.mapping);
       if (stored.status === "promoted") tally.promoted++;
@@ -288,7 +293,7 @@ interface Checked {
 
 async function checkVersion(
   document: Record<string, unknown>,
-  timeoutMs: number,
+  pool: MappingPool,
 ): Promise<Checked> {
   let mapping: MappingDocument;
   try {
@@ -303,7 +308,7 @@ async function checkVersion(
     const says = `not a valid mapping: ${detail}`;
     return { passes: false, warns: false, name: "", says, details: [] };
   }
-  const { lines, passed, invalid, total } = await runFixtures(mapping, timeoutMs);
+  const { lines, passed, invalid, total } = await runFixtures(mapping, pool);
   const name = ` (${mapping.name})`;
   if (passed === total) {
     return { passes: true, warns: false, name, says: counted(total), details: [], mapping };

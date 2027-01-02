@@ -6,6 +6,7 @@ import { convert } from "./convert.ts";
 import { flowCommand } from "./flow-import.ts";
 import { formatCommand } from "./format-propose.ts";
 import { inspect } from "./inspect.ts";
+import { lintCommand } from "./lint-mapping.ts";
 import { pilotCommand } from "./pilot.ts";
 import { recheck } from "./recheck.ts";
 import { testMapping } from "./test-mapping.ts";
@@ -30,6 +31,9 @@ Commands:
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
+  lint <mapping>...
+    Read mappings for the mistakes that no fixture needs to show, and, with --unread, list what
+    they leave of the input of each fixture.
   pilot day | differences | report <pilot.yaml>
     The shadow pilot: compare what Libredi and the EDI provider wrote on one day, list the
     differences that are not explained, and say whether the pilot may end.
@@ -51,8 +55,9 @@ Commands:
 Run \`libredi <command> --help\` for the options of a command.
 
 Exit status: 0 on success, 1 when inspect finds errors in the file, a conversion fails, compare
-finds differences, a fixture fails or a registry build fails, 2 on a usage error, 3 when a file, a flow, a mapping or
-a registry cannot be read or is not valid, 4 on another failure. Each command's help says more.
+finds differences, a fixture fails, lint finds something or a registry build fails, 2 on a usage
+error, 3 when a file, a flow, a mapping or a registry cannot be read or is not valid, 4 on another
+failure. Each command's help says more.
 `;
 
 /**
@@ -102,6 +107,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return compareEdifact(rest, context);
     case "test":
       return testMapping(rest, context);
+    case "lint":
+      return lintCommand(rest, context);
     case "pilot":
       return pilotCommand(rest, context);
     case "recheck":

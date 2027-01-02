@@ -625,6 +625,29 @@ sent as `0001` therefore reads `1`. A mapping that compared such a value with it
 (`LIN.e1 = "0001"`) no longer matches: compare the number (`$number(LIN.e1) = 1`), run its
 fixtures with `libredi test`, and make a new version before the upgrade reaches production.
 
+### What a mapping may cost, and what its errors say (#813, #835, #902)
+
+From this version, every step of a mapping run is bounded, and the api checks a new mapping in a
+process of its own. Run `libredi recheck` before the upgrade, as above: it shows a promoted version
+that the new limits stop on its fixtures. It cannot show one that only a larger document stops.
+
+- A mapping of more than 2,000 fields no longer runs, nor an expression that builds a list or an
+  object of more than 20,000,000 characters of JSON, or of more than 100 levels. The message names
+  the limit, and [the README of the runner](../packages/mapping/README.md#what-a-run-may-cost) lists
+  them all.
+- For a new version only: a mapping file sent to the api in YAML is 1 MiB at most, and 5 MiB once its
+  aliases are written out; two keys that are one as text, `1` and `"1"`, are refused.
+- The text of an error says what was read, what it gave and what to write instead. The codes stay
+  (`EXPRESSION_FAILED`, `TIMEOUT`); the codes of JSONata at the end of a message, such as `(D3030)`,
+  are gone. A search or an alert on that text needs
+  [the new reasons](validation-errors.md#errors-of-a-mapping).
+- A mapping that searches a list for each item of another one, `$root.lines[number = $n]`, and one
+  that groups a list into more than a few hundred groups no longer fail on long documents. Two
+  results of a grouping change, which were wrong: `lines{...}` on an empty list no longer leaves a
+  line in it for the fields that follow, and `lines#$i{"a": x, "b": y}` gives `b` for one line too.
+- A mapping that calls `$fromEdiDate`, `$toEdiDate` or one of the `$decimal...` functions does not
+  run on an earlier version: wait until no rollback is planned before promoting one.
+
 ### Mapping documents as written (migration 0033)
 
 From migration 0033, the api keeps each mapping version as written, and the worker, the promotion

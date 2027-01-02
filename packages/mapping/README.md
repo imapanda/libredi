@@ -11,7 +11,7 @@ translator runs ([ADR 10](../../docs/adr/0010-service-boundaries-and-communicati
 
 | Import | Runs in | What it does |
 | --- | --- | --- |
-| `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
+| `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture; `lintMapping` reads a mapping for [mistakes](../../docs/mapping-reference.md#what-the-lint-finds); `unreadBy` lists what it does not read of a document |
 | `@libredi/mapping/digest` | Node.js | `documentSha256`, the SHA-256 the api gives a mapping version by, whatever the order of its fields |
 | `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
@@ -49,7 +49,6 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 | --- | --- | --- | --- |
 | `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation, and at every call of a function. In a pool, the time of a processor: see below | `TIMEOUT` |
 | `maxDepth` | 500 | Nested evaluations: about 100 levels of a recursive function | `TOO_DEEP` |
-| `maxAtOnce` | 100,000 | In an expression that writes no function, and so cannot recurse: the evaluations under way at once. JSONata starts the groups of `rows{key: value}` together, and this lets it group tens of thousands of rows; with a function in the expression, `maxDepth` counts them, and a few hundred groups are too many | `TOO_DEEP` |
 | `maxSequence` | 1,000,000 | The items of a list, ranges `[1..n]` included | `TOO_LONG` |
 | `maxPadLength` | 100,000 | The characters that `$pad` adds | `TOO_LONG` |
 | `maxPictureLength` | 1,000 | The picture of a date or of a number, which JSONata reads in quadratic time | `TOO_LONG` |
@@ -166,6 +165,21 @@ so that a mistake of the caller gets a message rather than a `TypeError`:
 - **Expressions are compiled once** per mapping and per worker (each worker keeps its last 32
   mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
   input, `$root`, `$lookups` and `$index` as bindings.
+- **Two forms of JSONata are evaluated by the runner** (`rewrite.ts`), which replaces them in the
+  syntax tree. `lines[number = $n]` and `packages[$n in contents.number]` compare directly, and find
+  the items in an index from the second search of a list on: JSONata evaluates the predicate for each
+  item, so that the despatch advice of the examples took 48 s of processor time for 4,000 lines
+  without packages, and takes 0.3. `lines{code: amount}` evaluates the values of the groups one after
+  the other: JSONata does it side by side and counts them as a recursion. What they give is compared
+  with JSONata on random documents, and differs in two cases, where JSONata writes an item into an
+  empty list of the document, or loses the properties after the first
+  (`lines#$i{"a": x, "b": y}` on one line). Any other predicate or path is JSONata's.
+- **The functions that Libredi adds** to JSONata's (`library.ts`) are those of the
+  [contract](../../contracts/mapping/README.md#functions-of-libredi): the tests compare them with the
+  reference evaluator, which has its own, on random values.
+- **The lint says nothing of what it does not know** (`lint.ts`, `shape.ts`). It follows the paths of
+  an expression on the canonical schema, on the form of the names of EDIFACT, or on the names of the
+  fixtures; past a wildcard, a transform or a function that gives anything, it stops.
 - **An error is explained where it is caught**, from the text of the expression. JSONata gives the
   position of the outermost call with the name of the innermost one, and quotes the value whole: the
   runner keeps the last step that ended, which tells which call was being made, and writes the
@@ -233,6 +247,6 @@ the [EDIFACT benchmark](../edifact/README.md#benchmark).
 and each limit, in the evaluator and in both kinds of pool: values that share their parts, a runaway
 recursion, a backtracking regular expression stopped by ending its worker while the next document
 goes on, a document that fails while another of its branches never ends, a worker over its heap. The
-functions the runner replaces are compared with those of JSONata on random values, and a worker
-process that tries the file system, another process, the network and the environment is refused
-each.
+functions and the forms that the runner replaces are compared with those of JSONata on random values,
+and a worker process that tries the file system, another process, the network and the environment is
+refused each.

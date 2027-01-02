@@ -149,6 +149,42 @@ sandboxes and limits time, depth and memory.
 Canonical documents carry numbers as decimal strings (`"2.50"`), so copy them as they are and
 use `$number` only where the target is a number, such as a line number.
 
+### Functions of Libredi
+
+Every runner adds these functions to those of JSONata, for what an EDI mapping needs and JSONata
+has nothing exact for. Amounts are decimals written as text, in and out (`"12.50"`), and are
+computed on exactly: nothing goes through floating point. A number is accepted too, as a JSON file
+gives one, if it has at most 15 digits: more are the mark of a computation in floating point
+(`0.1 + 0.2` is 0.30000000000000004), which fails.
+
+| Function | Gives |
+| --- | --- |
+| `$fromEdiDate(element, offset)` | The date of a DTM element, an object with the date in `c2` and its format in `c3`, as a canonical date: `$fromEdiDate(DTM[e1.c1 = "137"].e1)` gives `"2030-10-15"`. With a text first, `$fromEdiDate("20301015", "102", offset)`, the format comes second |
+| `$toEdiDate(date, format)` | A canonical date written in a format: `$toEdiDate("2030-10-15", "102")` gives `"20301015"`. A time is written as it is, without its offset |
+| `$decimalSum(list)` | The sum of a list, with the most places of its items: `$decimalSum(["0.10", "0.2"])` gives `"0.30"`. The sum of an empty list is `"0"` |
+| `$decimalSubtract(a, b)` | `a - b`, with the most places of the two |
+| `$decimalMultiply(a, b)` | `a × b`, every place kept: `$decimalMultiply("12", "2.50")` gives `"30.00"` |
+| `$decimalDivide(a, b, places)` | `a ÷ b`, rounded to a number of places: a price per 100 is `$decimalDivide(price, 100, 4)` |
+| `$decimalRound(value, places)` | The value rounded, or filled with zeros, to a number of places: `"7"` to 2 places is `"7.00"` |
+
+- **A missing value gives nothing**, as with the functions of JSONata: the field is left out. In a
+  list, what is missing is not counted.
+- **What cannot be read fails the document**: a date that does not exist or is not written in its
+  format, a text that is not a decimal (`12,50`, `1e3`, an empty text, more than 60 characters), a
+  division by zero, a number of places that is not a whole number from 0 to 20.
+- **Rounding is half away from zero**, as invoices do: `0.125` is `0.13` and `-0.125` is `-0.13`.
+  `$round` of JSONata rounds half to even, on a floating point number.
+- **The formats of a date** are `102` (CCYYMMDD), `101` (YYMMDD), `203` (CCYYMMDDHHMM), `201`
+  (YYMMDDHHMM) and `204` (CCYYMMDDHHMMSS). A year of two digits is one of 2000 to 2099. Read another
+  format with `$toMillis` and a picture.
+- **A date with a time needs its offset from UTC**, `"+01:00"` or `"Z"`, which a canonical moment has
+  and EDIFACT does not say: without it, the document fails. Names of time zones are not read: what
+  they mean changes from one release of their database to the next, and the same message must always
+  give the same output.
+
+The [reference evaluator](../../packages/contracts/src/reference-evaluator.ts) has them, written apart
+from those of the runner.
+
 ## Lookup tables
 
 ```yaml

@@ -22,7 +22,9 @@ import {
   nativeSort,
   weighedMerge,
 } from "./functions.ts";
+import { LIBRARY } from "./library.ts";
 import type { Limits } from "./limits.ts";
+import { type Indexes, rewrite } from "./rewrite.ts";
 import type { Scale } from "./weigh.ts";
 
 /*
@@ -67,6 +69,8 @@ const RUN = " run";
 export interface Run {
   readonly time: Allowance;
   readonly scale: Scale;
+  /** What the lists searched more than once hold, by the values they are searched for. */
+  readonly indexes: Indexes;
   /** The document has failed: what JSONata still evaluates of it must stop. */
   over: boolean;
   /** The step that ended last: what fails next is what it was evaluated for. */
@@ -211,30 +215,6 @@ function analyse(ast: unknown): Analysis {
   };
 }
 
-/**
- * How deep the evaluations of an expression can nest: as deep as its syntax tree, unless it writes
- * a function, which may call itself (`function`, and the transform operator, whose parts are
- * evaluated at each call). `Infinity` then, or for a tree that holds itself.
- */
-function nesting(ast: unknown): number {
-  const known = new Map<object, number>();
-  const visit = (node: unknown): number => {
-    if (!isNode(node)) return 0;
-    const before = known.get(node);
-    if (before !== undefined) return before;
-    const { type } = node;
-    if (type === "lambda" || type === "transform") return Number.POSITIVE_INFINITY;
-    known.set(node, Number.POSITIVE_INFINITY); // while it is being read: met again, it holds itself
-    let deepest = 0;
-    for (const child of Object.values(node)) deepest = Math.max(deepest, visit(child));
-    // An array is not evaluated, its items are.
-    const depth = Array.isArray(node) ? deepest : deepest + 1;
-    known.set(node, depth);
-    return depth;
-  };
-  return visit(ast);
-}
-
 const isLiteral = (node: object): boolean => (node as { type?: unknown }).type === "unary";
 
 const unavailable = (name: string, details: Partial<MappingErrorData> = {}): MappingError =>
@@ -312,6 +292,9 @@ export function functionsFor(limits: Limits): Definitions {
   define("distinct", linearDistinct(scaleOf), "<x:x>");
   define("spread", linearSpread(limits, scaleOf), "<x-:a<o>>");
   define("sort", nativeSort(), "<af?:a>");
+  for (const [name, [implementation, signature]] of Object.entries(LIBRARY)) {
+    define(name, implementation, signature);
+  }
   define("merge", weighedMerge(scaleOf), "<a<o>:o>");
   const check = (focus: Focus): void => checkTime(runOf(focus.environment), limits);
   const ours = lookupIn(source);
@@ -321,6 +304,12 @@ export function functionsFor(limits: Limits): Definitions {
     ...FUNCTIONS.map((name) => {
       const known = ours(name);
       const { length } = builtin(name).implementation;
+      const implementation = guarded(name, known.implementation, length, limits, check);
+      return [name, { ...known, implementation }] as const;
+    }),
+    ...Object.keys(LIBRARY).map((name) => {
+      const known = ours(name);
+      const { length } = known.implementation;
       const implementation = guarded(name, known.implementation, length, limits, check);
       return [name, { ...known, implementation }] as const;
     }),
@@ -348,7 +337,10 @@ function callAround(ast: unknown, sought: object | number): Call | undefined {
     if (typeof node["position"] === "number") {
       const { type, position } = node as { type?: unknown; position: number };
       const procedure = node["procedure"] as { value?: unknown } | undefined;
-      if (type === "function") call = { name: String(procedure?.value ?? ""), position };
+      // Not those of rewrite.ts, which are no call of the author's.
+      if (type === "function" && !/^(?:object|function)$/.test(typeof procedure?.value)) {
+        call = { name: String(procedure?.value ?? ""), position };
+      }
       if (type === "binary") call = { name: String(node["value"]), position };
       if (call !== around && position === sought) return call;
     }
@@ -392,7 +384,7 @@ function explained(
   const inner =
     given === null ||
     last === undefined ||
-    error.token === undefined ||
+    typeof error.token !== "string" ||
     named(callAround(ast, given))
       ? undefined
       : callAround(ast, last);
@@ -402,7 +394,7 @@ function explained(
     source,
     position,
     signatureOf: (name) => functions.get(name)?.signature?.definition,
-    functions: FUNCTIONS,
+    functions: [...FUNCTIONS, ...Object.keys(LIBRARY)],
   });
   return new MappingError({
     code: reason === "SYNTAX" ? "INVALID_EXPRESSION" : "EXPRESSION_FAILED",
@@ -426,16 +418,8 @@ export function compileExpression(
   let analysis: Analysis;
   try {
     // No `timeout`: JSONata would count it for each expression, where the limit is the document's.
-    const guardrails = { stack: limits.maxDepth, sequence: limits.maxSequence };
-    expression = jsonata(source, guardrails);
-    const ast = expression.ast();
-    analysis = analyse(ast);
-    // JSONata counts the evaluations that have started and not ended, and it starts the groups of
-    // `rows{key: value}` all at once: more than a few hundred groups would count as a recursion
-    // (#724). For an expression that cannot nest deeper than the limit, that count is only of what
-    // is under way at once, and has a limit of its own. JSONata reads its options at each
-    // evaluation, so the expression is not parsed again.
-    if (nesting(ast) <= limits.maxDepth) guardrails.stack = limits.maxAtOnce;
+    expression = jsonata(source, { stack: limits.maxDepth, sequence: limits.maxSequence });
+    analysis = analyse(expression.ast());
   } catch (thrown) {
     throw explained(thrown, source, limits, functions);
   }
@@ -445,6 +429,13 @@ export function compileExpression(
     if (position !== undefined) throw unavailable(name, { position, expression: source });
   }
   for (const [name, definition] of functions) assign(expression, name, definition);
+  rewrite(expression.ast(), (focus, wanted) => {
+    const run = runOf(focus.environment);
+    checkTime(run, limits);
+    // It is compared with each item, as a side of `=` that JSONata would read whole.
+    if (typeof wanted === "object" && wanted !== null) run.scale.check(wanted);
+    return run.indexes;
+  });
   const weighed = analysis.weighed.size === 0 ? NONE : analysis.weighed;
   // After every step, which is where an evaluation can be stopped. Doubling a string with & would
   // otherwise reach hundreds of megabytes in a few steps, and the first use of it would allocate

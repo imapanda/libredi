@@ -201,6 +201,9 @@ Each result below was computed by the runner on the message above, with
 | Pick a repetition by its qualifier | `DTM[e1.c1 = "137"].e1.c2` | `"20301015"` |
 | Pick a party by its role | `SG2[NAD.e1 = "BY"].NAD.e2.c1` | `"9520000000011"` |
 | Turn a `102` date into ISO 8601 | `$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")` | `"2030-10-15"` for `d` = `"20301015"`; `EXPRESSION_FAILED` for `"20301315"` |
+| Read a date with the format it comes with | `$fromEdiDate(DTM[e1.c1 = "137"].e1)` | `"2030-10-15"`; nothing when there is no such `DTM` |
+| Read a date and a time | `$fromEdiDate("203010150830", "203", "+02:00")` | `"2030-10-15T08:30:00+02:00"` |
+| Write a canonical date in a format | `$toEdiDate("2030-10-15", "102")` | `"20301015"` |
 | The same, with substrings | `$substring(d, 0, 4) & "-" & $substring(d, 4, 2) & "-" & $substring(d, 6, 2)` | `"2030-10-15"` |
 | Translate a code | `$lookup($lookups.units, SG25[0].QTY[0].e1.c3)` | `"ST"` |
 | A default value | `CUX[0].e1.c2 ?? "EUR"` | `"EUR"` (no CUX) |
@@ -212,8 +215,12 @@ Each result below was computed by the runner on the message above, with
 | A number, where the target is one | `$number(LIN.e1)` (in a `forEach` of `SG25`) | `1` |
 | The position of an item, from 1 | `$index + 1` (in a `forEach`) | `1` |
 | Read the document from an item | `$root.BGM.e2` (in a `forEach`) | `"PO-0001"` |
+| An item of another list, by its number | `($n := LIN.e1; $root.SG25[LIN.e1 = $n].QTY.e1.c2)` (in a `forEach`) | `"10"` |
 | What UNB and UNH say | `interchange.sender.id`, `message.type & " " & message.version & message.release` | `"9520000000011"`, `"ORDERS D96A"` |
 | A decimal comma to a point | `$replace("12,50", ",", ".")` | `"12.50"` |
+| A total, exact | `$decimalSum(lines.lineAmount)` (outbound) | `"144.00"` |
+| A price given per 100 | `$decimalDivide("123.45", 100, 4)` | `"1.2345"` |
+| An amount rounded to cents | `$decimalRound($decimalMultiply("12", "1.005"), 2)` | `"12.06"` |
 | Pad with zeros | `$pad("12", -6, "0")` | `"000012"` |
 | Trim and join | `$trim("  A  B ")`, `$join(SG2.NAD.e1, ",")` | `"A B"`, `"BY,SU"` |
 | Build a text from values (JSONata 2.3) | `«Order {BGM.e2}»` | `"Order PO-0001"` |
@@ -221,14 +228,16 @@ Each result below was computed by the runner on the message above, with
 Pitfalls:
 
 - **`$sum` and arithmetic go through floating point.** `$sum(...)` of quantities gives the number
-  `10`, and `0.1 + 0.2` is not `0.3`. Copy amounts from the message; compute totals only where a
-  rounding error cannot reach an invoice, or check them in a fixture.
-- **Looking for the rows of each line among all the rows is quadratic**: `$root.taxes[line = $n]` in
-  a `forEach` of 2,000 lines reads 2,000 rows 2,000 times, and a document has one second. Group
-  them once, in the `forEach` itself, which then gives each line with its rows:
-  `($byLine := taxes{$string(line): [$]}; lines.{"row": $, "taxes": $lookup($byLine, $string(line))})`.
-  Keep `function` out of an expression that groups: with one, more than a few hundred groups fail
-  with `TOO_DEEP` ([#724](https://github.com/imapanda/libredi/issues/724)).
+  `10`, and `0.1 + 0.2` is not `0.3`. Copy amounts from the message, and compute the others with
+  `$decimalSum`, `$decimalSubtract`, `$decimalMultiply`, `$decimalDivide` and `$decimalRound`, which
+  are exact and give canonical decimals
+  ([functions of Libredi](../contracts/mapping/README.md#functions-of-libredi)).
+- **Search a list with a plain comparison.** `$root.lines[number = $n]`, where `$n` is bound before,
+  finds its item at once, however long the list: the runner has an index. So does
+  `$root.packages[$n in contents.number]`, for a list inside each item. Any other condition, such
+  as `[$string(number) = $n]`, `[number = $n and x]` or `$filter(...)`, is evaluated for each item,
+  in some 10 µs. For each line of a document of 1,000 lines, that is a million evaluations, and a
+  `TIMEOUT`.
 - **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A date that does not exist fails the document.** `$toMillis` refuses `"20300231"` read with
@@ -294,6 +303,37 @@ The check runs before the mapping inbound and after it outbound, and a message w
 match fails with `MISSING_PARTY` or `UNEXPECTED_PARTY`: the mapping never sees it. Keep the
 mapping free of such checks (no `$error` on a GLN), so that the list of a partner's parties lives in
 one place, per environment.
+
+## What the lint finds
+
+JSONata gives nothing, without a word, for a name that does not exist, and a field that gives
+nothing is left out: a letter wrong is an amount missing. `libredi lint <mapping>` reads a mapping
+for such mistakes, which its fixtures do not have to show, and `libredi test` shows them after the
+results. A rule speaks only when it is certain, from the mapping, the
+[canonical schemas](../contracts/canonical/README.md), the form of the names of EDIFACT and the
+fixtures: a mapping that works gets no finding. Of the names of a CSV, XML or JSON file, which only
+the fixtures show, it says one thing: that one is another written differently, `orderNumber` for
+`order_number`.
+
+| Rule | The mistake | Instead |
+| --- | --- | --- |
+| `unknown-field` | A field that the canonical document, or an EDIFACT segment, does not have | `documentNumber`, not `documentNumberx` |
+| `unknown-path` | A name that the input never has, or a code without its quotes | `BGM.e2`, not `BGM.E2`; `[e1 = "BY"]`, not `[e1 = BY]` |
+| `unknown-variable` | A variable that nothing gives a value, `$$`, or a function that does not exist, in a branch that no fixture takes | `$lookups`, `$root`, `$uppercase` |
+| `unknown-lookup` | A lookup table, or a key written in the expression, that is not there | The name of the table in `lookups` |
+| `wrong-value` | A constant that the field does not accept, or a value of a lookup table that only this field reads | `"cancellation"`, not `"cancelled"` |
+| `wrong-kind` | A text where a canonical field is a number, or a number where it is a text | `$number(LIN.e1)` for a line number, `QTY.e1.c2` as it is for a quantity |
+| `never-true` | A comparison of a text with a number, or with a value the field never has | `c1 = "21"`, not `c1 = 21`; `lineNumber = 1`, not `lineNumber = "1"` |
+| `always-true` | A code alone beside `or` | `e1 in ["BY", "OB"]`, not `e1 = "BY" or "OB"` |
+| `date-without-picture` | `$toMillis(date)` of a `DTM` | `$fromEdiDate(DTM[e1.c1 = "137"].e1)` |
+| `two-digit-year` | A picture with a year of two digits, `[Y01]`, which JSONata reads in the 1900s | `$fromEdiDate(date, "101")` |
+| `text-without-value` | A text of which only the separators are left when its values are missing, `"--"` for no date: after a predicate that no segment may meet, or on fields that the schema does not require | `$d ? ... & "-" & ...` |
+| `unused-lookup` | A lookup table that no expression reads | Remove it, or use it |
+
+What no rule can know is whether a mapping drops something that matters. `libredi lint <mapping>
+--unread` lists, for each fixture, the values that no expression looked at: a cancelled order booked
+as new has its `BGM.e3` there, and a price per 100 its `PRI.e1.c5`. Give it the fixtures of a real
+partner's variety, and read the list once.
 
 ## Testing and reviewing
 

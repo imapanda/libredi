@@ -10,8 +10,9 @@ import {
   type FieldNode,
   MappingError,
 } from "@libredi/mapping";
-import { createMappingPool } from "@libredi/mapping/pool";
+import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import { type CliContext, EXIT } from "./context.ts";
+import { findingsOf } from "./lint-mapping.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { describeError, type Lines, lineLabel, linesOf, pointer } from "./mapping-lines.ts";
 import { plain, reason } from "./plain.ts";
@@ -21,7 +22,8 @@ const TEST_USAGE = `Usage: libredi test <mapping> [options]
 Runs the fixtures of a mapping (contracts/mapping) and compares what it gives with what each
 fixture expects. A fixture also fails when its canonical side is not a valid canonical document,
 or when the input of an inbound EDIFACT mapping holds a value that is not text, which a message
-never gives. The mapping runs in the sandbox of the translator: in a worker thread, with a
+never gives. What \`libredi lint\` finds in the mapping is shown after the results, and changes
+nothing of them. The mapping runs in the sandbox of the translator: in a worker thread, with a
 time and a memory limit, and without the functions a mapping may not call ($eval, $now...).
 Nothing is written or sent.
 
@@ -97,20 +99,16 @@ function parseArguments(argv: readonly string[]): { file: string; timeoutMs: num
 }
 
 /**
- * Runs the fixtures of a mapping in the sandbox, and says for each whether it gives what it
+ * Runs the fixtures of a mapping in the workers of `pool`, and says for each whether it gives what it
  * expects. Shared by `libredi test` and `libredi recheck`. `invalid` counts those that give what
  * they expect and fail all the same, because the fixture itself is not one a real message can give.
  * With the lines of a mapping file, each failure names that of the field.
  */
 export async function runFixtures(
   mapping: MappingDocument,
-  timeoutMs: number,
+  pool: MappingPool,
   fieldLines?: Lines,
 ): Promise<{ lines: string[]; passed: number; invalid: number; total: number }> {
-  const pool = createMappingPool({
-    size: Math.max(1, Math.min(4, mapping.fixtures.length)),
-    limits: { timeoutMs },
-  });
   const outcomes = await Promise.all(
     mapping.fixtures.map((fixture) =>
       pool.run(mapping, fixture.input).then(
@@ -118,7 +116,7 @@ export async function runFixtures(
         (error: unknown) => ({ fixture, error: error as MappingError }),
       ),
     ),
-  ).finally(() => pool.close());
+  );
 
   const lines: string[] = [];
   const problems = fixtureProblems(mapping);
@@ -174,12 +172,14 @@ export async function testMapping(argv: readonly string[], context: CliContext):
   const file = basename(options.file);
   let mapping: MappingDocument;
   let fieldLines: Lines | undefined;
+  let findings: string[];
   try {
     const text = await readFile(resolve(context.cwd ?? process.cwd(), options.file), "utf8");
     mapping = await readMapping(text);
     fieldLines = linesOf(text);
     // Refuses a bad expression or $eval before any fixture runs.
     compileMapping(mapping);
+    findings = await findingsOf(mapping, fieldLines);
   } catch (error) {
     const details =
       error instanceof MappingError && error.field !== null
@@ -192,15 +192,19 @@ export async function testMapping(argv: readonly string[], context: CliContext):
     return EXIT.unreadable;
   }
 
-  const {
-    lines: results,
-    passed,
-    total,
-  } = await runFixtures(mapping, options.timeoutMs, fieldLines);
+  const pool = createMappingPool({
+    size: Math.max(1, Math.min(4, mapping.fixtures.length)),
+    limits: { timeoutMs: options.timeoutMs },
+  });
+  const ran = runFixtures(mapping, pool, fieldLines).finally(() => pool.close());
+  const { lines: results, passed, total } = await ran;
   const lines = [`${file}: ${mapping.name}, version ${mapping.version}`, ...results];
   const low = lowConfidence(mapping.fields);
   if (low.length > 0) {
     lines.push(`Low confidence, to review before promotion: ${low.join(", ")}`);
+  }
+  if (findings.length > 0) {
+    lines.push("Lint, which does not change the result:", ...findings.map((line) => `  ${line}`));
   }
   await stdout(`${lines.map(plain).join("\n")}\n`);
   return passed === total ? EXIT.ok : EXIT.invalid;

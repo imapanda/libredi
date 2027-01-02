@@ -1,4 +1,5 @@
 import jsonata from "jsonata";
+import { REFERENCE_FUNCTIONS } from "./reference-functions.ts";
 
 export interface FieldNode {
   expression?: string;
@@ -26,6 +27,9 @@ export async function evaluateMapping(mapping: MappingFile, input: unknown): Pro
       compiled.registerFunction(name, () => {
         throw new Error(`$${name}() is not available in a mapping`);
       });
+    }
+    for (const [name, [implementation, signature]] of Object.entries(REFERENCE_FUNCTIONS)) {
+      compiled.registerFunction(name, implementation, signature);
     }
     compiled.assign("root", input);
     compiled.assign("lookups", mapping.lookups ?? {});

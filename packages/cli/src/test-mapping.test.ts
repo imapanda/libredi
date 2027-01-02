@@ -177,7 +177,8 @@ fixtures:
     );
     const { status, out } = await cli(["test", path, "--timeout", "200"]);
     expect(status).toBe(1);
-    expect(out).toContain("FAIL loops\n  TIMEOUT in documentNumber: ");
+    // The worker says in which field; the pool stops it when it had no processor to say so.
+    expect(out).toMatch(/FAIL loops\n {2}TIMEOUT(?: in documentNumber)?: /);
     expect(out).toContain("Result: 1 of 1 fixture fails.\n");
   });
 

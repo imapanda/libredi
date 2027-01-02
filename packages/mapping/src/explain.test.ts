@@ -194,7 +194,7 @@ const READ: [expression: string, reason: string, message: string, at: string][] 
   [
     "$toMillis(DTM.e1.c2)",
     "NOT_A_DATE",
-    '$toMillis() cannot read a date: DTM.e1.c2 gives "20301315". Without a picture it reads 2030-10-15 or 2030-10-15T08:30:00Z: give the picture of the date, such as "[Y0001][M01][D01]" for 20301015.',
+    '$toMillis() cannot read a date: DTM.e1.c2 gives "20301315". Without a picture it reads 2030-10-15 or 2030-10-15T08:30:00Z: read 20301015 with $fromEdiDate(date, "102"), or give its picture, "[Y0001][M01][D01]".',
     "$toMillis(",
   ],
   [

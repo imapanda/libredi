@@ -100,11 +100,6 @@ const SAYS: Readonly<Record<keyof Limits, readonly [MappingErrorCode, (most: num
       (most) =>
         `The expression nests more than ${most} evaluations: a function calls itself too many times`,
     ],
-    maxAtOnce: [
-      "TOO_DEEP",
-      (most) =>
-        `The expression has more than ${most} evaluations under way at once: it groups too many rows`,
-    ],
     maxSequence: ["TOO_LONG", (most) => `A list may have at most ${most} items`],
     maxPadLength: ["TOO_LONG", (most) => `$pad() may add at most ${most} characters`],
     maxPictureLength: [
@@ -167,11 +162,9 @@ export function limitReached(thrown: unknown, limits: Limits): MappingError | un
       return overLimit(tooLong[1] === "array" ? "maxSequence" : "maxStringLength", limits);
     }
   }
-  const { code, value } = (thrown ?? {}) as { code?: unknown; value?: unknown };
-  const known = typeof code === "string" ? JSONATA_LIMITS[code] : undefined;
-  if (known === undefined) return undefined;
-  // JSONata has one count for both, and gives the limit that the compiler set for the expression.
-  const limit = known === "maxDepth" && value !== limits.maxDepth ? "maxAtOnce" : known;
+  const code = (thrown as { code?: unknown } | null | undefined)?.code;
+  const limit = typeof code === "string" ? JSONATA_LIMITS[code] : undefined;
+  if (limit === undefined) return undefined;
   // A range has a limit of JSONata's own, whatever the setting.
   return overLimit(limit, code === "D2014" ? { ...limits, maxSequence: 10_000_000 } : limits);
 }

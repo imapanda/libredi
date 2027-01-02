@@ -629,23 +629,70 @@ describe("compileMapping", () => {
       });
     });
 
+    it("lets a grouping have thousands of groups, which are not one inside the other (#724)", async () => {
+      const x = Array.from({ length: 5_000 }, (_, i) => ({ k: `k${i}`, v: i, w: { u: i } }));
+      const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+      for (const [expression, first] of [
+        ["x{k: v}", 7],
+        ["x{k: true}", true],
+        ['x{k: {"a": w.u, "b": [v, $sum([w.u, 1])]}}', { a: 7, b: [7, 8] }],
+        ["x@$i{$i.k: $i.w.u}", 7],
+        ["(x){k: $string(v) & w.u}", "77"],
+      ] as const) {
+        const output = await compileMapping({ fields: { a: { expression } } }, limits).run({ x });
+        const groups = output["a"] as Record<string, unknown>;
+        expect(Object.keys(groups), expression).toHaveLength(5_000);
+        expect(groups["k7"], expression).toEqual(first);
+      }
+    });
+
+    it("stops a recursion that builds an object, a list or a grouping at each level", async () => {
+      const wide = Array.from({ length: 60 }, (_, i) => `"k${i}": $n`).join(", ");
+      for (const expression of [
+        '($f := function($n){ {"a": $f($n + 1)} }; $f(0))',
+        '($f := function($n){ {"id": $n, "depth": $n + 1, "children": $f($n + 1)} }; $f(0))',
+        "($f := function($n){ [$n, $n + 1, $f($n + 1)] }; $f(0))",
+        "($f := function($n){ $n{$string($): $f($n + 1)} }; $f(0))",
+        "($f := function($n){ [1..50]{$string($): $f($n + 1)} }; $f(0))",
+        `($f := function($n){ {${wide}, "next": $f($n + 1)} }; $f(0))`,
+        '($g := x{k: {"a": k}}; $f := function($n){ 1 + $f($n + 1) }; $f(0))',
+      ]) {
+        const x = Array.from({ length: 2_000 }, (_, i) => ({ k: `k${i}` }));
+        const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+        await expect(
+          compileMapping({ fields: { a: { expression } } }, limits).run({ x }),
+          expression,
+        ).rejects.toMatchObject({ code: "TOO_DEEP", limit: "maxDepth" });
+      }
+    });
+
+    it("still stops a recursion, in the value of a group and after a grouping", async () => {
+      const deep = "($f := function($n){ $n = 0 ? 0 : 1 + $f($n - 1) }; $f(100000))";
+      const x = Array.from({ length: 10 }, (_, i) => ({ k: `k${i}` }));
+      for (const expression of [`x{k: ${deep}}`, `($g := x{k: 1}; ${deep})`]) {
+        await expect(
+          compileMapping({ fields: { a: { expression } } }).run({ x }),
+          expression,
+        ).rejects.toMatchObject({ code: "TOO_DEEP", limit: "maxDepth" });
+      }
+    });
+
     it("groups thousands of rows, which are side by side and not nested (#724)", async () => {
       const rows = Array.from({ length: 5_000 }, (_, i) => ({ line: i % 2_500, kind: `K${i}` }));
       const grouped = { a: { expression: "$count($keys(rows{$string(line): kind}))" } };
       expect(await compileMapping({ fields: grouped }).run({ rows })).toEqual({ a: 2_500 });
     });
 
-    it("does not start any number of groups at once", async () => {
+    it("groups as many rows as there are, with a function beside them too", async () => {
       const rows = Array.from({ length: 60_000 }, (_, i) => ({ line: i }));
-      const fields = { a: { expression: "$count($keys(rows{$string(line): line}))" } };
-      await expect(
-        compileMapping({ fields }, { ...DEFAULT_LIMITS, timeoutMs: 60_000 }).run({ rows }),
-      ).rejects.toMatchObject({ code: "TOO_DEEP", field: "a", limit: "maxAtOnce" });
-      // A setting like the others, which the message names with its value.
-      const few = { ...DEFAULT_LIMITS, maxAtOnce: 100 };
-      await expect(
-        compileMapping({ fields }, few).run({ rows: rows.slice(0, 200) }),
-      ).rejects.toThrow("more than 100 evaluations under way at once");
+      const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+      for (const expression of [
+        "$count($keys(rows{$string(line): line}))",
+        "($f := function($n){ $n }; $count($keys(rows{$string(line): $f(line)})))",
+      ]) {
+        const mapping = compileMapping({ fields: { a: { expression } } }, limits);
+        expect(await mapping.run({ rows }), expression).toEqual({ a: 60_000 });
+      }
     });
 
     it.each([

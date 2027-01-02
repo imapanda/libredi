@@ -1,6 +1,6 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has these commands:
+The `libredi` command line program. Its commands:
 
 | Command | What it does |
 | --- | --- |
@@ -9,6 +9,7 @@ The `libredi` command line program. Today it has these commands:
 | `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi compare-edifact <ours> <theirs>` | Compares the EDIFACT messages that two tools wrote for the same documents, element by element, with explicit rules for what may differ ([#159](https://github.com/imapanda/libredi/issues/159)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
+| `libredi lint <mapping>...` | Reads mappings for the mistakes that no fixture needs to show, and lists what they do not read of their fixtures |
 | `libredi pilot day <pilot.yaml>` | Compares the files of a day (ERP files and EDIFACT messages) from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi pilot differences <pilot.yaml>` | Lists the differences of the pilot that its log does not settle yet, with the entries to fill in ([#162](https://github.com/imapanda/libredi/issues/162)) |
 | `libredi pilot report <pilot.yaml>` | Computes the exit criteria of the pilot: met or not met, why, and the files that show it ([#162](https://github.com/imapanda/libredi/issues/162)) |
@@ -228,6 +229,46 @@ promotion to production; they do not change the exit status.
 | 1 | A fixture gives something else, fails, goes over a limit, or is not one a real message can give |
 | 2 | The command line is wrong |
 | 3 | The file cannot be read, is not YAML, does not follow the schema, has an expression that does not parse or calls an unavailable function such as `$eval`: nothing is run |
+| 4 | Something else went wrong: the output cannot be written, or a bug |
+
+## `libredi lint`
+
+```text
+libredi lint <mapping>... [--unread]
+```
+
+Reads each mapping for the mistakes that its fixtures do not have to show, because JSONata gives
+nothing for a name that does not exist:
+
+```text
+orders.mapping.yaml:
+  unknown-path in documentNumber: There is no E2 in the segment BGM. Did you mean e2?
+    line 27: BGM.E2
+                  ^
+```
+
+[What the lint finds](../../docs/mapping-reference.md#what-the-lint-finds) explains each rule. A rule
+speaks only when it is certain: the mappings of this repository get no finding, and a test keeps it
+so. `libredi test` shows the same findings after its results, without changing its exit status.
+
+`--unread` also lists, for each fixture, the values of the input that no expression read, 32
+characters of each. What the flow reads itself is left out: the envelope of a message (`interchange`
+and `message`), the `documentType` and the `schemaVersion` of a canonical document:
+
+```text
+Not read of an order of one line, with a contract reference:
+  DTM[].e1.c3: "102" (DTM[0].e1.c3, and 1 more)
+  SG2[].NAD.e2.c3: "9" (SG2[0].NAD.e2.c3, and 1 more)
+  SG7[].CUX.e1.c3: "9" (SG7[0].CUX.e1.c3)
+  UNS.e1: "S"
+```
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Nothing was found |
+| 1 | Something was found, in one file at least |
+| 2 | The command line is wrong |
+| 3 | A file cannot be read, or is not a valid mapping; the others are read all the same |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
 
 ## `libredi recheck`

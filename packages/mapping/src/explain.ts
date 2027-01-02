@@ -1,3 +1,4 @@
+import type { LibraryError } from "./library.ts";
 import { argumentsAt, sidesAt } from "./source.ts";
 import { isFunction } from "./weigh.ts";
 
@@ -323,6 +324,15 @@ export function explain(failure: Failure): Explanation {
       ? `it is ${found}`
       : `${through ? "an item of " : ""}${reads} gives ${found}`;
 
+  if (code === "LIBREDI") {
+    // A function of Libredi says what it could not do: only the place is missing.
+    const { reason, says, hint, value, index: at } = error as unknown as LibraryError;
+    const reads = argument(at);
+    const what = value === undefined ? "" : `: ${gives(reads)}`;
+    const shown = value === undefined ? null : found;
+    return say(reason, `${name} ${says}${what}. ${hint}`, reads, shown);
+  }
+
   switch (code) {
     case "D3030": {
       const reads = argument(1);
@@ -469,7 +479,7 @@ export function explain(failure: Failure): Explanation {
         typeof error.picture === "string" ? JSON.stringify(quoted(error.picture)) : null;
       const message =
         picture === null
-          ? `$toMillis() cannot read a date: ${gives(reads)}. Without a picture it reads 2030-10-15 or 2030-10-15T08:30:00Z: give the picture of the date, such as "[Y0001][M01][D01]" for 20301015.`
+          ? `$toMillis() cannot read a date: ${gives(reads)}. Without a picture it reads 2030-10-15 or 2030-10-15T08:30:00Z: read 20301015 with $fromEdiDate(date, "102"), or give its picture, "[Y0001][M01][D01]".`
           : `$toMillis() cannot read a date that exists: ${gives(reads)}, with the picture ${picture}. Check the date, then the order of the day and the month in the picture.`;
       return say("NOT_A_DATE", message, reads, found);
     }
