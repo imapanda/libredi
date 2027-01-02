@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration status="warn" shutdownHook="disable">
+  <Appenders>
+    <Console name="console">
+      <PatternLayout pattern="%d{ISO8601} %-5p %c{1} - %m%n"/>
+    </Console>
+  </Appenders>
+  <Loggers>
+    <Root level="WARN">
+      <AppenderRef ref="console"/>
+    </Root>
+    <Logger name="org.holodeckb2b" level="INFO"/>
+    <Logger name="org.holodeckb2b.msgproc.soapenvlog" level="OFF"/>
+    <Logger name="org.apache.axis2.engine.AxisEngine" level="OFF"/>
+  </Loggers>
+</Configuration>

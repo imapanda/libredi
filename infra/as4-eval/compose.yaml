@@ -1,0 +1,54 @@
+# Test bench for AS4 (docs/research/as4-peppol.md, issue #180). Not part of the Libredi
+# deployment: every service is behind the profile `as4-eval`, so nothing starts without asking
+# for it. Run it with scripts/bench.py, under the heavy-work lock.
+#
+# - a, b: two stations of Holodeck B2B 8.1.1.
+# - partner: an independent station, the Python library `as4`, with a proxy that loses receipts
+#   and another limited to 2 MB/s, for the failure cases.
+#
+# Test certificates and synthetic files only, made at each run. Nothing here is, or talks to, the
+# Peppol Network.
+name: libredi-as4-eval
+
+x-holodeck: &holodeck
+  profiles: [as4-eval]
+  image: libredi-as4-eval/holodeck:8.1.1
+  pull_policy: never # built here, by the service `a`
+  environment:
+    JAVA_TOOL_OPTIONS: -Xmx${AS4_HEAP:-1024m}
+  stop_grace_period: 30s
+  mem_limit: 2g
+  pids_limit: 1000
+
+services:
+  a:
+    <<: *holodeck
+    # Only one service builds the image: two at once race for its name.
+    build: ./holodeck
+    volumes:
+      - ./run/a/certs:/opt/holodeckb2b/repository/certs
+      - ./run/a/pmodes:/opt/holodeckb2b/repository/pmodes:ro
+      - ./run/a/data:/opt/holodeckb2b/data
+      - ./run/holodeckb2b.xml:/opt/holodeckb2b/conf/holodeckb2b.xml:ro
+  b:
+    <<: *holodeck
+    volumes:
+      - ./run/b/certs:/opt/holodeckb2b/repository/certs
+      - ./run/b/pmodes:/opt/holodeckb2b/repository/pmodes:ro
+      - ./run/b/data:/opt/holodeckb2b/data
+      - ./run/holodeckb2b.xml:/opt/holodeckb2b/conf/holodeckb2b.xml:ro
+  partner:
+    profiles: [as4-eval]
+    build: ./partner
+    image: libredi-as4-eval/partner:1
+    user: "1000:1000"
+    command: [serve]
+    init: true
+    mem_limit: 3g
+    pids_limit: 200
+    volumes:
+      - ./run/partner:/data
+
+networks:
+  default:
+    internal: true # no station reaches anything but the others
