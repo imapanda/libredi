@@ -17,14 +17,15 @@ const PROPOSE_USAGE = `Usage: libredi format propose <sample> [options]
 
 Drafts the description of an ERP file (contracts/erp-formats) from a sample of it: CSV, fixed width,
 XML, JSON or JSON Lines. It is a draft to correct. Each choice is listed with its reason and how
-sure it is: "sure" when the sample can be read no other way, "likely" when the sample speaks for
-it, "guess" when the sample does not say. What is not sure is also a comment in the draft, next to
-what it is about. The draft is then used to read the sample and to write it again, and the command
-says what came of it.
+sure it is: "sure" when the sample fits one only of the forms that are tried, "likely" when the
+sample speaks for it, "guess" when the sample does not say. What is not sure is also a comment in
+the draft, next to what it is about. The draft is then used to read the sample and to write it
+again, and the command says what came of it: try it on other files too.
 
 The description goes to standard output, or to --output, and the list of choices to standard error.
-Both quote values of the sample: take one with fictitious data, or delete the comments before you
-share the draft.
+Both quote values of the sample, and when the first line of a CSV file is taken for names by
+mistake, so do the names and the fields: take a sample with fictitious data, or read the draft
+before you share it.
 
 Arguments:
   <sample>              A file that the ERP writes or reads, with a few documents, of 2 MiB at
@@ -209,7 +210,8 @@ export function draftText(name: string, { format, choices }: Proposal): string {
   const schema = `${format["format"]}.schema.json`;
   const top = [
     ` Drafted by libredi format propose from ${plain(name)}: read each comment, correct the line`,
-    " it is about, then delete it. The comments quote values of the sample. The schema is",
+    " it is about, then delete it. The comments quote values of the sample, and the names may be",
+    " some too when the sample has no line of names. The schema is",
     ` contracts/erp-formats/v1/${schema}.`,
   ];
   document.commentBefore = top.join("\n");

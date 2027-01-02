@@ -277,10 +277,12 @@ despatches.csv: 18 choices, 3 of them guesses to check.
 The draft reads 3 documents in the sample, and writes the same file again.
 ```
 
-`sure` means that the sample can be read no other way, `likely` that it speaks for the choice, and
-`guess` that it does not say: a column of digits is drafted as a text, which loses nothing, until you
-say that it is a number. What is not sure is also a comment in the draft, next to what it is about.
-The comments and the list quote values of the sample: delete the comments before you share the file.
+`sure` means that the sample fits one only of the forms that are tried, `likely` that it speaks for
+the choice, and `guess` that it does not say: a column of digits is drafted as a text, which loses
+nothing, until you say that it is a number. What is not sure is also a comment in the draft, next to
+what it is about. In a fixed-width file, the draft is cut so that a longer value of another file is
+refused, and not split. The comments and the list quote values of the sample, and so do the names of
+the columns when a line of values was taken for names: read the draft before you share it.
 
 | Option | Meaning |
 | --- | --- |

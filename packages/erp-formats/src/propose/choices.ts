@@ -5,8 +5,8 @@
  */
 
 /**
- * `sure`: no other description reads the sample. `likely`: the sample speaks for it, and another
- * file could say otherwise. `guess`: the sample does not say, the author must.
+ * `sure`: of the forms that are tried here, the sample fits one. `likely`: the sample speaks for it,
+ * and another file could say otherwise. `guess`: the sample does not say, the author must.
  */
 export type Confidence = "sure" | "likely" | "guess";
 

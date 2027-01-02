@@ -9,7 +9,8 @@ import { type ColumnGuess, guessColumn, numberSigns } from "./values.ts";
 /*
  * Drafts a fixed-width format. Nothing in the file says where a column ends: what the sample shows
  * is where a value starts after spaces in every line. Columns that touch each other cannot be told
- * apart, so every cut is a guess, and the import guide of the ERP has the last word.
+ * apart, so every cut is a guess, and the import guide of the ERP has the last word. A wrong cut
+ * must fail on the next file, and not give a part of a value: see `shareSpaces`.
  */
 
 /** A group of lines cut into the same columns. */
@@ -139,13 +140,9 @@ export function proposeFixedWidth(
       role.code === "" ? [] : [{ name: "RECORD", value: role.code, width: role.code.length }];
     /** Where the next column goes in the description: fillers take places too. */
     let place = code.length;
-    const columns = cuts.flatMap((cut, c): Record<string, unknown>[] => {
-      const whole = (cuts[c + 1] ?? length) - cut;
-      let width = whole;
-      let cells = own.map((line) => line.slice(cut, cut + width));
-      const values = cells.map((cell) => cell.trim());
-      const title = `COLUMN_${c + 1}`;
-      const columnAt = `${at}/columns/${place++}`;
+    const pieces = cuts.map((cut, c): Piece => {
+      const end = cuts[c + 1] ?? length;
+      const values = own.map((line) => line.slice(cut, end).trim());
       const counted = countOf(
         role,
         values.map((value) => value.replace(/^0+(?=[0-9])/, "")),
@@ -153,36 +150,72 @@ export function proposeFixedWidth(
         roles,
         named,
       );
+      const guess = zerosInFront(guessColumn(values, signs), values);
+      const { type } = guess.options;
+      const number = counted !== undefined || type === "integer" || type === "decimal";
+      return {
+        title: `COLUMN_${c + 1}`,
+        field: `column_${c + 1}`,
+        start: cut,
+        end,
+        before: 0,
+        right: false,
+        grows: false,
+        values,
+        guess,
+        number,
+        ...(counted && { counted }),
+      };
+    });
+    const columns = shareSpaces(pieces, own).flatMap((piece): Record<string, unknown>[] => {
+      const { title, field, start, before, grows, counted, guess, number, right } = piece;
+      const made: Record<string, unknown>[] = [];
+      if (before > 0) {
+        choices.add(
+          "guess",
+          `${at}/columns/${place++}`,
+          `the ${before} ${before === 1 ? "character" : "characters"} before ${title} of ${name} hold nothing`,
+          "no line has anything there, and what is on either side may be longer in another file, which is then refused",
+          `a part of ${title}, or of the column before it`,
+        );
+        made.push({ name: title.replace("COLUMN", "GAP"), value: "", width: before });
+      }
+      const columnAt = `${at}/columns/${place++}`;
+      let width = piece.end - start;
+      let cells = own.map((line) => line.slice(start, piece.end));
+      const from = grows ? ", from the end of the longest value before it" : "";
       if (counted !== undefined) {
         choices.add(
           counted.confidence,
           columnAt,
-          `${title} of ${name} counts ${counted.count.join(", ")}`,
+          `${title} of ${name} counts ${counted.count.join(", ")}${from}`,
           counted.because,
           "a value like the others, if it is equal by chance",
         );
-        return [{ name: title, count: counted.count, width, ...padding(cells, true) }];
+        return [...made, { name: title, count: counted.count, width, ...padding(cells, true) }];
       }
-      const guess = zerosInFront(guessColumn(values, signs), values);
-      const number = guess.options.type === "integer" || guess.options.type === "decimal";
       // Spaces after every number are not in its column: numbers end where they are aligned.
-      const after = number ? spacesAfter(cells) : 0;
+      const after = right ? spacesAfter(cells) : 0;
       if (after > 0) {
         place++;
         width -= after;
         cells = cells.map((cell) => cell.slice(0, width));
       }
-      const sides = padding(cells, number);
+      const sides = right && !number ? { align: "right" as const } : padding(cells, number);
       const side = sides.align ?? (number ? "right" : "left");
       choices.add(
-        guess.confidence,
+        grows && guess.confidence === "sure" ? "likely" : guess.confidence,
         columnAt,
-        `${title} of ${name} is ${guess.choice}, on the ${side} of ${width} characters${sides.pad === undefined ? "" : ", with zeros in front"}`,
+        `${title} of ${name} is ${guess.choice}, on the ${side} of ${width} characters${sides.pad === undefined ? "" : ", with zeros in front"}${from}`,
         guess.because,
-        guess.otherwise,
+        grows
+          ? [guess.otherwise, "another width, which the guide of the ERP gives"]
+              .filter(Boolean)
+              .join("; ")
+          : guess.otherwise,
       );
-      const field = `column_${c + 1}`;
       return [
+        ...made,
         {
           name: title,
           field: role.repeats ? field : `${name}.${field}`,
@@ -190,7 +223,9 @@ export function proposeFixedWidth(
           width,
           ...sides,
         },
-        ...(after > 0 ? [{ name: `FILLER_${c + 1}`, value: "", width: after }] : []),
+        ...(after > 0
+          ? [{ name: title.replace("COLUMN", "FILLER"), value: "", width: after }]
+          : []),
       ];
     });
     return {
@@ -211,6 +246,65 @@ export function proposeFixedWidth(
   };
 }
 
+/** A column as the cuts give it, and what its values are. */
+interface Piece {
+  readonly title: string;
+  readonly field: string;
+  readonly start: number;
+  readonly end: number;
+  /** Characters in front of it that belong to no column. */
+  readonly before: number;
+  /** Whether it starts where the longest value before it ends, for a wider number to fit. */
+  readonly grows: boolean;
+  readonly values: readonly string[];
+  readonly guess: ColumnGuess;
+  readonly number: boolean;
+  /** Whether its values are on the right of it, numbers or not. */
+  readonly right: boolean;
+  readonly counted?: NonNullable<ReturnType<typeof countOf>>;
+}
+
+/**
+ * Gives the spaces between two columns to the one that may need them. Cut where the widest number
+ * of the sample starts, the next file would leave the first digits of a wider one in the text
+ * before it, and nothing would say so. A number takes the spaces: a longer text before it then
+ * ends in the number, which is refused. Digits that may be a code take nothing, as any text in
+ * them would pass: the spaces are a column of their own, which holds nothing.
+ */
+function shareSpaces(pieces: readonly Piece[], lines: readonly string[]): Piece[] {
+  const shared: Piece[] = [];
+  for (const given of pieces) {
+    const cells = lines.map((line) => line.slice(given.start, given.end));
+    const filled = cells.filter((cell) => cell.trim() !== "");
+    const zeros = given.number && padding(cells, true).pad !== undefined;
+    const values = filled.map((cell) => cell.trim());
+    // A date, or a long code, is as long in every file, and as well on the left as on the right.
+    const settled =
+      given.guess.options.type === "date" ||
+      values.every((value) => value.length >= 8 && value.length === values[0]?.length);
+    const onTheRight =
+      filled.some((cell) => cell.startsWith(" ")) && filled.every((cell) => !cell.endsWith(" "));
+    const digits = values.length > 0 && values.every((value) => /^[0-9]+$/.test(value));
+    const right = given.number || (!settled && (onTheRight || digits));
+    const piece = { ...given, right };
+    const previous = shared.at(-1);
+    if (previous === undefined || !right) {
+      shared.push(piece);
+      continue;
+    }
+    // Where the longest value before ends: at its start when it has none.
+    const end = lines.reduce(
+      (most, line) => Math.max(most, line.slice(0, previous.end).trimEnd().length),
+      previous.start,
+    );
+    if (end === previous.start) shared.pop();
+    else shared[shared.length - 1] = { ...previous, end };
+    const grows = given.number && !zeros;
+    shared.push(grows ? { ...piece, start: end, grows } : { ...piece, before: piece.start - end });
+  }
+  return shared;
+}
+
 /** Digits with zeros in front, which a fixed-width file often writes for a number. */
 function zerosInFront(guess: ColumnGuess, values: readonly string[]): ColumnGuess {
   const filled = values.filter((value) => value !== "");
@@ -225,10 +319,10 @@ function zerosInFront(guess: ColumnGuess, values: readonly string[]): ColumnGues
   };
 }
 
-/** How many spaces end every value of a column of numbers that has spaces in front of some. */
+/** How many spaces end every value of a column. */
 function spacesAfter(cells: readonly string[]): number {
   const filled = cells.filter((cell) => cell.trim() !== "");
-  if (!filled.some((cell) => cell.startsWith(" "))) return 0;
+  if (filled.length === 0) return 0;
   return filled.reduce(
     (least, cell) => Math.min(least, cell.length - cell.trimEnd().length),
     Number.MAX_SAFE_INTEGER,

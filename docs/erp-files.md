@@ -25,9 +25,9 @@ without the column that it leaves out).
    ```
 
    The command writes a draft, and lists every choice it made with its reason and how sure it is:
-   `sure` when the sample can be read no other way, `likely` when the sample speaks for it, `guess`
-   when the sample does not say. Guesses and likely choices are also comments in the draft, each
-   next to what it is about.
+   `sure` when the sample fits one only of the forms that are tried, `likely` when it speaks for the
+   choice, `guess` when it does not say. Guesses and likely choices are also comments in the draft,
+   each next to what it is about.
 3. **Settle each guess**, with the guide or with someone who knows the ERP, then delete its comment.
    The ones to look at twice:
    - `01/02/2030` may be the first of February or the second of January;
@@ -35,7 +35,11 @@ without the column that it leaves out).
    - a column of digits may be a code, which must keep the zeros in front, or a quantity, which may
      have decimals tomorrow;
    - a sample without an accented letter does not show its encoding;
-   - in a fixed-width file, nothing shows where a column ends next to another.
+   - in a fixed-width file, nothing shows where a column ends next to another. The draft gives the
+     spaces before a number to the number, and puts those before digits in a column that must stay
+     empty (`GAP_2`), so that a value longer than those of the sample is refused and not cut in two.
+     Put the widths of the guide instead;
+   - when the numbers show two decimal marks (`12,50` here and `1.1` there), `1.500` is a guess.
 4. **Name the fields** as your mapping should read them: `quantity`, not `column_7`. Mark `required`
    the values without which a document makes no sense.
 5. **Try it on other files** than the sample, a month of them if you can. Write a flow with your

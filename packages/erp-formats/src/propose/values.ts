@@ -12,6 +12,15 @@ import { type Confidence, quoted } from "./choices.ts";
 export interface NumberSigns {
   decimalMark?: "." | ",";
   thousandsSeparator?: ThousandsSeparator;
+  /** A value that shows them. */
+  shownBy?: string;
+  /**
+   * What is between groups of three digits, in numbers that show nothing else. 552 100 554 may be
+   * a code: it says something of its column, and nothing of the others.
+   */
+  grouping?: ThousandsSeparator;
+  /** A value with the other decimal mark: 1.500 may then be one and a half or fifteen hundred. */
+  otherMark?: string;
 }
 
 /** What a column was taken for: the options of its description, and why. */
@@ -40,6 +49,7 @@ const DATES: readonly string[] = [
   "dd/MM/yyyy",
   "MM/dd/yyyy",
   "dd.MM.yyyy",
+  "MM.dd.yyyy",
   "dd-MM-yyyy",
   "MM-dd-yyyy",
   "d/M/yyyy",
@@ -113,12 +123,26 @@ function marksOf(value: string): { marks: string[]; groups: string[] } {
   return { marks: body.match(/[^0-9]/g) ?? [], groups: body.split(/[^0-9]/) };
 }
 
+/** One figure, a point and one or two others: a price, and as often a version. */
+const VERSION = /^[0-9]\.[0-9]{1,2}$/;
+
+/** What the values that show one decimal mark show with it. */
+interface Shown {
+  readonly mark: "." | ",";
+  /** How much they say: one that shows its thousands too says all, and a version little. */
+  weight: number;
+  by: string;
+  thousands?: ThousandsSeparator;
+}
+
 /**
  * The decimal mark and the thousands separator that the numbers of a file show. 1.234,50 shows
- * both, 12,5 its decimal mark, 1.234.567 its thousands separator; 1,500 shows nothing.
+ * both, 12,5 its decimal mark, 1.234.567 its thousands separator; 1,500 shows nothing. When they
+ * show two decimal marks, the one that most of them show is the one of the file.
  */
-export function numberSigns(values: Iterable<string>): NumberSigns & { shownBy?: string } {
-  let found: NumberSigns & { shownBy?: string } = {};
+export function numberSigns(values: Iterable<string>): NumberSigns {
+  const shown = new Map<string, Shown>();
+  let grouped: { separator: ThousandsSeparator; by: string } | undefined;
   for (const value of values) {
     if (!SIGNED.test(value)) continue;
     const { marks, groups } = marksOf(value);
@@ -139,28 +163,37 @@ export function numberSigns(values: Iterable<string>): NumberSigns & { shownBy?:
         (groups[0] ?? "").length > 3)
     ) {
       const thousands = [...others][0] as ThousandsSeparator | undefined;
-      // A value that shows both says more than one that shows its decimal mark only.
-      if (
-        found.decimalMark === undefined ||
-        (thousands !== undefined && found.thousandsSeparator === undefined)
-      ) {
-        found = {
-          ...found,
-          decimalMark: last,
-          ...(thousands === undefined ? {} : { thousandsSeparator: thousands }),
-          shownBy: value,
-        };
+      const known: Shown = shown.get(last) ?? { mark: last, weight: 0, by: value };
+      known.weight += thousands === undefined ? (VERSION.test(value) ? 0.5 : 1) : 1_000_000;
+      if (thousands !== undefined && known.thousands === undefined) {
+        known.thousands = thousands;
+        known.by = value;
       }
+      shown.set(last, known);
     } else if (
       marks.every((mark) => mark === last) &&
       (marks.length > 1 || !isMark) &&
       threes(groups)
     ) {
-      found = { ...found, thousandsSeparator: last as ThousandsSeparator };
-      found.shownBy ??= value;
+      grouped ??= { separator: last as ThousandsSeparator, by: value };
     }
   }
-  return found;
+  const [main, other] = [...shown.values()].sort((a, b) => b.weight - a.weight);
+  // A point or a comma between thousands says what the decimal mark is not, for the whole file.
+  const fromGroups =
+    grouped !== undefined &&
+    main?.thousands === undefined &&
+    grouped.separator !== main?.mark &&
+    (grouped.separator === "." || grouped.separator === ",");
+  const thousands = main?.thousands ?? (fromGroups ? grouped?.separator : undefined);
+  const by = main?.by ?? (fromGroups ? grouped?.by : undefined);
+  return {
+    ...(main === undefined ? {} : { decimalMark: main.mark }),
+    ...(thousands === undefined ? {} : { thousandsSeparator: thousands }),
+    ...(by === undefined ? {} : { shownBy: by }),
+    ...(grouped === undefined ? {} : { grouping: grouped.separator }),
+    ...(other === undefined ? {} : { otherMark: other.by }),
+  };
 }
 
 type Agree = (one: string, several: string) => string;
@@ -243,6 +276,8 @@ function asDate(values: readonly string[], agree: Agree): ColumnGuess | undefine
     values.some((value) => readDate(value, compiled) !== readDate(value, first.compiled)),
   );
   const digitsOnly = values.every((value) => DIGITS.test(value));
+  // The month first is written with slashes or dashes, and hardly ever with points.
+  const unusual = different.every(({ text }) => text.startsWith("MM.dd"));
   return {
     options: {
       type: "date",
@@ -251,7 +286,12 @@ function asDate(values: readonly string[], agree: Agree): ColumnGuess | undefine
     },
     choice: `a date written ${first.text}${first.twoDigits ? `, its years from ${TWO_DIGITS_FROM}` : ""}`,
     because: `${agree("a date", "dates")}, such as ${quoted(values[0] as string)}`,
-    confidence: different.length > 0 || first.twoDigits ? "guess" : digitsOnly ? "likely" : "sure",
+    confidence:
+      !unusual || first.twoDigits
+        ? "guess"
+        : digitsOnly || different.length > 0
+          ? "likely"
+          : "sure",
     ...otherDates(different, first.twoDigits, digitsOnly),
   };
 }
@@ -285,9 +325,9 @@ function asNumber(
   if (trailing && values.some((value) => /^[+-]/.test(value))) return undefined;
   const own = numberSigns(values);
   const mark = own.decimalMark ?? signs.decimalMark;
+  const ownThousands = own.thousandsSeparator ?? own.grouping;
   const thousands =
-    own.thousandsSeparator ??
-    (signs.thousandsSeparator === mark ? undefined : signs.thousandsSeparator);
+    ownThousands ?? (signs.thousandsSeparator === mark ? undefined : signs.thousandsSeparator);
   const marks = new Set(values.flatMap((value) => marksOf(value).marks));
   const shownMark = quoted(values.find((value) => !DIGITS.test(value)) as string);
   if (own.decimalMark !== undefined && own.decimalMark === signs.thousandsSeparator) {
@@ -307,9 +347,9 @@ function asNumber(
     ...(own.decimalMark === undefined || own.decimalMark === (signs.decimalMark ?? ".")
       ? {}
       : { decimalMark: own.decimalMark }),
-    ...(own.thousandsSeparator === undefined || own.thousandsSeparator === signs.thousandsSeparator
+    ...(ownThousands === undefined || ownThousands === signs.thousandsSeparator
       ? {}
-      : { thousandsSeparator: own.thousandsSeparator }),
+      : { thousandsSeparator: ownThousands }),
   };
   const sign = trailing ? ("trailing" as const) : ("leading" as const);
   /** Whether every value is a number in a style: 01.23.45.67 has marks, and is none. */
@@ -325,7 +365,13 @@ function asNumber(
       otherwise: "type: integer, if it never has decimals",
     };
   }
+  const [only] = marks;
+  const shows = own.decimalMark !== undefined || ownThousands !== undefined;
+  if (signs.otherMark !== undefined && !shows && (only === "." || only === ",")) {
+    return eitherWay(values, signs, only, options, allIn);
+  }
   const other = values.find((value) => /^[+-]?0[0-9]/.test(value) || value.startsWith("+"));
+  const perhapsText = textInstead(values, own, other);
   if (known) {
     const decimalMark = mark ?? (thousands === "." ? "," : ".");
     const style = thousands === undefined ? {} : { thousandsSeparator: thousands };
@@ -334,19 +380,10 @@ function asNumber(
       options,
       choice: "a decimal number",
       because: `${agree("a number", "numbers")}, such as ${quoted(values.find((v) => !DIGITS.test(v)) as string)}`,
-      confidence:
-        other !== undefined ||
-        (own.decimalMark === undefined && own.thousandsSeparator === undefined)
-          ? "likely"
-          : "sure",
-      ...(other === undefined
-        ? {}
-        : {
-            otherwise: `a text, to keep ${quoted(other)} as it is: a number loses the zeros and the plus sign in front`,
-          }),
+      confidence: perhapsText !== undefined || !shows ? "likely" : "sure",
+      ...(perhapsText === undefined ? {} : { otherwise: perhapsText }),
     };
   }
-  const [only] = marks;
   if (marks.size !== 1 || (only !== "." && only !== ",")) return undefined;
   if (!allIn({ decimalMark: only })) return undefined;
   // 1,500 and nothing in the file that says whether it is one and a half or fifteen hundred.
@@ -356,6 +393,58 @@ function asNumber(
     because: `every value has ${quoted(only)} before exactly three digits (${quoted(values.find((v) => v.includes(only)) as string)}), and no other value of the file says what it is`,
     confidence: "guess",
     otherwise: `thousandsSeparator: ${quoted(only)}, if ${quoted(values.find((v) => v.includes(only)) as string)} is a whole number`,
+  };
+}
+
+/** Why a column of numbers may be one of texts, for its author to say. */
+function textInstead(
+  values: readonly string[],
+  own: NumberSigns,
+  changed: string | undefined,
+): string | undefined {
+  if (changed !== undefined) {
+    return `a text, to keep ${quoted(changed)} as it is: a number loses the zeros and the plus sign in front`;
+  }
+  if (own.decimalMark === undefined && own.grouping !== undefined) {
+    return "a text, if it is a code such as a registration number: a number loses what is between its groups";
+  }
+  if (values.every((value) => VERSION.test(value))) {
+    return "a text, if it is a version or a code, and not an amount";
+  }
+  return undefined;
+}
+
+/** 1.500 in a file that has two decimal marks: one and a half, or fifteen hundred. */
+function eitherWay(
+  values: readonly string[],
+  signs: NumberSigns,
+  only: "." | ",",
+  options: ColumnGuess["options"],
+  allIn: (style: NumberStyle) => boolean,
+): ColumnGuess | undefined {
+  const value = quoted(values.find((each) => each.includes(only)) as string);
+  const because = `${value} has ${quoted(only)} before exactly three digits, and the file has two decimal marks (${quoted(signs.shownBy ?? "")} and ${quoted(signs.otherMark ?? "")})`;
+  const mark = signs.decimalMark ?? ".";
+  if (only === mark) {
+    if (!allIn({ decimalMark: only })) return undefined;
+    return {
+      options,
+      choice: `a decimal number, ${quoted(only)} being its decimal mark`,
+      because,
+      confidence: "guess",
+      otherwise: `thousandsSeparator: ${quoted(only)}, with the other decimalMark, if ${value} is a whole number`,
+    };
+  }
+  if (!allIn({ decimalMark: mark, thousandsSeparator: only })) return undefined;
+  return {
+    options: {
+      ...options,
+      ...(only === signs.thousandsSeparator ? {} : { thousandsSeparator: only }),
+    },
+    choice: `a number, ${quoted(only)} being between its thousands`,
+    because,
+    confidence: "guess",
+    otherwise: `decimalMark: ${quoted(only)}, and no thousandsSeparator, if ${value} has three decimals`,
   };
 }
 
