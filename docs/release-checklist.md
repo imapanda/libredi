@@ -6,6 +6,10 @@ cannot be moved or deleted, and a published release cannot be changed, so the ch
 
 ## Before merging the release pull request
 
+- [ ] **The environment `release` has a required reviewer** (Settings, Environments), and the ruleset
+      *Protect release tags* restricts who creates a tag `v*`. Without them, whoever can push can
+      have a version signed: the workflows ask for an approval that nobody gives.
+      `gh api repos/imapanda/libredi/environments/release --jq .protection_rules` must not be empty.
 - [ ] **`main` is green**: the last run of CI on `main` passed, Compose acceptance test included
       (`scripts/smoke-compose.sh`: health, isolation, pgmq, a backup restored).
 - [ ] **No open security alert**: CodeQL, Dependabot and the image scan of the CI have nothing
