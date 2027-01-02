@@ -213,7 +213,8 @@ expectNone(
   "bad jobs without their one letter, or with another cause",
   bad.filter(([id, kind]) => {
     const reasons = lettersOf.get(id) ?? [];
-    return reasons.length !== 1 || !reasons[0]?.startsWith(CAUSES[kind as Exclude<Kind, "touch">]);
+    const causes = CAUSES[kind as Exclude<Kind, "touch">];
+    return reasons.length !== 1 || !causes.some((cause) => reasons[0]?.startsWith(cause));
   }),
 );
 

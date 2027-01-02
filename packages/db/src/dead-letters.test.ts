@@ -42,20 +42,20 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     );
   });
 
-  /** A message of the test environment in a state, by the columns the letters are judged on. */
+  /**
+   * A message of the test environment in a state, by the columns the letters are judged on. Its
+   * history is not written: the triggers, which refuse a message that is not new, are off for it.
+   */
   const message = async (state: string, replayOf: string | null = null): Promise<string> => {
     const id = randomUUID().replace(/^(.{14})./, "$17");
-    const file = id.replaceAll("-", "").repeat(2);
+    await owner.query("BEGIN");
+    await owner.query("SET LOCAL session_replication_role = replica");
     await owner.query(
-      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1) ON CONFLICT DO NOTHING",
-      [file],
+      `INSERT INTO api.messages (id, environment_id, direction, state, duplicate_of, replay_of)
+        SELECT $1, e.id, 'outbound', $2, $3, $4 FROM api.environments e WHERE e.key = 'test'`,
+      [id, state, state === "duplicate" ? randomUUID() : null, replayOf],
     );
-    await owner.query(
-      `INSERT INTO api.messages (id, environment_id, direction, state, received_at, file_sha256, replay_of)
-        SELECT $1, e.id, 'outbound', $2, now(), decode($3, 'hex'), $4
-          FROM api.environments e WHERE e.key = 'test'`,
-      [id, state, file, replayOf],
-    );
+    await owner.query("COMMIT");
     return id;
   };
   const bury = (

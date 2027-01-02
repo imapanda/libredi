@@ -16,11 +16,14 @@ export const MAX_ATTEMPTS = 10;
 export const KINDS = ["touch", "poison", "fails", "refused"] as const;
 export type Kind = (typeof KINDS)[number];
 
-/** How the letter of each kind that is given up begins. */
-export const CAUSES: Readonly<Record<Exclude<Kind, "touch">, string>> = {
-  poison: "poison: read",
-  fails: "Error: always fails",
-  refused: "PermanentError: refused",
+/**
+ * How the letter of each kind that is given up may begin. The last attempt of a job that fails can
+ * be one in which its replica was killed: it is then given up for having been read too often.
+ */
+export const CAUSES: Readonly<Record<Exclude<Kind, "touch">, readonly string[]>> = {
+  poison: ["poison: read"],
+  fails: ["Error: always fails", "poison: read"],
+  refused: ["PermanentError: refused"],
 };
 
 export const chaosTypes = new JobTypes([
