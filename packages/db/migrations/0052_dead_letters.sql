@@ -181,6 +181,11 @@ REVOKE ALL ON FUNCTION api.record_letters FROM PUBLIC;
 -- p_per_minute, they become ready at that pace, p_already jobs of the same run having been placed
 -- before these. Returns how many, and where to go on. It does not lock the messages: one replayed
 -- after its job was sent again is delivered twice, in the next second as in the next hour.
+--
+-- The letters are walked in the order of their ids, by the primary key, and judged one by one until
+-- there are enough: sorted first, each batch would judge every letter of the queue, 1.7 million pages
+-- for 100,000 letters. PostgreSQL cannot tell how few a batch needs, so the plans that read them all
+-- are off in this function and in the next.
 CREATE FUNCTION api.redrive_letters(
   p_queue text,
   p_limit integer DEFAULT 100,
@@ -193,6 +198,7 @@ CREATE FUNCTION api.redrive_letters(
 ) RETURNS TABLE (moved bigint, last_id bigint)
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
+SET enable_seqscan = off SET enable_bitmapscan = off SET enable_sort = off
 AS $$
 DECLARE
   first_id bigint;
@@ -243,6 +249,7 @@ CREATE FUNCTION api.purge_letters(
 ) RETURNS TABLE (removed bigint, last_id bigint)
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
+SET enable_seqscan = off SET enable_bitmapscan = off SET enable_sort = off
 AS $$
 DECLARE
   first_id bigint;

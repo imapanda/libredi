@@ -207,6 +207,41 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     expect(await fate(DELIVER, third)).toBe("replayed");
   });
 
+  it("judges the letters of a batch and no more, however many wait", async () => {
+    // Judging a letter reads its message, its replays and its files: a batch that judged them all
+    // would cost each of the hundred batches of 100,000 letters the whole queue.
+    const [waits, done] = [await message("failed"), await message("delivered")];
+    await owner.query(
+      `INSERT INTO pgmq.q_${DELIVER}_dlq (vt, enqueued_at, message)
+        SELECT now(), now() - interval '400 days', jsonb_build_object('reason', 'refused: x', 'message',
+            jsonb_build_object('messageId', CASE WHEN g % 2 = 0 THEN $1::text ELSE $2::text END))
+          FROM generate_series(1, 5000) g`,
+      [waits, done],
+    );
+    await owner.query(`ANALYZE pgmq.q_${DELIVER}_dlq`);
+    await owner.query("SET track_functions = 'all'");
+    const judged = async (statement: string) => {
+      await owner.query("BEGIN");
+      const { rows } = await owner.query<{ n: number }>(statement, [DELIVER]);
+      const { rows: calls } = await owner.query<{ calls: number }>(
+        `SELECT calls::int FROM pg_stat_xact_user_functions
+          WHERE schemaname = 'api' AND funcname = 'letter_fate'`,
+      );
+      await owner.query("ROLLBACK");
+      expect(rows[0]?.n).toBe(50);
+      return calls[0]?.calls;
+    };
+    try {
+      // One in two waits, the other is done.
+      expect(await judged("SELECT moved::int AS n FROM api.redrive_letters($1, 50)")).toBe(100);
+      expect(
+        await judged("SELECT removed::int AS n FROM api.purge_letters($1, interval '90 days', 50)"),
+      ).toBe(99);
+    } finally {
+      await owner.query("RESET track_functions");
+    }
+  });
+
   it("writes in the audit log what was sent and removed, by whom", async () => {
     await owner.query("TRUNCATE api.audit_log");
     await bury(DELIVER, await message("failed"));
