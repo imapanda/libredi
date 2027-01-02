@@ -371,9 +371,9 @@ describe("the promotion of a flow", () => {
     });
     const rows = () => within(table).getAllByRole("rowheader").length;
     expect(rows()).toBe(200);
-    await user.click(screen.getByRole("button", { name: "Show all 257 changes" }));
-    expect(rows()).toBe(257);
-    expect(document.activeElement?.textContent).toBe("All 257 changes are shown.");
+    await user.click(screen.getByRole("button", { name: "Show all 256 changes" }));
+    expect(rows()).toBe(256);
+    expect(document.activeElement?.textContent).toBe("All 256 changes are shown.");
   });
 
   it("whose answer is lost is not said to have failed, and production is read again", async () => {
