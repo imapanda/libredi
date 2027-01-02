@@ -217,6 +217,13 @@ jobs:
               - 'packages/registry/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
+              # What the worker needs of a flow, which a promotion checks.
+              - 'contracts/erp-formats/**'
+              - 'contracts/jobs/**'
+              - 'packages/erp-formats/**'
+              - 'packages/lifecycle/**'
+              - 'packages/queue/**'
+              - 'services/worker/**'
               - 'services/api/**'
             worker:
               - *ts-shared
@@ -244,14 +251,19 @@ jobs:
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               - 'packages/mcp-text/**'
-              # Its tests drive the real api, with the contracts of a mapping and a flow.
+              # Its tests drive the real api, with the contracts of a mapping and a flow, and what the
+              # worker needs of one.
               - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
+              - 'contracts/jobs/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'
               - 'contracts/overrides/**'
               - 'docs/mapping-reference.md'
               - 'examples/onboarding/**'
+              - 'packages/erp-formats/**'
+              - 'packages/queue/**'
+              - 'services/worker/**'
               - 'services/api/**'
               - 'services/mcp/**'
             web:

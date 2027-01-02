@@ -397,6 +397,8 @@ decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code s
 services lives in `packages/*` and language-neutral interfaces in `contracts/`. One package reads
 the code of two services, and nothing of it ships: `packages/simulation`, which tests the worker and
 the intake together and would prove nothing on a copy of them.
+One exception is proposed there, until it has a package: the api reads a flow with the worker's
+function (`@libredi/worker/flows`) before it promotes it.
 
 To add a service, copy `services/api` (or `services/connectors`), then:
 

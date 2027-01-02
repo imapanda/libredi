@@ -148,6 +148,18 @@ describe("compareFlows", () => {
       }),
     );
   });
+
+  it("leaves to production whether the flow runs there (#736)", () => {
+    const row = (test: boolean, production: boolean | undefined) =>
+      compareFlows(
+        flow({ enabled: test }),
+        production === undefined ? undefined : flow({ id: "9", enabled: production }),
+        context,
+      ).find(({ field }) => field === "enabled");
+    expect(row(false, true)).toMatchObject({ test: "yes", production: "yes", changed: false });
+    expect(row(true, false)).toMatchObject({ test: "no", production: "no", changed: false });
+    expect(row(false, undefined)).toMatchObject({ test: "no", changed: true });
+  });
 });
 
 describe("sameMessage", () => {

@@ -239,10 +239,16 @@ The worker runs the flows the api stores, in each environment, never files (#452
    interchanges](console.md#numbers-of-the-interchanges)): a partner refuses a number that it has
    already, acknowledgements included.
 6. **Promote**: *Review and promote* shows the differences with production, field by field, and
-   runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
-   has low confidence; once it passes, its mapping versions are frozen and production runs them.
+   runs the checks. The promotion is refused, and nothing changes, while a fixture fails, a field
+   has low confidence, or the worker could not run the flow (no ERP format, no destination, a
+   message version such as `4010`, an outbound one without an envelope: the report gives the reason
+   each message would fail with); once it passes, its mapping versions are frozen and production
+   runs them.
    What you promote is what the page checked: if someone changed the flow, its partner or production
    meanwhile, nothing is promoted, and the page shows what there is to review now.
+   Whether the flow runs is decided in production: a promotion neither starts a flow that is
+   disabled there nor stops one that runs, and the report says when test differs
+   ([operations](operations.md#what-is-turned-off-takes-no-file)).
    Production runs promoted versions only: a message of a flow whose chain holds a draft or a
    retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
    production has an endpoint of the name it sends them to.

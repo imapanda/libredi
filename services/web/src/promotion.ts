@@ -121,7 +121,9 @@ export function compareFlows(
     mappings: chain(flow),
     settings: canonical(flow.settings),
   });
-  const after = describe(test, context.testEndpoints);
+  // Whether it runs is production's own, which a promotion leaves as it is (#736).
+  const enabled = production?.enabled ?? test.enabled;
+  const after = describe({ ...test, enabled }, context.testEndpoints);
   const before =
     production === undefined ? undefined : describe(production, context.productionEndpoints);
   return (Object.keys(after) as DiffField[]).flatMap((field): DiffRow[] => {

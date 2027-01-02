@@ -235,7 +235,7 @@ export const en = {
   "flows.promoteLabel": "Promote the flow “{name}” to production",
   "flows.promoted": "Promoted: production now uses this flow.",
   "flows.promotedDisabled":
-    "Promoted, disabled: in production, the files of this message fail until it is enabled in test and promoted again: replay them then.",
+    "Promoted, disabled: in production, the files of this message fail until an administrator enables it there. Replay them then.",
   "flows.promoteError": "The flow could not be promoted.",
   "flows.refused": "Promotion refused, nothing was changed:",
   "flows.fixtureFailed": "Mapping “{mapping}”: the fixture “{fixture}” fails.",

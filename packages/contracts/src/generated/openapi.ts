@@ -1982,7 +1982,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Check a promotion without promoting",
-        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs, the partner it would copy there)\nand answers its report, passed or not. Nothing changes.\n",
+        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs, the partner it would copy there,\nand whether the worker could run the flow: its ERP format, its message version, its\ndestination, the envelope of an outbound one) and answers its report, passed or not. Nothing changes.\n",
         "x-libredi-role": "admin",
         "x-libredi-assistant": true,
         "x-libredi-audit": "none: it changes nothing; the promotion it checks is recorded",
@@ -2032,7 +2032,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Promote a flow to production",
-        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n\nThe request names the report that was read (`reviewed`, the `digest` of\n`checkFlowPromotion`): when the flow, its partner or production changed since, so that the\npromotion would do anything else, nothing changes and the answer is 409\n(`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner\nit created in production.\n",
+        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422). A flow that the worker could not run is refused too (422), with the reason its messages\nwould fail with. Whether the flow runs is decided in production: the one that is replaced stays\nenabled or disabled, and a new one is as in test.\n\nThe request names the report that was read (`reviewed`, the `digest` of\n`checkFlowPromotion`): when the flow, its partner or production changed since, so that the\npromotion would do anything else, nothing changes and the answer is 409\n(`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner\nit created in production.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "flow.promote",
         "x-libredi-environments": [

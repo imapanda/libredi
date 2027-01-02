@@ -199,7 +199,7 @@ export function PromotionPage() {
             ? t("promotion.noChange")
             : t("promotion.changes", { count: changes })}
       </p>
-      {!flow.enabled && production?.enabled !== false && (
+      {!flow.enabled && production === undefined && (
         <p className="hint">{t("promotion.disabled")}</p>
       )}
       {productionPartner === undefined && (
@@ -340,7 +340,11 @@ export function PromotionPage() {
           disabled={check.data?.passed !== true || !compared}
           onClick={() => {
             const reviewed = check.data?.digest;
-            const question = flow.enabled ? "promotion.confirm" : "promotion.confirmDisabled";
+            // The one that production has keeps its own state (#736), and the report says so.
+            const question =
+              flow.enabled || production !== undefined
+                ? "promotion.confirm"
+                : "promotion.confirmDisabled";
             if (reviewed !== undefined && globalThis.confirm(t(question, { name: flow.name }))) {
               promote.mutate(reviewed);
             }

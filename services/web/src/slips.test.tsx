@@ -348,6 +348,21 @@ describe("the promotion of a flow", () => {
     expect(await screen.findByText(/^Promoted, disabled: /)).toBeTruthy();
   });
 
+  it("does not say it of a flow that runs in production, which goes on (#736)", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    const { user } = await open("/flows/10/promotion", (api) => {
+      promotable(false)(api);
+      const [flow] = api.config.flows;
+      if (flow === undefined) throw new Error("no flow");
+      api.config.partners.push({ ...partnerOf(api), id: "2", environment: "production" });
+      const running = { id: "20", partnerId: "2", environment: "production", enabled: true };
+      api.config.flows.push({ ...flow, ...running });
+    });
+    await promote(user);
+    expect(screen.queryByText(/^This flow is disabled in test/)).toBeNull();
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/^Promote “.*” to production\?/);
+  });
+
   it("lets whoever signs see every setting that changes, however many", async () => {
     const settings = (width: number) => ({
       format: Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`f${i}`, width])),

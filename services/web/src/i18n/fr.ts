@@ -242,7 +242,7 @@ export const fr: Messages = {
   "flows.promoteLabel": "Promouvoir le flux «\u00A0{name}\u00A0» en production",
   "flows.promoted": "Promu\u00A0: la production utilise maintenant ce flux.",
   "flows.promotedDisabled":
-    "Promu, désactivé\u00A0: en production, les fichiers de ce message échouent tant qu’il n’est pas activé en test, puis promu à nouveau\u00A0: rejouez-les alors.",
+    "Promu, désactivé\u00A0: en production, les fichiers de ce message échouent tant qu’un administrateur ne l’y active pas\u00A0: rejouez-les alors.",
   "flows.promoteError": "Le flux n’a pas pu être promu.",
   "flows.refused": "Promotion refusée, rien n’a été modifié\u00A0:",
   "flows.fixtureFailed":

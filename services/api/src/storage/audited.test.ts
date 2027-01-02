@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FORMAT } from "../configuration/testing.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
 
 /*
@@ -85,14 +86,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     ids.endpoint = await made(`${t}/endpoints`, { name: "drop", kind: "sftp-remote" });
     ids.mapping = await made("/mappings", { name: "orders" });
     await api.call("POST", `/mappings/${ids.mapping}/versions`, { document: MAPPING });
+    const erp = { name: "erp-in", kind: "local-folder" };
     ids.flow = await made(`${t}/flows`, {
       partnerId: ids.partner,
       name: "Orders",
       direction: "inbound",
       messageType: "ORDERS",
       messageVersion: "D96A",
+      destinationEndpointId: await made(`${t}/endpoints`, erp),
+      settings: { format: FORMAT },
       mappings: [{ mappingId: ids.mapping, version: 1 }],
     });
+    await made("/environments/production/endpoints", erp);
     ids.token = await made("/tokens", { name: "victim", role: "viewer" });
     ids.specification = await made(`${t}/specifications`, {
       name: "guide",
@@ -255,7 +260,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
       production,
     ]);
     expect(rows).toEqual([{ enabled: false }]);
-    // Reviewed again, it starts it: the report named the flow as it was.
+    // Reviewed again, it is replaced, and stays stopped until somebody starts it there (#736).
+    expect((await promote(await reviewed())).body.flow).toMatchObject({ enabled: false });
+    await api.call("PATCH", `/environments/production/flows/${production}`, { enabled: true });
     expect((await promote(await reviewed())).body.flow).toMatchObject({ enabled: true });
   });
 

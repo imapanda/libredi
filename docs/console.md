@@ -370,10 +370,11 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
    *Check again* after a fix.
 3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions
-   are frozen. A flow that is disabled in test is disabled in production too, which the page says
-   before and after. When no answer comes, the comparison is read again: it says what production
-   has. If a check fails, the promotion is refused and nothing changes: the page says which
-   fixture fails or which field to review.
+   are frozen. A flow that is disabled in production stays so, and one that runs goes on, whatever
+   test says; one that production does not have yet is as in test, which the page says before and
+   after. When no answer comes, the comparison is read again: it says what production has. If a check
+   fails, the promotion is refused and nothing changes: the page says which fixture fails, which
+   field to review, or why the worker could not run the flow.
 
 ## Mappings
 

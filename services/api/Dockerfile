@@ -19,6 +19,10 @@ COPY packages/edifact/package.json packages/edifact/
 COPY packages/einvoice/package.json packages/einvoice/
 COPY packages/registry/package.json packages/registry/
 COPY packages/secrets/package.json packages/secrets/
+COPY packages/erp-formats/package.json packages/erp-formats/
+COPY packages/lifecycle/package.json packages/lifecycle/
+COPY packages/queue/package.json packages/queue/
+COPY services/worker/package.json services/worker/
 COPY services/api/package.json services/api/
 # The tests of the api run the translator, a development dependency: with its manifest in place, the
 # workspace link of the lockfile points at a project that exists. Only the manifest, as the api
@@ -45,6 +49,14 @@ COPY packages/edifact packages/edifact
 COPY packages/einvoice packages/einvoice
 COPY packages/registry packages/registry
 COPY packages/secrets packages/secrets
+# What the worker needs of a flow, which the promotion checks (#736): its reading of a flow is bundled
+# with the api, with the schemas of the formats and of the jobs that it imports.
+COPY contracts/erp-formats contracts/erp-formats
+COPY contracts/jobs contracts/jobs
+COPY packages/erp-formats packages/erp-formats
+COPY packages/lifecycle packages/lifecycle
+COPY packages/queue packages/queue
+COPY services/worker services/worker
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build
 

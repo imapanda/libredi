@@ -28,6 +28,7 @@
     "@libredi/registry": "workspace:*",
     "@libredi/secrets": "workspace:*",
     "@libredi/service-kit": "workspace:*",
+    "@libredi/worker": "workspace:*",
     "ajv": "catalog:",
     "ajv-formats": "catalog:",
     "fastify": "catalog:",
