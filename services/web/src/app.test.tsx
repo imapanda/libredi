@@ -1,8 +1,10 @@
+import type { Components } from "@libredi/contracts/api";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { getDefaultNormalizer, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
+import { messageTypeName, NAMED_MESSAGE_TYPES } from "./features/message-types/names.ts";
 import { fr } from "./i18n/fr.ts";
 import { fakeApi } from "./test-api.ts";
 
@@ -601,7 +603,9 @@ describe("configuration screens", () => {
     await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     expect((screen.getByLabelText("Mapping version") as HTMLInputElement).value).toBe("2");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByRole("rowheader", { name: "broken orders" })).toBeTruthy();
+    const row = (await screen.findByRole("rowheader", { name: "broken orders" })).closest("tr");
+    // What an ORDERS is, for a person who does not know the code.
+    expect(within(row as HTMLElement).getByText("(order)")).toBeTruthy();
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(
@@ -621,6 +625,52 @@ describe("configuration screens", () => {
     ).toBeTruthy();
     expect(within(block).getByText('number: expected "1", got "2"')).toBeTruthy();
     expect(within(block).getByText(/fields of low confidence to review: number/)).toBeTruthy();
+  });
+
+  it("says what the message of a flow is, and suggests the types of the reference flows", async () => {
+    const api = fakeApi();
+    const flow: Omit<Components["schemas"]["Flow"], "id" | "name" | "messageType"> = {
+      environment: "test",
+      partnerId: "1",
+      direction: "inbound",
+      syntax: "edifact",
+      messageVersion: "D.96A",
+      associationCode: "",
+      validation: "strict",
+      acknowledgement: "none",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      enabled: true,
+      settings: {},
+      mappings: [],
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    };
+    api.config.flows.push(
+      { ...flow, id: "20", name: "receipts", messageType: "RECADV" },
+      { ...flow, id: "21", name: "errors", messageType: "APERAK" },
+    );
+    renderApp(api, "/flows");
+    const user = await signIn(api.add("root", "admin"));
+    const message = async (name: string) =>
+      (await screen.findByRole("rowheader", { name })).closest("tr")?.cells[2]?.textContent;
+    expect(await message("receipts")).toBe("Inbound RECADV D.96A (receiving advice)");
+    // A type the console has no name for shows its code alone.
+    expect(await message("errors")).toBe("Inbound APERAK D.96A");
+
+    await user.click(await screen.findByRole("button", { name: "New flow" }));
+    const field = screen.getByLabelText("Message type") as HTMLInputElement;
+    const suggested = [...(field.list?.options ?? [])];
+    expect(suggested.map((option) => option.value)).toEqual(
+      NAMED_MESSAGE_TYPES.filter((type) => type !== "CONTRL"), // written by the worker, no flow
+    );
+    expect(suggested.find((option) => option.value === "ORDCHG")?.label).toBe("order change");
+
+    await user.selectOptions(screen.getByLabelText("Language"), "fr");
+    expect(await message("receipts")).toContain(`(${messageTypeName("RECADV", "fr")})`);
+    expect([...(field.list?.options ?? [])].map((option) => option.label)).toContain(
+      messageTypeName("ORDCHG", "fr"),
+    );
   });
 
   it("offers no flow form in production", async () => {

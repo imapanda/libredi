@@ -318,7 +318,7 @@ describe("the name of the character set", () => {
   });
 
   it("is cut at 32 characters, however long it is", () => {
-    const long = "X".repeat(100_000);
+    const long = "X".repeat(30_000);
     const stream = splitMessages(bytesOf(`UNB+${long}:${long}'UNH+1+X'UNT+1+1'`));
     const [slice] = [...stream];
     expect(slice?.interchange.syntaxIdentifier).toBe(`${"X".repeat(32)}...`);

@@ -295,9 +295,11 @@ A flow is a partner, a direction and a message (type and version), with its vali
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
+- Each flow says what its message is in words next to its code: `RECADV`, a receiving advice.
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and its directory (`D.96A`), validation strict or lenient, the acknowledgement
-  (none or CONTRL, with the endpoint the CONTRLs go to) and the source and destination endpoints.
+  such as `ORDERS`; the form suggests those of the reference flows) and its directory (`D.96A`),
+  validation strict or lenient, the acknowledgement (none or CONTRL, with the endpoint the CONTRLs
+  go to) and the source and destination endpoints.
   Then what the worker runs (#734):
   - **the chain of mappings**, each at a version, in the order they run: one for a file of a
     partner, two for a file of the ERP;
