@@ -96,6 +96,7 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		w.Header().Set("Last-Modified", file.modified.UTC().Format(http.TimeFormat))
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
@@ -159,7 +160,7 @@ type recordedBefore struct {
 	at                      time.Time
 }
 
-func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
+func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time, not func(string) bool) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, since)
@@ -170,7 +171,7 @@ func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time)
 		return "", errors.New("api unavailable")
 	}
 	for _, m := range r.before {
-		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) {
+		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) && !not(m.id) {
 			return m.id, nil
 		}
 	}
