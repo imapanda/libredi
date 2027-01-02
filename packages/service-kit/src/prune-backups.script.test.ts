@@ -142,6 +142,24 @@ describe("scripts/prune-backups.sh", () => {
     expect(left()).toHaveLength(3);
   });
 
+  it("says, the night it happens, that the archive lost most of its files", () => {
+    backup(2, { objects: 50_000 });
+    backup(1, { objects: 3 });
+    const lost = prune("--yes");
+    expect(lost.status).toBe(0);
+    expect(lost.err).toMatch(
+      /WARNING: the newest backup, .* has 3 files of the archive, .* has 50000/,
+    );
+    // The night after, it was said; and a retention that removes a part of them is nothing to say.
+    backup(0, { objects: 2 });
+    expect(prune("--yes").err).toBe("");
+    rmSync(backups, { recursive: true });
+    mkdirSync(backups);
+    backup(1, { objects: 50_000 });
+    backup(0, { objects: 30_000 });
+    expect(prune("--yes").err).toBe("");
+  });
+
   it("works on a folder given as a link to another disk", () => {
     backup(90);
     backup(0);

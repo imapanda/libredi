@@ -155,12 +155,23 @@ days=$(((now - newest_at) / 86400))
 grep -q '  database\.dump' "$folder/$newest_name/SHA256SUMS" ||
   fail "the newest backup, $newest_name, has no database: nothing is removed"
 # The objects of an archive that is not encrypted are beside the list: they are counted.
-counted=$(sed -n 's/^archive objects: \([0-9][0-9]*\)$/\1/p' "$folder/$newest_name/backup.txt" | head -n 1)
+objects_of() { sed -n 's/^archive objects: \([0-9][0-9]*\)$/\1/p' "$folder/$1/backup.txt" | head -n 1; }
+counted=$(objects_of "$newest_name")
 if [ "${counted:-0}" -gt 0 ] && ! grep -q '  archive\.tar' "$folder/$newest_name/SHA256SUMS"; then
   has=0
   [ ! -d "$folder/$newest_name/archive-objects" ] || has=$(find "$folder/$newest_name/archive-objects" -type f | wc -l)
   [ "$has" -ge "$counted" ] ||
     fail "the newest backup, $newest_name, has $has of the $counted objects of the archive that it counts: nothing is removed"
+fi
+
+# An archive that lost more than half of its files since the backup before: a folder that was mounted
+# empty, or emptied, and not only a retention that removed the old ones. Said the night it happens, while
+# the backups that have them are still there.
+before=$(sed -n '2s/^[^ ]* [^ ]* //p' "$work/backups")
+if [ -n "$before" ]; then
+  had=$(objects_of "$before")
+  [ "${had:-0}" -lt 10 ] || [ $((${counted:-0} * 2)) -ge "$had" ] ||
+    echo "prune-backups: WARNING: the newest backup, $newest_name, has ${counted:-0} files of the archive, and the one before, $before, has $had. Unless the retention removed them, look at the folder of the archive now: the backups that have them go after $keep_days days" >&2
 fi
 
 # 3. Why each one stays. The kinds of files are those of backup.sh, encrypted or not.

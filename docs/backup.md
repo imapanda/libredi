@@ -327,6 +327,8 @@ and there is no backup the night after. `scripts/prune-backups.sh` removes those
 - the 7 newest stay whatever their age (`--keep-last`), the last of each month for as many months as
   `--keep-months` says, and the newest that has something the later ones lack, such as the archive when
   `--archive` went missing from the line of cron;
+- it warns when the newest has less than half of the files of the archive that the one before has: a
+  folder that was mounted empty looks like that, and the backups that have them go in a month;
 - it goes by the date that a backup gives, and leaves every folder that `backup.sh` did not make or
   did not end.
 
