@@ -133,14 +133,15 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			case first:
 				conn.Allow(replies.Reply)
 			case s.listing.Load():
-				conn.Allow(replies.Listing)
+				conn.Allow(replies.ListingHard)
 			}
 			var read net.Conn = conn
 			if tlsConfig != nil && (!first || c.TLS == FTPImplicitTLS) {
 				read = tls.Client(conn, tlsConfig)
 			}
 			if !first && s.listing.Load() {
-				read = replies.Lines(read, replies.Entries)
+				s.lines = replies.Cut(read, replies.Entries, replies.Listing)
+				read = s.lines
 			}
 			return read, nil
 		})}
@@ -173,7 +174,8 @@ type ftpSession struct {
 	mu      sync.Mutex
 	conns   []*idleConn
 	done    bool
-	listing atomic.Bool // the data connection opened now is a listing's
+	listing atomic.Bool    // the data connection opened now is a listing's
+	lines   *replies.Lines // the last listing's
 	// stamps are the files watched, on a server without MLST.
 	stamps map[string]stamp
 }
@@ -270,8 +272,13 @@ func (s *ftpSession) command() *ftp.ServerConn {
 
 func (s *ftpSession) List(dir string) ([]Entry, error) {
 	s.listing.Store(true)
+	s.lines = nil
 	list, err := s.command().List(dir)
 	s.listing.Store(false)
+	cut := s.lines != nil && s.lines.Cut()
+	if cut { // the server answered that its data connection was closed: it goes on all the same
+		err = s.command().NoOp()
+	}
 	if err != nil {
 		return nil, notExist(err)
 	}
@@ -283,6 +290,9 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 		entries = append(entries, Entry{
 			Name: path.Base(e.Name), Size: size(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile,
 		})
+	}
+	if cut {
+		return entries, errListing
 	}
 	return entries, nil
 }
@@ -317,13 +327,13 @@ func (s *ftpSession) Stat(p string) (Entry, error) {
 		// listing gives and the poll compares. The listing says.
 	}
 	entries, err := s.List(path.Dir(p))
-	if err != nil {
-		return Entry{}, err
-	}
 	for _, e := range entries {
 		if e.Name == path.Base(p) {
 			return e, nil
 		}
+	}
+	if err != nil {
+		return Entry{}, err
 	}
 	return Entry{}, fmt.Errorf("%s: %w", p, fs.ErrNotExist)
 }
