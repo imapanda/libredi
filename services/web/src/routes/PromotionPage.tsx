@@ -11,7 +11,7 @@ import {
   compareFlows,
   compareMappingFields,
   compareMappingParts,
-  type DiffField,
+  type DiffRow,
   type PartChange,
   sameMessage,
 } from "../promotion.ts";
@@ -157,6 +157,8 @@ export function PromotionPage() {
     no: t("promotion.no"),
   });
   const changes = rows.filter((row) => row.changed).length;
+  const nameOf = (row: DiffRow) =>
+    [t(`promotion.field.${row.field}`), ...(row.path === undefined ? [] : [row.path])].join(" ");
   const refused =
     promote.error instanceof ApiError && promote.error.status === 422
       ? (promote.error.problem?.["promotion"] as Report | undefined)
@@ -197,7 +199,7 @@ export function PromotionPage() {
               className={row.changed ? "changed" : undefined}
             >
               <th scope="row">
-                {t(`promotion.field.${row.field satisfies DiffField}`)}
+                {t(`promotion.field.${row.field}`)}
                 {row.path !== undefined && (
                   <>
                     {" "}
@@ -206,10 +208,13 @@ export function PromotionPage() {
                 )}
               </th>
               <td>
-                <Value text={row.production} />
+                <Value
+                  text={row.production}
+                  of={`${nameOf(row)}, ${t("promotion.column.production")}`}
+                />
               </td>
               <td>
-                <Value text={row.test} />
+                <Value text={row.test} of={`${nameOf(row)}, ${t("promotion.column.test")}`} />
               </td>
               <td>{t(row.changed ? "promotion.changed" : "promotion.same")}</td>
             </tr>
@@ -276,8 +281,22 @@ export function PromotionPage() {
                         <code>{change.path}</code>
                       </th>
                       <td>{t(`promotion.change.${change.change}`)}</td>
-                      <td>{change.before !== undefined && <Value text={change.before} />}</td>
-                      <td>{change.after !== undefined && <Value text={change.after} />}</td>
+                      <td>
+                        {change.before !== undefined && (
+                          <Value
+                            text={change.before}
+                            of={`${change.path}, ${t("promotion.column.production")}`}
+                          />
+                        )}
+                      </td>
+                      <td>
+                        {change.after !== undefined && (
+                          <Value
+                            text={change.after}
+                            of={`${change.path}, ${t("promotion.column.test")}`}
+                          />
+                        )}
+                      </td>
                       <td>
                         {change.confidenceBefore === change.confidenceAfter
                           ? t(`promotion.confidence.${change.confidenceAfter ?? "unset"}`)
@@ -343,14 +362,17 @@ export function PromotionPage() {
 /** What fits a cell: a longer value, such as all the settings of a flow, is shown when asked. */
 const SHORT = 200;
 
-/** A value of one side of the comparison. */
-function Value({ text }: { text: string | undefined }) {
+/** A value of one side of the comparison; `of` says which, where a button is read out of its table. */
+function Value({ text, of }: { text: string | undefined; of: string }) {
   const { t } = useI18n();
   if (text === undefined) return t("promotion.absent");
   if (text.length <= SHORT) return <code>{text}</code>;
   return (
     <details>
-      <summary>{t("promotion.show")}</summary>
+      <summary>
+        {t("promotion.show")}
+        <span className="visually-hidden">{` ${of}`}</span>
+      </summary>
       <code>{text}</code>
     </details>
   );
@@ -384,8 +406,19 @@ function PartChanges({ name, parts }: { name: string; parts: readonly PartChange
                 <code>{change.name}</code>
               </th>
               <td>{t(`promotion.change.${change.change}`)}</td>
-              <td>{change.before !== undefined && <Value text={change.before} />}</td>
-              <td>{change.after !== undefined && <Value text={change.after} />}</td>
+              <td>
+                {change.before !== undefined && (
+                  <Value
+                    text={change.before}
+                    of={`${change.name}, ${t("promotion.column.production")}`}
+                  />
+                )}
+              </td>
+              <td>
+                {change.after !== undefined && (
+                  <Value text={change.after} of={`${change.name}, ${t("promotion.column.test")}`} />
+                )}
+              </td>
             </tr>
           ))}
         </tbody>

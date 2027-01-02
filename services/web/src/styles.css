@@ -351,8 +351,12 @@ ol.plain {
 
 .details {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: var(--space-1) var(--space-3);
+}
+
+.details code {
+  overflow-wrap: anywhere;
 }
 
 .details dd {
@@ -518,10 +522,11 @@ td.count {
 }
 
 /* The review before a promotion: a long value wraps, so that both sides are on the screen. */
-.compare {
+.compare code {
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
-.compare code {
-  white-space: pre-wrap;
+table.compare td {
+  min-width: 6ch;
 }

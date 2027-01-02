@@ -160,6 +160,15 @@ function GuideBody({
     if (current >= 0) headings.current[current]?.focus();
     else headingRef.current?.focus();
   }, [current, loading, headingRef]);
+  // The steps fold once the last is done, however late that is known: what had the focus in them is
+  // gone, and the browser gave it to the document.
+  const before = useRef(current);
+  useEffect(() => {
+    if (before.current >= 0 && current === -1 && document.activeElement === document.body) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+    before.current = current;
+  }, [current, headingRef]);
   const progressed = () => {
     const from = current;
     focusFrom.current = from;
