@@ -129,7 +129,7 @@ case "$*" in
     for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'\${name##*_}'"*) ;; *) echo "$name" ;; esac; done ;;
   *"FROM api.tokens"*) case "$*" in *_before_*) printf "$STUB_TOKENS_BEFORE" ;; *) printf "$STUB_TOKENS" ;; esac ;;
   *"FROM api.endpoint_secrets"*) case "$*" in *_before_*) printf "$STUB_SECRETS_BEFORE" ;; *) printf "$STUB_SECRETS" ;; esac ;;
-  *"FROM users WHERE"*) [ -z "$STUB_LIST_FAILS" ] || exit 1; case "$*" in *_before_*) printf "$STUB_USERS_BEFORE" ;; *) printf "$STUB_USERS" ;; esac ;;
+  *"FROM users u WHERE"*) [ -z "$STUB_LIST_FAILS" ] || exit 1; case "$*" in *_before_*) printf "$STUB_USERS_BEFORE" ;; *) printf "$STUB_USERS" ;; esac ;;
   *"FROM api_keys"*|*"FROM admins"*) ;;
   # Asked twice: before anything changes, and before the restored database takes its place.
   *--command*pg_stat_activity*)
