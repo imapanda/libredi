@@ -192,13 +192,17 @@ On `main`:
   declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
   replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
   period (#460).
-- **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
-  header, written by the receiving server and carrying its configured authserv-id, says
-  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it; a forged header
-  lower down never lets a mail in, and one that carries the same authserv-id refuses it. The
-  authserv-id is required: a mailbox without it stays off. Turning the check off takes an explicit
-  `"requireAuthentication": "none"`, which the service warns about at start. Refused mail goes to
-  the error mailbox when the endpoint names one; without, it is marked as read and logged.
+- **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
+  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
+  `Authentication-Results` headers it writes at the top of the mail with its configured
+  authserv-id, one for all its checks or one per check, which must agree; a forged header lower down
+  does not let a mail in. This rests on that server, which has to report the check for every mail, to
+  remove the incoming headers that carry its id, and to quote what it copies from the mail;
+  signatures that hold more than plain values are refused, as not every server quotes them
+  ([connectors](connectors.md#files-in)). The authserv-id is required: a mailbox without it stays
+  off. Turning the check off takes an explicit `"requireAuthentication": "none"`, which the service
+  warns about at start. Refused mail is counted by reason, and goes to the error mailbox when the
+  endpoint names one; without, it is marked as read and logged.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
   characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
