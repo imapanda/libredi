@@ -1,4 +1,5 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { type FileHandle, open, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { parseInterchanges } from "@libredi/edifact";
 import { dayOf, isDay } from "./pilot-days.ts";
@@ -69,15 +70,23 @@ async function* entriesOf(
   }
 }
 
-/** Whether two paths are files with the same content. */
+/** Without waiting for a writer, if it is a named pipe. */
+const READ = constants.O_RDONLY | constants.O_NONBLOCK;
+
+/** Whether two paths are files with the same content, each read from the file that was looked at. */
 async function same(path: string, copy: string): Promise<boolean> {
+  const handles: FileHandle[] = [];
   try {
-    const [a, b] = await Promise.all([stat(path), stat(copy)]);
+    for (const file of [path, copy]) handles.push(await open(file, READ));
+    const [mine, other] = handles as [FileHandle, FileHandle];
+    const [a, b] = await Promise.all([mine.stat(), other.stat()]);
     if (!a.isFile() || !b.isFile() || a.size !== b.size) return false;
-    return (await readFile(path)).equals(await readFile(copy));
+    return (await mine.readFile()).equals(await other.readFile());
   } catch (error) {
     if (isMissing(error)) return false;
     throw error;
+  } finally {
+    await Promise.all(handles.map((handle) => handle.close()));
   }
 }
 
