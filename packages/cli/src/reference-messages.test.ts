@@ -452,7 +452,7 @@ const TYPES: readonly MessageType[] = [
       ["CTA+DL+", "CTA+IC+", /one that is not for the delivery/],
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+610+TRA-0001+9", "BGM+610+TRA-0001+1", /is a cancellation, and the ERP only books/],
-      ["KGM:412.5", "TNE:0.4125", /line 1: a weight in TNE, and this file is in kilograms/],
+      ["KGM:412.5", "GRM:412500", /line 1: a weight in GRM, and this file is in kilograms/],
       ["CNT+11:3'\n", "", /does not say how many packages there are in all/],
     ],
     wrongFile: [
