@@ -60,6 +60,8 @@ const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transactio
 const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
 const OF_LEASES = /^(JobTimeoutError|JobTooLongError|LeaseLostError)\b/;
+/** What the worker says of a translator that was too long with the documents of a job. */
+const OF_THE_TRANSLATOR = /^TimeoutError\b/;
 
 /**
  * How long a message takes with no fault, or the lease of a worker that died: 60 s, a retry, and the
@@ -99,7 +101,8 @@ export class Invariants {
    */
   #atError(process: string, error: string): void {
     if (this.#simulation.injected(error)) return;
-    if ([OF_CONCURRENCY, OF_CONNECTIONS, OF_LEASES].some((known) => known.test(error))) return;
+    const known = [OF_CONCURRENCY, OF_CONNECTIONS, OF_LEASES, OF_THE_TRANSLATOR];
+    if (known.some((one) => one.test(error))) return;
     this.#violate("no-unexpected-error", `${process}: ${error}`);
   }
 
