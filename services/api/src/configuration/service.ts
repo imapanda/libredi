@@ -886,6 +886,7 @@ export class ConfigurationService {
     const destinationEndpoint = await endpointIn(flow.destinationEndpointId);
     // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
     // there, #452): production must have one of that name, or every CONTRL it sends would fail.
+    let acknowledgementEndpoint: Endpoint | undefined;
     if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
       const acknowledgements = flow.settings["acknowledgements"];
       const named =
@@ -896,10 +897,13 @@ export class ConfigurationService {
         problems.push(
           "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
         );
-      } else if (!production.some((candidate) => candidate.name === named)) {
-        problems.push(
-          `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
-        );
+      } else {
+        acknowledgementEndpoint = production.find((candidate) => candidate.name === named);
+        if (acknowledgementEndpoint === undefined) {
+          problems.push(
+            `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
+          );
+        }
       }
     }
 
@@ -950,6 +954,7 @@ export class ConfigurationService {
       versions: versions.map(({ mappingId, version, sha256 }) => [mappingId, version, sha256]),
       sourceEndpoint: asItIs(sourceEndpoint),
       destinationEndpoint: asItIs(destinationEndpoint),
+      acknowledgementEndpoint: asItIs(acknowledgementEndpoint),
       partner:
         partner === undefined
           ? null
@@ -970,7 +975,15 @@ export class ConfigurationService {
           check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
       );
     const report: PromotionReport = { passed, digest, mappings: checks, problems, warnings };
-    return { report, versions, sourceEndpoint, destinationEndpoint, partner, replaced };
+    return {
+      report,
+      versions,
+      sourceEndpoint,
+      destinationEndpoint,
+      acknowledgementEndpoint,
+      partner,
+      replaced,
+    };
   }
 
   /**
@@ -1026,8 +1039,9 @@ export class ConfigurationService {
       await this.#repository.lockPartners(target);
       // Nor does the flow change before it is there, or an endpoint of production that it uses.
       await this.#repository.lockFlow(id);
-      for (const endpoint of [found.sourceEndpoint, found.destinationEndpoint]) {
-        if (endpoint !== null) await this.#repository.lockEndpoint(endpoint.id);
+      const { sourceEndpoint, destinationEndpoint, acknowledgementEndpoint } = found;
+      for (const endpoint of [sourceEndpoint, destinationEndpoint, acknowledgementEndpoint]) {
+        if (endpoint != null) await this.#repository.lockEndpoint(endpoint.id);
       }
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");

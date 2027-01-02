@@ -439,6 +439,31 @@ export function describeConfigurationService(
       });
     });
 
+    it("names the endpoint of the CONTRLs as production has it, and holds it while it promotes", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const acknowledgements = await service.createEndpoint("production", {
+        name: "contrl",
+        kind: "sftp-remote",
+        settings: { host: "sftp.example.com" },
+      });
+      await service.updateFlow("test", flow.id, {
+        acknowledgement: "contrl",
+        settings: { acknowledgements: { endpoint: "contrl" } },
+      });
+      const { digest: reviewed, passed } = await service.checkPromotion("test", flow.id);
+      expect(passed).toBe(true);
+      // Somebody sends the partner's acknowledgements elsewhere.
+      await service.updateEndpoint("production", acknowledgements.id, {
+        settings: { host: "sftp.example.net" },
+      });
+      await expect(service.promoteFlow("test", flow.id, { reviewed })).rejects.toMatchObject({
+        statusCode: 409,
+        problemCode: "PROMOTION_CHANGED",
+      });
+      expect((await promote(service, flow.id)).flow.acknowledgement).toBe("contrl");
+    });
+
     it("says what is turned off in production, and brings no partner that is", async () => {
       const service = await makeService();
       const { flow, partner, productionPartner, productionEndpoint } = await testFlow(service);
