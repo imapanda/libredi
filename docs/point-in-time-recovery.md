@@ -317,8 +317,8 @@ services:
 1. **What was rolled back**, from the audit log: who changed what since. Do again what you want to
    keep, first of all what closed a door:
    - a partner or an endpoint that was turned off since is **on again**;
-   - a user of the SFTP gateway that was turned off or removed since, or whose key or password was
-     replaced, **opens again as before**: the report names them, under what needs a person;
+   - a user, an administrator or an API key of the SFTP gateway that was turned off, removed or
+     replaced since **opens again as before**: the report names them, under what needs a person;
    - the secret of an endpoint that was replaced since is the one of before. If it is sealed to a key
      that is no longer in `.env`, the connectors do not start: store the secret again, or give back
      the key for the time of it;

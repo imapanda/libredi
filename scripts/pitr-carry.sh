@@ -227,19 +227,24 @@ INSERT INTO api.audit_log OVERRIDING SYSTEM VALUE SELECT * FROM since;
 -- installation holds: the connectors', without which nothing they receive is taken in.
 CREATE TEMPORARY TABLE replaced (id text) ON COMMIT DROP;
 WITH RECURSIVE heirs AS (
-  SELECT s.details ->> 'replacedBy' AS id FROM since s JOIN api.tokens t ON t.id = s.entity_id WHERE s.action = 'token.rotate'
+  SELECT s.details -> 'details' ->> 'replacedBy' AS id FROM since s JOIN api.tokens t ON t.id = s.entity_id WHERE s.action = 'token.rotate'
   UNION SELECT h.id FROM held h
-  UNION SELECT s.details ->> 'replacedBy' FROM since s JOIN heirs h ON h.id = s.entity_id WHERE s.action = 'token.rotate'
+  UNION SELECT s.details -> 'details' ->> 'replacedBy' FROM since s JOIN heirs h ON h.id = s.entity_id WHERE s.action = 'token.rotate'
 ), new AS (
   INSERT INTO api.tokens SELECT l.* FROM tokens_later l JOIN heirs h ON h.id = l.id ON CONFLICT DO NOTHING RETURNING id)
 INSERT INTO replaced SELECT id FROM new;
+-- Those made since and revoked since: the api would take one that .env still names for a new one.
+INSERT INTO api.tokens SELECT l.* FROM tokens_later l WHERE l.revoked_at <= now() ON CONFLICT DO NOTHING;
 
 -- What people did to Libredi since, and that is undone. Not what they did with messages, files and
--- alerts, which is kept: told to do it again, someone would send twice. Nor what changed nothing.
+-- alerts, which is kept: told to do it again, someone would send twice. Nor what was refused, or
+-- changed nothing. A token is undone when it is not there any more.
 CREATE TEMPORARY TABLE undone ON COMMIT DROP AS
   SELECT * FROM since s WHERE s.actor_kind <> 'service' AND s.action !~ '^(message|alert|mcp|sample)[.]'
-    AND s.action NOT IN ('token.revoke', 'token.rotate', 'endpoint.test', 'alert-settings.test', 'mapping.run', 'specification.read')
-    AND NOT (s.action = 'token.create' AND s.entity_id IN (SELECT id FROM replaced));
+    AND s.action NOT IN ('token.revoke', 'endpoint.test', 'alert-settings.test', 'mapping.run', 'specification.read')
+    AND coalesce(s.details ->> 'outcome', 'success') = 'success'
+    AND NOT EXISTS (SELECT FROM api.tokens t WHERE
+      (s.action = 'token.create' AND t.id = s.entity_id) OR (s.action = 'token.rotate' AND t.id = s.details -> 'details' ->> 'replacedBy'));
 
 -- No id that was given since is given again, to another partner or flow.
 SELECT setval(format('%I.%I', l.schema, l.name)::regclass, greatest(l.value, coalesce(s.last_value, 1)))
@@ -263,17 +268,18 @@ SELECT '  entries of the audit log: ' || count(*) FROM since;
 
 SELECT 'What was rolled back (the configuration is what it was; do again what you want to keep):'
   WHERE EXISTS (SELECT FROM undone);
-SELECT format('  %s  %s %s: %s %s %s', to_char(s.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), s.actor_kind, s.actor,
-    s.action, s.entity_type, s.entity_id)
+SELECT format('  %s  %s %s: %s %s %s', to_char(s.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), s.actor_kind,
+    coalesce(s.details ->> 'tokenName', s.actor), s.action, s.entity_type, s.entity_id || coalesce(' (' || (s.details -> 'details' ->> 'name') || ')', ''))
   FROM undone s ORDER BY s.id LIMIT 500;
 SELECT '  and ' || count(*) - 500 || ' more (audit log)' FROM undone HAVING count(*) > 500;
 
 CREATE TEMPORARY TABLE person (n bigint GENERATED ALWAYS AS IDENTITY, line text NOT NULL) ON COMMIT DROP;
-INSERT INTO person (line) SELECT format('the user %s of the SFTP gateway %s', username, CASE
+INSERT INTO person (line) SELECT format('the %s of the SFTP gateway %s', name, CASE
     WHEN t.fingerprint IS NULL THEN 'was made since, and is gone'
     WHEN n.fingerprint IS NULL THEN 'was removed since, and is back: remove it again'
     ELSE 'was changed since (turned off, a key, a password, a right...), and is what it was: change it again' END)
-  FROM gateway_then t FULL JOIN gateway_now n USING (username) WHERE t.fingerprint IS DISTINCT FROM n.fingerprint ORDER BY username;
+  FROM gateway_then t FULL JOIN gateway_now n USING (name) WHERE t.fingerprint IS DISTINCT FROM n.fingerprint ORDER BY name;
+INSERT INTO person (line) SELECT 'the users of the SFTP gateway are what they were, and could not be compared with those of now: look at each' FROM gateway_unknown;
 INSERT INTO person (line) SELECT format('message %s (%s): its %s was made after the time recovered, and is gone', w.id, m.state, string_agg(w.what, ' and its ' ORDER BY w.what))
   FROM without w JOIN api.messages m ON m.id = w.id GROUP BY w.id, m.state ORDER BY w.id;
 INSERT INTO person (line) SELECT format('message %s had been deleted since, and is back, failed (RECOVERED): what was done of it is not known', id) FROM stopped ORDER BY id;
@@ -368,13 +374,24 @@ for queue in "${queues[@]}"; do
 done
 later --command="COPY (SELECT schemaname, sequencename, last_value FROM pg_sequences WHERE last_value IS NOT NULL AND schemaname IN ('api', 'worker', 'connectors', 'pgmq')) TO STDOUT" >"$folder/sequences"
 later --command="COPY (SELECT c.environment_id, c.partner_id, c.kind, c.next_value, c.prefix, c.width, p.name FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id) TO STDOUT" >"$folder/counters"
-# The users of the SFTP gateway, in a database of its own which goes back whole: what someone closed
-# there is open again. Without what their use changes. Nothing when the gateway never ran.
-gateway="COPY (SELECT username, md5((to_jsonb(u) - ARRAY['updated_at', 'last_login', 'last_quota_update', 'used_quota_size',
-  'used_quota_files', 'used_upload_data_transfer', 'used_download_data_transfer', 'first_download', 'first_upload'])::text) FROM users u WHERE coalesce((to_jsonb(u) ->> 'deleted_at')::bigint, 0) = 0) TO STDOUT"
-for when in "recovered then" "later now"; do
-  ${when% *} --dbname=sftpgo --command="$gateway" >"$folder/gateway_${when#* }" 2>/dev/null || : >"$folder/gateway_${when#* }"
-done
+# The SFTP gateway, in a database of its own which goes back whole: what someone closed there is open
+# again. Its users, administrators and API keys, without what their use changes. Nothing when it never
+# ran; and when its tables are not those known here, the report says so.
+: >"$folder/gateway_unknown"
+gateway() { # <recovered | later> <file>
+  : >"$folder/$2"
+  [[ $("$1" --command="SELECT count(*) FROM pg_database WHERE datname = 'sftpgo'") == 1 ]] || return 0
+  [[ $("$1" --dbname=sftpgo --command="SELECT to_regclass('public.users') IS NOT NULL") == t ]] || return 0
+  "$1" --dbname=sftpgo --command="COPY (
+      SELECT 'user ' || username, md5((to_jsonb(u) - ARRAY['updated_at', 'last_login', 'last_quota_update', 'used_quota_size', 'used_quota_files',
+        'used_upload_data_transfer', 'used_download_data_transfer', 'first_download', 'first_upload'])::text) FROM users u WHERE deleted_at = 0
+      UNION ALL SELECT 'administrator ' || username, md5((to_jsonb(a) - ARRAY['updated_at', 'last_login'])::text) FROM admins a
+      UNION ALL SELECT 'API key ' || key_id || ' (' || name || ')', md5((to_jsonb(k) - ARRAY['updated_at', 'last_use_at'])::text) FROM api_keys k
+    ) TO STDOUT" >"$folder/$2" || { : >"$folder/$2"; echo 1 >"$folder/gateway_unknown"; }
+}
+gateway recovered gateway_then
+gateway later gateway_now
+[[ ! -s $folder/gateway_unknown ]] || { : >"$folder/gateway_then"; : >"$folder/gateway_now"; }
 # The messages that jobs of the recovered database are about, and that the later one no longer has.
 recovered --command="SELECT DISTINCT message ->> 'messageId' FROM (
     $(for queue in "${queues[@]}"; do printf 'SELECT message FROM pgmq.q_%s UNION ALL ' "$queue"; done) SELECT NULL
@@ -405,9 +422,11 @@ SQL
   echo "\\copy gone FROM '$folder/gone'"
   echo "\\copy counters_named FROM '$folder/counters'"
   for when in "then" now; do
-    echo "CREATE TEMPORARY TABLE gateway_$when (username text, fingerprint text) ON COMMIT DROP;"
+    echo "CREATE TEMPORARY TABLE gateway_$when (name text, fingerprint text) ON COMMIT DROP;"
     echo "\\copy gateway_$when FROM '$folder/gateway_$when'"
   done
+  echo "CREATE TEMPORARY TABLE gateway_unknown (yes integer) ON COMMIT DROP;"
+  echo "\\copy gateway_unknown FROM '$folder/gateway_unknown'"
   echo "CREATE TEMPORARY TABLE held ON COMMIT DROP AS SELECT unnest(string_to_array('$held', ',')) AS id;"
   facts
   # The queues are what they are now. A job of a message that was deleted since, and that is back,
