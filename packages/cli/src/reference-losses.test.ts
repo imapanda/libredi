@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
-import { compileMapping } from "@libredi/mapping";
+import { compileMapping, MappingError } from "@libredi/mapping";
 import { describe, expect, it } from "vitest";
 import { loadFlow } from "./flow.ts";
 import { canonicalValidators } from "./testing.ts";
@@ -71,15 +71,18 @@ const KINDS = ["changeKind", "catalogueKind", "listKind"];
  */
 const NEVER_ALONE = [...KINDS, "references.type", "lines", "parties.freightPayer"];
 
-/** The flows that came before these types, whose losses are those of #692. */
+/** The flows of the types that were there before, whose losses are those of #692. */
 const OLDER = [
   "csv-to-desadv",
   "csv-to-invoic",
   "csv-to-ordrsp",
   "desadv-to-csv",
   "invoic-to-csv",
+  "invoic-to-einvoice",
   "orders-to-csv",
+  "orders-to-json",
   "ordrsp-to-csv",
+  "xml-to-desadv",
 ];
 
 /** Two values of each definition that is a text, so that one of them is not that of the fixture. */
@@ -201,12 +204,12 @@ describe.each(MAPPINGS)("the canonical document in %s", (folder, leftOut) => {
     if (valid === undefined) throw new Error(`no schema for ${type}`);
     return { run: compileMapping(mapping), fixtures, at: resolve(schema, schema), valid };
   };
-  /** The output as text, or the refusal. D3137 is $error: any other failure fails the test. */
+  /** The output as text, or the refusal by $error: any other failure fails the test. */
   const mapped = (run: { run(input: unknown): Promise<unknown> }, document: unknown) =>
     run.run(document).then(
       (output) => JSON.stringify(output),
       (error: unknown) => {
-        if (error instanceof Error && error.message.endsWith("(D3137)")) {
+        if (error instanceof MappingError && error.reason === "RAISED") {
           return `refused: ${error.message}`;
         }
         throw error;

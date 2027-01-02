@@ -65,6 +65,8 @@ const N = 15;
 // Every repetition is invented and uniform: 9 for a segment, 99 for a group.
 const SEGMENTS = 9;
 const GROUPS = 99;
+// Of the lines of an invoice: one of a long invoice has more than the others need.
+const LINES = 9999;
 
 const dataElements: Record<string, DataElementView> = {
   "0000": element("position left empty", "an", 1, AN),
@@ -103,8 +105,10 @@ const dataElements: Record<string, DataElementView> = {
   "4065": element("carriage condition", "an", 1, AN),
   "4219": element("transport priority", "an", 1, AN),
   "4221": element("discrepancy", "an", 1, AN),
+  "4017": element("schedule status", "an", 1, AN),
   "4233": element("marking instruction", "an", 1, AN),
   "4237": element("payer of the charges", "an", 1, AN),
+  "4279": element("payment terms type", "an", 1, AN),
   "4347": element("product identification function", "an", 1, AN),
   "4440": element("free text", "an", 1, 50),
   "4451": element("text subject", "an", 1, AN),
@@ -117,14 +121,15 @@ const dataElements: Record<string, DataElementView> = {
   "5125": element("price qualifier", "an", 1, AN),
   "5153": element("tax type", "an", 1, AN),
   "5237": element("charge category", "an", 1, AN),
-  "5278": element("tax rate", "n", 1, N),
+  // Text in both directories: a partner may write its rate with a comma.
+  "5278": element("tax rate", "an", 1, AN),
   "5283": element("duty function", "an", 1, AN),
+  "5463": element("allowance or charge", "an", 1, AN),
   "5284": element("price basis", "n", 1, N),
   "5305": element("tax category", "an", 1, AN),
   "5375": element("price type", "an", 1, AN),
   "5379": element("product group type", "an", 1, AN),
   "5387": element("price type qualifier", "an", 1, AN),
-  "5463": element("allowance or charge", "an", 1, AN),
   "6063": element("quantity qualifier", "an", 1, AN),
   "6064": element("quantity variance", "n", 1, N),
   "6066": element("control value", "n", 1, N),
@@ -139,6 +144,7 @@ const dataElements: Record<string, DataElementView> = {
   "6345": element("currency", "an", 1, AN),
   "6347": element("currency usage", "an", 1, AN),
   "6411": element("unit", "an", 1, AN),
+  "7160": element("special service", "an", 1, AN),
   "7008": element("item description", "an", 1, AN),
   "7065": element("packaging type", "an", 1, AN),
   "7077": element("description format", "an", 1, AN),
@@ -171,15 +177,18 @@ const composites: RegistryView["composites"] = {
     components: [C("1001"), C("0000"), C("0000"), C("1000")],
   },
   C056: { name: "Test contact", components: [C("3413"), C("3412")] },
-  C059: { name: "Test street", components: [M("3042"), C("3042")] },
+  C059: { name: "Test street", components: [M("3042"), C("3042"), C("3042"), C("3042")] },
   C076: { name: "Test communication contact", components: [M("3148"), M("3155")] },
   C078: { name: "Test account", components: [C("3194")] },
-  C080: { name: "Test party name", components: [M("3036"), C("3036")] },
+  C080: {
+    name: "Test party name",
+    components: [M("3036"), C("3036"), C("3036"), C("3036"), C("3036")],
+  },
   C082: { name: "Test party identification", components: [M("3039"), C("0000"), C("3055")] },
   C106: { name: "Test document identification", components: [C("1004")] },
   C108: {
     name: "Test text literal",
-    components: [M("4440"), C("4440"), C("4440"), C("4440")],
+    components: [M("4440"), C("4440"), C("4440"), C("4440"), C("4440")],
   },
   C174: { name: "Test measured value", components: [M("6411"), C("6314")] },
   C186: { name: "Test quantity details", components: [M("6063"), M("6060"), C("6411")] },
@@ -190,11 +199,12 @@ const composites: RegistryView["composites"] = {
   C208: { name: "Test identity numbers", components: [M("7402"), C("7402")] },
   C213: { name: "Test packages", components: [C("7224"), C("7065"), C("0000"), C("3055")] },
   C210: { name: "Test shipping marks", components: [C("0000"), C("0000")] },
+  C214: { name: "Test service", components: [C("0000"), C("0000"), C("0000"), C("7160")] },
   C212: { name: "Test item number identification", components: [C("7140"), C("7143")] },
   C270: { name: "Test control", components: [M("6069"), C("6066"), C("6411")] },
   C273: {
     name: "Test item description",
-    components: [C("0000"), C("0000"), C("0000"), C("7008")],
+    components: [C("0000"), C("0000"), C("0000"), C("7008"), C("7008")],
   },
   C279: { name: "Test quantity variance", components: [M("6064"), C("6063")] },
   C280: { name: "Test range", components: [M("6411"), C("6162"), C("6152")] },
@@ -223,7 +233,10 @@ type Release = "96A" | "01B";
 // Only the elements the samples fill, up to the last one they fill.
 const segments = (release: Release): RegistryView["segments"] => ({
   AJT: { name: "Test adjustment", elements: [M("4465")] },
-  ALC: { name: "Test allowance or charge", elements: [M("5463")] },
+  ALC: {
+    name: "Test allowance or charge",
+    elements: [M("5463"), C("0000"), C("0000"), C("0000"), C("C214")],
+  },
   ALI: { name: "Test additional information", elements: [C("3239")] },
   APR: { name: "Test price multiplier", elements: [C("0000")] },
   BGM: {
@@ -256,6 +269,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
   },
   HAN: { name: "Test handling", elements: [C("C524")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
+  SCC: { name: "Test schedule", elements: [M("4017")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212")] },
   LOC: { name: "Test place", elements: [M("3227"), C("C517")] },
   MEA: { name: "Test measurement", elements: [M("6311"), C("C502"), C("C174")] },
@@ -276,6 +290,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
   },
   PAI: { name: "Test payment instructions", elements: [M("C534")] },
   PAC: { name: "Test package", elements: [C("7224"), C("0000"), C("C202")] },
+  PAT: { name: "Test payment terms", elements: [M("4279")] },
   PCI: { name: "Test marking", elements: [C("4233"), C("C210")] },
   PGI: { name: "Test product group", elements: [M("5379")] },
   PIA: { name: "Test additional product id", elements: [M("4347"), M("C212"), C("C212")] },
@@ -346,11 +361,21 @@ const messages = (release: Release): RegistryView["messages"] => {
         group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         ...orderParties,
         group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        // Allowances, places and schedules, which the reference flow of D.96A refuses in words.
+        ...(d96a ? [group("SG18", "ALC", GROUPS, [group("SG21", "MOA", GROUPS)])] : []),
         group(d96a ? "SG25" : "SG28", "LIN", GROUPS, [
           seg("PIA", "C", SEGMENTS),
           seg("IMD", "C", SEGMENTS),
           seg("QTY", "C", SEGMENTS),
+          seg("DTM", "C", SEGMENTS),
           group(d96a ? "SG28" : "SG32", "PRI", GROUPS),
+          ...(d96a
+            ? [
+                group("SG33", "LOC", GROUPS, [seg("QTY", "C", SEGMENTS)]),
+                group("SG39", "ALC", GROUPS, [group("SG42", "MOA", GROUPS)]),
+                group("SG49", "SCC", GROUPS, [group("SG50", "QTY", GROUPS)]),
+              ]
+            : []),
         ]),
         ...trailer,
       ],
@@ -367,16 +392,26 @@ const messages = (release: Release): RegistryView["messages"] => {
     INVOIC: {
       nodes: [
         ...header,
+        seg("FTX", "C", SEGMENTS),
         group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         ...parties("SG2", "SG3"),
         group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-        group(d96a ? "SG25" : "SG26", "LIN", GROUPS, [
+        group("SG8", "PAT", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG15" : "SG16", "ALC", GROUPS, [
+          group(d96a ? "SG19" : "SG20", "MOA", GROUPS),
+          group(d96a ? "SG21" : "SG22", "TAX", GROUPS),
+        ]),
+        group(d96a ? "SG25" : "SG26", "LIN", LINES, [
           seg("PIA", "C", SEGMENTS),
           seg("IMD", "C", SEGMENTS),
           seg("QTY", "C", SEGMENTS),
+          seg("FTX", "C", SEGMENTS),
           group(d96a ? "SG26" : "SG27", "MOA", GROUPS),
           group(d96a ? "SG28" : "SG29", "PRI", GROUPS),
           group(d96a ? "SG33" : "SG34", "TAX", GROUPS, [seg("MOA", "C", SEGMENTS)]),
+          group(d96a ? "SG38" : "SG39", "ALC", GROUPS, [
+            group(d96a ? "SG41" : "SG42", "MOA", GROUPS),
+          ]),
         ]),
         ...trailer,
         group(d96a ? "SG48" : "SG50", "MOA", GROUPS),

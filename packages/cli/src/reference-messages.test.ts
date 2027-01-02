@@ -81,7 +81,7 @@ const TYPES: readonly MessageType[] = [
       // What the ERP file could not say, and would get wrong without a word.
       ["BGM+632+REC-0001+9", "BGM+632+REC-0001+1", /is a cancellation, and the ERP only books/],
       ["QTY+12:48:PCE", "QTY+12:4:CT", /line 1 is in several units \(PCE, CT\)/],
-      ["QTY+194:42:PCE'\n", "", /line 1 is damaged and does not say how much of it is accepted/],
+      ["QTY+194:42:PCE'\n", "", /CANONICAL_INVALID in lines\[0\]\.acceptedQuantity: it is missing/],
     ],
     wrongFile: [
       ["D;2;SHORT", "D;3;SHORT", /REC-0101 has a D row for line 3, which has no L row/],
@@ -486,7 +486,7 @@ const TYPES: readonly MessageType[] = [
       ["TDT+20++30", "TDT+20++1", /or is not by road/],
       ["TSR+++3'", "TSR+++3'\nMOA+22:150.00'", /does not read, and the carrier .*: MOA/],
       ["NAD+CA+9520000000080::9'\n", "", /needs a consignor, a carrier and a consignee/],
-      ["RFF+ON:", "LOC+7+9520000000059'\nRFF+ON:", /does not read, .*: SG1 \(D3137\)/],
+      ["RFF+ON:", "LOC+7+9520000000059'\nRFF+ON:", /does not read, .*: SG1$/],
       ["CPI+17++P'", "CPI+17++P'\nMOA+22:150.00'", /does not read, .*: SG6\.MOA/],
       ["PCI+30'", "PCI+30+KEEP DRY'", /does not read, .*: SG18\.SG23\.PCI\.e2/],
       ["PCI+30'", "PCI+28'", /line 1 has packages that are not marked by their SSCC/],
@@ -718,8 +718,22 @@ describe.skipIf(paths.length === 0)("the files of the reference flows, real dire
   const files = readdirSync(flows, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".edi"))
     .sort();
+  /**
+   * The tax categories of the European invoice that came after these directories: a partner that
+   * sends them has them in its overrides (docs/partner-overrides.md).
+   */
+  const LATER: Readonly<Record<string, string>> = {
+    "invoic-to-einvoice/cases/intra-community-supply.edi": "K",
+    "invoic-to-einvoice/cases/reverse-charge.edi": "AE",
+  };
 
   it.each(files)("%s has no issue", (file) => {
-    expect(validate(readFileSync(`${flows}${file}`), { registries }).issues).toEqual([]);
+    const { issues } = validate(readFileSync(`${flows}${file}`), { registries });
+    const known = issues.filter(
+      ({ code, position, found }) =>
+        code === "UNKNOWN_CODE" && position.tag === "TAX" && found === LATER[file],
+    );
+    expect(issues.filter((issue) => !known.includes(issue))).toEqual([]);
+    expect(known.length > 0).toBe(file in LATER);
   });
 });

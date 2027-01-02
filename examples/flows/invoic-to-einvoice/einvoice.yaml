@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/einvoice.schema.json
+formatVersion: 1
+format: einvoice
+name: Customer invoices in UBL, with the data of the French requirements
+description: >-
+  The invoices of SAMPLE SUPPLIER SARL to SAMPLE RETAIL SA. Everything is fictitious: the SIREN and
+  VAT numbers fail their checksums, so that they can belong to no company.
+syntax: ubl
+requirements: france
+data:
+  operationCategory: goods
+  notes:
+    - "Late payment: a fictitious rate of 0 %, and a fictitious fixed charge of 0 EUR"
+  parties:
+    - gln: "9520000000035"
+      name: SAMPLE SUPPLIER SARL
+      address: { street: 1 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }
+      identifiers:
+        - { scheme: siren, value: "000000001" }
+        - { scheme: vat, value: FR00000000001 }
+    - gln: "9520000000011"
+      name: SAMPLE RETAIL SA
+      address: { street: 2 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }
+      identifiers:
+        - { scheme: siren, value: "000000002" }
+    - gln: "9520000000028"
+      name: SAMPLE DEPOT NORD
+      address: { street: 3 RUE FICTIVE, postalCode: "00000", city: EXEMPLEVILLE, country: FR }
+    # A customer of Germany and its warehouse, and one of Switzerland.
+    - gln: "9520000000042"
+      name: SAMPLE RETAIL GMBH
+      address: { street: 1 FICTIVE STREET, postalCode: "00000", city: SAMPLETOWN, country: DE }
+      identifiers:
+        - { scheme: vat, value: DE000000000 }
+    - gln: "9520000000059"
+      name: SAMPLE WAREHOUSE
+      address: { street: 2 FICTIVE STREET, postalCode: "00000", city: SAMPLETOWN, country: DE }
+    - gln: "9520000000066"
+      name: SAMPLE RETAIL AG
+      address: { street: 3 FICTIVE STREET, postalCode: "0000", city: SAMPLEVILLE, country: CH }
+    - gln: "9520000000073"
+      name: SAMPLE WAREHOUSE AG
+      address: { street: 4 FICTIVE STREET, postalCode: "0000", city: SAMPLEVILLE, country: CH }

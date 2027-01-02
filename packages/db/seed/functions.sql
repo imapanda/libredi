@@ -380,7 +380,7 @@ BEGIN
   ON CONFLICT DO NOTHING;
 
   INSERT INTO api.messages (id, environment_id, direction, partner_id, flow_id, endpoint_id,
-    file_sha256, file_name, state, duplicate_of, replay_of, replay_mapping_version_ids, error,
+    file_sha256, file_name, state, duplicate_of, replay, replay_of, replay_mapping_version_ids, error,
     idempotency_key, received_at, recorded_at, updated_at)
   SELECT m.id, m.env, m.direction, m.partner_id, m.flow_id,
     CASE WHEN m.direction = 'inbound' THEN m.endpoint_in ELSE m.endpoint_erp END,
@@ -389,8 +389,7 @@ BEGIN
       || m.rank || '_' || to_char(m.at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '_' || m.n
       || CASE m.kind WHEN 'out' THEN '.csv' ELSE '.edi' END,
     m.state, CASE WHEN m.state = 'duplicate' THEN m.original_id END,
-    CASE WHEN m.replay THEN m.original_id END,
-    CASE WHEN m.replay AND m.original_id IS NOT NULL THEN m.versions END,
+    m.replay, CASE WHEN m.replay THEN m.original_id END, CASE WHEN m.replay THEN m.versions END,
     CASE WHEN m.state = 'failed' THEN seed.error(m.n, m.reached, run.seed) END,
     CASE WHEN m.original_id IS NULL AND m.file = m.n THEN 'connectors:seeded-'
       || CASE m.direction WHEN 'inbound' THEN 'in-' ELSE 'erp-' END || m.rank || ':'
@@ -401,6 +400,9 @@ BEGIN
   CROSS JOIN LATERAL (SELECT seed.sha('file', CASE WHEN m.same_interchange THEN m.n ELSE m.file END,
     0, run.seed) AS sha256) AS f
   ORDER BY m.at, m.n;
+
+  INSERT INTO api.messages_in_progress (message_id)
+  SELECT m.id FROM day_messages m WHERE m.state IN ('received', 'parsed', 'validated', 'mapped');
 
   INSERT INTO api.transitions (message_id, from_state, to_state, at, component, login_role, flow_id,
     mapping_version_ids, detail)
@@ -418,12 +420,16 @@ BEGIN
 
   -- The interchange of a file read, and of one sent. A CONTRL claims none, nor does a copy.
   INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
-    sender_qualifier, recipient_id, recipient_qualifier, control_reference, replay)
+    sender_qualifier, recipient_id, recipient_qualifier, control_reference, replay,
+    acknowledgement_requested, acknowledgement_awaited_since)
   SELECT m.id, 1, m.env, m.direction,
     CASE m.kind WHEN 'in' THEN 'SEED-' || m.rank ELSE 'SEED-US' END, 'ZZ',
     CASE m.kind WHEN 'in' THEN 'SEED-US' ELSE 'SEED-' || m.rank END, 'ZZ',
-    (CASE m.kind WHEN 'in' THEN m.file ELSE m.n END)::text, m.kind = 'in' AND m.original_id IS NOT NULL
-  FROM day_messages m
+    (CASE m.kind WHEN 'in' THEN m.file ELSE m.n END)::text, m.kind = 'in' AND m.replay,
+    -- A partner of an odd rank is asked for one, which is awaited while the message is delivered.
+    CASE m.kind WHEN 'out' THEN m.rank % 2 = 1 END,
+    CASE WHEN m.kind = 'out' AND m.rank % 2 = 1 AND m.state = 'delivered' THEN v.at END
+  FROM day_messages m LEFT JOIN moves v ON v.n = m.n AND v.to_state = 'delivered'
   WHERE m.reached >= CASE m.kind WHEN 'in' THEN 1 WHEN 'out' THEN 3 ELSE 9 END
   ORDER BY m.at, m.n;
 

@@ -19,6 +19,7 @@ is in the repository; build your registries on your machine with `libredi regist
 | Price lists out | [`csv-to-pricat`](../examples/flows/csv-to-pricat) | CSV of the ERP (H, L and P rows) → canonical price catalogue → PRICAT D.96A |
 | Stock and sales of a retailer in | [`invrpt-to-csv`](../examples/flows/invrpt-to-csv), [`slsrpt-to-csv`](../examples/flows/slsrpt-to-csv) | INVRPT or SLSRPT D.96A → canonical report → CSV of the ERP |
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
+| Invoices as electronic invoices (UBL or CII), from the INVOIC your system already sends | [`invoic-to-einvoice`](../examples/flows/invoic-to-einvoice) | INVOIC D.96A → canonical invoice, completed with what you give and checked → file in a syntax of EN 16931, for the endpoint of your choice. Libredi is not a French *plateforme agréée*: see [what it does not do](../packages/einvoice/README.md#what-this-is-not) |
 | Remittance advices in | [`remadv-to-csv`](../examples/flows/remadv-to-csv) | REMADV D.96A → canonical remittance advice → CSV of the customer payments |
 | Depots, stores and addresses of a retailer in | [`partin-to-csv`](../examples/flows/partin-to-csv) | PARTIN D.96A → canonical party information → CSV of the partner locations |
 | Transport instructions to a carrier out | [`csv-to-iftmin`](../examples/flows/csv-to-iftmin) | CSV of the shipments (H, A, R, N, L and S rows) → canonical transport instruction → IFTMIN D.96A |
@@ -65,11 +66,37 @@ registry for is acknowledged as rejected.
 - **In, for the interchanges you send**: ask for it in the outbound flow's envelope
   (`acknowledgementRequest`, [flow files](../examples/README.md#flow-files)), and let the
   partner's CONTRL arrive through one of its endpoints. The worker matches it with the
-  interchanges sent and delivered to that partner (by reference and parties, once its sender is
+  interchanges sent to that partner (by reference and parties, once its sender is
   one of the partner's identifiers): accepted, the message moves to `acknowledged`; rejected, to
-  `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent fails with
-  `CONTRL_NOT_MATCHED`. An interchange left without its CONTRL raises the alert
-  `LibrediAcknowledgementsOverdue` ([operations](operations.md)).
+  `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent, or says the
+  contrary of an earlier one, fails with `CONTRL_NOT_MATCHED`
+  ([every case](../services/worker/README.md#when-an-acknowledgement-goes-wrong)). An interchange
+  left without its CONTRL raises the alert `LibrediAcknowledgementsOverdue`
+  ([operations](operations.md)).
+
+A partner that answers nothing, by agreement, or answers with an APERAK, which Libredi does not
+read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
+for an answer.
+
+## Which flow a file runs
+
+**Inbound**, the message decides. A partner sends its orders and its invoices through one endpoint:
+give each type a flow, all with that source endpoint (or none, for any). The worker reads the type,
+the version and the association assigned code of the first message (UNH), and runs the enabled flow
+of the partner that reads them:
+
+- the one of that association code, else the one that names none, else the only flow of the type and
+  version (with two, both of other codes, the message keeps the flow it had at its reception);
+- when none reads it, the flow the message had at its reception, which fails it with
+  `UNEXPECTED_MESSAGE` and says what it reads instead (`FLOW_NOT_CONFIGURED` when it had none). A
+  file holds messages of one type: one that mixes them fails whole, the same way.
+
+A file that a partner sends to the api itself, through no endpoint, may run any of its flows. The
+message keeps its flow, in its history and for its replays: a file that failed before its flow was
+there is sent again by the partner, or replayed with the flow you name when it had none.
+
+**Outbound**, an ERP file does not say which flow it is for: give each outbound flow a source
+endpoint of its own.
 
 ## From a reference flow to yours
 
@@ -81,6 +108,9 @@ registry for is acknowledged as rejected.
    `libredi test` ([partner onboarding](partner-onboarding.md)).
 3. **The ERP's side**: the ERP format (separator, decimal mark, encoding, columns) and the ERP
    mapping, so that a real export of the ERP reads, and that what is written imports.
+   [Describing an ERP file](erp-files.md) starts from a sample. For an ERP that exchanges XML or
+   JSON, [`xml-to-desadv`](../examples/flows/xml-to-desadv) and
+   [`orders-to-json`](../examples/flows/orders-to-json) show the same chain with such files.
 4. **The fixtures**: replace the reference files by anonymized files of your own, and run
    `libredi convert` until the output is the one expected, byte for byte. Keep them, and the
    fixtures of the mappings: they are the tests of the flow.

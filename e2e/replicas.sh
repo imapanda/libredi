@@ -17,7 +17,8 @@
 #     and each delivery to the ERP's folder once. A file two replicas polled would be counted by
 #     both, though the api's idempotency would record it once: the counts are what shows it;
 #   - more than one replica received files, so the leases did move between them;
-#   - no advisory lock of the connectors was ever held by two sessions.
+#   - no lease of the connectors, an exclusive advisory lock, was ever held by two sessions. Their
+#     shared ones say which replicas are there, and each of them holds the same (#914).
 # A loop stands for the ERP and takes each CSV as soon as it is there (see e2e/measure.sh for why).
 
 replicas_n=$E2E_REPLICAS
@@ -30,7 +31,7 @@ compose up --detach --wait --scale connectors=3 connectors >/dev/null 2>&1
 replicas_counted() {
   for replicas_id in $(compose ps --quiet connectors); do
     replicas_host=$(docker inspect --format '{{.Name}}' "$replicas_id" | tr -d /)
-    replicas_value=$(docker run --rm --network "${project}_db" "$node_image" node -e "
+    replicas_value=$(docker run --rm --network "${project}_data" "$node_image" node -e "
       fetch('http://$replicas_host:9464/metrics').then((r) => r.text()).then((text) => {
         const lines = text.split('\n').filter((l) => l.startsWith('$1{') && l.includes('endpoint=\"$2\"'));
         console.log(lines.reduce((sum, l) => sum + Number(l.split(' ').pop()), 0));
@@ -87,8 +88,8 @@ replicas_start=$(query "SELECT now()")
 ) &
 replicas_waves=$!
 
-# Every second until every order is in a final state: whether any advisory lock of the connectors
-# (their leases) is held by two sessions.
+# Every second until every order is in a final state: whether any exclusive advisory lock of the
+# connectors (their leases) is held by two sessions.
 doubled=0
 tries=0
 while :; do
@@ -97,7 +98,7 @@ while :; do
   tries=$((tries + 1))
   [ "$tries" -lt 600 ] || { echo "  Stopped waiting: $final of $replicas_n orders in a final state."; break; }
   twice=$(query "SELECT count(*) FROM (SELECT l.classid, l.objid, l.objsubid FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-    WHERE l.locktype = 'advisory' AND l.granted AND a.usename = 'libredi_connectors_login'
+    WHERE l.locktype = 'advisory' AND l.mode = 'ExclusiveLock' AND l.granted AND a.usename = 'libredi_connectors_login'
     GROUP BY l.classid, l.objid, l.objsubid HAVING count(*) > 1) d")
   doubled=$((doubled + twice))
   sleep 1
@@ -136,7 +137,7 @@ echo "  Delivered to the ERP's folder, by replica: $(awk '{ printf "%s%d", (NR >
 [ "$delivered_files" -eq "$replicas_n" ] || { echo "  DELIVERED TWICE OR MISSED: $delivered_files deliveries for $replicas_n files"; replicas_ok=0; }
 [ "$senders" -ge 2 ] || { echo "  ONE REPLICA DELIVERED EVERY FILE: the others did not take part"; replicas_ok=0; }
 
-echo "  Samples with an advisory lock held by two sessions: $doubled"
+echo "  Samples with a lease held by two sessions: $doubled"
 [ "$doubled" -eq 0 ] || replicas_ok=0
 
 compose up --detach --wait --scale connectors=1 connectors >/dev/null 2>&1

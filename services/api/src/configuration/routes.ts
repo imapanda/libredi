@@ -1,7 +1,10 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
-import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
+import { type AuditLog, audit, audited, recordChange } from "../audit/log.ts";
+import { byAssistant } from "../audit/mcp.ts";
+import { roleAllows } from "../auth/roles.ts";
+import { MAPPING_VERSION_BYTES, SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
+import { givenBack, hasMasked, maskedSettings } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Endpoint,
@@ -11,12 +14,14 @@ import {
   Flow,
   FlowList,
   FlowUpdate,
+  InterchangeNumbering,
   Mapping,
   MappingList,
   MappingVersion,
   MappingVersionList,
   NewEndpoint,
   NewFlow,
+  NewInterchangeNumbering,
   NewMapping,
   NewMappingVersion,
   NewPartner,
@@ -24,11 +29,20 @@ import {
   PartnerList,
   PartnerUpdate,
   PromotionReport,
+  PromotionRequest,
   PromotionResult,
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
-import { type ConfigurationService, PromotionRefused } from "./service.ts";
+import { nextReference } from "./model.ts";
+import { EndpointsQuery, FlowsQuery, NamedQuery, pageOf } from "./pages.ts";
+import {
+  ConfigurationError,
+  type ConfigurationService,
+  PROMOTION_CHANGED,
+  PromotionRefused,
+  secretsOfTheConnectors,
+} from "./service.ts";
 
 const iso = (date: Date) => date.toISOString();
 const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) => ({
@@ -38,18 +52,52 @@ const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) =>
 });
 const partnerView = (partner: model.Partner) =>
   timestamps({ ...partner, identifiers: [...partner.identifiers] });
-const endpointView = (endpoint: model.Endpoint) =>
-  timestamps({ ...endpoint, settings: { ...endpoint.settings } });
+const numberingView = (numbering: model.InterchangeNumbering) => ({
+  ...numbering,
+  nextReference: nextReference(numbering),
+});
+/**
+ * Whether the caller reads the whole addresses of the settings (#469): an administrator, who may change
+ * them. Not an assistant, whatever its role: what it reads goes to the model of its user (ADR 8).
+ */
+const readsWhole = (request: FastifyRequest) =>
+  request.token !== null && roleAllows(request.token.role, "admin") && !byAssistant(request);
+const endpointView = (endpoint: model.Endpoint, whole: boolean) =>
+  timestamps({
+    ...endpoint,
+    settings: whole ? { ...endpoint.settings } : maskedSettings(endpoint.settings),
+  });
+/** The settings an assistant gives, each address it read masked as it is saved. */
+function unmasked(
+  given: Readonly<Record<string, unknown>>,
+  saved: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const settings = givenBack(given, saved);
+  if (hasMasked(settings)) {
+    throw new ConfigurationError(
+      400,
+      "An address of the settings is masked (it ends with “…”), and is not the one saved there: give the whole address, or the one read for this setting.",
+    );
+  }
+  return settings;
+}
 const flowView = (flow: model.Flow) =>
   timestamps({ ...flow, settings: { ...flow.settings }, mappings: [...flow.mappings] });
-const versionView = (version: model.MappingVersion) => ({
+const versionSummary = (version: model.MappingVersionInfo) => ({
   ...version,
-  document: { ...version.document },
   createdAt: iso(version.createdAt),
   promotedAt: version.promotedAt === null ? null : iso(version.promotedAt),
 });
+const versionView = (version: model.MappingVersion) => ({
+  ...versionSummary(version),
+  document: { ...version.document },
+});
 
 type ReportView = z.input<typeof PromotionResult>["report"];
+
+/** When what the caller read was last changed, when it says so (#687). */
+const expectedOf = (expectedUpdatedAt: string | undefined) =>
+  expectedUpdatedAt === undefined ? undefined : new Date(expectedUpdatedAt);
 
 const EnvironmentParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -64,9 +112,19 @@ const VersionParams = z.strictObject({
   version: z.string().regex(/^[1-9][0-9]{0,8}$/),
 });
 
-/** A mapping version, with its fixtures, can be larger than an ordinary request. */
-const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
-/** The same as a file in YAML, which takes much more memory to read than JSON. */
+/** A page of the versions of a mapping: `cursor` is the number of the last one of the page before. */
+const VersionsQuery = z.strictObject({
+  limit: z
+    .string()
+    .regex(/^(?:[1-9][0-9]?|100)$/)
+    .optional(),
+  cursor: z
+    .string()
+    .regex(/^[1-9][0-9]{0,8}$/)
+    .optional(),
+});
+
+/** A mapping file in YAML, which takes much more memory to read than JSON. */
 const MAPPING_FILE_BYTES = 1024 * 1024;
 
 /** A mapping file larger than {@link MAPPING_FILE_BYTES} (HTTP 413). */
@@ -76,6 +134,22 @@ class MappingFileTooLarge extends Error {
   constructor() {
     super("A mapping file in YAML is at most 1 MiB: send a larger one as JSON.");
   }
+}
+
+/**
+ * An assistant names the secrets a person stored for the endpoint, and no other (ADR 8): refused here,
+ * whatever program calls with its token, as the tools of the MCP server refuse it.
+ */
+function refuseSecretsOfTheConnectors(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  settings: unknown,
+): FastifyReply | undefined {
+  const named = byAssistant(request) ? secretsOfTheConnectors(settings) : [];
+  if (named.length === 0) return undefined;
+  return sendProblem(request, reply, 403, {
+    detail: `The setting "${named[0]}" names a secret by a variable or a file of the connectors, which a person does: an assistant uses {"stored": "<field>"}, whose value a person stores.`,
+  });
 }
 
 /** Configuration: anyone signed in reads it, administrators change it. */
@@ -89,6 +163,8 @@ export function registerConfigurationRoutes(
   const fields = (body: object) => ({ fields: Object.keys(body).sort() });
   const read = { access: "viewer" } as const;
   const write = { access: "admin" } as const;
+  /** A change an assistant may make too, in test (ADR 8): said route by route. */
+  const draft = { ...write, assistant: true } as const;
 
   api.get(
     "/environments",
@@ -101,26 +177,46 @@ export function registerConfigurationRoutes(
   // Partners belong to an environment: a token sees and changes only those of its environments.
   api.get(
     "/environments/:environment/partners",
-    { config: read, schema: { params: EnvironmentParams, response: { 200: PartnerList } } },
-    async (request) => ({
-      items: (await config.listPartners(request.params.environment)).map(partnerView),
-    }),
+    {
+      config: read,
+      schema: {
+        params: EnvironmentParams,
+        querystring: NamedQuery,
+        response: { 200: PartnerList },
+      },
+    },
+    (request) =>
+      pageOf(
+        request.query,
+        (query) => config.listPartners(request.params.environment, query),
+        partnerView,
+      ),
+  );
+  api.get(
+    "/environments/:environment/partners/:id",
+    { config: read, schema: { params: EnvironmentIdParams, response: { 200: Partner } } },
+    async (request) =>
+      partnerView(await config.getPartner(request.params.environment, request.params.id)),
   );
   api.post(
     "/environments/:environment/partners",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentParams, body: NewPartner, response: { 201: Partner } },
     },
     async (request, reply) => {
-      const partner = await config.createPartner(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "partner.create",
-        environment: partner.environment,
-        targetType: "partner",
-        targetId: partner.id,
-        details: { name: partner.name },
-      });
+      const partner = await audited(
+        log,
+        request,
+        () => config.createPartner(request.params.environment, request.body),
+        (partner) => ({
+          action: "partner.create",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name },
+        }),
+      );
       reply.code(201);
       return partnerView(partner);
     },
@@ -128,100 +224,211 @@ export function registerConfigurationRoutes(
   api.patch(
     "/environments/:environment/partners/:id",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentIdParams, body: PartnerUpdate, response: { 200: Partner } },
     },
     async (request) => {
-      const partner = await config.updatePartner(
-        request.params.environment,
-        request.params.id,
-        request.body,
+      const { expectedUpdatedAt, ...change } = request.body;
+      const partner = await audited(
+        log,
+        request,
+        () =>
+          config.updatePartner(
+            request.params.environment,
+            request.params.id,
+            change,
+            expectedOf(expectedUpdatedAt),
+          ),
+        (partner) => ({
+          action: "partner.update",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name, ...fields(change) },
+        }),
       );
-      await audit(log, request, {
-        action: "partner.update",
-        environment: partner.environment,
-        targetType: "partner",
-        targetId: partner.id,
-        details: { name: partner.name, ...fields(request.body) },
-      });
       return partnerView(partner);
     },
   );
 
   api.get(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: read,
+      schema: { params: EnvironmentIdParams, response: { 200: InterchangeNumbering } },
+    },
+    async (request) =>
+      numberingView(await config.numbering(request.params.environment, request.params.id)),
+  );
+  api.put(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: draft,
+      schema: {
+        params: EnvironmentIdParams,
+        body: NewInterchangeNumbering,
+        response: { 200: InterchangeNumbering },
+      },
+    },
+    async (request) => {
+      const { environment, id } = request.params;
+      const { numbering } = await audited(
+        log,
+        request,
+        () => config.setNumbering(environment, id, request.body),
+        ({ partner, numbering: { prefix, width, next } }) => ({
+          action: "partner.numbering",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name, prefix, width, next },
+        }),
+      );
+      return numberingView(numbering);
+    },
+  );
+
+  api.get(
     "/environments/:environment/endpoints",
-    { config: read, schema: { params: EnvironmentParams, response: { 200: EndpointList } } },
-    async (request) => ({
-      items: (await config.listEndpoints(request.params.environment)).map(endpointView),
-    }),
+    {
+      config: read,
+      schema: {
+        params: EnvironmentParams,
+        querystring: EndpointsQuery,
+        response: { 200: EndpointList },
+      },
+    },
+    (request) =>
+      pageOf(
+        request.query,
+        (query) => config.listEndpoints(request.params.environment, query),
+        (endpoint) => endpointView(endpoint, readsWhole(request)),
+      ),
+  );
+  api.get(
+    "/environments/:environment/endpoints/:id",
+    { config: read, schema: { params: EnvironmentIdParams, response: { 200: Endpoint } } },
+    async (request) =>
+      endpointView(
+        await config.getEndpoint(request.params.environment, request.params.id),
+        readsWhole(request),
+      ),
   );
   api.post(
     "/environments/:environment/endpoints",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentParams, body: NewEndpoint, response: { 201: Endpoint } },
     },
     async (request, reply) => {
-      const endpoint = await config.createEndpoint(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "endpoint.create",
-        environment: request.params.environment,
-        targetType: "endpoint",
-        targetId: endpoint.id,
-        details: { name: endpoint.name, kind: endpoint.kind },
-      });
+      const refused = refuseSecretsOfTheConnectors(request, reply, request.body.settings);
+      if (refused !== undefined) return refused;
+      if (byAssistant(request)) unmasked(request.body.settings ?? {}, {});
+      const endpoint = await audited(
+        log,
+        request,
+        () => config.createEndpoint(request.params.environment, request.body),
+        (endpoint) => ({
+          action: "endpoint.create",
+          environment: request.params.environment,
+          targetType: "endpoint",
+          targetId: endpoint.id,
+          details: { name: endpoint.name, kind: endpoint.kind },
+        }),
+      );
       reply.code(201);
-      return endpointView(endpoint);
+      return endpointView(endpoint, readsWhole(request));
     },
   );
   api.patch(
     "/environments/:environment/endpoints/:id",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentIdParams, body: EndpointUpdate, response: { 200: Endpoint } },
     },
-    async (request) => {
+    async (request, reply) => {
+      const refused = refuseSecretsOfTheConnectors(request, reply, request.body.settings);
+      if (refused !== undefined) return refused;
       const { environment, id } = request.params;
-      const endpoint = await config.updateEndpoint(environment, id, request.body);
-      await audit(log, request, {
-        action: "endpoint.update",
-        environment,
-        targetType: "endpoint",
-        targetId: endpoint.id,
-        details: { name: endpoint.name, ...fields(request.body) },
-      });
-      return endpointView(endpoint);
+      const { expectedUpdatedAt, ...change } = request.body;
+      const endpoint = await audited(
+        log,
+        request,
+        () =>
+          config.updateEndpoint(
+            environment,
+            id,
+            change,
+            expectedOf(expectedUpdatedAt),
+            ...(byAssistant(request) ? [unmasked] : []),
+          ),
+        (endpoint) => ({
+          action: "endpoint.update",
+          environment,
+          targetType: "endpoint",
+          targetId: endpoint.id,
+          details: { name: endpoint.name, ...fields(change) },
+        }),
+      );
+      return endpointView(endpoint, readsWhole(request));
     },
   );
 
-  const mappingView = async (mapping: model.Mapping) => ({
+  const mappingView = (mapping: model.ListedMapping) => ({
     ...mapping,
-    latestVersion: await config.latestVersion(mapping.id),
     createdAt: iso(mapping.createdAt),
   });
-  api.get("/mappings", { config: read, schema: { response: { 200: MappingList } } }, async () => ({
-    items: await Promise.all((await config.listMappings()).map(mappingView)),
-  }));
+  api.get(
+    "/mappings",
+    { config: read, schema: { querystring: NamedQuery, response: { 200: MappingList } } },
+    (request) => pageOf(request.query, (query) => config.listMappings(query), mappingView),
+  );
+  api.get(
+    "/mappings/:id",
+    { config: read, schema: { params: IdParams, response: { 200: Mapping } } },
+    async (request) => mappingView(await config.getMapping(request.params.id)),
+  );
   api.post(
     "/mappings",
-    { config: write, schema: { body: NewMapping, response: { 201: Mapping } } },
+    { config: draft, schema: { body: NewMapping, response: { 201: Mapping } } },
     async (request, reply) => {
-      const mapping = await config.createMapping(request.body);
-      await audit(log, request, {
-        action: "mapping.create",
-        environment: null,
-        targetType: "mapping",
-        targetId: mapping.id,
-        details: { name: mapping.name },
-      });
+      const mapping = await audited(
+        log,
+        request,
+        () => config.createMapping(request.body),
+        (mapping) => ({
+          action: "mapping.create",
+          environment: null,
+          targetType: "mapping",
+          targetId: mapping.id,
+          details: { name: mapping.name },
+        }),
+      );
       reply.code(201);
       return mappingView(mapping);
     },
   );
   api.get(
     "/mappings/:id/versions",
-    { config: read, schema: { params: IdParams, response: { 200: MappingVersionList } } },
-    async (request) => ({ items: (await config.listVersions(request.params.id)).map(versionView) }),
+    {
+      config: read,
+      schema: {
+        params: IdParams,
+        querystring: VersionsQuery,
+        response: { 200: MappingVersionList },
+      },
+    },
+    async (request) => {
+      const { limit, cursor } = request.query;
+      const page = await config.listVersions(request.params.id, {
+        limit: limit === undefined ? 50 : Number(limit),
+        before: cursor === undefined ? undefined : Number(cursor),
+      });
+      return {
+        items: page.items.map(versionSummary),
+        nextCursor: page.next === null ? null : String(page.next),
+      };
+    },
   );
   // Its own scope, for a parser of its own: a version is sent as JSON ({"document": ...}), or as
   // the mapping file itself in YAML (application/yaml), from a machine without Node.js. Both are
@@ -239,23 +446,28 @@ export function registerConfigurationRoutes(
     scope.withTypeProvider<ZodTypeProvider>().post(
       "/mappings/:id/versions",
       {
-        config: write,
+        config: draft,
+        // A mapping version, with its fixtures, can be larger than an ordinary request.
         bodyLimit: MAPPING_VERSION_BYTES,
         schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
       },
       async (request, reply) => {
-        const version = await config.createVersion(request.params.id, request.body.document);
+        const version = await audited(
+          log,
+          request,
+          () => config.createVersion(request.params.id, request.body.document),
+          (version) => ({
+            action: "mapping-version.create",
+            environment: null,
+            targetType: "mapping",
+            targetId: version.mappingId,
+            details: { version: version.version },
+          }),
+        );
         request.log.info(
           { mappingId: version.mappingId, version: version.version },
           "mapping version created",
         );
-        await audit(log, request, {
-          action: "mapping-version.create",
-          environment: null,
-          targetType: "mapping",
-          targetId: version.mappingId,
-          details: { version: version.version },
-        });
         reply.code(201);
         return versionView(version);
       },
@@ -271,26 +483,42 @@ export function registerConfigurationRoutes(
 
   api.get(
     "/environments/:environment/flows",
-    { config: read, schema: { params: EnvironmentParams, response: { 200: FlowList } } },
-    async (request) => ({
-      items: (await config.listFlows(request.params.environment)).map(flowView),
-    }),
+    {
+      config: read,
+      schema: { params: EnvironmentParams, querystring: FlowsQuery, response: { 200: FlowList } },
+    },
+    (request) =>
+      pageOf(
+        request.query,
+        (query) => config.listFlows(request.params.environment, query),
+        flowView,
+      ),
+  );
+  api.get(
+    "/environments/:environment/flows/:id",
+    { config: read, schema: { params: EnvironmentIdParams, response: { 200: Flow } } },
+    async (request) =>
+      flowView(await config.getFlow(request.params.environment, request.params.id)),
   );
   api.post(
     "/environments/:environment/flows",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentParams, body: NewFlow, response: { 201: Flow } },
     },
     async (request, reply) => {
-      const flow = await config.createFlow(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "flow.create",
-        environment: request.params.environment,
-        targetType: "flow",
-        targetId: flow.id,
-        details: { name: flow.name },
-      });
+      const flow = await audited(
+        log,
+        request,
+        () => config.createFlow(request.params.environment, request.body),
+        (flow) => ({
+          action: "flow.create",
+          environment: request.params.environment,
+          targetType: "flow",
+          targetId: flow.id,
+          details: { name: flow.name },
+        }),
+      );
       reply.code(201);
       return flowView(flow);
     },
@@ -298,19 +526,24 @@ export function registerConfigurationRoutes(
   api.patch(
     "/environments/:environment/flows/:id",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentIdParams, body: FlowUpdate, response: { 200: Flow } },
     },
     async (request) => {
       const { environment, id } = request.params;
-      const flow = await config.updateFlow(environment, id, request.body);
-      await audit(log, request, {
-        action: "flow.update",
-        environment,
-        targetType: "flow",
-        targetId: flow.id,
-        details: { name: flow.name, ...fields(request.body) },
-      });
+      const { expectedUpdatedAt, ...change } = request.body;
+      const flow = await audited(
+        log,
+        request,
+        () => config.updateFlow(environment, id, change, expectedOf(expectedUpdatedAt)),
+        (flow) => ({
+          action: "flow.update",
+          environment,
+          targetType: "flow",
+          targetId: flow.id,
+          details: { name: flow.name, ...fields(change) },
+        }),
+      );
       return flowView(flow);
     },
   );
@@ -320,7 +553,7 @@ export function registerConfigurationRoutes(
       // It reads production's endpoints and flows: production is needed to check, as to promote.
       // The fixtures run in the translator, a few seconds each.
       config: {
-        ...write,
+        ...draft,
         environments: ["production"],
         timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
         changesNothing: true,
@@ -336,29 +569,72 @@ export function registerConfigurationRoutes(
     "/environments/:environment/flows/:id/promotion",
     // Production is changed by the promotion: an admin of test alone cannot promote (#274).
     {
-      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
-      schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } },
+      // A person's decision (ADR 8): an assistant is not let in.
+      config: {
+        access: "admin",
+        environments: ["production"],
+        timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
+      },
+      schema: {
+        params: EnvironmentIdParams,
+        body: PromotionRequest,
+        response: { 200: PromotionResult },
+      },
     },
     async (request, reply) => {
+      const { environment, id } = request.params;
       try {
-        const { flow, report } = await config.promoteFlow(
-          request.params.environment,
-          request.params.id,
-        );
-        request.log.info({ flowId: request.params.id, productionFlowId: flow.id }, "flow promoted");
-        await audit(log, request, {
-          action: "flow.promote",
-          environment: request.params.environment,
-          targetType: "flow",
-          targetId: request.params.id,
-          details: {
-            name: flow.name,
-            productionFlowId: flow.id,
-            versions: flow.mappings.map((step) => `${step.mappingId}@${step.version}`),
+        const { flow, report } = await config.promoteFlow(environment, id, {
+          reviewed: request.body.reviewed,
+          // Both environments were acted on: an administrator of either finds what was done (#696).
+          record: async ({ flow, partner, replaced, endpoints }) => {
+            const versions = flow.mappings.map((step) => `${step.mappingId}@${step.version}`);
+            await recordChange(log, request, {
+              action: "flow.promote",
+              environment,
+              targetType: "flow",
+              targetId: id,
+              details: { name: flow.name, productionFlowId: flow.id, versions },
+            });
+            await recordChange(log, request, {
+              action: "flow.promote",
+              environment: flow.environment,
+              targetType: "flow",
+              targetId: flow.id,
+              details: { name: flow.name, from: environment, fromFlowId: id, versions, replaced },
+            });
+            for (const endpoint of endpoints) {
+              await recordChange(log, request, {
+                action: "endpoint.update",
+                environment: endpoint.environment,
+                targetType: "endpoint",
+                targetId: endpoint.id,
+                details: { name: endpoint.name, partnerId: flow.partnerId, promotedWith: flow.id },
+              });
+            }
+            if (partner === undefined) return;
+            await recordChange(log, request, {
+              action: "partner.create",
+              environment: partner.environment,
+              targetType: "partner",
+              targetId: partner.id,
+              details: { name: partner.name, promotedWith: flow.id },
+            });
           },
         });
+        request.log.info({ flowId: id, productionFlowId: flow.id }, "flow promoted");
         return { flow: flowView(flow), report: structuredClone(report) as ReportView };
       } catch (error) {
+        if (error instanceof ConfigurationError && error.problemCode === PROMOTION_CHANGED) {
+          await audit(log, request, {
+            action: "flow.promote",
+            environment,
+            targetType: "flow",
+            targetId: id,
+            outcome: "refused",
+            details: { refusal: PROMOTION_CHANGED },
+          });
+        }
         if (!(error instanceof PromotionRefused)) throw error;
         request.log.info(
           { flowId: request.params.id, problems: error.report.problems },

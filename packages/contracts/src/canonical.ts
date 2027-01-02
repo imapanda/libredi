@@ -1,4 +1,4 @@
-import Ajv2020 from "ajv/dist/2020.js";
+import Ajv2020, { type Options } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { loadJson } from "./load.ts";
 
@@ -36,8 +36,8 @@ export function loadCanonicalExample(file: string): Record<string, unknown> {
 }
 
 /** An Ajv instance (JSON Schema 2020-12, strict) that knows every canonical schema. */
-export function canonicalAjv(): Ajv2020 {
-  const ajv = new Ajv2020({ strict: true, allErrors: true });
+export function canonicalAjv(options: Options = {}): Ajv2020 {
+  const ajv = new Ajv2020({ strict: true, allErrors: true, ...options });
   addFormats(ajv);
   ajv.addSchema(loadCanonicalSchema("common"));
   for (const { file } of CANONICAL_DOCUMENTS) {

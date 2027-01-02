@@ -22,8 +22,8 @@ How much one machine carries, and what limits it, is measured in [performance](p
 
 ## What it does not cover
 
-- **AS2** waits for milestone 8: OpenAS2 is the chosen gateway ([ADR 13](adr/0013-as2-gateway.md)).
-  Until then, partners exchange files over SFTP, FTP or email.
+- **AS2** is planned for v1.1. It is there, off by default ([AS2](as2-gateway.md)), and no partner
+  in production has used it yet. Until then, partners exchange files over SFTP, FTP or email.
 - **French e-invoicing** waits for milestone 9. Libredi can write EN 16931 invoices (UBL and
   CII), but it is **not a *plateforme agréée*** and never acts as one: invoices reach the tax
   administration through the customer's own platform.
@@ -41,7 +41,9 @@ How much one machine carries, and what limits it, is measured in [performance](p
 2. Configure the partners of the pilot in the test environment, from the
    [reference flows](../examples/README.md), with their real files anonymized as fixtures
    ([partner onboarding](partner-onboarding.md)).
-3. Run the pilot next to your provider, compare with `libredi compare`, and decide with the
+3. Run the pilot next to your provider with the [shadow pilot](pilot.md) kit, in
+   [shadow mode](pilot.md#shadow-mode), which v1.0.0-rc.1 does not have: take the release after
+   it. Compare with `libredi compare`, and decide with the
    [pilot exit criteria](pilot-exit-criteria.md).
 4. Read the daily routine and the alerts of [operations](operations.md) before the first day in
    production.

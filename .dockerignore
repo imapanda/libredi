@@ -9,6 +9,8 @@
 !services
 # The schemas the services bundle (jobs, ERP formats, mappings): no samples, no examples.
 !contracts
+# The page the MCP server gives an assistant (read_reference).
+!docs/mapping-reference.md
 services/connectors
 **/node_modules
 **/.env*

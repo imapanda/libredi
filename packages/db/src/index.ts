@@ -1,4 +1,15 @@
 export {
+  CLIENT_MARGIN_MS,
+  CONNECT_TIMEOUT_MS,
+  type ConnectionLimits,
+  connectionConfig,
+  connectionStillWorks,
+  type DatabaseFault,
+  databaseFault,
+  databaseMayPass,
+  inTransaction,
+} from "./connection.ts";
+export {
   DEFAULT_ENVIRONMENTS,
   type EnvironmentRow,
   ensureEnvironments,
@@ -8,6 +19,7 @@ export {
   LOGINS_LOCK,
   type Login,
   LoginError,
+  type LoginLimits,
   loginsFromEnv,
   SERVICE_LOGINS,
   scramVerifier,
@@ -26,14 +38,8 @@ export {
   planMigrations,
   readMigrations,
 } from "./migrate.ts";
+export { type ConnectionRoom, connectionRoom } from "./room.ts";
 export type { SqlClient } from "./stores/client.ts";
-export {
-  type DuplicateKeyRecord,
-  type IntakeRecord,
-  type IntakeVerdict,
-  PgDuplicateStore,
-  recordIntake,
-} from "./stores/duplicates.ts";
 export {
   type DocumentRecord,
   type InterchangeKey,

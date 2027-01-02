@@ -10,6 +10,7 @@ import {
   expectedParty,
   FORMAT_EXAMPLE,
   flowSettings,
+  sameSettings,
 } from "./flow-settings.ts";
 
 const contract = (path: string) =>
@@ -24,6 +25,52 @@ describe("the settings of a flow, as its contracts have them", () => {
   it.each(readdirSync(contract("erp-formats/v1/examples")))("takes the format of %s", (file) => {
     const document = parse(readFileSync(contract(`erp-formats/v1/examples/${file}`), "utf8"));
     expect(erpFormat.parse(document)).toEqual(document);
+  });
+
+  it("takes every format of the contract, and that of each reference flow", () => {
+    const schemas = readdirSync(contract("erp-formats/v1")).filter((file) =>
+      file.endsWith(".schema.json"),
+    );
+    const names = schemas.flatMap((file) => {
+      const { properties } = JSON.parse(readFileSync(contract(`erp-formats/v1/${file}`), "utf8"));
+      return properties?.format?.const ?? [];
+    });
+    expect(names).toContain("einvoice");
+    for (const format of names) {
+      // Known: what is wrong is what it lacks, not its name.
+      expect(wrong(erpFormat, { format }), format).not.toContain("format: invalid_union");
+    }
+    const einvoice = {
+      formatVersion: 1,
+      format: "einvoice",
+      syntax: "ubl",
+      requirements: "france",
+      data: {
+        operationCategory: "goods",
+        units: { CLS: "XPK" },
+        parties: [
+          {
+            gln: "9520000000035",
+            name: "SAMPLE SUPPLIER SARL",
+            address: { street: "1 RUE FICTIVE", city: "EXEMPLEVILLE", country: "FR" },
+            identifiers: [{ scheme: "siren", value: "000000001" }],
+          },
+        ],
+      },
+    };
+    expect(wrong(erpFormat, einvoice)).toEqual([]);
+    // Listed by its name alone, and checked whole.
+    expect(wrong(erpFormat, { ...einvoice, syntax: "pdf" })).toEqual(["syntax: custom"]);
+    expect(wrong(erpFormat, { ...einvoice, toCome: 1 })).toEqual([": custom"]);
+    const [party] = einvoice.data.parties;
+    const parties = [{ ...party, gln: "952" }];
+    expect(wrong(erpFormat, { ...einvoice, data: { parties } })).toEqual([
+      "data.parties.0.gln: custom",
+    ]);
+    expect(wrong(flowSettings, { format: { ...einvoice, data: { parties } } })).toEqual([
+      "format.data.parties.0.gln: custom",
+    ]);
+    expect(JSON.stringify(z.toJSONSchema(erpFormat))).not.toContain("parties");
   });
 
   it("refuses, by name, what a format does not have and what it lacks", () => {
@@ -63,6 +110,17 @@ describe("the settings of a flow, as its contracts have them", () => {
     expect(wrong(expectedParty, { function: "buyer", identifiers: [] })).toHaveLength(2);
   });
 
+  it.each(readdirSync(contract("overrides/examples")))(
+    "takes the partner's rules of %s",
+    (file) => {
+      const text = readFileSync(contract(`overrides/examples/${file}`), "utf8");
+      expect(wrong(flowSettings, { overrides: [parse(text)] })).toEqual([]);
+      expect(wrong(flowSettings, { overrides: [{ ...parse(text), partner: "x" }] })).toEqual([
+        "overrides.0: unrecognized_keys",
+      ]);
+    },
+  );
+
   it("names settings the contract has, and lets through one it does not know", () => {
     const readme = readFileSync(contract("flow/README.md"), "utf8");
     const from = readme.indexOf("What it needs that a column does not say is in `settings`");
@@ -71,6 +129,9 @@ describe("the settings of a flow, as its contracts have them", () => {
     for (const known of Object.keys(flowSettings.shape)) expect(named).toContain(known);
     expect(wrong(flowSettings, { format: FORMAT_EXAMPLE, toCome: {} })).toEqual([]);
     expect(wrong(flowSettings, { format: {} })).toEqual(["format.format: invalid_union"]);
+    // Said once to an assistant, and checked by both tools.
+    expect(wrong(sameSettings, { format: {} })).toEqual(["format.format: custom"]);
+    expect(wrong(sameSettings, { format: FORMAT_EXAMPLE })).toEqual([]);
   });
 });
 
@@ -122,6 +183,11 @@ describe("a shape made from a contract", () => {
         { type: "object", propertyNames: { pattern: "^a" }, additionalProperties: {} },
         { ab: 1 },
         { b: 1 },
+      ],
+      [
+        { type: "object", propertyNames: { enum: ["a", "b"] }, additionalProperties: {} },
+        { a: 1 },
+        { c: 1 },
       ],
     ] as const) {
       expect(wrong(shape(schema), good), JSON.stringify(schema)).toEqual([]);

@@ -18,8 +18,9 @@ export const canonicalSchemas: {
     "$defs": {
       "decimal": {
         "title": "Decimal",
-        "description": "A decimal number written as text, so that no digit is lost: no exponent, no thousands separator, a point as decimal mark. Compare values as numbers: 5.5 and 5.50 are the same rate.",
+        "description": "A decimal number written as text, so that no digit is lost: no exponent, no thousands separator, a point as decimal mark, and at most 32 characters. Compare values as numbers: 5.5 and 5.50 are the same rate.",
         "type": "string",
+        "maxLength": 32,
         "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
         "examples": [
           "12",
@@ -28,8 +29,9 @@ export const canonicalSchemas: {
       },
       "unsignedDecimal": {
         "title": "UnsignedDecimal",
-        "description": "A decimal that cannot be negative: a price, a rate, the amount of a discount or a charge.",
+        "description": "A decimal that cannot be negative: a price, a rate, the amount of a discount or a charge. At most 32 characters.",
         "type": "string",
+        "maxLength": 32,
         "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
       },
       "documentFunction": {
@@ -43,31 +45,31 @@ export const canonicalSchemas: {
       },
       "gln": {
         "title": "Gln",
-        "description": "Global Location Number, 13 digits. The check digit is verified by the validator, not by this schema.",
+        "description": "Global Location Number, 13 digits. Its check digit is not verified: a wrong one is for the partner to correct, not a reason to stop its message.",
         "type": "string",
         "pattern": "^[0-9]{13}$"
       },
       "gtin": {
         "title": "Gtin",
-        "description": "Global Trade Item Number: 8, 12, 13 or 14 digits.",
+        "description": "Global Trade Item Number: 8, 12, 13 or 14 digits. Its check digit is not verified.",
         "type": "string",
         "pattern": "^([0-9]{8}|[0-9]{12,14})$"
       },
       "sscc": {
         "title": "Sscc",
-        "description": "Serial Shipping Container Code, 18 digits.",
+        "description": "Serial Shipping Container Code, 18 digits. Its check digit is not verified.",
         "type": "string",
         "pattern": "^[0-9]{18}$"
       },
       "currency": {
         "title": "CurrencyCode",
-        "description": "Three upper-case letters (ISO 4217).",
+        "description": "A currency: three upper-case letters (ISO 4217). The code list is not part of this schema.",
         "type": "string",
         "pattern": "^[A-Z]{3}$"
       },
       "country": {
         "title": "CountryCode",
-        "description": "Two upper-case letters (ISO 3166-1 alpha-2).",
+        "description": "A country: two upper-case letters (ISO 3166-1 alpha-2). The code list is not part of this schema.",
         "type": "string",
         "pattern": "^[A-Z]{2}$"
       },
@@ -79,7 +81,7 @@ export const canonicalSchemas: {
       },
       "date": {
         "title": "CalendarDate",
-        "description": "A calendar date, YYYY-MM-DD.",
+        "description": "A calendar date, YYYY-MM-DD, without a time zone: the day as the partners write it.",
         "type": "string",
         "format": "date"
       },
@@ -106,6 +108,7 @@ export const canonicalSchemas: {
       },
       "text": {
         "title": "Text",
+        "description": "Text for people: a name, a street, a description, a reason.",
         "type": "string",
         "minLength": 1,
         "maxLength": 1000
@@ -126,6 +129,7 @@ export const canonicalSchemas: {
       },
       "address": {
         "title": "Address",
+        "description": "A postal address. `street` holds the number and the street, with what completes them.",
         "type": "object",
         "properties": {
           "street": {
@@ -159,9 +163,11 @@ export const canonicalSchemas: {
             "$ref": "#/$defs/address"
           },
           "identifiers": {
+            "description": "Its other numbers, each with the scheme it belongs to.",
             "type": "array",
             "items": {
               "title": "PartyIdentifier",
+              "description": "A number of a party in a scheme that is not the GLN.",
               "type": "object",
               "properties": {
                 "scheme": {
@@ -190,6 +196,7 @@ export const canonicalSchemas: {
         "type": "object",
         "properties": {
           "type": {
+            "description": "What is referred to. The names are those of Libredi, which a mapping gives from the qualifier of the partner (RFF, DE 1153).",
             "enum": [
               "order",
               "orderResponse",
@@ -238,6 +245,7 @@ export const canonicalSchemas: {
       },
       "quantity": {
         "title": "Quantity",
+        "description": "How much, and the unit it is counted in. Without `unit`, the unit of the product as the partners agreed on it.",
         "type": "object",
         "properties": {
           "value": {
@@ -322,6 +330,7 @@ export const canonicalSchemas: {
         "type": "object",
         "properties": {
           "kind": {
+            "description": "Whether the amount is taken off (allowance) or added (charge).",
             "enum": [
               "allowance",
               "charge"
@@ -352,6 +361,7 @@ export const canonicalSchemas: {
             "$ref": "#/$defs/sscc"
           },
           "type": {
+            "description": "What the unit is. The names are those of Libredi, which a mapping gives from the code of the partner (PAC, DE 7065).",
             "enum": [
               "pallet",
               "carton",
@@ -360,6 +370,7 @@ export const canonicalSchemas: {
             ]
           },
           "contents": {
+            "description": "The goods held directly by the package, not those of the packages inside it.",
             "type": "array",
             "items": {
               "title": "PackageContent",
@@ -387,6 +398,7 @@ export const canonicalSchemas: {
             }
           },
           "packages": {
+            "description": "The packages inside this one.",
             "type": "array",
             "items": {
               "$ref": "#/$defs/package"
@@ -407,9 +419,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "order"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -428,6 +442,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/currency"
         },
         "parties": {
+          "description": "`buyer` orders from `supplier`. `shipTo` receives the goods and `invoicee` the invoice, when they are not the buyer.",
           "type": "object",
           "properties": {
             "buyer": {
@@ -450,6 +465,7 @@ export const canonicalSchemas: {
           "additionalProperties": false
         },
         "references": {
+          "description": "What the order refers to, such as the contract it is placed under.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/reference"
@@ -459,6 +475,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "What is ordered.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -517,9 +534,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "orderResponse"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -532,6 +551,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/moment"
         },
         "responseStatus": {
+          "description": "The answer to the order as a whole: accepted as it is, accepted with changes, or rejected.",
           "enum": [
             "accepted",
             "changed",
@@ -545,6 +565,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/currency"
         },
         "parties": {
+          "description": "The buyer and the supplier of the order, and where it is delivered (`shipTo`) when it is not to the buyer.",
           "type": "object",
           "properties": {
             "buyer": {
@@ -574,6 +595,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "The answer to each line of the order.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -594,7 +616,7 @@ export const canonicalSchemas: {
       "$defs": {
         "line": {
           "title": "OrderResponseLine",
-          "description": "`confirmedQuantity` is zero for a rejected line, and `unitPrice` is the confirmed price.",
+          "description": "`orderedQuantity` is what the order asked for and `confirmedQuantity` what will be delivered. `confirmedQuantity` is zero for a rejected line, and `unitPrice` is the confirmed price.",
           "type": "object",
           "properties": {
             "lineNumber": {
@@ -604,6 +626,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/product"
             },
             "status": {
+              "description": "The answer to this line: accepted as it is, accepted with changes, or rejected.",
               "enum": [
                 "accepted",
                 "changed",
@@ -640,9 +663,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "despatchAdvice"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -661,6 +686,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/moment"
         },
         "parties": {
+          "description": "The buyer and the supplier of the goods, where they leave from (`shipFrom`) and where they go (`shipTo`), when these are other places.",
           "type": "object",
           "properties": {
             "supplier": {
@@ -693,6 +719,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "What is despatched. With `packages`, each line has its own number, which their contents name.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -752,12 +779,15 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "invoice"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "invoiceKind": {
+          "description": "Whether the buyer owes the amounts (invoice) or the supplier gives them back (creditNote).",
           "enum": [
             "invoice",
             "creditNote"
@@ -775,7 +805,38 @@ export const canonicalSchemas: {
         "currency": {
           "$ref": "common.schema.json#/$defs/currency"
         },
+        "operationCategory": {
+          "description": "What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.",
+          "enum": [
+            "goods",
+            "services",
+            "mixed"
+          ]
+        },
+        "vatOnDebits": {
+          "description": "Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.",
+          "type": "boolean"
+        },
+        "accountingTax": {
+          "title": "AccountingTax",
+          "description": "The total tax in the currency it is accounted for, when that is not the currency of the invoice, as the sender converted it.",
+          "type": "object",
+          "properties": {
+            "currency": {
+              "$ref": "common.schema.json#/$defs/currency"
+            },
+            "taxTotal": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            }
+          },
+          "required": [
+            "currency",
+            "taxTotal"
+          ],
+          "additionalProperties": false
+        },
         "parties": {
+          "description": "`supplier` invoices `buyer`. `invoicee` receives the invoice and `shipTo` the goods, when they are not the buyer.",
           "type": "object",
           "properties": {
             "supplier": {
@@ -805,6 +866,7 @@ export const canonicalSchemas: {
           }
         },
         "payment": {
+          "description": "How the invoice is paid: by `dueDate`, under the `terms` in words, to the account `iban`.",
           "type": "object",
           "properties": {
             "dueDate": {
@@ -814,6 +876,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/text"
             },
             "iban": {
+              "description": "The account of the supplier, without spaces (ISO 13616). Its check digits are not verified.",
               "type": "string",
               "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
             }
@@ -825,6 +888,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "What is invoiced.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -832,18 +896,19 @@ export const canonicalSchemas: {
           }
         },
         "adjustments": {
-          "description": "Discounts and charges on the whole invoice.",
+          "description": "Discounts and charges on the whole invoice, each with its tax, which `lines` do not count.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/adjustment"
           }
         },
         "taxSubtotals": {
-          "description": "One entry per tax category and rate.",
+          "description": "The tax of the invoice, one entry per tax category and rate: each category and rate of the lines and of the adjustments has its own.",
           "type": "array",
           "minItems": 1,
           "items": {
             "title": "TaxSubtotal",
+            "description": "`taxableAmount` adds the lines and the adjustments of the category and rate, without tax, and `taxAmount` is their tax. `exemptionReason` says why there is none.",
             "type": "object",
             "properties": {
               "category": {
@@ -871,7 +936,7 @@ export const canonicalSchemas: {
           }
         },
         "totals": {
-          "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.",
+          "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.",
           "type": "object",
           "properties": {
             "netTotal": {
@@ -884,6 +949,9 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/decimal"
             },
             "prepaidAmount": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "roundingAmount": {
               "$ref": "common.schema.json#/$defs/decimal"
             },
             "payableAmount": {
@@ -931,6 +999,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/unitPrice"
             },
             "adjustments": {
+              "description": "Discounts and charges on this line, which `lineAmount` already counts.",
               "type": "array",
               "items": {
                 "$ref": "common.schema.json#/$defs/adjustment"

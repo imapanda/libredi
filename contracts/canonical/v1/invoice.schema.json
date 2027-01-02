@@ -5,14 +5,37 @@
   "description": "An invoice or a credit note, with its lines, taxes and totals (canonical document, version 1). Amounts of a credit note are positive: `invoiceKind` says which way they go.",
   "type": "object",
   "properties": {
-    "documentType": { "const": "invoice" },
-    "schemaVersion": { "const": 1 },
-    "invoiceKind": { "enum": ["invoice", "creditNote"] },
+    "documentType": { "description": "What the document is.", "const": "invoice" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "invoiceKind": {
+      "description": "Whether the buyer owes the amounts (invoice) or the supplier gives them back (creditNote).",
+      "enum": ["invoice", "creditNote"]
+    },
     "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
     "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
     "deliveryDate": { "$ref": "common.schema.json#/$defs/date" },
     "currency": { "$ref": "common.schema.json#/$defs/currency" },
+    "operationCategory": {
+      "description": "What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.",
+      "enum": ["goods", "services", "mixed"]
+    },
+    "vatOnDebits": {
+      "description": "Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.",
+      "type": "boolean"
+    },
+    "accountingTax": {
+      "title": "AccountingTax",
+      "description": "The total tax in the currency it is accounted for, when that is not the currency of the invoice, as the sender converted it.",
+      "type": "object",
+      "properties": {
+        "currency": { "$ref": "common.schema.json#/$defs/currency" },
+        "taxTotal": { "$ref": "common.schema.json#/$defs/decimal" }
+      },
+      "required": ["currency", "taxTotal"],
+      "additionalProperties": false
+    },
     "parties": {
+      "description": "`supplier` invoices `buyer`. `invoicee` receives the invoice and `shipTo` the goods, when they are not the buyer.",
       "type": "object",
       "properties": {
         "supplier": { "$ref": "common.schema.json#/$defs/party" },
@@ -29,28 +52,39 @@
       "items": { "$ref": "common.schema.json#/$defs/reference" }
     },
     "payment": {
+      "description": "How the invoice is paid: by `dueDate`, under the `terms` in words, to the account `iban`.",
       "type": "object",
       "properties": {
         "dueDate": { "$ref": "common.schema.json#/$defs/date" },
         "terms": { "$ref": "common.schema.json#/$defs/text" },
-        "iban": { "type": "string", "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$" }
+        "iban": {
+          "description": "The account of the supplier, without spaces (ISO 13616). Its check digits are not verified.",
+          "type": "string",
+          "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
+        }
       },
       "minProperties": 1,
       "additionalProperties": false
     },
     "notes": { "$ref": "common.schema.json#/$defs/notes" },
-    "lines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/line" } },
+    "lines": {
+      "description": "What is invoiced.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    },
     "adjustments": {
-      "description": "Discounts and charges on the whole invoice.",
+      "description": "Discounts and charges on the whole invoice, each with its tax, which `lines` do not count.",
       "type": "array",
       "items": { "$ref": "common.schema.json#/$defs/adjustment" }
     },
     "taxSubtotals": {
-      "description": "One entry per tax category and rate.",
+      "description": "The tax of the invoice, one entry per tax category and rate: each category and rate of the lines and of the adjustments has its own.",
       "type": "array",
       "minItems": 1,
       "items": {
         "title": "TaxSubtotal",
+        "description": "`taxableAmount` adds the lines and the adjustments of the category and rate, without tax, and `taxAmount` is their tax. `exemptionReason` says why there is none.",
         "type": "object",
         "properties": {
           "category": { "$ref": "common.schema.json#/$defs/taxCategory" },
@@ -64,13 +98,14 @@
       }
     },
     "totals": {
-      "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.",
+      "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.",
       "type": "object",
       "properties": {
         "netTotal": { "$ref": "common.schema.json#/$defs/decimal" },
         "taxTotal": { "$ref": "common.schema.json#/$defs/decimal" },
         "grossTotal": { "$ref": "common.schema.json#/$defs/decimal" },
         "prepaidAmount": { "$ref": "common.schema.json#/$defs/decimal" },
+        "roundingAmount": { "$ref": "common.schema.json#/$defs/decimal" },
         "payableAmount": { "$ref": "common.schema.json#/$defs/decimal" }
       },
       "required": ["netTotal", "taxTotal", "grossTotal", "payableAmount"],
@@ -101,6 +136,7 @@
         "quantity": { "$ref": "common.schema.json#/$defs/quantity" },
         "unitPrice": { "$ref": "common.schema.json#/$defs/unitPrice" },
         "adjustments": {
+          "description": "Discounts and charges on this line, which `lineAmount` already counts.",
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/adjustment" }
         },

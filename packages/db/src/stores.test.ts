@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "./migrate.ts";
-import { PgDuplicateStore, recordIntake } from "./stores/duplicates.ts";
 import { PgMessageStore, PgReferences, type TransitionRecord } from "./stores/messages.ts";
 import { PgTokenRepository, type TokenRecord } from "./stores/tokens.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
@@ -407,6 +406,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await call("edifact", [{ sha256: "nope", size: 1 }])).toBe("22023");
     });
 
+    it("claims a key too long for its columns by the hash the worker gives of it (#847)", async () => {
+      // As claimKey of services/worker writes one: a # and 13 characters, in each column.
+      const hash = "#0123456789ABC";
+      const key = {
+        sender: hash,
+        senderQualifier: hash,
+        recipient: hash,
+        recipientQualifier: hash,
+        reference: hash,
+      };
+      const claim = (id: string) =>
+        as("libredi_worker", (client) => store.claimInterchanges(client, id, [key]));
+      const first = await message();
+      expect(await claim(first)).toEqual([]);
+      expect(await claim(await message())).toEqual([{ position: 1, originalMessageId: first }]);
+    });
+
     it("claims the interchanges of an inbound message once, all or none, and marks a repeat a duplicate (#556)", async () => {
       const key = (reference: string) => ({
         sender: "9520000000011",
@@ -616,6 +632,43 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(marks).toEqual(["unknown", "some", "already", "all"]);
     });
 
+    it("keeps the receipt of a file of the current output, the first one, and none of another", async () => {
+      const id = await message();
+      const [a, b] = [hex("receipt a"), hex("receipt b")];
+      const outputs = [
+        { name: "orders.csv", sha256: a, size: 10 },
+        { name: "lines.csv", sha256: b, size: 20 },
+      ];
+      const receipt = { kind: "as2-mdn", messageId: "<1@libredi>", mic: "x, sha-256" };
+      await as("libredi_worker", async (client) => {
+        await store.setOutputs(client, id, outputs);
+        await store.recordReceipt(client, id, a, receipt);
+        await store.recordReceipt(client, id, a, { ...receipt, messageId: "<2@libredi>" });
+        await store.recordReceipt(client, id, hex("a CONTRL sent back"), receipt);
+      });
+      const kept = await as("libredi_api", async (client) => {
+        const { rows } = await client.query<{ name: string; receipt: unknown }>(
+          `SELECT f.file_name AS name, f.receipt FROM api.output_files f
+            JOIN api.outputs o ON o.id = f.output_id WHERE o.message_id = $1 ORDER BY 1`,
+          [id],
+        );
+        return rows;
+      });
+      expect(kept).toEqual([
+        { name: "lines.csv", receipt: null },
+        { name: "orders.csv", receipt },
+      ]);
+      // What is no object, or has no end, is not a receipt.
+      for (const wrong of [["a list"], { mic: "x".repeat(5000) }]) {
+        await expect(
+          as("libredi_worker", (client) => store.recordReceipt(client, id, b, wrong)),
+        ).rejects.toMatchObject({ code: "23514" });
+      }
+      await expect(
+        as("libredi_api", (client) => store.recordReceipt(client, id, b, receipt)),
+      ).rejects.toMatchObject({ code: "42501" });
+    });
+
     it("lists the delivered outbound messages with the interchange they sent", async () => {
       const id = await message("outbound");
       await as("libredi_worker", async (client) => {
@@ -657,6 +710,130 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(
         await as("libredi_worker", (client) => store.awaitingAcknowledgement(client, "test")),
       ).toEqual([]);
+    });
+
+    it("keeps since when the CONTRL an interchange asked for is awaited, while it is (#653)", async () => {
+      const since = async (id: string) =>
+        (
+          await pool.query(
+            "SELECT acknowledgement_requested AS asked, acknowledgement_awaited_since AS since FROM api.interchanges WHERE message_id = $1",
+            [id],
+          )
+        ).rows[0] as { asked: boolean | null; since: Date | null };
+      const sent = async (reference: string, asks?: boolean) => {
+        const id = await message("outbound");
+        await as("libredi_worker", async (client) => {
+          const parties = { sender: "9520000000035", recipient: "9520000000011" };
+          for (const [from, to] of [
+            ["received", "parsed"],
+            ["parsed", "validated"],
+            ["validated", "mapped"],
+          ] as const) {
+            await store.record(client, id, move(from, to));
+          }
+          await store.setSent(client, id, { reference, ...parties }, asks);
+        });
+        expect(await since(id)).toEqual({ asked: asks ?? null, since: null });
+        await as("libredi_worker", (client) =>
+          store.record(client, id, move("mapped", "delivered")),
+        );
+        return id;
+      };
+      const asked = await sent("IC000971", true);
+      const { rows } = await pool.query(
+        "SELECT max(at) AS at FROM api.transitions WHERE message_id = $1",
+        [asked],
+      );
+      expect((await since(asked)).since).toEqual(rows[0]?.at);
+      const error = { code: "CONTRL_REJECTED", message: "no" };
+      await as("libredi_worker", (client) =>
+        store.record(client, asked, { ...move("delivered", "failed"), error }),
+      );
+      expect((await since(asked)).since).toBeNull();
+      // A late delivery, from the dead-letter queue: awaited again.
+      await as("libredi_worker", (client) =>
+        store.record(client, asked, move("failed", "delivered")),
+      );
+      expect((await since(asked)).since).not.toBeNull();
+      await as("libredi_worker", (client) =>
+        store.record(client, asked, move("delivered", "acknowledged")),
+      );
+      expect((await since(asked)).since).toBeNull();
+      expect((await since(await sent("IC000972", false))).since).toBeNull();
+      // A worker of the previous version, during a rolling upgrade, gives six arguments.
+      const older = await message("outbound");
+      await as("libredi_worker", (client) =>
+        client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6)", [
+          older,
+          "9520000000035",
+          "",
+          "9520000000011",
+          "",
+          "IC000973",
+        ]),
+      );
+      expect(await since(older)).toEqual({ asked: null, since: null });
+    });
+
+    it("records an acknowledgement received for the messages of its partner only", async () => {
+      const sent = await message("outbound");
+      await as("libredi_worker", (client) =>
+        store.setSent(
+          client,
+          sent,
+          { reference: "IC000981", sender: "9520000000035", recipient: "9520000000011" },
+          true,
+        ),
+      );
+      const contrl = await message("inbound");
+      const record = (from: string, to: string) =>
+        as("libredi_worker", (client) =>
+          store.recordAcknowledgementsReceived(client, from, [
+            { messageId: to, outcome: "accepted", applied: true },
+          ]),
+        );
+      await record(contrl, sent);
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Retail of another CONTRL') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      const { rows } = await pool.query(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+          SELECT environment_id, 'inbound', $2, file_sha256 FROM api.messages WHERE id = $1 RETURNING id`,
+        [contrl, other],
+      );
+      await expect(record(rows[0]?.id, sent)).rejects.toThrow("was not sent to its partner");
+      // Nor for a message received, nor by a message that was sent.
+      await expect(record(contrl, contrl)).rejects.toThrow("was not sent to its partner");
+      await expect(record(sent, sent)).rejects.toThrow("was not sent to its partner");
+      await expect(
+        as("libredi_worker", (client) =>
+          store.recordAcknowledgementsSent(client, sent, [
+            {
+              sha256: hex("a contrl"),
+              size: 1,
+              name: "1.contrl.edi",
+              position: 1,
+              interchange: "IC000981",
+              outcome: "accepted",
+              reference: "1",
+            },
+          ]),
+        ),
+      ).rejects.toThrow(`no inbound message ${sent}`);
+      const count = await one(
+        "SELECT count(*)::int AS id FROM api.acknowledgements WHERE message_id = $1",
+        [sent],
+      );
+      expect(count.id).toBe(1);
+      // The worker reads and writes the table through its functions only.
+      await expect(
+        as("libredi_worker", (client) => client.query("SELECT 1 FROM api.acknowledgements")),
+      ).rejects.toThrow(/permission denied/);
     });
 
     it("finds only the interchanges a CONTRL of a partner names, sent to that partner, in one query (#426)", async () => {
@@ -907,6 +1084,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         expect(await repository.findById("a")).toEqual({
           ...token("a", "2026-01-01T00:00:00Z"),
           environments: ["test"],
+          assistant: false,
         });
         expect(await repository.findById("b")).toBeUndefined();
         await repository.insert(token("old", "2025-01-01T00:00:00Z"));
@@ -933,6 +1111,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       ).rejects.toThrow(/permission denied/);
     });
 
+    it("keeps whether a token is an assistant's, which nobody changes", async () => {
+      await as("libredi_api", async (client) => {
+        const repository = new PgTokenRepository(client);
+        await repository.insert({ ...token("robot", "2026-01-01T00:00:00Z"), assistant: true });
+        await repository.insert(token("person", "2026-01-01T00:00:00Z"));
+        expect((await repository.findById("robot"))?.assistant).toBe(true);
+        expect((await repository.findById("person"))?.assistant).toBe(false);
+      });
+      await expect(
+        as("libredi_api", (client) => client.query("UPDATE api.tokens SET assistant = false")),
+      ).rejects.toThrow(/permission denied/);
+    });
+
     it("keeps the environments a token may act in: test by default, both for the bootstrap token (#361)", async () => {
       await as("libredi_api", async (client) => {
         const repository = new PgTokenRepository(client);
@@ -953,62 +1144,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
             ),
           ),
         ).rejects.toThrow(/check constraint/);
-      }
-    });
-  });
-
-  describe("duplicates at intake (#97, #249)", () => {
-    const intake = (content: string, reference: string) => ({
-      environment: "test" as const,
-      direction: "inbound" as const,
-      partnerId: String(partner),
-      contentSha256: hex(content),
-      size: 100,
-      fileName: "orders.edi",
-      interchanges: [
-        {
-          sender: { id: "9520000000011", qualifier: "14" },
-          recipient: { id: "9520000000035", qualifier: "14" },
-          controlReference: reference,
-        },
-      ],
-    });
-
-    it("records an original, then the same bytes, or the same interchange in other bytes, as its duplicates", async () => {
-      const original = await as("libredi_api", (client) =>
-        recordIntake(client, intake("PO-1", "IC000001")),
-      );
-      expect(original.duplicate).toBe(false);
-      const again = await as("libredi_api", (client) =>
-        recordIntake(client, intake("PO-1", "IC000002")),
-      );
-      expect(again).toEqual({ id: again.id, duplicate: true, duplicateOf: original.id });
-      const resent = await as("libredi_api", (client) =>
-        recordIntake(client, intake("PO-1 with a new date", "IC000001")),
-      );
-      expect(resent).toMatchObject({ duplicate: true, duplicateOf: original.id });
-      // The claim reads the owners, for packages/duplicates.
-      const keys = [
-        {
-          kind: "content" as const,
-          value: JSON.stringify(["test", "inbound", String(partner), hex("PO-1")]),
-        },
-      ];
-      expect(
-        await as("libredi_api", (client) => new PgDuplicateStore(client).claim("", keys)),
-      ).toEqual([{ key: keys[0], owner: original.id }]);
-    });
-
-    it("makes one original of two copies received at the same moment, on two connections", async () => {
-      for (let round = 0; round < 5; round++) {
-        const copy = intake(`same moment ${round}`, `IC1000${round}`);
-        const verdicts = await Promise.all([
-          as("libredi_api", (client) => recordIntake(client, copy)),
-          as("libredi_api", (client) => recordIntake(client, copy)),
-        ]);
-        expect(verdicts.filter((v) => !v.duplicate)).toHaveLength(1);
-        const original = verdicts.find((v) => !v.duplicate)?.id;
-        expect(verdicts.find((v) => v.duplicate)).toMatchObject({ duplicateOf: original });
       }
     });
   });

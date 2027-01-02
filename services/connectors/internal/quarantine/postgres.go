@@ -57,10 +57,14 @@ func storedText(name string, limit int) string {
 	return "/sha256:" + hex.EncodeToString(sum[:])
 }
 
+// skipped says that a file is at its source and not to be offered: set aside there, and not released. One
+// that was moved aside (quarantined_to) and is back was put there by someone.
+const skipped = "(quarantined_at IS NOT NULL AND released_at IS NULL AND coalesce(quarantined_to, '') = '')"
+
 // Quarantined implements Store.
 func (p *Postgres) Quarantined(ctx context.Context, k Key) (bool, error) {
 	var q bool
-	err := p.Pool.QueryRow(ctx, `SELECT quarantined_at IS NOT NULL AND released_at IS NULL
+	err := p.Pool.QueryRow(ctx, `SELECT `+skipped+`
 		FROM `+p.table()+` WHERE endpoint = $1 AND name = $2 AND size = $3 AND modified_at = $4`,
 		args(k)...).Scan(&q)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -73,7 +77,7 @@ func (p *Postgres) Quarantined(ctx context.Context, k Key) (bool, error) {
 func (p *Postgres) QuarantinedOf(ctx context.Context, endpoint string) (func(Key) bool, error) {
 	endpoint = storedText(endpoint, 300)
 	rows, err := p.Pool.Query(ctx, `SELECT name, size, modified_at FROM `+p.table()+`
-		WHERE endpoint = $1 AND quarantined_at IS NOT NULL AND released_at IS NULL`, endpoint)
+		WHERE endpoint = $1 AND `+skipped, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +101,9 @@ func (p *Postgres) QuarantinedOf(ctx context.Context, endpoint string) (func(Key
 	}, nil
 }
 
+// again says that a file was set aside and is offered again.
+const again = "(file_failures.released_at IS NOT NULL OR coalesce(file_failures.quarantined_to, '') <> '')"
+
 // Failed implements Store.
 func (p *Postgres) Failed(ctx context.Context, k Key, code string) (int, error) {
 	var n int
@@ -104,10 +111,11 @@ func (p *Postgres) Failed(ctx context.Context, k Key, code string) (int, error) 
 			(endpoint, name, size, modified_at, failures, last_code)
 		VALUES ($1, $2, $3, $4, 1, $5)
 		ON CONFLICT (endpoint, name, size, modified_at) DO UPDATE
-			-- Released by a person, then failing again: counted from scratch.
-			SET failures = CASE WHEN file_failures.released_at IS NULL THEN file_failures.failures + 1 ELSE 1 END,
-				quarantined_at = CASE WHEN file_failures.released_at IS NULL THEN file_failures.quarantined_at END,
-				quarantined_to = CASE WHEN file_failures.released_at IS NULL THEN file_failures.quarantined_to END,
+			-- Released by a person, or put back where it was moved from, then failing again: counted
+			-- from scratch.
+			SET failures = CASE WHEN `+again+` THEN 1 ELSE file_failures.failures + 1 END,
+				quarantined_at = CASE WHEN `+again+` THEN NULL ELSE file_failures.quarantined_at END,
+				quarantined_to = CASE WHEN `+again+` THEN NULL ELSE file_failures.quarantined_to END,
 				released_at = NULL, last_code = $5, last_failed_at = now()
 		RETURNING failures`, append(args(k), code)...).Scan(&n)
 	return n, err

@@ -254,7 +254,7 @@ async function roundTrip({ outbound, inbound, document }: Long, lines: number) {
     );
     reads.push([mapping.name, counter.count]);
   }
-  return { reads, result: current };
+  return { reads, result: current as Document };
 }
 
 /** Counting slows the mapping down, and it is the reads that are judged here, not the time. */
@@ -268,6 +268,44 @@ describe.each(LONG)("a long $type", (long) => {
     for (const [i, [name, count]] of four.reads.entries()) {
       const before = (short.reads[i] as [string, number])[1];
       expect(before, name).toBeGreaterThan(100); // the document was read, line by line
+      expect(count / before, name).toBeLessThan(4.1);
+    }
+  });
+});
+
+/*
+ * A despatch does not come back as it went: a pallet of several lines, and lines over two pallets,
+ * are grouped on the way. Each of its mappings is judged alone.
+ */
+describe("a long DESADV", () => {
+  const document = (n: number): Document => ({
+    rows: each(n, (row) => ({
+      despatch_number: "DES-1",
+      despatch_date: "2030-10-20",
+      order_number: "PO-1",
+      supplier_gln: "9520000000035",
+      buyer_gln: "9520000000011",
+      // Three rows to a pallet, and every fourth row goes on with the line before it.
+      sscc: `3952${String(Math.ceil(row / 3)).padStart(14, "0")}`,
+      line: String(row % 4 === 0 ? row - 1 : row),
+      gtin: "9520000010010",
+      quantity: "10",
+      unit: "PCE",
+    })),
+  });
+
+  it("costs each mapping reads in proportion to its lines, and keeps every row (#692)", async () => {
+    const flow = { type: "DESADV", outbound: "csv-to-desadv", inbound: "desadv-to-csv", document };
+    const short = await roundTrip(flow, 120);
+    const four = await roundTrip(flow, 480);
+    const rows = four.result["lines"] as Document[];
+    expect(rows.map(({ line, sscc, quantity }) => [String(line), sscc, quantity]).sort()).toEqual(
+      (document(480)["rows"] as Document[])
+        .map(({ line, sscc, quantity }) => [line, sscc, quantity])
+        .sort(),
+    );
+    for (const [i, [name, count]] of four.reads.entries()) {
+      const before = (short.reads[i] as [string, number])[1];
       expect(count / before, name).toBeLessThan(4.1);
     }
   });

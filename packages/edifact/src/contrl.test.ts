@@ -659,7 +659,7 @@ describe("what the review of the CONTRL found", () => {
   it("has nothing to answer for a file with no interchange it could read the address of", () => {
     const nothing = answer("");
     expect(nothing.interchanges).toEqual([]);
-    expect(nothing.report).toMatchObject({ valid: true, complete: true });
+    expect(nothing.report).toMatchObject({ valid: false, complete: true });
     for (const text of ["UNA:::.? 'UNB+A", "garbage", "UNB+UNOA:3+A"]) {
       const result = answer(text);
       expect(result.report, text).toMatchObject({ valid: false, complete: false });
@@ -773,7 +773,9 @@ describe("what the review of the CONTRL found", () => {
       MISSING_MANDATORY_ELEMENT: "13",
       MISSING_MANDATORY_SEGMENT: "13",
       MISSING_ENVELOPE_SEGMENT: "13",
+      GROUPS_AND_MESSAGES_MIXED: "30",
       INVALID_DATA_TYPE: "37",
+      AMBIGUOUS_NUMBER: "12",
       VALUE_TOO_LONG: "39",
       VALUE_TOO_SHORT: "40",
       INVALID_CHARACTER: "21",

@@ -54,6 +54,22 @@ describe("libredi convert", () => {
     expect(await readFile(output)).toEqual(await readFile(`${ORDRSP}fixtures/ors-1000.edi`));
   });
 
+  it("warns of a column that nothing fills, and converts", async () => {
+    const folder = join(work, "typo");
+    await cp(ORDERS, folder, { recursive: true });
+    const format = join(folder, "orders.csv.yaml");
+    await writeFile(
+      format,
+      (await readFile(format, "utf8")).replace("parties.buyer.name", "parties.buyer.label"),
+    );
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", join(folder, "flow.yaml"));
+    expect(ran.status).toBe(0);
+    expect(Buffer.from(ran.bytes).toString()).toContain("PO-0100");
+    expect(ran.err).toMatch(
+      /^libredi: warning: orders\.csv\.yaml: header\.BUYER_NAME is empty in every file: .*\n$/,
+    );
+  });
+
   it("checks the file with the partner's rules that the flow names (#711)", async () => {
     const folder = join(work, "ruled");
     await cp(ORDERS, folder, { recursive: true });
@@ -197,7 +213,8 @@ describe("libredi convert", () => {
       ),
     );
     expect(text).toContain("CPS+2'");
-    expect(text).toContain("CNT+2:1'");
+    // One line of the despatch, and two LIN segments, which is what CNT counts (#692).
+    expect(text).toContain("CNT+2:2'");
     const mixed = await run([row("395200000000000012", "40"), row("", "8")]);
     expect(mixed.status).toBe(1);
     expect(mixed.err).toContain("some rows have an SSCC and others none");
@@ -241,7 +258,7 @@ describe("libredi convert", () => {
     const ran = await convert(`${ORDRSP}fixtures/ors-1000.csv`, "--flow", path, "--reference", "R");
     expect(ran.status).toBe(1);
     expect(ran.err).toBe(
-      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2: no number (D3137)\n`,
+      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2: no number\n`,
     );
   });
 

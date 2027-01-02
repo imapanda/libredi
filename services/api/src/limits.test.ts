@@ -61,6 +61,7 @@ describe("limits from the environment", () => {
       limitsFromEnv({
         LIBREDI_API_REQUESTS_PER_MINUTE: "600",
         LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: "300",
+        LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE: "30000",
         LIBREDI_API_HEADERS_TIMEOUT_MS: "5000",
         LIBREDI_API_REQUEST_TIMEOUT_MS: "60000",
         LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: "65000",
@@ -71,6 +72,7 @@ describe("limits from the environment", () => {
       downloadTimeoutMs: DEFAULT_LIMITS.downloadTimeoutMs,
       requestsPerMinute: 600,
       requestsPerMinutePerToken: 300,
+      serviceRequestsPerMinute: 30_000,
       headersTimeoutMs: 5_000,
       requestTimeoutMs: 60_000,
       keepAliveTimeoutMs: 65_000,
@@ -154,6 +156,35 @@ describe("requests per token", () => {
     expect((await call(second, "192.0.2.4")).statusCode).toBe(200);
   });
 
+  it("gives the connectors, which hand over the files of every partner, a limit of their own", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const { secret } = await tokens.create({ name: "connectors", role: "operator" });
+    const app = buildApp({
+      tokens,
+      limits: { requestsPerMinute: 3, requestsPerMinutePerToken: 2, serviceRequestsPerMinute: 6 },
+    });
+    const send = async (headers: Record<string, string> = {}, url = "/messages/archived") =>
+      (
+        await app.inject({
+          method: url === "/messages/archived" ? "POST" : "GET",
+          url,
+          headers: { authorization: `Bearer ${secret}`, ...headers },
+          ...(url === "/messages/archived" ? { payload: {} } : {}),
+        })
+      ).statusCode;
+    // Past the limits of one client, by address and by token, and up to its own: 400 is the empty
+    // body, read after the limits.
+    for (let n = 0; n < 6; n++) expect(await send()).toBe(400);
+    expect(await send()).toBe(429);
+    // Any other route, and the same one from outside (through the proxy), have the usual limits.
+    expect(await send({}, "/environments")).toBe(429);
+    const outside = { "x-forwarded-for": "203.0.113.7" };
+    const other = (await tokens.create({ name: "other", role: "operator" })).secret;
+    const from = () => send({ ...outside, authorization: `Bearer ${other}` });
+    expect([await from(), await from(), await from()]).toEqual([400, 400, 429]);
+    await app.close();
+  });
+
   it("never counts a made-up token: it is refused before it can count", async () => {
     const { app } = await setup({ requestsPerMinutePerToken: 1 });
     const madeUp = { authorization: `Bearer libredi_ffffffffffffffff_${"a".repeat(43)}` };
@@ -167,6 +198,19 @@ describe("requests per token", () => {
     for (let n = 0; n < 3; n++) {
       expect((await app.inject("/healthz")).statusCode).toBe(200);
     }
+  });
+});
+
+describe("the counters of the limits", () => {
+  it("are for 5,000 addresses at most: a flood of addresses takes no more memory than that", async () => {
+    const { app } = await setup({ requestsPerMinute: 1 });
+    const from = (client: string) =>
+      app.inject({ url: "/auth/me", headers: { "x-forwarded-for": client } });
+    expect((await from("192.0.2.1")).statusCode).toBe(401);
+    expect((await from("192.0.2.1")).statusCode).toBe(429);
+    for (let n = 0; n < 5_000; n++) await from(`10.9.${n >> 8}.${n & 255}`);
+    // Forgotten, and counted again from zero (docs/operations.md, "Limits and several replicas").
+    expect((await from("192.0.2.1")).statusCode).toBe(401);
   });
 });
 

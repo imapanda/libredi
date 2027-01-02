@@ -5,10 +5,12 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -110,6 +112,20 @@ func TestHoldCancelsWorkWhenRenewalsKeepFailing(t *testing.T) {
 	}
 }
 
+// A bug met under a lease is the error of that work: the process goes on, and the lease is free for
+// the next poll.
+func TestHoldGivesBackTheLeaseOfWorkThatPanics(t *testing.T) {
+	m := &Memory{}
+	err := Hold(t.Context(), m, "k", "a", time.Minute, func(context.Context, *Held) error { panic("a bug") })
+	var bug *obs.PanicError
+	if !errors.As(err, &bug) {
+		t.Fatalf("got %v, want the panic as an error", err)
+	}
+	if ok, _ := m.Acquire(t.Context(), "k", "b", time.Minute); !ok {
+		t.Error("the lease is still held")
+	}
+}
+
 // replicas runs Every for each name on one lease, and returns who did each turn, and when.
 type turn struct {
 	replica string
@@ -117,7 +133,7 @@ type turn struct {
 }
 
 type replicas struct {
-	l     *Memory
+	l     Leaser
 	start time.Time
 	mu    sync.Mutex
 	turns []turn
@@ -251,6 +267,77 @@ func TestEveryReplicaWaitsAsLongAsOneWasAsked(t *testing.T) {
 		wg.Wait()
 		if got := r.done(); len(got) != started+1 {
 			t.Errorf("turns %v: a start did not hasten the next", got)
+		}
+	})
+}
+
+// #874: a replica told to wait for hours looks again every interval: another one started since with
+// the limit raised, and is gone.
+func TestALongWaitThatWasShortenedIsSeen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		ctxC, stopC := context.WithCancel(ctx)
+		r := &replicas{l: &Memory{}, start: time.Now()}
+		var limited atomic.Bool
+		limited.Store(true)
+		work := func(context.Context) error {
+			if limited.Load() {
+				return retry.After(errors.New("quota"), 20*time.Hour)
+			}
+			return nil
+		}
+		var wg sync.WaitGroup
+		for _, name := range []string{"a", "b"} {
+			wg.Go(func() { _ = r.run(ctx, name, 5*time.Minute, work) })
+		}
+		time.Sleep(time.Hour)
+		before := len(r.done())
+		limited.Store(false)
+		wg.Go(func() { _ = r.run(ctxC, "c", 5*time.Minute, work) })
+		time.Sleep(6 * time.Minute)
+		stopC()
+		started := len(r.done())
+		if started == before {
+			t.Fatal("the replica that starts did not take a turn")
+		}
+		time.Sleep(time.Hour)
+		stop()
+		wg.Wait()
+		if got := len(r.done()) - started; got < 10 {
+			t.Errorf("%d turns in the hour after, every 5 minutes: %v", got, r.done())
+		}
+	})
+}
+
+// brokenLeaser is a Leaser whose database does not answer while down.
+type brokenLeaser struct {
+	Leaser
+	down atomic.Bool
+}
+
+func (b *brokenLeaser) Acquire(ctx context.Context, key, owner string, ttl time.Duration) (bool, error) {
+	if b.down.Load() {
+		return false, errors.New("the database system is starting up")
+	}
+	return b.Leaser.Acquire(ctx, key, owner, ttl)
+}
+
+// A turn lost because the database did not answer is not put off by a whole interval.
+func TestATurnWithoutADatabaseComesBackSoon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		l := &brokenLeaser{Leaser: &Memory{}}
+		r := &replicas{l: l, start: time.Now()}
+		l.down.Store(true)
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = r.run(ctx, "a", time.Hour, func(context.Context) error { return nil }) })
+		time.Sleep(time.Minute)
+		l.down.Store(false)
+		time.Sleep(10 * time.Minute)
+		stop()
+		wg.Wait()
+		if got := r.done(); len(got) != 1 || got[0].at > 8*time.Minute {
+			t.Errorf("turns %v, want one a few minutes after the database is back", got)
 		}
 	})
 }

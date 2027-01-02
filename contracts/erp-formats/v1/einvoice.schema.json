@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/erp-formats/v1/einvoice.schema.json",
+  "title": "E-invoice format",
+  "description": "How a canonical invoice is written as an electronic invoice in one of the two syntaxes of EN 16931 (version 1): one XML file per invoice. The format also holds the data the messages lack (`data`): who the parties are, what is invoiced. Writing an invoice does not send it anywhere but to the endpoint of the flow, and does not make it compliant with a national law.",
+  "type": "object",
+  "properties": {
+    "formatVersion": { "description": "Version of this format.", "const": 1 },
+    "format": { "const": "einvoice" },
+    "name": { "$ref": "common.schema.json#/$defs/name" },
+    "description": { "type": "string" },
+    "syntax": {
+      "description": "ubl: UBL 2.1, an Invoice or a CreditNote. cii: UN/CEFACT Cross Industry Invoice D16B.",
+      "enum": ["ubl", "cii"]
+    },
+    "requirements": {
+      "description": "What is checked before an invoice is written. en16931: a part of the rules of EN 16931. france: also data that the French tax code lists, meant for the invoice of a company established in France to another company, which is not verified (packages/einvoice/README.md gives the list, its source and what it leaves out).",
+      "enum": ["en16931", "france"],
+      "default": "en16931"
+    },
+    "data": {
+      "description": "The data the messages lack, as the company knows it. It fills what an invoice does not say and never replaces what it says.",
+      "type": "object",
+      "properties": {
+        "operationCategory": {
+          "description": "What these invoices are for, when the message does not say: goods, services, or both (mixed).",
+          "enum": ["goods", "services", "mixed"]
+        },
+        "vatOnDebits": {
+          "description": "Whether the supplier opted to pay the VAT on its services when it invoices them, when the message does not say.",
+          "type": "boolean"
+        },
+        "deliveredToBuyer": {
+          "description": "true: the goods of an invoice that names no delivery party are delivered to the buyer's address. Without it, such an invoice has no delivery address.",
+          "type": "boolean"
+        },
+        "customer": {
+          "description": "Which party of the message is the customer of the invoice, when it names a buyer and an invoicee that are not the same: EN 16931 has one. Without it, such an invoice is refused.",
+          "enum": ["buyer", "invoicee"]
+        },
+        "businessProcess": {
+          "description": "The business process type (BT-23) the recipient's platform asks for, written as it is, by operation category. Libredi does not know the codes of any platform: none is written without this.",
+          "type": "object",
+          "properties": {
+            "goods": { "$ref": "#/$defs/code" },
+            "services": { "$ref": "#/$defs/code" },
+            "mixed": { "$ref": "#/$defs/code" }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        },
+        "exemptionReasons": {
+          "description": "Why no VAT is charged (BT-120), by VAT category, when the message does not say: the provision of the law that applies to these invoices.",
+          "type": "object",
+          "properties": {
+            "exempt": { "$ref": "#/$defs/reason" },
+            "intraCommunity": { "$ref": "#/$defs/reason" },
+            "export": { "$ref": "#/$defs/reason" },
+            "notSubject": { "$ref": "#/$defs/reason" }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        },
+        "units": {
+          "description": "The code of UN/ECE Recommendation 20, or 21 after an X, to write for a unit code of the messages that is not one of them, or that Libredi does not know: { \"COL\": \"XPK\" }.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Z0-9]{2,3}$" },
+          "additionalProperties": { "type": "string", "pattern": "^[A-Z0-9]{2,3}$" },
+          "minProperties": 1,
+          "maxProperties": 200
+        },
+        "notes": {
+          "description": "Notes written on every invoice after its own, such as the payment conditions the company must state.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "$ref": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/common.schema.json#/$defs/text"
+          }
+        },
+        "parties": {
+          "description": "The companies and places the invoices name: the supplier, the buyers, the delivery places. A party of an invoice is found by its GLN, or by another identifier when one of the two has no GLN.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5000,
+          "items": {
+            "$ref": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/common.schema.json#/$defs/party"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["formatVersion", "format", "syntax"],
+  "additionalProperties": false,
+  "$defs": {
+    "reason": {
+      "$ref": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/common.schema.json#/$defs/text"
+    },
+    "code": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9:._#-]{0,199}$" }
+  }
+}

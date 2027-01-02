@@ -436,8 +436,10 @@ Pitfalls:
   declares: a file whose UNA declares a comma gives `"12.50"` for `12,50`
   ([#235](https://github.com/imapanda/libredi/issues/235)). They come in the form of a canonical
   decimal: `012` gives `"12"`, `02.50` `"2.50"`, `24.` `"24"` and `.5` `"0.5"`, with no other
-  digit changed ([#534](https://github.com/imapanda/libredi/issues/534)). This holds for the data
-  elements of type `n` in the registry: a value of type `an`, such as a quantity in some
+  digit changed ([#534](https://github.com/imapanda/libredi/issues/534)). A number whose mark nobody
+  declared and that could separate thousands (`1,500`) fails the file (`AMBIGUOUS_NUMBER`), and with
+  a partner rule that lets it through comes as it is written. This holds for the data elements of
+  type `n` in the registry: a value of type `an`, such as a quantity in some
   directories, stays as written. They stay text: `$number()` turns them into numbers.
 
 ## What the sandbox refuses
@@ -457,6 +459,21 @@ The lookup tables cannot be changed by an expression: each compiled mapping read
 copy, so a document never changes the output of the next ones
 ([#539](https://github.com/imapanda/libredi/issues/539)).
 
+## The canonical document is checked on every message
+
+What an `inbound` mapping gives must be a valid document of the type and version its
+`flow.canonical` names ([contracts/canonical](../contracts/canonical/README.md#where-a-document-is-checked)).
+On the fixtures, `libredi test` says so with `FIXTURE_INVALID`; on a message, the message fails with
+`CANONICAL_INVALID`, the place, the rule and the schema, and the next mapping never runs. So:
+
+- **An expression that gives nothing leaves its field out.** Where the schema needs the field, that
+  is now an error of its own, and `?? $error("...")` is only worth writing for a better sentence
+  (`"invoice " & number & " has no T row"`).
+- **Copying a value copies its layout.** A date the ERP writes `25/10/2030` is refused as a canonical
+  date: turn it into `2030-10-25` in the mapping.
+- **Add the file that failed to the fixtures**, then correct the mapping: the fixtures showed the
+  paths you knew.
+
 ## Checking the parties of a message
 
 A mapping reads the parties of a message (`NAD` with its party function, `BY`, `SU`...) but does
@@ -471,7 +488,9 @@ one place, per environment.
 ## Testing and reviewing
 
 - `libredi test <mapping>` runs every fixture in the sandbox and shows each difference with its
-  path ([CLI](../packages/cli/README.md#libredi-test)); the local MCP server has the same tool,
+  path and the line of its expression, and, when an expression fails, what it read, what that gave
+  and what to change ([CLI](../packages/cli/README.md#libredi-test), [errors of a
+  mapping](validation-errors.md#errors-of-a-mapping)); the local MCP server has the same tool,
   `test_mapping` ([Local MCP server](mcp-local.md)). A fixture also fails (`FIXTURE_INVALID`)
   when its canonical side is not a valid canonical document, or when the input of an inbound
   EDIFACT mapping holds a value that is not text, which no message gives; the promotion gate

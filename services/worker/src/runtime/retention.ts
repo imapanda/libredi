@@ -1,15 +1,19 @@
 import { readFile } from "node:fs/promises";
 import {
+  ArchiveError,
   applyRetention,
   DEFAULT_RETENTION,
+  type ListableArchive,
   loadRetentionPolicy,
   planRetention,
   type RemovableArchive,
   type RetentionPolicy,
+  RetentionPolicyError,
   type RetentionResult,
 } from "@libredi/archive";
 import { type Job, type SqlClient, sendJob } from "@libredi/queue";
 import { RETENTION_QUEUE, retentionJobs } from "../pipeline/jobs.ts";
+import { claimArchive, findOrphans, nextTurn, ORPHAN_AGE_DAYS, SharedArchive } from "./orphans.ts";
 
 /*
  * Retention (#456): the policy of contracts/retention, applied by the worker to each environment
@@ -47,8 +51,9 @@ export const MESSAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
 export const SWEEP_MESSAGES = 1_000;
 export const SWEEP_FILES = 1_000;
 export const FOLLOW_UPS = 100;
-/** A dry run counts the messages past their retention up to this. */
-export const REPORT_CAP = 100_000;
+/** A dry run, every hour, counts the messages past their retention up to this. */
+export const REPORT_CAP = 10_000;
+const counted = (messages: number) => (messages >= REPORT_CAP ? `${REPORT_CAP} or more` : messages);
 /**
  * How long a file waits between leaving the database and leaving the archive
  * (api.worker_archive_removals_due): a service that stores the same bytes meanwhile writes its row
@@ -118,7 +123,7 @@ export async function loadRetentionFile(path: string): Promise<RetentionPolicy |
   try {
     document = JSON.parse(text);
   } catch {
-    throw new Error(`${path} is not JSON`);
+    throw new RetentionPolicyError([`${path} is not JSON`]);
   }
   return loadRetentionPolicy(document);
 }
@@ -131,10 +136,20 @@ export interface RetentionSweepOptions {
   /** The archive the files go from. */
   readonly archive: RemovableArchive;
   readonly log: Log;
+  /**
+   * Where to look for files that nothing refers to (#826), a part of the archive at each scheduled
+   * sweep; none when absent. For tests: how many sweeps go through the archive, how long one looks.
+   */
+  readonly orphans?: {
+    readonly archive: ListableArchive;
+    readonly parts?: number;
+    readonly budgetMs?: number;
+  };
   /** Messages and files a job removes at most (SWEEP_MESSAGES, SWEEP_FILES). */
   readonly perJob?: number;
 }
 
+const HOUR_MS = 3_600_000;
 /** The files of one batch: checked by the database, then removed at once. */
 const FILES_PER_BATCH = 100;
 
@@ -150,9 +165,100 @@ const FILES_PER_BATCH = 100;
  *   something refers to again stays); then removes up to SWEEP_MESSAGES messages past their
  *   retention, which writes one entry in the audit log, and plans the removal of the files that
  *   nothing refers to any more.
+ *
+ * The scheduled sweep, not its follow-ups, also looks for files that nothing ever referred to
+ * (orphans.ts): it reports them, or plans their removal when it applies.
  */
 export function createRetentionSweep(options: RetentionSweepOptions) {
   const policy = options.policy ?? DEFAULT_RETENTION;
+
+  /**
+   * Looks for files that nothing refers to, aside: whatever fails there is undone and said, and keeps
+   * no message from its retention. The next sweep looks at the next part of the archive all the same,
+   * so that one folder that cannot be read does not keep the others.
+   */
+  const lookForOrphans = async (
+    client: SqlClient,
+    environment: string,
+    { archive, parts, budgetMs }: NonNullable<RetentionSweepOptions["orphans"]>,
+  ): Promise<void> => {
+    // On its own, so that the turn stays noted when what follows is undone.
+    await client.query("SAVEPOINT orphans");
+    let part: number | undefined;
+    try {
+      const turn = await nextTurn(client, parts);
+      await client.query("RELEASE SAVEPOINT orphans");
+      if (turn === undefined) return; // another sweep is at it: that of the other environment
+      part = turn.part;
+      await client.query("SAVEPOINT orphans");
+      const { whole, files, bytes } = await findOrphans(client, archive, turn, {
+        environment,
+        apply: options.apply,
+        ...(budgetMs === undefined ? {} : { budgetMs }),
+      });
+      await client.query("RELEASE SAVEPOINT orphans");
+      if (!whole) {
+        options.log({
+          level: "info",
+          msg: "the time to look for files that nothing refers to was up: the next sweep goes on with this part of the archive",
+          environment,
+          part,
+        });
+      }
+      if (files === 0) return;
+      options.log({
+        level: "info",
+        msg: options.apply
+          ? "files that nothing refers to: their removal is planned"
+          : "retention is a dry run: files that nothing refers to are kept until LIBREDI_RETENTION_APPLY=on",
+        environment,
+        part,
+        files,
+        bytes,
+        storedOverDaysAgo: ORPHAN_AGE_DAYS,
+      });
+    } catch (error) {
+      await client.query("ROLLBACK TO SAVEPOINT orphans");
+      options.log({
+        level: "error",
+        msg: "could not look for files that nothing refers to in a part of the archive: it waits for a month",
+        environment,
+        part,
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+      });
+    }
+  };
+  /**
+   * Whether this database alone uses the archive. A file that it lets go may be one that another
+   * needs, and a file that it does not know another's: it then removes none, and says so at each
+   * scheduled sweep.
+   */
+  const isAlone = async (
+    client: SqlClient,
+    environment: string,
+    continuation: number,
+  ): Promise<boolean> => {
+    if (options.orphans === undefined) return true;
+    try {
+      await claimArchive(client, options.orphans.archive);
+      return true;
+    } catch (error) {
+      if (!(error instanceof SharedArchive || error instanceof ArchiveError)) throw error;
+      const said = error.message.slice(0, 1000);
+      if (continuation === 0) {
+        options.log({
+          level: "error",
+          msg:
+            error instanceof SharedArchive
+              ? said
+              : "the archive does not say whose it is: no file is removed from it, and the next sweep tries again",
+          environment,
+          ...(error instanceof SharedArchive ? {} : { error: said }),
+        });
+      }
+      return false;
+    }
+  };
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment;
     const parameters = retentionParameters(policy, environment);
@@ -195,6 +301,12 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       parameters.retentions,
     ];
 
+    const continuation = Number(job.payload["continuation"] ?? 0);
+    const alone = await isAlone(client, environment, continuation);
+    if (options.orphans !== undefined && alone && continuation === 0) {
+      await lookForOrphans(client, environment, options.orphans);
+    }
+
     if (!options.apply) {
       if (!floor.allowed) return;
       const { rows } = await client.query<{
@@ -213,27 +325,52 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
           level: "info",
           msg: "retention is a dry run: messages past their retention are kept until LIBREDI_RETENTION_APPLY=on",
           environment,
-          pastRetention: expired >= REPORT_CAP ? `${REPORT_CAP} or more` : expired,
+          pastRetention: counted(expired),
           oldest: report?.oldest?.toISOString(),
-          onLegalHold: onHold,
+          onLegalHold: counted(onHold),
         });
       }
       return;
     }
 
     const files: RetentionResult = { dryRun: false, removed: 0, missing: 0, failed: [] };
+    const storedAgain: string[] = [];
     const perJob = options.perJob ?? SWEEP_MESSAGES;
     let after = "";
     let read = 0;
-    while (read < Math.min(perJob, SWEEP_FILES)) {
-      const { rows: batch } = await client.query<{ file: string; keep: boolean }>(
-        "SELECT file, keep FROM api.worker_archive_removals_due($1, $2, $3)",
-        [environment, after, Math.min(FILES_PER_BATCH, perJob - read)],
-      );
+    // The plans wait until the database is alone on its archive.
+    while (alone && read < Math.min(perJob, SWEEP_FILES)) {
+      const { rows: batch } = await client.query<{
+        file: string;
+        keep: boolean;
+        planned_at: Date;
+      }>("SELECT file, keep, planned_at FROM api.worker_archive_removals_due($1, $2, $3)", [
+        environment,
+        after,
+        Math.min(FILES_PER_BATCH, perJob - read),
+      ]);
       if (batch.length === 0) break;
       read += batch.length;
       after = batch[batch.length - 1]?.file ?? after;
-      const removable = batch.filter((row) => !row.keep).map((row) => row.file);
+      const removable: string[] = [];
+      const undated: RetentionResult["failed"] = [];
+      for (const { file, keep, planned_at } of batch) {
+        if (keep) continue;
+        // Stored again since its removal was planned, give or take an hour for the clocks: by what has
+        // no row, or had one that the database has forgotten. The plan goes, the file stays. When its
+        // date cannot be read, nothing says that it is not needed: the plan waits with the file.
+        try {
+          const storedAt = await options.orphans?.archive.storedAt(file);
+          const again =
+            storedAt !== undefined && storedAt.getTime() > planned_at.getTime() - HOUR_MS;
+          (again ? storedAgain : removable).push(file);
+        } catch (error) {
+          undated.push({
+            sha256: file,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       const result = await applyRetention(
         {
           now: new Date().toISOString(),
@@ -247,8 +384,9 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       );
       files.removed += result.removed;
       files.missing += result.missing;
-      files.failed.push(...result.failed);
-      const failed = new Set(result.failed.map((failure) => failure.sha256));
+      const refused = [...undated, ...result.failed];
+      files.failed.push(...refused);
+      const failed = new Set(refused.map((failure) => failure.sha256));
       const done = removable.filter((file) => !failed.has(file));
       if (done.length > 0) {
         await client.query("DELETE FROM worker.archive_removals WHERE sha256 = ANY($1)", [done]);
@@ -262,21 +400,25 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       }
     }
 
-    const applied = { messages: 0, files: 0, kept: 0 };
+    if (storedAgain.length > 0) {
+      await client.query("DELETE FROM worker.archive_removals WHERE sha256 = ANY($1)", [
+        storedAgain,
+      ]);
+    }
+
+    // The scheduled sweep starts from the oldest message, and each of its follow-ups where the job
+    // before stopped, which the database remembers: the messages that stay (a longer retention, a
+    // hold, a state that waits) are read once a sweep, not once a job.
+    const applied = { messages: 0, files: 0, kept: 0, more: false };
     if (floor.allowed) {
-      const { rows } = await client.query<{ messages: number; files: number; kept: number }>(
-        "SELECT * FROM api.worker_retention_apply($1, $2, $3, $4, $5)",
-        [...policyArguments, Math.min(perJob, SWEEP_MESSAGES)],
+      const { rows } = await client.query<typeof applied>(
+        "SELECT * FROM api.worker_retention_sweep($1, $2, $3, $4, $5, $6)",
+        [...policyArguments, Math.min(perJob, SWEEP_MESSAGES), continuation > 0],
       );
       Object.assign(applied, rows[0] ?? {});
     }
-    // More is due when a part was full of what could go: the next job takes it, in a transaction
-    // of its own. Messages that stayed (for a duplicate, or moved meanwhile) start no follow-up.
-    const continuation = Number(job.payload["continuation"] ?? 0);
-    const more =
-      (applied.messages > 0 &&
-        applied.messages + applied.kept >= Math.min(perJob, SWEEP_MESSAGES)) ||
-      read >= Math.min(perJob, SWEEP_FILES);
+    // More may be due when a part was full: the next job takes it, in a transaction of its own.
+    const more = applied.more || read >= Math.min(perJob, SWEEP_FILES);
     if (more && continuation < FOLLOW_UPS) {
       await sendJob(client, retentionJobs, RETENTION_QUEUE, {
         type: "retention.sweep",
@@ -286,7 +428,8 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
         payload: { continuation: continuation + 1 },
       });
     }
-    if (applied.messages > 0 || files.removed > 0 || files.missing > 0 || files.failed.length > 0) {
+    const touched = files.removed + files.missing + files.failed.length + storedAgain.length;
+    if (applied.messages > 0 || touched > 0) {
       options.log({
         level: files.failed.length > 0 ? "warn" : "info",
         msg: "retention applied",
@@ -296,6 +439,7 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
         keptForDuplicates: applied.kept,
         filesRemoved: files.removed,
         filesAlreadyGone: files.missing,
+        ...(storedAgain.length > 0 ? { filesStoredAgain: storedAgain.length } : {}),
         // The address of a file says nothing of its content; the error says why it stayed.
         filesFailed: files.failed.map((failure) => ({
           sha256: failure.sha256,

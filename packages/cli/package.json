@@ -17,12 +17,14 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "libredi": "node src/main.ts"
+    "libredi": "node src/main.ts",
+    "rehearse": "node src/rehearsal/main.ts"
   },
   "dependencies": {
     "@libredi/api-client": "workspace:*",
     "@libredi/contracts": "workspace:*",
     "@libredi/edifact": "workspace:*",
+    "@libredi/einvoice": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
@@ -32,6 +34,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "fast-check": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

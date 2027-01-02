@@ -1,16 +1,19 @@
 import type { Adjustment, Party, Tax } from "@libredi/contracts/canonical/v1";
+import { checkInvoice } from "./check.ts";
 import {
   amount,
   CATEGORY,
   cents,
-  checkInvoice,
   dateOf,
   exemptionReason,
-  ICD,
   type Invoice,
+  idsOf,
+  itemName,
   legalIdOf,
   number,
   rate,
+  referencesOf,
+  type Totals,
   unit,
   vatOf,
 } from "./model.ts";
@@ -28,15 +31,24 @@ export const EN16931 = "urn:cen.eu:en16931:2017";
 
 const vatScheme = el("cac:TaxScheme", {}, text("cbc:ID", "VAT"));
 
-function party(p: Party, role: "seller" | "buyer"): string {
+/** What an invoice says besides the canonical document. */
+export interface WriteOptions {
+  /** The business process type (BT-23) the recipient asks for, written as it is. */
+  readonly businessProcess?: string | undefined;
+}
+
+/** A party, with at most `ids` identifiers: the seller may have several, the buyer one. */
+function party(p: Party, ids: number): string {
   const vat = vatOf(p);
   const legal = legalIdOf(p);
   return el(
     "cac:Party",
     {},
-    p.gln === undefined
-      ? ""
-      : el("cac:PartyIdentification", {}, text("cbc:ID", p.gln, { schemeID: ICD["gln"] })),
+    idsOf(p)
+      .slice(0, ids)
+      .map(({ id, scheme }) =>
+        el("cac:PartyIdentification", {}, text("cbc:ID", id, { schemeID: scheme })),
+      ),
     p.address === undefined
       ? ""
       : el(
@@ -51,10 +63,7 @@ function party(p: Party, role: "seller" | "buyer"): string {
     el(
       "cac:PartyLegalEntity",
       {},
-      text(
-        "cbc:RegistrationName",
-        p.name ?? p.gln ?? vat ?? (role === "seller" ? "Seller" : "Buyer"),
-      ),
+      text("cbc:RegistrationName", p.name),
       legal === undefined ? "" : text("cbc:CompanyID", legal.id, { schemeID: legal.scheme }),
     ),
   );
@@ -84,24 +93,24 @@ function adjustment(a: Adjustment, currency: string, withTax: boolean): string {
 }
 
 /**
- * The invoice as UBL 2.1 (an `Invoice`, or a `CreditNote` for a credit note), following EN 16931.
- * Checks the invoice first ({@link checkInvoice}). The XML is on one line, UTF-8.
+ * The invoice as UBL 2.1 (an `Invoice`, or a `CreditNote` for a credit note), in the syntax of
+ * EN 16931. Checks the invoice first ({@link checkInvoice}). The XML is on one line, UTF-8.
  */
-export function toUbl(invoice: Invoice): string {
-  const totals = checkInvoice(invoice);
+export function toUbl(invoice: Invoice, options: WriteOptions = {}): string {
+  return writeUbl(invoice, checkInvoice(invoice), options);
+}
+
+/** The same, for an invoice that was checked, with its totals. */
+export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions): string {
   const credit = invoice.invoiceKind === "creditNote";
   const root = credit ? "CreditNote" : "Invoice";
   const currency = invoice.currency;
   const money = (tag: string, value: bigint) => text(tag, amount(value), { currencyID: currency });
-  const refs = invoice.references ?? [];
-  const ref = (type: string) => refs.find((r) => r.type === type);
-  const order = ref("order");
-  const corrected = refs.filter((r) => r.type === "invoice");
-  const despatch = ref("despatchAdvice");
-  const contract = ref("contract");
+  const { order, corrected, despatchAdvice: despatch, contract, others } = referencesOf(invoice);
   const { supplier, buyer, shipTo } = invoice.parties;
   const dueDate = invoice.payment?.dueDate;
   const iban = invoice.payment?.iban;
+  const accounting = invoice.accountingTax;
 
   const lines = invoice.lines.map((line, i) =>
     el(
@@ -117,13 +126,7 @@ export function toUbl(invoice: Invoice): string {
       el(
         "cac:Item",
         {},
-        text(
-          "cbc:Name",
-          line.product.description ??
-            line.product.supplierItemId ??
-            line.product.buyerItemId ??
-            line.product.gtin,
-        ),
+        text("cbc:Name", itemName(line)),
         line.product.buyerItemId === undefined
           ? ""
           : el("cac:BuyersItemIdentification", {}, text("cbc:ID", line.product.buyerItemId)),
@@ -154,12 +157,14 @@ export function toUbl(invoice: Invoice): string {
 
   const body = [
     text("cbc:CustomizationID", EN16931),
+    text("cbc:ProfileID", options.businessProcess),
     text("cbc:ID", invoice.documentNumber),
     text("cbc:IssueDate", dateOf(invoice.issueDate)),
     credit ? "" : text("cbc:DueDate", dueDate),
     text(credit ? "cbc:CreditNoteTypeCode" : "cbc:InvoiceTypeCode", credit ? "381" : "380"),
     (invoice.notes ?? []).map((note) => text("cbc:Note", note)),
     text("cbc:DocumentCurrencyCode", currency),
+    text("cbc:TaxCurrencyCode", invoice.accountingTax?.currency),
     order === undefined ? "" : el("cac:OrderReference", {}, text("cbc:ID", order.value)),
     corrected.map((r) =>
       el(
@@ -179,8 +184,16 @@ export function toUbl(invoice: Invoice): string {
     contract === undefined
       ? ""
       : el("cac:ContractDocumentReference", {}, text("cbc:ID", contract.value)),
-    el("cac:AccountingSupplierParty", {}, party(supplier, "seller")),
-    el("cac:AccountingCustomerParty", {}, party(buyer, "buyer")),
+    others.map(({ id, description }) =>
+      el(
+        "cac:AdditionalDocumentReference",
+        {},
+        text("cbc:ID", id),
+        text("cbc:DocumentDescription", description),
+      ),
+    ),
+    el("cac:AccountingSupplierParty", {}, party(supplier, 2)),
+    el("cac:AccountingCustomerParty", {}, party(buyer, 1)),
     invoice.deliveryDate === undefined && shipTo === undefined
       ? ""
       : el(
@@ -190,7 +203,9 @@ export function toUbl(invoice: Invoice): string {
           el(
             "cac:DeliveryLocation",
             {},
-            shipTo?.gln === undefined ? "" : text("cbc:ID", shipTo.gln, { schemeID: ICD["gln"] }),
+            (shipTo === undefined ? [] : idsOf(shipTo, false))
+              .slice(0, 1)
+              .map(({ id, scheme }) => text("cbc:ID", id, { schemeID: scheme })),
             shipTo?.address === undefined
               ? ""
               : el(
@@ -238,15 +253,21 @@ export function toUbl(invoice: Invoice): string {
             subtotal.rate === undefined
               ? { category: subtotal.category }
               : { category: subtotal.category, rate: subtotal.rate },
-            exemptionReason(
-              subtotal.category,
-              subtotal.exemptionReason,
-              `taxSubtotals[${i}].exemptionReason`,
-            ),
+            exemptionReason(subtotal.category, subtotal.exemptionReason),
           ),
         ),
       ),
     ),
+    // The tax in the currency it is accounted for is a total of its own, without subtotals.
+    accounting === undefined
+      ? ""
+      : el(
+          "cac:TaxTotal",
+          {},
+          text("cbc:TaxAmount", amount(cents(accounting.taxTotal, "accountingTax.taxTotal")), {
+            currencyID: accounting.currency,
+          }),
+        ),
     el(
       "cac:LegalMonetaryTotal",
       {},
@@ -260,6 +281,9 @@ export function toUbl(invoice: Invoice): string {
         ? ""
         : money("cbc:ChargeTotalAmount", totals.charges),
       invoice.totals.prepaidAmount === undefined ? "" : money("cbc:PrepaidAmount", totals.prepaid),
+      invoice.totals.roundingAmount === undefined
+        ? ""
+        : money("cbc:PayableRoundingAmount", totals.rounding),
       money("cbc:PayableAmount", totals.payable),
     ),
     lines,

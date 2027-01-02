@@ -1,5 +1,12 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import {
+  expectNoViolation,
+  expectStateWithin,
+  openMessages,
+  openPage,
+  signIn,
+  watchErrors,
+} from "./support.ts";
 
 /*
  * The newest features of the console in a real browser, against the stack of
@@ -14,35 +21,11 @@ const STOPPED_FILE = "stopped-po-0100.edi";
 // The order number of the fixture (BGM), which the CSV carries.
 const ORDER_NUMBER = "PO-0100";
 const PARTNER = "Sample Retail";
+// A name of this run, so that the specs can run again on a stack that was kept.
+const ENDPOINT = `globex-pickup-${Date.now().toString(36)}`;
 const COUNTS = "Messages received in the last 7 days, per partner and state";
 
 test.describe.configure({ mode: "serial" });
-
-async function signIn(page: Page) {
-  const token = process.env["LIBREDI_E2E_TOKEN"];
-  if (token === undefined || token === "") throw new Error("LIBREDI_E2E_TOKEN is not set");
-  await page.goto("/");
-  await page.getByLabel("API token").fill(token);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-}
-
-async function openMessages(page: Page) {
-  await page
-    .getByRole("navigation", { name: "Main" })
-    .getByRole("link", { name: "Messages" })
-    .click();
-  await expect(page.getByRole("heading", { level: 1, name: "Messages" })).toBeVisible();
-}
-
-/** The state shown on the page of a message; the page is reloaded until it is the one expected. */
-async function expectStateWithin(page: Page, state: string, seconds: number) {
-  const shown = page.locator("dd", { hasText: new RegExp(`^${state}$`) });
-  await expect(async () => {
-    await page.reload();
-    await expect(shown).toBeVisible({ timeout: 3_000 });
-  }).toPass({ intervals: [2_000], timeout: seconds * 1_000 });
-}
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
@@ -52,7 +35,9 @@ test("the detail of a delivered message: what happened, its documents, its outpu
   page,
 }) => {
   await openMessages(page);
-  await page.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
+  // The one that was delivered: the script sends the same file again, and that one is a duplicate.
+  const delivered = page.getByRole("row").filter({ hasText: "Delivered" });
+  await delivered.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: ORDER_FILE })).toBeVisible();
 
   const timeline = page.getByRole("tabpanel", { name: "What happened" });
@@ -60,11 +45,16 @@ test("the detail of a delivered message: what happened, its documents, its outpu
     await expect(timeline.locator("strong", { hasText: new RegExp(`^${state}$`) })).toBeVisible();
   }
 
+  // The check of the file, in a Web Worker, found it as good as the worker of the gateway did.
+  const errors = watchErrors(page);
   // One tab change by the keyboard: the tab list has one stop, the arrows move and select.
   await page.getByRole("tab", { name: "What happened" }).focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "File as received" })).toBeFocused();
   await expect(page.getByRole("tabpanel", { name: "File as received" })).toBeVisible();
+
+  await expect(page.getByText("No problem found", { exact: false })).toBeVisible();
+  expect(errors).toEqual([]);
 
   await page.getByRole("tab", { name: "Documents" }).click();
   const documents = page.getByRole("tabpanel", { name: "Documents" });
@@ -116,7 +106,7 @@ test("delivered messages are replayed in bulk from the list", async ({ page }) =
 
   const bulk = page.getByRole("region", { name: "Replay the selected messages" });
   await expect(bulk.getByRole("radio", { name: "Those its flow runs now" })).toBeChecked();
-  await bulk.getByRole("checkbox", { name: /their files will be delivered again/ }).check();
+  await bulk.getByRole("checkbox", { name: /deliver their files again too/ }).check();
   await bulk.getByRole("button", { name: "Review the replay (selected: 1)" }).click();
   await expect(bulk).toContainText("Messages to replay: 1.");
   await bulk.getByRole("button", { name: "Replay now (1)" }).click();
@@ -129,6 +119,59 @@ test("delivered messages are replayed in bulk from the list", async ({ page }) =
     .getByRole("link")
     .click();
   await expectStateWithin(page, "Delivered", 60);
+});
+
+test("the messages of a partner are found by its name", async ({ page }) => {
+  await openMessages(page);
+  await page.getByLabel("Partner", { exact: true }).selectOption({ label: PARTNER });
+  await page.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(page.getByRole("link", { name: ORDER_FILE, exact: true }).first()).toBeVisible();
+  const rows = page.getByRole("table", { name: "Messages" }).locator("tbody tr");
+  await expect(rows.filter({ hasNotText: PARTNER })).toHaveCount(0);
+});
+
+// An endpoint made in the console is one the connectors can read (#587): it is created with the host
+// key it expects wrong, then corrected with the key the server presents, and the test passes.
+test("an endpoint is created, changed, and its connection tested", async ({ page }) => {
+  await openPage(page, "Endpoints");
+  await page.getByRole("button", { name: "New endpoint" }).click();
+  const form = page.getByRole("form", { name: "New endpoint" });
+  await form.getByLabel("Name", { exact: true }).fill(ENDPOINT);
+  await form.getByLabel("Partner", { exact: true }).selectOption({ label: "Second Retail" });
+  await form.getByLabel(/^Name or address of the server/).fill("sftp-gateway");
+  await form.getByLabel(/^Port/).fill("2022");
+  await form.getByLabel(/^User name/).fill("globex");
+  const key = form.getByRole("group", { name: /^Private key/ });
+  await key.getByLabel("Where the secret is").selectOption("A file of the connectors");
+  await key.getByLabel("Path of the file").fill("/srv/partner/keys/globex.key");
+  await form.getByLabel(/^Fingerprint/).fill(`SHA256:${"A".repeat(43)} (ED25519)`);
+  await form.getByLabel(/^Folder/).fill("/in");
+  await expectNoViolation(page, "the form of an endpoint");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
+
+  const panel = page.getByRole("region", { name: `Connection test of “${ENDPOINT}”` });
+  const run = async () => {
+    await page.getByRole("button", { name: `Test the connection to “${ENDPOINT}”` }).click();
+    await panel.getByRole("button", { name: "Run the test" }).click();
+  };
+  await run();
+  await expect(panel.getByRole("status")).toContainText("The test failed");
+  const presented = panel.getByText(/^Host key presented: /);
+  const fingerprint = ((await presented.textContent()) ?? "").replace("Host key presented: ", "");
+  expect(fingerprint).toMatch(/^SHA256:/);
+
+  await page.getByRole("button", { name: `Change the endpoint “${ENDPOINT}”` }).click();
+  const change = page.getByRole("form", { name: `Change the endpoint “${ENDPOINT}”` });
+  await expect(change.getByLabel(/^Port/)).toHaveValue("2022");
+  await change.getByLabel(/^Fingerprint/).fill(`${fingerprint} (ED25519)`);
+  await change.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
+  // The outcome was that of the settings before: it goes when they change.
+  await expect(panel).toHaveCount(0);
+  await run();
+  await expect(panel.getByRole("status")).toContainText("Every step passed");
+  await expectNoViolation(page, "the endpoints, a connection tested");
 });
 
 test("the dashboard counts the messages of the partner per state", async ({ page }) => {
@@ -146,21 +189,6 @@ test("the dashboard counts the messages of the partner per state", async ({ page
   expect(Number(await delivered.textContent())).toBeGreaterThanOrEqual(1);
 });
 
-// WCAG 2.0 to 2.2, A and AA, in the real browser: the contrast of colours is measured there, which
-// jsdom cannot do.
-const WCAG = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
-
-async function expectNoViolation(page: Page, what: string) {
-  const { violations } = await new AxeBuilder({ page }).withTags(WCAG).analyze();
-  const found = violations.map(
-    (violation) =>
-      `${violation.id}: ${violation.help}\n${violation.nodes
-        .map((node) => `  ${node.target.join(" ")}\n    ${node.failureSummary ?? ""}`)
-        .join("\n")}`,
-  );
-  expect(found, `axe on ${what}`).toEqual([]);
-}
-
 test("axe finds no violation of WCAG 2.2 AA, contrast included", async ({ page }) => {
   await expect(page.getByRole("table", { name: COUNTS })).toBeVisible();
   await expectNoViolation(page, "the dashboard");
@@ -169,7 +197,8 @@ test("axe finds no violation of WCAG 2.2 AA, contrast included", async ({ page }
   await expect(page.getByRole("link", { name: ORDER_FILE, exact: true }).first()).toBeVisible();
   await expectNoViolation(page, "the list of messages");
 
-  await page.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
+  const delivered = page.getByRole("row").filter({ hasText: "Delivered" });
+  await delivered.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: ORDER_FILE })).toBeVisible();
   const timeline = page.getByRole("tabpanel", { name: "What happened" });
   await expect(timeline.locator("strong", { hasText: /^Delivered$/ })).toBeVisible();
