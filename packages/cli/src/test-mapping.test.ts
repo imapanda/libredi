@@ -62,7 +62,7 @@ describe("libredi test", () => {
     const { status, out, err } = await cli(["test", path]);
     expect([status, err]).toEqual([1, ""]);
     expect(out).toContain(
-      'FAIL two lines delivered to a depot\n  rows[0].order_date: expected "2030-10-16", got "2030-10-15"\n',
+      'FAIL two lines delivered to a depot\n  rows[0].order_date: expected "2030-10-16", got "2030-10-15" (line 29)\n',
     );
     expect(out).toContain("Result: 1 of 1 fixture fails.\n");
   });
@@ -91,18 +91,23 @@ describe("libredi test", () => {
       "small.mapping.yaml: Test mapping, version 2",
       "FAIL missing and unexpected",
       '  lines[1]: missing, expected {"lineNumber":2}',
-      '  documentNumber: not expected, got "1"',
+      '  documentNumber: not expected, got "1" (line 9)',
     ]);
     // Neither expected side is a whole canonical order: said after what the run gave.
     expect(lines[4]).toMatch(
       /^ {2}FIXTURE_INVALID: expected\.\S+: it is missing, and a canonical order needs it /,
     );
     expect(lines[5]).toBe("FAIL a bad number");
-    expect(lines[6]).toMatch(/^ {2}EXPRESSION_FAILED in lines\[1\]\.lineNumber: .*\(D3030\)$/);
-    expect(lines[7]).toMatch(
+    // What was read, what it gave, in which item; then the expression, its line and the place.
+    expect(lines.slice(6, 9)).toEqual([
+      '  EXPRESSION_FAILED in lines[1].lineNumber: $number() cannot read a number: n gives "x". Read another element, or guard the field for the messages that have no number there. (item 2 of rows)',
+      "    line 13: $number(n)",
+      "                    ^",
+    ]);
+    expect(lines[9]).toMatch(
       /^ {2}FIXTURE_INVALID: expected\.\S+: it is missing, and a canonical order needs it /,
     );
-    expect(lines.slice(8)).toEqual(["Result: 2 of 2 fixtures fail.", ""]);
+    expect(lines.slice(10)).toEqual(["Result: 2 of 2 fixtures fail.", ""]);
   });
 
   it("fails a fixture whose input no EDIFACT message gives, and exits 1 (#537)", async () => {
@@ -189,7 +194,12 @@ fixtures:
     const { status, out, err } = await cli(["test", path]);
     expect([status, out]).toEqual([3, ""]);
     expect(err).toBe(
-      "libredi: eval.mapping.yaml: documentNumber: $eval() is not available in a mapping\n",
+      [
+        "libredi: eval.mapping.yaml: documentNumber: $eval() is not available in a mapping: the same message must always give the same output. Take the value from the message or from a lookup table.",
+        '  line 9: $eval("1")',
+        "              ^",
+        "",
+      ].join("\n"),
     );
   });
 
@@ -203,7 +213,7 @@ fixtures:
     [
       "an expression that does not parse",
       mapping('  documentNumber: { expression: "(" }', "  - { name: x, input: {}, expected: {} }"),
-      /^libredi: bad\.yaml: documentNumber: .*\(S0203\)\n$/,
+      /^libredi: bad\.yaml: documentNumber: The expression ends where "\)" is expected: a bracket is not closed\.\n {2}line 9: \(\n {10}\^\n$/,
     ],
   ])("refuses a file that is %s (3)", async (_label, text, message) => {
     const path = await write("bad.yaml", text);

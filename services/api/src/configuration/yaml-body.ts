@@ -8,6 +8,7 @@ import {
   visit,
   type YAMLError,
 } from "yaml";
+import { MAPPING_VERSION_BYTES } from "../limits.ts";
 
 /*
  * A mapping version sent as the mapping file itself, in YAML (application/yaml): what a person has
@@ -108,7 +109,14 @@ export function yamlBody(text: string): unknown {
     // Too many aliases, or a document too deep to read.
     throw new YamlBodyError("The body is not a YAML document the api reads (too many aliases).");
   }
-  if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value) ?? "null"))) {
+  // An alias is written out in JSON, which is how the version is stored and read.
+  const json = JSON.stringify(value) ?? "null";
+  if (Buffer.byteLength(json) > MAPPING_VERSION_BYTES) {
+    throw new YamlBodyError(
+      "The body is more than 5 MiB once its aliases are written out, the most that a mapping takes as JSON.",
+    );
+  }
+  if (!isDeepStrictEqual(value, JSON.parse(json))) {
     throw new YamlBodyError(
       "The body holds values that JSON cannot (a tag such as !!binary or !!set, .inf or .nan): send the mapping as plain YAML.",
     );
