@@ -72,18 +72,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
    * has an interchange reference of its own, or it would be a duplicate of the first.
    */
   let received = 100;
-  const receive = async (
+  const record = async (
     environment: "test" | "production",
     flow: string,
     partner = ids[`${environment} partner`],
+    sender = "9520000000011",
   ) => {
     const archive = await folderArchive(join(scratch, "archive"));
     const reference = `IC${String(++received).padStart(6, "0")}`;
     const fileSha256 = await archive.put(
       new TextEncoder().encode(
-        (
-          await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo), "utf8")
-        ).replaceAll("IC000101", reference),
+        (await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo), "utf8"))
+          .replaceAll("IC000101", reference)
+          .replace("+9520000000011:14+", `+${sender}:14+`),
       ),
     );
     await owner.query(
@@ -97,15 +98,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         [ids[environment], partner, flow, fileSha256],
       )
     )["id"] as string;
-    await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
-      JSON.stringify({
+    return {
+      id,
+      job: {
         type: "message.parse",
         version: 1,
         messageId: id,
         environment,
         enqueuedAt: new Date().toISOString(),
         payload: { fileSha256 },
-      }),
+      },
+      headers: { "x-pgmq-group": `${environment}/${partner}` },
+    };
+  };
+  const receive = async (...file: Parameters<typeof record>) => {
+    const { id, job, headers } = await record(...file);
+    await owner.query("SELECT pgmq.send('messages', $1::jsonb, $2::jsonb)", [
+      JSON.stringify(job),
+      JSON.stringify(headers),
     ]);
     return id;
   };
@@ -566,6 +576,54 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       await other.closed();
     }
   }, 60_000);
+
+  it("maps the file of a partner within a turn of the flood of another (#776)", async () => {
+    // A second partner of the environment, with an identifier and a flow of its own.
+    const quiet = String(
+      (
+        await one(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Quiet Retail') RETURNING id",
+          [ids["test"]],
+        )
+      )["id"],
+    );
+    await owner.query(
+      "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000042')",
+      [ids["test"], quiet],
+    );
+    const flow = await newFlow(ids["test"] as string, quiet, ids["test endpoint"] as string);
+    await owner.query(
+      "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) SELECT $1, 1, mapping_version_id FROM api.flow_mappings WHERE flow_id = $2",
+      [flow, ids["test flow"]],
+    );
+    // 300 files of the busy partner, then the one of the other, all in the queue at once.
+    const busy = [];
+    for (let n = 0; n < 300; n++) busy.push(await record("test", ids["test flow"] as string));
+    const last = await record("test", flow, quiet, "9520000000042");
+    await owner.query(
+      "SELECT pgmq.send_batch('messages', ARRAY(SELECT jsonb_array_elements($1::jsonb)), ARRAY(SELECT jsonb_array_elements($2::jsonb)))",
+      [
+        JSON.stringify([...busy, last].map(({ job }) => job)),
+        JSON.stringify([...busy, last].map(({ headers }) => headers)),
+      ],
+    );
+    expect(await until(last.id, ["mapped", "failed"])).toMatchObject({ state: "mapped" });
+    const { rows } = await owner.query<{ before: number }>(
+      `SELECT count(*)::int AS before FROM api.transitions t
+        WHERE t.to_state = 'mapped' AND t.message_id = ANY ($1)
+          AND t.at < (SELECT at FROM api.transitions WHERE message_id = $2 AND to_state = 'mapped')`,
+      [busy.map(({ id }) => id), last.id],
+    );
+    // One job of the busy partner for each of the four consumers, and those that were under way.
+    expect(rows[0]?.before).toBeLessThanOrEqual(12);
+    await vi.waitFor(
+      async () => {
+        const waiting = await one("SELECT count(*)::int AS jobs FROM pgmq.q_messages");
+        expect(waiting["jobs"]).toBe(0);
+      },
+      { timeout: 90_000, interval: 250 },
+    );
+  }, 120_000);
 
   it("stops cleanly: the consumers finish and close their connections", async () => {
     worker?.stop();
