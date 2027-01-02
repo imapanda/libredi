@@ -362,6 +362,7 @@ tells no one; without a file it says so at start (`no alert settings` in
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
+| `acknowledgement-not-delivered` | The connectors gave up delivering the CONTRL of a message received: the message goes on, but the partner does not know. Told with the failed messages (`failed`); [what to do](runbook.md#in-app-acknowledgement-not-delivered) |
 | `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none). Only an interchange that asked for a CONTRL waits for one: set `acknowledgementRequest` in the envelope of the flows whose partners send them |
 
 **Set them up** per environment, in either place:
@@ -571,6 +572,9 @@ scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --
 
 - Only the letters that wait go: never one whose message was delivered or replayed since. A mail that
   may have arrived, or an alert, goes only when you name its letter.
+- The CONTRL of a message received goes the same way, whatever the state of its message, which does
+  not wait for it: send its letter rather than replay the message (a replay answers the partner
+  nothing more, #606). The name of its file ends in `.contrl.edi`.
 - They go by thousands, each thousand in one transaction: a letter is either back in the queue or
   still dead, and a command that was stopped can be run again.
 - Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
@@ -830,8 +834,9 @@ the defaults.
 What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
-  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
-  job right after while more is due (up to 100 an hour per environment). A message's retention
+  interchanges, documents, outputs and acknowledgements (the CONTRL files too): 1,000 a job, each
+  job its own transaction, and a follow-up job right after while more is due (up to 100 an hour per
+  environment). A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.
