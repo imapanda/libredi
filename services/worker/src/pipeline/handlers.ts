@@ -47,7 +47,7 @@ import {
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
-import { advance, inParallel, places } from "./in-parallel.ts";
+import { advance, inParallel, places, withinTime } from "./in-parallel.ts";
 import { afterTries, jobArchive } from "./job-archive.ts";
 import {
   DELIVER_QUEUE,
@@ -647,6 +647,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        await client.query("RELEASE SAVEPOINT next_step");
         // What took too long has a job of its own from here: what is left of this one is short (the
         // CONTRL of a file), and must commit with it, or the file would be read again each time.
         const job = stopping.getStore();
@@ -1249,7 +1250,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * are all mapped by the same versions: when those of the flow have changed between two jobs, the
    * new ones map every document again.
    */
-  async function map(job: Job, client: SqlClient): Promise<void> {
+  const map = (job: Job, client: SqlClient): Promise<void> =>
+    withinTime(
+      dependencies.translatingMs ?? TRANSLATING_MS,
+      stopping.getStore()?.signal,
+      (signal) => mapWithin(signal, job, client),
+    );
+
+  async function mapWithin(signal: AbortSignal, job: Job, client: SqlClient): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "validated") return;
     const flow = await flowOf(client, message);
@@ -1264,9 +1272,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
     } = job.payload as { documents: string[]; outputs?: string[]; mappedWith?: string[] };
     const done = sameList(earlierVersions, versions) ? earlier : [];
     const many = documents.length > MOST_DOCUMENTS_CHAINED;
-    const limit = AbortSignal.timeout(dependencies.translatingMs ?? TRANSLATING_MS);
-    const stopped = stopping.getStore()?.signal;
-    const signal = stopped === undefined ? limit : AbortSignal.any([limit, stopped]);
     const mapOne = async (document: string): Promise<string> => {
       try {
         return await mapDocument(flow, document, signal);
@@ -1807,12 +1812,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
   return async (job: Job, client: SqlClient, delivery: Delivery): Promise<void> => {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
+    const running: { signal?: AbortSignal | undefined } = { signal: delivery.signal };
     try {
-      await stopping.run({ signal: delivery.signal }, () =>
+      await stopping.run(running, () =>
         room.run(() => guard.run(() => step(job, client, delivery.attempt))),
       );
     } catch (error) {
       throw afterTries(error, delivery.attempt);
+    } finally {
+      // A connection to the translator keeps the context of the job that opened it for as long as it
+      // lives. With the signal in it, the error the signal may hold, and the connection that the
+      // frames of that error hold, each connection that breaks kept the ones before it in memory.
+      running.signal = undefined;
     }
   };
 }
