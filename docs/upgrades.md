@@ -103,6 +103,16 @@ path of your installation.
 Since 1.0.0-rc.1, these changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
+- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
+  (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
+  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
+  you upgrade: one without it stays off after the start, with `endpoint disabled` and
+  `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
+  ([connectors](connectors.md#files-in)). Check too that the server removes the
+  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
+  counts the refused ones by reason, and the same page says what each reason asks for.
 - **Stored secrets** (migration 0022, #790): a password or key that an admin stored with 1.0.0-rc.1
   does not open with the new version, and the connectors stop at their start when their
   configuration names it. The `secrets` check
@@ -116,21 +126,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
      key that opens the other stored secrets.
 
   Then remove every stored value, used or not (the console's *Endpoints* page). Libredi never shows
-  one: if nobody kept it, ask the partner for it again, or for a new one. After the upgrade, you may
-  store them again.
+  one: if nobody kept it, ask the partner for it again, or for a new one. Store them again, or any
+  other, only after the upgrade.
 - **The configuration of the connectors**: no check reads it before the upgrade. The new version
   refuses `deliver.concurrency` over 16, which 1.0.0-rc.1 took, and stops at its start: lower it
   first.
-- **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
-  (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
-  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
-  you upgrade: one without it stays off after the start, with `endpoint disabled` and
-  `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
-  ([connectors](connectors.md#files-in)). Check too that the server removes the
-  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
-  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
-  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
-  counts the refused ones by reason, and the same page says what each reason asks for.
 - **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
   take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
   one folder: such a configuration started before, and each file went to whichever looked first.
@@ -145,13 +145,12 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
   nothing: upgrade both together, or the jobs of the other environment go on failing after
   `deliver.foreignWait`.
-- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit
-  log while the services are stopped, about a minute for two million messages; over five minutes,
-  `migrate` asks you to accept the time first ([what the start does](#what-the-start-does)). It
-  needs the extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your
-  own, the role that runs the migrations must be able to create it. A message that failed without
-  a recorded error gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no
-  longer any part of it.
+- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
+  while the services are stopped, about a minute for two million messages; over five minutes,
+  `migrate` asks you to accept it first ([what the start does](#what-the-start-does)). It needs the
+  extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
+  that runs the migrations must be able to create it. A message that failed without a recorded error
+  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
@@ -182,6 +181,67 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
+  and a partner with `active: false` still let files in. From this version on, the api takes none
+  ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
+  until they are turned on again, and a file sent under the name of one that waits replaces it.
+  Before you upgrade, list those that received a message in the last 90 days, and turn on again
+  those you still use: a partner in the console, an endpoint with
+  `PATCH /api/environments/<env>/endpoints/<id>` and `{"enabled": true}`:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, 'endpoint' AS what, n.id, n.name, max(m.received_at) AS last_file
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      JOIN api.messages m ON m.endpoint_id = n.id AND m.environment_id = n.environment_id
+      WHERE NOT n.enabled AND m.received_at > now() - interval '90 days' AND m.replay_of IS NULL
+      GROUP BY e.key, n.id, n.name
+    UNION ALL
+    SELECT e.key, 'partner', p.id, p.name, max(m.received_at)
+      FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+      JOIN api.messages m ON m.partner_id = p.id AND m.environment_id = p.environment_id
+      WHERE NOT p.active AND m.direction = 'inbound' AND m.received_at > now() - interval '90 days'
+        AND m.replay_of IS NULL
+      GROUP BY e.key, p.id, p.name
+    ORDER BY 1, 2, 4;"
+  ```
+
+- **Settings of the endpoints** (#469): more names hold a secret, and are refused with a value when
+  an endpoint is saved (`bearer`, `auth`, `hmac`, `pw`, `apikeys`, `privateKeyPem`, an address with
+  a password). What was saved before keeps working, and only administrators read it. This query
+  lists what to look at, by the name of the setting, and it may list one that holds no secret. Put
+  each secret in a [stored secret](connectors.md#stored-secrets), name it by reference, and change
+  the secret itself if others may have read it:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, n.id, n.name, x.setting
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      CROSS JOIN LATERAL (
+        SELECT s->>'key' AS setting
+          FROM jsonb_path_query(n.settings, '$.** ? (@.type() == \"object\").keyvalue()') s
+          WHERE s->>'key' ~* '((password|secret|token|credential|api[ _-]?key)s?|pass(wd|phrase)?|pwd?|key|auth(orization)?|bearer|hmac)[ _-]?(pem|base64|hex|value|text)?$'
+            AND NOT s->>'key' ~* '(public|host)[ _-]?key$'
+            AND jsonb_typeof(s->'value') NOT IN ('null', 'boolean')
+            AND NOT (jsonb_typeof(s->'value') = 'object' AND s->'value' ?| ARRAY['stored', 'env', 'file'])
+        UNION
+        SELECT 'an address with a password' FROM jsonb_path_query(n.settings, '$.**') v
+          WHERE jsonb_typeof(v) = 'string'
+            AND v #>> '{}' ~* '^ *(https?:/*[^/@]+@|[a-z][a-z0-9+.-]*:/*[^/@:]*:[^/@]+@)'
+      ) x
+      ORDER BY 1, 2, 4;"
+  ```
+
+- **The console that alerts link to** (#634): saving the alert settings refuses a `consoleUrl` over
+  `http://`, except on the machine itself (`http://localhost:8080`). Settings saved before, and those
+  of the worker's file, keep alerting, and the worker says at start what to correct.
+- **Promotions through the api** (#687): a program that promotes flows sends the report it read,
+  `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
+  without it the answer is 400. The console of the same version does it.
+- **Replays through the api** (#665, #686): a program that replays a message whose file was delivered,
+  by it or by another replay, says so with `"deliverAgain": true`, and in a replay of several with the
+  list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409
+  (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
 
 The [upgrade drill](#the-upgrade-drill) runs the checks and fixes the sender they list; it has no
 mailbox and no stored secret, and does not run the recheck of the mappings.
@@ -302,6 +362,11 @@ to set to accept it, in `.env` or for one start:
 LIBREDI_MIGRATE_MAX_WAIT_SECONDS=900 docker compose up --wait
 ```
 
+`install.sh` gives the new version 10 minutes to start. When the migrations take longer, it says that
+the stack did not start, while `migrate` goes on: wait for its end
+(`docker compose logs --follow migrate`), then run the same command again, which goes on from there
+without a second backup.
+
 From a git checkout, you can know it before you stop anything, once the images of the new version are
 built (step 3) and while the old version runs. It only reads, and exits with 1 over the limit:
 
@@ -310,10 +375,7 @@ docker compose run --rm --no-deps migrate node dist/migrate.js --plan
 ```
 
 `install.sh --upgrade` asks it of the new version before it stops anything, and goes no further over
-the limit: set the variable in `.env`, then run the same command again. It then gives the new version
-10 minutes to start. When the migrations take longer, it says that the stack did not start, while
-`migrate` goes on: wait for its end (`docker compose logs --follow migrate`), then run the same
-command again, which goes on from there without a second backup.
+the limit: set the variable in `.env`, then run the same command again.
 
 | Migration | Holds | Measured |
 | --- | --- | --- |
@@ -431,8 +493,10 @@ say to run the script.
 
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
-| `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
 | `secrets` | Migration 0022 | Each secret of an endpoint stored in the format of 1.0.0-rc.1, which no service of the new version opens: its environment, its endpoint and its field, never its value. | If the connectors use it, give them its value in a file, as [above](#running-an-upgrade). Then remove the stored value, used or not. Store it again after the upgrade if you wish. |
+| `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
+| `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
 
 ## Rules for changes
