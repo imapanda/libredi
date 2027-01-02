@@ -21,8 +21,10 @@
 #       renames them there, overwrites none, and takes files from out/. No file is over the 50 MiB that
 #       the connectors take, and all of its files, those of in/.processed included, hold in the quota
 #       (0 for none).
-#       A user that exists keeps what is not given. Disabled, or given other keys, its open sessions are closed. While the sweeper has
-#       no account in connectors.json, it acts as the user, which keeps what that takes.
+#       A user that exists keeps what is not given. Disabled, or given other keys, its open sessions
+#       are closed. One that has a password and no key keeps its password login while
+#       LIBREDI_SFTP_PASSWORD_LOGIN is true, until it is given a key. While the sweeper has no account
+#       in connectors.json, it acts as the user, which keeps what that takes.
 #
 # Run it on the machine of the installation, with the gateway's REST API on 127.0.0.1:8090 (or at
 # SFTPGO_API) and the password of its administrator (admin, or SFTPGO_ADMIN) in SFTPGO_ADMIN_PASSWORD,
@@ -288,17 +290,24 @@ user() {
   # it would not send its files again, and would get the connectors banned (#646).
   acts=$(jq -r '.sftpGateway.sweep // empty | if (.account // "") == "" then "yes" else empty end' \
     "$config/connectors/connectors.json" 2>/dev/null || true)
+  # A partner that cannot use a key (docs/sftp-gateway.md#against-password-guessing-and-floods).
+  password=""
+  if [ ! -s "$work/keys" ] && jq -e '(.public_keys // []) == [] and .has_password == true' "$work/user" >/dev/null &&
+    [ "$(setting LIBREDI_SFTP_PASSWORD_LOGIN)" = true ]; then password=yes; fi
   # Keys only, and no API key: the sweeper has its own account. No overwrite: a file waiting in in/ is
   # never replaced (#661). No folder of its own in in/, where nothing would look; and the folders of
-  # the rules (in/.processed, in/.waiting, in/.rejected) to read only.
-  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" --arg acts "$acts" --arg quota "$quota" '
+  # the rules (in/.processed, in/.waiting, in/.rejected) to read only, unless the sweeper takes files
+  # from them as the user (#854).
+  jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" --arg acts "$acts" --arg quota "$quota" --arg password "$password" '
     def lines: split("\n") | map(select(. != ""));
     .permissions = {"/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"], "/out": ["list", "download"]}
     | .filters = (.filters // {}) + {allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"]}
     | if $acts == "" then . else
-        .permissions["/in"] += ["download", "create_dirs"] | .filters.allow_api_key_auth = true
+        .permissions["/in"] += ["download", "create_dirs"] | .permissions["/in/*"] += ["download", "rename_files"]
+        | .filters.allow_api_key_auth = true
         | .filters.denied_login_methods -= ["password"] end
+    | if $password == "" then . else .filters.denied_login_methods = ["keyboard-interactive"] end
     | if ($keys | lines) != [] then .public_keys = ($keys | lines) else . end
     | if ($addresses | lines) != [] then .filters.allowed_ip = ($addresses | lines) else . end
     | if $quota != "" then .quota_size = ($quota | tonumber * 1000000000) else . end
@@ -306,6 +315,9 @@ user() {
     | if $state != "" then .status = ($state | tonumber) else . end
     | if $sessions != "" then .max_sessions = ($sessions | tonumber)
       elif (.max_sessions // 0) == 0 then .max_sessions = 2 else . end' "$work/user" >"$work/body"
+  # Never a user that can log in no more, while the script says that all is well (#854).
+  [ -n "$password" ] || jq -e '.status != 1 or (.public_keys // []) != []' "$work/body" >/dev/null ||
+    fail "$name has no public key, and could not log in: give its key with --key, or --disable it"
   directory=$(jq -r .home_dir "$work/body")
   [ "$directory" = "$home/$name" ] || fail "the home folder of $name is $directory: the sweeper looks at $home/$name (docs/sftp-gateway.md#the-sweepers-account)"
   closing=""
@@ -319,6 +331,8 @@ user() {
     "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
     fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
   echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1000000000 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
+  [ -z "$password" ] ||
+    echo "$name has no public key and still logs in with its password, which can be guessed: ask it for a key, then give it with --key."
   [ -z "$acts" ] ||
     echo "Without sftpGateway.sweep.account in connectors.json, the sweeper still acts as $name, which keeps what that takes: give the sweeper its account (docs/sftp-gateway.md#the-sweepers-account), then run this again."
 }

@@ -281,7 +281,11 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(before.status).toBe(0);
     expect(before.out).toContain("the sweeper still acts as retail");
     expect(objects.get("users/retail")).toMatchObject({
-      permissions: { "/in": ["list", "upload", "rename_files", "download", "create_dirs"] },
+      permissions: {
+        "/in": ["list", "upload", "rename_files", "download", "create_dirs"],
+        // SFTPGo takes the deepest folder that matches: in/.waiting and in/.processed are here.
+        "/in/*": ["list", "download", "rename_files"],
+      },
       filters: {
         allow_api_key_auth: true,
         denied_login_methods: ["password-over-SSH", "keyboard-interactive"],
@@ -291,12 +295,43 @@ describe("scripts/sftp-gateway.sh", () => {
     const after = await run("user", "retail");
     expect(after.out).not.toContain("still acts as");
     expect(objects.get("users/retail")).toMatchObject({
-      permissions: { "/in": ["list", "upload", "rename_files"] },
+      permissions: { "/in": ["list", "upload", "rename_files"], "/in/*": ["list"] },
       filters: {
         allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"],
       },
     });
+  });
+
+  it("locks out no partner that logs in with a password, and turns it off with its first key", async () => {
+    const user = { username: "retail", status: 1, home_dir: "/srv/sftpgo/retail" };
+    const before = { ...user, has_password: true, permissions: { "/": ["*"] } };
+    const denied = () =>
+      (objects.get("users/retail")?.["filters"] as Record<string, unknown>)["denied_login_methods"];
+    objects.set("users/retail", before);
+    // The gateway takes keys only: the password is of no use, and the user is left as it is.
+    const refused = await run("user", "retail");
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("retail has no public key, and could not log in");
+    expect(objects.get("users/retail")).toEqual(before);
+
+    const passwords = { LIBREDI_SFTP_PASSWORD_LOGIN: "true" };
+    const kept = await runWith(passwords, "user", "retail");
+    expect(kept.status).toBe(0);
+    expect(kept.out).toContain("still logs in with its password");
+    expect(denied()).toEqual(["keyboard-interactive"]);
+    expect(objects.get("users/retail")).toMatchObject({
+      permissions: { "/in": ["list", "upload", "rename_files"] },
+    });
+    const keyed = await runWith(passwords, "user", "retail", "--key", "retail.pub");
+    expect(keyed.out).not.toContain("password");
+    expect(denied()).toContain("password-over-SSH");
+
+    objects.set("users/retail", user); // neither a password nor a key
+    expect((await runWith(passwords, "user", "retail")).status).toBe(1);
+    expect((await run("user", "retail", "--disable")).status).toBe(0);
+    expect((await run("user", "retail")).status).toBe(0); // it stays disabled
+    expect((await run("user", "retail", "--enable")).status).toBe(1);
   });
 
   it("creates a user that overwrites nothing and logs in with its key only, with its folders", async () => {

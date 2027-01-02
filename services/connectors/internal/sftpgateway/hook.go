@@ -119,6 +119,7 @@ type Outcome string
 const (
 	OutcomeRecorded Outcome = "recorded" // its message is there
 	OutcomeRefused  Outcome = "refused"  // for good: the intake, or a file over the limit
+	OutcomeUnnamed  Outcome = "unnamed"  // ErrUnnamedUser: nothing takes the user's files until it is named
 	OutcomeFailed   Outcome = "failed"   // the archive or the intake did not take it: the sweeper sends it again
 	OutcomeCrowded  Outcome = "crowded"  // too many waited for a slot: the sweeper sends it
 	OutcomeDenied   Outcome = "denied"   // the password of SFTPGo's rules is not the hook's: the sweeper sends it
@@ -127,7 +128,7 @@ const (
 )
 
 // Outcomes are all of them.
-var Outcomes = []Outcome{OutcomeRecorded, OutcomeRefused, OutcomeFailed, OutcomeCrowded, OutcomeDenied, OutcomeInvalid, OutcomeSkipped}
+var Outcomes = []Outcome{OutcomeRecorded, OutcomeRefused, OutcomeUnnamed, OutcomeFailed, OutcomeCrowded, OutcomeDenied, OutcomeInvalid, OutcomeSkipped}
 
 // sayEvery is how often the hook logs one kind of failure: an outage fails every upload the same way.
 const sayEvery = time.Minute
@@ -208,7 +209,11 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id, err := h.Intake.Receive(r.Context(), u)
 	switch {
 	case errors.Is(err, ErrRejected):
-		h.answered(OutcomeRefused, nil) // Refused says why
+		outcome := OutcomeRefused
+		if errors.Is(err, ErrUnnamedUser) {
+			outcome = OutcomeUnnamed
+		}
+		h.answered(outcome, nil) // Refused says why
 		if h.Refused != nil {
 			h.Refused(u.User, err)
 		}

@@ -141,7 +141,9 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
 
 - **Keys only.** Password and keyboard-interactive logins are off: there is no password to guess.
   For a partner that cannot use a key, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env` turns password
-  logins back on, for users that have a password; give it a long one, and its addresses.
+  logins back on, for users that have a password; give it a long one, and its addresses. Set that
+  password in SFTPGo's admin, as the script makes users of keys only: on a user that has a password
+  and no key, `scripts/sftp-gateway.sh user` then keeps the password login, until it is given a key.
 - **The defender bans an address whose logins fail.** A refused key of a known user scores 1, an
   unknown user name 3, a connection refused for the rate or the connections of an address 1; an
   address that reaches 10 within 10 minutes (10 refused keys, 4 unknown names, 10 refused
@@ -279,6 +281,7 @@ one did not record its file, once a minute for each outcome:
 | --- | --- |
 | `recorded` | Has its message |
 | `refused` | Is refused for good: over what its partner may send, or over 50 MiB |
+| `unnamed` | Waits, and nothing takes it: `sftpGateway.endpoints` of `connectors.json` does not name the user. Name it there, and restart the connectors: the sweeper then sends its files |
 | `failed` | Waits: the archive or the api did not take it |
 | `crowded` | Waits: too many uploads came at once |
 | `denied` | Waits: the rules of the gateway have another password than the connectors (`scripts/sftp-gateway.sh rules`) |

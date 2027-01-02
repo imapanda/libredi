@@ -75,6 +75,11 @@ for user in renames fixed-name lost-answer no-overwrite; do
 done
 scripts/sftp-gateway.sh user one-session --key "$work/partner.pub"
 scripts/sftp-gateway.sh user one-session --sessions 1
+# A user set up while the sweeper has no account in connectors.json, and acts as it: 1.0.0-rc.1's.
+mkdir "$work/config/connectors"
+echo '{"sftpGateway": {"sweep": {"url": "http://sftp-gateway:8080"}}}' >"$work/config/connectors/connectors.json"
+scripts/sftp-gateway.sh user acted-as --key "$work/partner.pub" >/dev/null
+rm "$work/config/connectors/connectors.json"
 # A partner whose address is not that of the tests, with a file that waits.
 scripts/sftp-gateway.sh user elsewhere --key "$work/partner.pub" --address 198.51.100.10/32
 docker exec "$name" sh -c 'echo UNB >/srv/sftpgo/elsewhere/in/.waiting/1797048895164265382-orders.edi'

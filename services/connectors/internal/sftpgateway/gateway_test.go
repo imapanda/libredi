@@ -360,6 +360,34 @@ func TestGatewaySweepsAUserWhoseLimitsRefuseTheConnectors(t *testing.T) {
 	}
 }
 
+// #854: while the sweeper has no account and acts as the user, a user that the script set up lets it
+// take the files that wait, in in/.waiting and in in/, and move them.
+func TestGatewaySweepsAsTheUserWithoutAnAccount(t *testing.T) {
+	g := testGateway(t)
+	var made struct {
+		Key string `json:"key"`
+	}
+	g.administer(t, http.MethodPost, "/apikeys", map[string]any{"name": "sweeper-of-rc.1", "scope": 2}, &made)
+	in := &ledger{}
+	_, sweeper, logs := g.intakeOf(in, "acted-as")
+	sweeper.API = &API{URL: g.api, Key: []byte(made.Key)}
+	c := g.login(t, "acted-as")
+	if err := put(c, "/in/orders.edi", "UNB+1'"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the order waits", func() bool { return len(names(t, c, WaitingDir)) == 1 })
+	eventually(t, "the sweeper takes it", func() bool {
+		report, err := sweeper.Sweep(t.Context())
+		if err != nil || report.Failed+report.Unswept != 0 {
+			t.Fatalf("report %+v, %v\n%s", report, err, logs)
+		}
+		return len(in.of("acted-as")) == 1
+	})
+	if waiting, processed := names(t, c, WaitingDir), names(t, c, ProcessedDir); len(waiting) != 0 || len(processed) != 1 {
+		t.Errorf("waiting %v, processed %v", waiting, processed)
+	}
+}
+
 // admins reads a route of SFTPGo's administration.
 func (g gateway) admins(t *testing.T, route string, into any) {
 	t.Helper()
