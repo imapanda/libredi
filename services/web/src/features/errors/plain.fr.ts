@@ -23,6 +23,7 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
   TOO_MANY_INTERCHANGES:
     "Le fichier contient trop d’interchanges auxquels répondre (CONTRL)\u00A0: demandez au partenaire de le scinder",
+  MESSAGE_NOT_READ: "Le message contient ce que son répertoire ne prévoit pas",
   CONTRL_NOT_UNDERSTOOD: "Un accusé de réception (CONTRL) dont la réponse n’est pas claire",
   CONTRL_MIXED: "Le fichier mélange des accusés de réception (CONTRL) et d’autres messages",
   TOO_MANY_SENDERS: "Le fichier nomme plus d’expéditeurs qu’un partenaire n’en a",
