@@ -1,0 +1,22 @@
+{
+  "sample": "missing-mandatory-element.x12",
+  "kind": "invalid",
+  "description": "The sending application of GS is empty.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "MISSING_MANDATORY_ELEMENT",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 2,
+        "tag": "GS",
+        "element": 2,
+        "component": null
+      },
+      "expected": "the sending application",
+      "found": "nothing"
+    }
+  ]
+}
