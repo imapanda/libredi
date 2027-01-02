@@ -33,8 +33,8 @@ In the release candidate:
   [overrides](docs/partner-overrides.md).
 - **Mappings**: declarative JSONata files, with fixtures as tests, run in a sandbox
   ([mapping reference](docs/mapping-reference.md)), and
-  [reference flows](examples/README.md) for orders in, and for order responses, despatch advices
-  and invoices both ways.
+  [reference flows](examples/README.md) for orders in, and for order responses and changes,
+  despatch and receiving advices, and invoices both ways.
 - **ERP formats**: CSV, fixed width, JSON and XML, described once and read and written by the
   same code ([`contracts/erp-formats`](contracts/erp-formats/README.md)).
 - **Processing end to end**: a received file is archived first and recorded once, then parsed,
