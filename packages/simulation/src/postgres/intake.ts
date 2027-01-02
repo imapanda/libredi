@@ -1,6 +1,14 @@
 import { DatabaseError, type Result, type Transaction } from "./engine.ts";
 import { contentKey, storeArchiveObject } from "./functions.ts";
-import { type Direction, endpoints, flows, type MessageRow, messages, UNIQUE } from "./schema.ts";
+import {
+  type Direction,
+  endpoints,
+  flows,
+  type MessageRow,
+  messages,
+  partnerDays,
+  UNIQUE,
+} from "./schema.ts";
 
 /*
  * The statements of the api's intake (services/api/src/storage/postgres.ts), which writes to the
@@ -33,6 +41,23 @@ const messageRow = (message: MessageRow) => ({
   error_code: message.error?.code ?? null,
   error_message: message.error?.message ?? null,
 });
+
+/** The day of a moment, UTC, in days since 1970. */
+const dayOf = (at: number): number => Math.floor(at / 86_400_000);
+
+/**
+ * The trigger of 0054 on a message received: one file more on the last day of its partner. The row
+ * is locked until the message is recorded, so that the files of a partner follow each other.
+ */
+async function countFile(tx: Transaction, partnerId: string, at: number): Promise<void> {
+  await tx.lock(partnerDays, partnerId, "update");
+  const own = tx.get(partnerDays, partnerId);
+  const day = dayOf(at);
+  // One recorded with a time of before is not of the day that is counted.
+  if (own !== undefined && own.day > day && own.day <= dayOf(tx.database.clock())) return;
+  const files = 1 + (own?.day === day ? own.files : 0);
+  tx.put(partnerDays, partnerId, { partnerId, day, files });
+}
 
 /** The first enabled flow of an endpoint in a direction. */
 const flowOfEndpoint = (
@@ -162,6 +187,9 @@ const STATEMENTS: readonly Statement[] = [
         }
       }
       tx.put(messages, message.id, message);
+      if (towards === "inbound" && message.partnerId !== null) {
+        await countFile(tx, message.partnerId, message.recordedAt);
+      }
       return { rows: [], rowCount: 1 };
     },
   },
@@ -186,9 +214,9 @@ const STATEMENTS: readonly Statement[] = [
     },
   },
   {
-    // What a partner sent since two moments: $3, and $4.
-    is: (text) => text.includes("FILTER (WHERE m.recorded_at"),
-    async run(tx, [environment, partner, day, recent]) {
+    // What a partner sent today, and since a moment: $3.
+    is: (text) => text.includes("FROM api.partner_days d"),
+    async run(tx, [environment, partner, recent]) {
       const sent = tx
         .all(messages)
         .filter(
@@ -197,10 +225,11 @@ const STATEMENTS: readonly Statement[] = [
             message.partnerId === partner &&
             message.direction === "inbound" &&
             message.replayOf === null,
-        );
-      const since = (moment: unknown) =>
-        sent.filter((message) => message.recordedAt >= (moment as Date).getTime()).length;
-      return rows([{ files: String(since(day)), bytes: "0", recent: String(since(recent)) }]);
+        )
+        .filter((message) => message.recordedAt >= (recent as Date).getTime());
+      const own = tx.get(partnerDays, text(partner));
+      const files = own?.day === dayOf(tx.database.clock()) ? own.files : 0;
+      return rows([{ files: String(files), bytes: "0", recent: String(sent.length) }]);
     },
   },
   {
