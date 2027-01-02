@@ -133,8 +133,9 @@ describe("the api on a database that fails", () => {
     expect((await get("/auth/me")).status).toBe(401);
   });
 
-  it("says that the database is down when it cannot start, not that its token is wrong", async () => {
-    await database.stop();
+  it("says that the database failed as it started, not that its token is wrong", async () => {
+    // It answers the api that waits for it, and is gone at the next statement.
+    database.behaviour = (statement) => (/^select 1$/i.test(statement) ? "answer" : "reset");
     const error = await start({ LIBREDI_ADMIN_TOKEN: TOKEN }).catch((caught: unknown) => caught);
     expect(databaseFault(error)).toBe("unreachable");
     expect((error as Error).message).not.toContain("LIBREDI_ADMIN_TOKEN");
@@ -203,8 +204,8 @@ describe("the intake on an archive that fails", () => {
 });
 
 describe("a request whose client has left", () => {
-  /** What the api logs of a request, sent as `lines`, whose connection is then reset. */
-  const logged = async (lines: readonly string[], fails?: Error) => {
+  /** What the api logs of a request, sent as `lines` and `body`, whose connection is then reset. */
+  const logged = async (lines: readonly string[], fails?: Error, body = "") => {
     const tokens = new TokenService(new InMemoryTokenRepository());
     const { secret } = await tokens.create({
       name: "erp",
@@ -235,7 +236,7 @@ describe("a request whose client has left", () => {
     try {
       const socket = connect((app.server.address() as AddressInfo).port, "127.0.0.1");
       socket.on("error", () => undefined);
-      socket.write([...lines, `authorization: Bearer ${secret}`, "", "UNB+UNOC:3"].join("\r\n"));
+      socket.write([...lines, `authorization: Bearer ${secret}`, "", body].join("\r\n"));
       while (!log.join("").includes("incoming request")) {
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
@@ -257,7 +258,7 @@ describe("a request whose client has left", () => {
       "content-type: application/octet-stream",
       "content-length: 1000",
     ];
-    expect(await logged(upload)).not.toContain(UNAVAILABLE);
+    expect(await logged(upload, undefined, "UNB+UNOC:3")).not.toContain(UNAVAILABLE);
   });
 
   it("says nothing of a dependency when the answer cannot be written to it", async () => {
