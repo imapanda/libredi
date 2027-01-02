@@ -477,6 +477,28 @@ describe("limitRequests, and clients that leave or are slow", () => {
     expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBeNaN();
   });
 
+  it("keeps no place for a wait that begins once the client has left, and starts nothing after it", async () => {
+    const { given, port, metric, handlers } = await setup(one);
+    let outcome: unknown;
+    handlers.handle = ({ path, request: incoming, response }) => {
+      if (path !== "/files/leaves") return;
+      const work = async () => {
+        await new Promise<void>((resolve) => response.once("close", () => resolve()));
+        yieldPlace(incoming, "service");
+        expect(metric('libredi_http_places_taken{class="files"}')).toBe(0);
+        outcome = await retakePlace(incoming);
+      };
+      void holdPlace(incoming, work());
+    };
+    const leaves = call(port, "/files/leaves");
+    leaves.answer.catch(() => {});
+    await given(1);
+    leaves.leave();
+    await until(() => outcome !== undefined);
+    expect(outcome).toBe("left");
+    expect(metric('libredi_http_places_taken{class="files"}')).toBe(0);
+  });
+
   it("no longer counts a client that left, though its request is answered afterwards", async () => {
     const { given, port, metric, handlers } = await setup({ slowClients: 2 });
     let answered = 0;

@@ -452,10 +452,13 @@ export function limitRequests<Class extends string>(
         work.then(release, release);
       },
       yield(waitsFor) {
-        if (!hasPlace || closed) return;
+        // From a client that has left, nothing more comes: what it sent is worked on with its place.
+        // But a request that waits for others waits without one, its client there or not.
+        if (!hasPlace || (closed && waitsFor === "client")) return;
         hasPlace = false;
         if (waitsFor === "client") clients.add(request);
         place.leave();
+        settle();
       },
       retake() {
         clients.delete(request);
