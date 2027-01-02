@@ -434,7 +434,7 @@ describe("the as2 endpoints", () => {
       [{ signature: "sha1" }, "settings.signature"],
       [{ receipt: "maybe" }, "settings.receipt"],
       [{ contentType: "application/EDIFACT\r\nX: y" }, "settings.contentType"],
-      [{ compresss: true }, "settings"],
+      [{ compression: true }, "settings"],
     ] as const) {
       await expect(create(over), JSON.stringify(over)).rejects.toMatchObject({
         statusCode: 400,
@@ -463,6 +463,10 @@ describe("the as2 endpoints", () => {
       statusCode: 409,
       message: expect.not.stringContaining("test"),
     });
+    // The other way round is the same pair: what the one receives, the other would send.
+    await expect(
+      create({ as2From: "ACME", as2To: "LIBREDI" }, "production", other.id),
+    ).rejects.toMatchObject({ statusCode: 409 });
     const second = await create({ as2From: "LIBREDI-PROD" }, "production", other.id);
     await expect(
       configuration.updateEndpoint("production", second.id, { settings }),

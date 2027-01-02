@@ -479,8 +479,8 @@ constraints, checked at the end of each statement, say so whatever the code does
 - The connectors read what the gateway needs through the functions of schema `connectors`.
   `as2_revision()`, a digest of what they are given, tells them whether anything changed, so that
   they read the rest only then.
-- `as2_endpoints_one_pair`: two endpoints in use never have the same pair of identifiers, in one
-  environment or in two, as a message names nothing else.
+- `as2_endpoints_one_pair`: two endpoints in use never have the same pair of identifiers, either way
+  round, in one environment or in two, as a message names nothing else.
 - `api.output_files.receipt` keeps what a partner answered to a file, written by the worker through
   `api.worker_record_receipt`. Its constraint is `NOT VALID`: the rows before it have no receipt,
   and the migration does not read the table.

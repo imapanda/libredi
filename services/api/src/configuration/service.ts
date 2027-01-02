@@ -65,6 +65,12 @@ export class PromotionRefused extends Error {
 export const AS2_PAIR_TAKEN =
   "Another endpoint in use has the same two AS2 identifiers: a message would be taken by either. Use an identifier of ours of its own for each environment.";
 
+/** The two identifiers, whichever is ours: an endpoint receives from the one and to the other too. */
+const as2Pair = (settings: Readonly<Record<string, unknown>>) =>
+  JSON.stringify([settings["as2From"], settings["as2To"]].sort());
+const samePair = (...of: Readonly<Record<string, unknown>>[]) =>
+  new Set(of.map(as2Pair)).size === 1;
+
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
 /**
@@ -578,8 +584,7 @@ export class ConfigurationService {
           other.kind === "as2" &&
           other.enabled &&
           other.id !== endpoint.id &&
-          other.settings["as2From"] === endpoint.settings["as2From"] &&
-          other.settings["as2To"] === endpoint.settings["as2To"],
+          samePair(other.settings, endpoint.settings),
       );
       if (same !== undefined) throw new ConfigurationError(409, AS2_PAIR_TAKEN);
     }

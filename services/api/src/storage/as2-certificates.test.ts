@@ -138,13 +138,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the AS2 certificates on PostgreSQL", 
   it("refuses a pair of identifiers that two requests take at the same moment", async () => {
     const { configuration } = await fixture();
     const partner = await configuration.createPartner("test", { name: "Acme" });
-    const create = (name: string) =>
-      configuration.createEndpoint("test", {
+    const create = (name: string, round: number) => {
+      const [as2From, as2To] = round % 2 === 0 ? ["LIBREDI", "ACME"] : ["ACME", "LIBREDI"];
+      return configuration.createEndpoint("test", {
         partnerId: partner.id,
         name,
         kind: "as2",
-        settings: { url: "https://as2.acme.example/", as2From: "LIBREDI", as2To: "ACME" },
+        settings: { url: "https://as2.acme.example/", as2From, as2To },
       });
+    };
     const results = await Promise.allSettled(["a", "b", "c", "d"].map(create));
     const refused = results.filter((one) => one.status === "rejected");
     expect(refused).toHaveLength(3);

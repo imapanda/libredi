@@ -51,20 +51,25 @@ GRANT SELECT (id, environment_id, as2_id, state, certificate, fingerprint, subje
     serial_number, not_before, not_after, ours, key_id, created_at, updated_at)
   ON api.as2_certificates TO libredi_api;
 
--- A message names its sender and its receiver, and nothing else: two endpoints with the same pair,
--- in one environment or in two, would take each other's messages.
+-- A message names its sender and its receiver, and nothing else: two endpoints with the same pair, in
+-- one environment or in two, would take each other's messages. The same pair the other way round too, as
+-- an endpoint both sends and receives.
 -- An endpoint of this kind could be written before, and did nothing: two that are in the way are named.
 DO $$
 DECLARE
   pairs text;
 BEGIN
   SELECT string_agg(twice.names, '; ') INTO pairs FROM (
-    SELECT format('%s and %s: %s', e.settings ->> 'as2From', e.settings ->> 'as2To',
-        string_agg(format('%s (%s, id %s)', e.name, v.key, e.id), ', ' ORDER BY e.id)) AS names
-    FROM api.endpoints e JOIN api.environments v ON v.id = e.environment_id
-    WHERE e.kind = 'as2' AND e.enabled AND e.settings ->> 'as2From' IS NOT NULL
-      AND e.settings ->> 'as2To' IS NOT NULL
-    GROUP BY e.settings ->> 'as2From', e.settings ->> 'as2To' HAVING count(*) > 1) twice;
+    SELECT format('%s and %s: %s', p.one, p.other,
+        string_agg(format('%s (%s, id %s)', p.name, p.environment, p.id), ', ' ORDER BY p.id)) AS names
+    FROM (
+      SELECT e.id, e.name, v.key AS environment,
+        least((e.settings ->> 'as2From') COLLATE "C", (e.settings ->> 'as2To') COLLATE "C") AS one,
+        greatest((e.settings ->> 'as2From') COLLATE "C", (e.settings ->> 'as2To') COLLATE "C") AS other
+      FROM api.endpoints e JOIN api.environments v ON v.id = e.environment_id
+      WHERE e.kind = 'as2' AND e.enabled
+        AND e.settings ->> 'as2From' IS NOT NULL AND e.settings ->> 'as2To' IS NOT NULL) p
+    GROUP BY p.one, p.other HAVING count(*) > 1) twice;
   IF pairs IS NOT NULL THEN
     RAISE EXCEPTION 'AS2 endpoints in use have the same two identifiers: %', pairs
       USING HINT = 'Disable all but one of each, or give them other identifiers, then run the migration again.';
@@ -72,7 +77,11 @@ BEGIN
 END
 $$;
 CREATE UNIQUE INDEX as2_endpoints_one_pair ON api.endpoints
-  ((settings ->> 'as2From'), (settings ->> 'as2To')) WHERE kind = 'as2' AND enabled;
+  (
+    least((settings ->> 'as2From') COLLATE "C", (settings ->> 'as2To') COLLATE "C"),
+    greatest((settings ->> 'as2From') COLLATE "C", (settings ->> 'as2To') COLLATE "C")
+  ) WHERE kind = 'as2' AND enabled
+    AND settings ->> 'as2From' IS NOT NULL AND settings ->> 'as2To' IS NOT NULL;
 
 -- Adds a certificate to an identifier: the current one when it is the first, else the next one. An
 -- identifier is ours or a partner's, whole: as2_certificates_one_owner otherwise. One addition at a
