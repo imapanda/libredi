@@ -11,6 +11,15 @@
 		# Clients reach this proxy directly: their address is the one of the connection, and no
 		# X-Forwarded-For is believed.
 		import server.caddy
+		# The connections open at once (connlimit), which take memory before any request, and before
+		# TLS: those of one address, and all of them together, on both ports.
+		listener_wrappers {
+			connection_limit {
+				per_address {$LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS:200}
+				total {$LIBREDI_PROXY_CONNECTIONS:2000}
+			}
+			tls
+		}
 	}
 	# The global options of the operator: the file named by LIBREDI_TLS_EXTRA (an e-mail address for
 	# Let's Encrypt, its staging authority...). Empty unless the operator writes some.
@@ -27,6 +36,13 @@ import routes.caddy
 	@hsts not host localhost
 	header @hsts Strict-Transport-Security "max-age={$LIBREDI_HSTS_MAX_AGE:31536000}"
 	import libredi
+}
+
+# Plain HTTP sends the domain to HTTPS; Let's Encrypt's challenge is answered by Caddy before this.
+# Written here, or Caddy makes this server by itself, without the timeouts and the limits above.
+http://{$LIBREDI_DOMAIN:localhost} {
+	import security-headers
+	redir https://{$LIBREDI_DOMAIN:localhost}{uri} 308
 }
 
 # The health check of the container: on the loopback of the container, not published.

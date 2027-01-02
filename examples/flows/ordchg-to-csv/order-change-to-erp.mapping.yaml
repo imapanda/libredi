@@ -1,0 +1,119 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical order change to the order change file of the ERP
+description: >-
+  Turns a canonical order change into what the ERP of the supplier imports: a header that says
+  which order is changed, replaced or cancelled, then its lines. The notes of a header or of a line
+  go in one column, with a slash between them. The names of the parties are not written: the ERP
+  knows them by their GLN. Refused, as this file has no place for it: a change about several orders
+  or that refers to something else, an invoicee, a price for more than one unit and a line in
+  several units.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: customer-order-changes
+    version: "1"
+  canonical:
+    documentType: orderChange
+    schemaVersion: 1
+lookups:
+  kinds:
+    change: CHG
+    replacement: REP
+    cancellation: CAN
+  actions:
+    added: ADD
+    changed: CHG
+    cancelled: DEL
+    unchanged: NOP
+fields:
+  header:
+    fields:
+      kind: { expression: "$lookup($lookups.kinds, changeKind)" }
+      changeNumber: { expression: documentNumber }
+      changeDate: { expression: "$substring(issueDate, 0, 10)" }
+      orderNumber:
+        expression: >-
+          ($orders := references[type = "order"];
+          $count($orders) = 1
+            ? $exists(references[type != "order"]) or $exists(parties.invoicee)
+              ? $error("the change " & documentNumber & " gives an invoicee or another reference than its order, which this file has no column for")
+              : $orders.value
+            : $error("the change " & documentNumber & " is about " & $count($orders) & " orders, and the ERP changes one at a time"))
+      orderDate: { expression: 'references[type = "order"][0].date' }
+      deliveryDate: { expression: requestedDeliveryDate }
+      buyerGln: { expression: parties.buyer.gln }
+      supplierGln: { expression: parties.supplier.gln }
+      shipToGln: { expression: parties.shipTo.gln }
+      currency: { expression: currency }
+      note: { expression: '$join(notes, " / ")' }
+  lines:
+    forEach: lines
+    fields:
+      action: { expression: 'action ? $lookup($lookups.actions, action)' }
+      line: { expression: lineNumber }
+      gtin: { expression: product.gtin }
+      supplierItem: { expression: product.supplierItemId }
+      description: { expression: product.description }
+      quantity: { expression: quantity.value }
+      previousQuantity: { expression: previousQuantity.value }
+      unit:
+        expression: >-
+          ($units := $distinct([quantity.unit, previousQuantity.unit]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per line")
+            : $units[0])
+      unitPrice:
+        expression: >-
+          $number(unitPrice.basisQuantity ?? "1") = 1
+            ? unitPrice.amount
+            : $error("line " & lineNumber & ": a price for " & unitPrice.basisQuantity & " units, and this file has the price of one")
+      deliveryDate: { expression: requestedDeliveryDate }
+      note: { expression: '$join(notes, " / ")' }
+fixtures:
+  - name: a line changed and one cancelled
+    input:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: change
+      documentNumber: POC-0100
+      issueDate: "2030-10-17"
+      requestedDeliveryDate: "2030-10-24"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: order, value: PO-0100, date: "2030-10-15" }]
+      notes: [DELIVER TO DOCK 7, CALL BEFORE]
+      lines:
+        - lineNumber: 1
+          action: changed
+          product: { gtin: "9520000010010", supplierItemId: SUP-001 }
+          quantity: { value: "18", unit: PCE }
+          previousQuantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }
+        - lineNumber: 3
+          action: cancelled
+          product: { gtin: "9520000010034" }
+    expected:
+      header:
+        kind: CHG
+        changeNumber: POC-0100
+        changeDate: "2030-10-17"
+        orderNumber: PO-0100
+        orderDate: "2030-10-15"
+        deliveryDate: "2030-10-24"
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"
+        note: DELIVER TO DOCK 7 / CALL BEFORE
+      lines:
+        - action: CHG
+          line: 1
+          gtin: "9520000010010"
+          supplierItem: SUP-001
+          quantity: "18"
+          previousQuantity: "12"
+          unit: PCE
+          unitPrice: "1.00"
+        - { action: DEL, line: 3, gtin: "9520000010034" }

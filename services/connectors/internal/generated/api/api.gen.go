@@ -17,14 +17,17 @@ import (
 
 // Defines values for AlertIncidentKind.
 const (
-	AlertIncidentKindFailed                 AlertIncidentKind = "failed"
-	AlertIncidentKindMissingAcknowledgement AlertIncidentKind = "missing-acknowledgement"
-	AlertIncidentKindStuck                  AlertIncidentKind = "stuck"
+	AlertIncidentKindAcknowledgementNotDelivered AlertIncidentKind = "acknowledgement-not-delivered"
+	AlertIncidentKindFailed                      AlertIncidentKind = "failed"
+	AlertIncidentKindMissingAcknowledgement      AlertIncidentKind = "missing-acknowledgement"
+	AlertIncidentKindStuck                       AlertIncidentKind = "stuck"
 )
 
 // Valid indicates whether the value is a known member of the AlertIncidentKind enum.
 func (e AlertIncidentKind) Valid() bool {
 	switch e {
+	case AlertIncidentKindAcknowledgementNotDelivered:
+		return true
 	case AlertIncidentKindFailed:
 		return true
 	case AlertIncidentKindMissingAcknowledgement:
@@ -1014,7 +1017,7 @@ type AlertAcknowledgement struct {
 type AlertIncident struct {
 	Acknowledged *AlertAcknowledgement `json:"acknowledged"`
 
-	// Error Why the message failed, when it did.
+	// Error Why the message failed, or why its acknowledgement was not delivered.
 	Error *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -1029,7 +1032,8 @@ type AlertIncident struct {
 	// Partner The name of the partner, when the message has one.
 	Partner *string `json:"partner"`
 
-	// Since When the message entered its state.
+	// Since When the message entered its state; for `acknowledgement-not-delivered`, when the delivery
+	// of its acknowledgement was given up.
 	Since time.Time `json:"since"`
 
 	// State The state of the message.
@@ -1138,7 +1142,9 @@ type AuditEntry struct {
 	// Via How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 	// header, `console` or `mcp`), or the api called directly. Informative: the token is what
 	// proves who. The api records every call marked `mcp`, under its token, and allows a token
-	// 300 of them a minute (429 beyond).
+	// 300 of them a minute (429 beyond). One that is not a read and acts on a production
+	// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+	// role: a person changes production (ADR 8).
 	Via AuditVia `json:"via"`
 }
 
@@ -1157,7 +1163,9 @@ type AuditList struct {
 // AuditVia How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 // header, `console` or `mcp`), or the api called directly. Informative: the token is what
 // proves who. The api records every call marked `mcp`, under its token, and allows a token
-// 300 of them a minute (429 beyond).
+// 300 of them a minute (429 beyond). One that is not a read and acts on a production
+// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+// role: a person changes production (ADR 8).
 type AuditVia string
 
 // CreatedApiToken defines model for CreatedApiToken.
