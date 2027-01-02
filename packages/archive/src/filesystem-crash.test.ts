@@ -15,6 +15,7 @@ vi.mock("node:fs/promises", () => ({
   rename: (from: string, to: string) => mounted.disk.rename(from, to),
   unlink: (path: string) => mounted.disk.unlink(path),
   stat: (path: string) => mounted.disk.stat(path),
+  lstat: (path: string) => mounted.disk.lstat(path),
   readdir: (path: string) => mounted.disk.readdir(path),
 }));
 
@@ -92,6 +93,18 @@ const scenarios: Scenario[] = [
     name: "bytes that are already there",
     disk: () => existing(ORDER),
     run: async (stored) => put(await FilesystemArchive.open(ROOT), ORDER, stored),
+  },
+  {
+    name: "a stream of bytes that are already there",
+    disk: () => existing(ORDER),
+    run: async (stored) => {
+      const archive = await FilesystemArchive.open(ROOT);
+      async function* chunks() {
+        yield ORDER;
+      }
+      await archive.put(chunks());
+      stored.push(ORDER);
+    },
   },
   {
     name: "the second object of a folder, by the same process",
@@ -310,6 +323,125 @@ describe("the filesystem archive on a disk that fails", () => {
       }
       if (!reached) break;
     }
+  });
+
+  it("reads bytes in memory that are already there, and writes nothing", async () => {
+    // Every retry of a job stores its files again: each cost a file, two flushes and three names.
+    const disk = mount(await existing(ORDER));
+    const archive = await FilesystemArchive.open(ROOT);
+    await archive.put(ORDER); // the folders above it are flushed once
+    disk.restart();
+    expect((await archive.put(ORDER)).created).toBe(false);
+    const done = disk.steps.map((step) => step.split(" ")[0]);
+    expect(done.filter((step) => /create|write|link|unlink|mkdir/.test(step ?? ""))).toEqual([]);
+    expect(done.filter((step) => step === "flush")).toHaveLength(1);
+  });
+
+  it("keeps a chunk of a stream at a time, whatever its length", async () => {
+    const archive = await FilesystemArchive.open(ROOT);
+    let made = 0;
+    let held = 0;
+    async function* long() {
+      for (let i = 0; i < 300; i++) {
+        const written = [...mounted.disk.files(`${ROOT}/tmp`).values()][0]?.length ?? 0;
+        held = Math.max(held, made - written);
+        made += 100;
+        yield Buffer.alloc(100, i);
+      }
+    }
+    expect((await archive.put(long())).size).toBe(30_000);
+    expect(held).toBe(0); // each chunk is on its way to the disk before the next is asked for
+  });
+
+  it("lists what a listing may meet: strays, files that go meanwhile, a volume that went", async () => {
+    const disk = mounted.disk;
+    const archive = await FilesystemArchive.open(ROOT);
+    const contents = [ORDER, NEIGHBOUR, OTHER];
+    for (const bytes of contents) await archive.put(bytes);
+    for (const path of ["lost+found", "01", "00/x", `00/00/${"f".repeat(64)}`, "00/00/note.txt"]) {
+      const at = `${ROOT}/objects/${path}`;
+      await disk.mkdir(at.slice(0, at.lastIndexOf("/")), { recursive: true });
+      await disk.link([...disk.files(`${ROOT}/objects`).keys()][0] as string, at);
+    }
+    const strays: string[] = [];
+    const found: string[] = [];
+    for await (const { sha256 } of archive.list({ stray: (path) => strays.push(path) })) {
+      found.push(sha256);
+      // Retention goes on while the archive is listed.
+      if (found.length === 1) await archive.remove(hex(OTHER)).catch(() => false);
+    }
+    expect(strays.sort()).toEqual(
+      [`00/00/${"f".repeat(64)}`, "00/00/note.txt", "00/x", "01", "lost+found"].map(
+        (p) => `objects/${p}`,
+      ),
+    );
+    const left = contents.map(hex).filter((sha256) => sha256 !== hex(OTHER));
+    expect(found).toEqual(expect.arrayContaining(left));
+    expect(found).toEqual([...found].sort());
+
+    // A volume that goes before the listing, or in the middle of it: never the end of the list.
+    for (let i = 0; i < 20; i++) await archive.put(Buffer.from(`file ${i}`));
+    const listing = archive.list()[Symbol.asyncIterator]();
+    await listing.next();
+    mount(new CrashDisk());
+    const rest = async () => {
+      while (!(await listing.next()).done);
+    };
+    await expect(rest()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(archive.list()[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
+  });
+
+  it("goes on past the folders that the disk cannot give, for who asks to be told", async () => {
+    const disk = mounted.disk;
+    const archive = await FilesystemArchive.open(ROOT);
+    for (let i = 0; i < 40; i++) await archive.put(Buffer.from(`file ${i}`));
+    const all = [...disk.files(`${ROOT}/objects`).keys()].map((path) => path.slice(-64)).sort();
+    // A folder of each level, and one that gives its names and no more, as without the right to
+    // search it.
+    const [upper, lower, names] = [all[3], all[11], all[27]] as [string, string, string];
+    const at = (sha256: string) => `${sha256.slice(0, 2)}/${sha256.slice(2, 4)}`;
+    const failing = (path: string) =>
+      Object.assign(new Error(`EIO: i/o error, ${path}`), { code: "EIO" });
+    const { readdir, lstat } = { readdir: disk.readdir.bind(disk), lstat: disk.lstat.bind(disk) };
+    disk.readdir = async (path) => {
+      if (path.endsWith(`objects/${upper.slice(0, 2)}`) || path.endsWith(`objects/${at(lower)}`)) {
+        throw failing(path);
+      }
+      return readdir(path);
+    };
+    disk.lstat = async (path) => {
+      if (path.endsWith(names)) throw failing(path);
+      return lstat(path);
+    };
+    const told: [string, string][] = [];
+    const found: string[] = [];
+    const unlisted = (path: string, error: ArchiveError) => void told.push([path, error.code]);
+    for await (const { sha256 } of archive.list({ unlisted })) found.push(sha256);
+    expect(told).toEqual(
+      [upper.slice(0, 2), at(lower), at(names)].map((path) => [`objects/${path}`, "UNAVAILABLE"]),
+    );
+    expect(found).toEqual(
+      all.filter((a) => !a.startsWith(upper.slice(0, 2)) && at(a) !== at(lower) && a !== names),
+    );
+
+    // Who does not ask has the error, whichever the folder: a list with a hole is not the list.
+    const after = async (sha256: string) => {
+      const before = `${(Number.parseInt(sha256.slice(0, 4), 16) - 1).toString(16).padStart(4, "0")}${"f".repeat(60)}`;
+      return archive.list({ after: before })[Symbol.asyncIterator]().next();
+    };
+    for (const sha256 of [upper, lower, names]) {
+      await expect(after(sha256), at(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    }
+    // And the volume that goes is not a folder that fails.
+    const listing = archive.list({ unlisted })[Symbol.asyncIterator]();
+    await listing.next();
+    mount(new CrashDisk());
+    const rest = async () => {
+      while (!(await listing.next()).done);
+    };
+    await expect(rest()).rejects.toMatchObject({ code: "UNAVAILABLE" });
   });
 
   it("does not bring back an object that was removed", async () => {
