@@ -67,11 +67,14 @@ marked as the current step, and the later ones say they come after the previous 
    ERP format and, outbound, its envelope in the flow's settings, so the worker can run it at
    once. A click again after a lost answer updates that flow instead of making a second one.
 4. **A test message**: inbound, *Send the example file* posts the first file of the example to
-   the intake of test as the flow's partner's, with an idempotency key kept until the file is
-   received, then links to the message, whose page says what happened to it or why it failed.
-   Outbound, the file is the ERP's, and the intake records every file it is sent as a partner's:
-   the guide offers the file to download and names the ERP's endpoint to put it in, the flow's
-   source. When the last test message failed, the step says so and links to it.
+   the intake of test as the flow's partner's, with the partner's own identifier (its GLN, or
+   else its first one) as the sender of the interchange: the worker refuses any other sender.
+   It uses an idempotency key kept until the file is received, then links to the message, whose
+   page says what happened to it or why it failed. The same file sent again is a duplicate, which
+   nothing processes: the step says so and links to the first message, to replay it. Outbound,
+   the file is the ERP's, and the intake records every file it is sent as a partner's: the guide
+   offers the file to download and names the ERP's endpoint to put it in, the flow's source. When
+   the last test message failed, the step says so and links to it.
 5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
    without production sees that production is for an administrator of production.
 
@@ -96,10 +99,11 @@ read-only users do not see the guide.
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
 Everyone sees it.
 
-- **Filters**: the environment (test or production), the state, the partner, a period, or a file
-  name or message id; *Show* applies them, and *Show more* loads the next page. The days of the
-  period are those of your browser's time zone: *Received from* starts at your midnight, and
-  *Received before* stops at the midnight that starts its day.
+- **Filters**: the environment (test or production), the state, the partner by its name (among
+  those of the environment chosen), a period, or a file name or message id; *Show* applies them,
+  and *Show more* loads the next page. The days of the period are those of your browser's time
+  zone: *Received from* starts at your midnight, and *Received before* stops at the midnight that
+  starts its day.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.
@@ -110,7 +114,8 @@ Everyone sees it.
 - Open a message by its file name.
 - **Replay several messages** (#124): those who may replay in the environment of the list
   (operators in test; admins of production there) get a box on each failed, delivered or
-  acknowledged message, and one to select every such message shown.
+  acknowledged message, and one to select every such message shown. A file whose interchanges
+  were partly received has none: it is replayed from its own page, once confirmed.
   - **Limit**: one action takes 100 messages at most; selecting all keeps the newest 100, and
     says so.
   - **Choice**: the versions each message's flow runs now (the default), or one mapping version
@@ -140,9 +145,12 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems. It says what to
   do: fix the cause, then replay the message, since the same file sent again is only recorded as
-  a `duplicate` of it. A file refused for its sender (`SENDER_NOT_PARTNER`) also shows the sender
-  its interchanges name (UNB, with its qualifier), read from the file in the browser, to add to
-  the partner's identifiers if it is theirs.
+  a `duplicate` of it. A file some of whose interchanges were processed before
+  (`INTERCHANGE_RECEIVED_ALREADY`) is the exception: a replay would deliver those again, so the page
+  asks the partner for the new ones, and the replay has to be confirmed. A file refused for its
+  sender (`SENDER_NOT_PARTNER`) also shows the sender its interchanges name (UNB, with its
+  qualifier), read from the file in the browser, to add to the partner's identifiers if it is
+  theirs.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
   from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
   (the default, #439) or a mapping version chosen. A message whose processing stopped
@@ -210,6 +218,8 @@ with the promotion of its first flow, which copies it there with its identifiers
   qualifier, or with no qualifier on either side, whatever the scheme. A sender that identifiers
   recorded before this rule name for two partners is refused
   ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)), until each has its own.
+- **Id**: the number the configuration of the connectors names a partner by (`partner`,
+  `sftpGateway.partners`).
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
 
@@ -220,10 +230,22 @@ server, AS2, an HTTP webhook, a mailbox, a local folder. Each belongs to a partn
 Everyone sees them; an administrator creates them.
 
 - Choose the environment, then *New endpoint*: a name, the kind, the partner (or the ERP), and its
-  settings (*Add a setting*: a host, a port, a folder, a user).
-- **Settings never hold a password or a key**: give the name of the secret, which the installation
-  provides. A setting named like a secret (`password`, `apiToken`) with a value is refused, and
-  such settings are shown *(hidden)*.
+  settings. *Change*, on a row, changes the name, the settings, and whether files are received
+  through it; the kind and the partner stay.
+- **Id**: the number the configuration of the connectors gives the endpoint (`id`), which a stored
+  secret needs.
+- **Settings** (#587): the form offers those the connection test reads for the kind (the server,
+  the port, the user, the password or the key, the host key, the folder), and *Largest file
+  accepted* (`maxFileBytes`). Each is saved in the type the connectors take: a port is a number.
+  *Other settings* takes any other one: a text, a number, a yes or no, a secret by its name, or a
+  list or object in JSON. The form says which settings the connection test still needs.
+- **They are not the configuration of the connectors**: files are transferred with
+  `connectors.json`, which names the endpoint by its name ([connectors](connectors.md)). Change
+  both.
+- **Settings never hold a password or a key**: the form asks where the secret is (sealed here, a
+  variable or a file of the connectors) and its name there. A setting named like a secret
+  (`password`, `apiToken`) with a value is refused, and such settings are shown *(hidden)*. After
+  an endpoint is saved with a sealed secret that is not stored yet, the panel that stores it opens.
 - **Secrets** (#397): an administrator stores a password, a private key or a webhook secret of an
   endpoint in its *Secrets* panel. It is sealed at once and never shown again, to anyone; the panel
   lists which fields are set, to which sealing key and since when. The settings name it as

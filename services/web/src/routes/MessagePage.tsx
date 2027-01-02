@@ -4,7 +4,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile, type UnbParty } from "../features/errors/check.ts";
-import { isFileProblem, plainError } from "../features/errors/plain.ts";
+import { isFileProblem, isPartlyReceived, plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
 import { FileProblem } from "../features/message-detail/FileProblem.tsx";
@@ -17,6 +17,7 @@ import { versionLabels } from "../features/message-detail/versions.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
+import { usePartners } from "../partners.ts";
 import { decodeFile, splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
 import { ReplayPanel } from "./ReplayPanel.tsx";
@@ -115,9 +116,11 @@ function Failure({
       <p className="hint">
         {error.code === "PROCESSING_STOPPED"
           ? dt("detail.failure.stopped")
-          : isFileProblem(error.code)
-            ? dt("detail.failure.fileProblem")
-            : dt("detail.failure.fixThenReplay")}
+          : isPartlyReceived(error)
+            ? dt("detail.failure.partlyReceived")
+            : isFileProblem(error.code)
+              ? dt("detail.failure.fileProblem")
+              : dt("detail.failure.fixThenReplay")}
       </p>
       {error.issues.length > 0 && (
         <p>
@@ -128,6 +131,11 @@ function Failure({
       )}
     </section>
   );
+}
+
+/** A partner by its name: a message names it by its id. */
+function PartnerName({ environment, id }: { environment: string; id: string }) {
+  return usePartners(environment).nameOf(id);
 }
 
 /** A panel that needs the history: while it loads, or when it cannot. */
@@ -323,7 +331,13 @@ function MessageDetail({ id }: { id: string }) {
         <dt>{t("message.direction")}</dt>
         <dd>{t(`flows.direction.${m.direction}`)}</dd>
         <dt>{t("messages.column.partner")}</dt>
-        <dd>{m.partnerId ?? t("messages.noPartner")}</dd>
+        <dd>
+          {m.partnerId === null ? (
+            t("messages.noPartner")
+          ) : (
+            <PartnerName environment={m.environment} id={m.partnerId} />
+          )}
+        </dd>
         <dt>{t("messages.column.state")}</dt>
         <dd>{t(`state.${m.state}`)}</dd>
         {processedParts.length > 0 && (

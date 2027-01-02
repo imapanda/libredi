@@ -65,7 +65,12 @@ async function setup(tester: EndpointTester = new UnconfiguredEndpointTester()) 
   const sftp = await configuration.createEndpoint("test", {
     name: "retailer sftp",
     kind: "sftp-remote",
-    settings: { host: "sftp.example.com", user: "edi", password: { env: "RETAILER_PASSWORD" } },
+    settings: {
+      host: "sftp.example.com",
+      user: "edi",
+      password: { env: "RETAILER_PASSWORD" },
+      maxFileBytes: 2_097_152,
+    },
   });
   const test = (id: string, token = operator, query = "") =>
     app.inject({
@@ -91,7 +96,7 @@ describe("testing the connection to an endpoint", () => {
     expect(response.json()).toEqual(failedAtAuthentication);
     expect(response.body).not.toContain(SERVICE_SECRET);
     // The settings go as they are: the secret by reference, resolved by the connectors, with the
-    // endpoint whose stored secrets they may open.
+    // endpoint whose stored secrets they may open. Only maxFileBytes, the api's own, stays (#647).
     expect(connectors.asked).toEqual([
       {
         authorization: `Bearer ${SERVICE_SECRET}`,

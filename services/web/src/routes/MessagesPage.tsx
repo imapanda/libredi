@@ -13,8 +13,10 @@ import { plainError } from "../features/errors/plain.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { localMidnight } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
+import { ProblemMessage } from "../ProblemMessage.tsx";
+import { usePartners } from "../partners.ts";
 import { useMe, useSession } from "../session.tsx";
-import { mayReplay, REPLAYABLE } from "./ReplayPanel.tsx";
+import { mayReplay, replaysInBulk } from "./ReplayPanel.tsx";
 
 type State = Components["schemas"]["Message"]["state"];
 const STATES: readonly State[] = [
@@ -47,7 +49,7 @@ function query(filters: Filters, cursor: string | undefined) {
     environment: filters.environment,
     limit: PAGE_SIZE,
     ...(filters.state === "" ? {} : { state: filters.state }),
-    ...(filters.partnerId.trim() === "" ? {} : { partnerId: filters.partnerId.trim() }),
+    ...(filters.partnerId === "" ? {} : { partnerId: filters.partnerId }),
     ...(filters.from === "" ? {} : { receivedFrom: localMidnight(filters.from) }),
     ...(filters.to === "" ? {} : { receivedTo: localMidnight(filters.to) }),
     ...(filters.q.trim() === "" ? {} : { q: filters.q.trim() }),
@@ -81,6 +83,9 @@ export function MessagesPage() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
+  // Partners are per environment: those of the filters being chosen, and those of the list.
+  const { partners: offered } = usePartners(draft.environment);
+  const { nameOf } = usePartners(filters.environment);
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
   const sizes = new Intl.NumberFormat(language, {
     style: "unit",
@@ -94,7 +99,7 @@ export function MessagesPage() {
   const replays = mayReplay(me, filters.environment);
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const [capped, setCapped] = useState(false);
-  const replayable = items.filter((message) => REPLAYABLE.includes(message.state));
+  const replayable = items.filter(replaysInBulk);
   const selected = replayable.filter((message) => selection.has(message.id));
   const most = Math.min(replayable.length, BULK_LIMIT);
   const all = useRef<HTMLInputElement>(null);
@@ -142,7 +147,14 @@ export function MessagesPage() {
       <form onSubmit={submit} aria-labelledby={`${id}-filters`} className="filters">
         <h2 id={`${id}-filters`}>{t("messages.filters")}</h2>
         <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
-        <select {...field("environment")}>
+        <select
+          {...field("environment")}
+          onChange={(event) => {
+            const environment = event.target.value as EnvironmentKey;
+            // A partner of one environment does not exist in the other.
+            setDraft((current) => ({ ...current, environment, partnerId: "" }));
+          }}
+        >
           {environments.map((key) => (
             <option key={key} value={key}>
               {t(`environment.${key}`)}
@@ -159,7 +171,15 @@ export function MessagesPage() {
           ))}
         </select>
         <label htmlFor={`${id}-partnerId`}>{t("messages.partner")}</label>
-        <input {...field("partnerId")} maxLength={64} />
+        <select {...field("partnerId")}>
+          <option value="">{t("messages.partner.any")}</option>
+          {offered.data?.items.map((partner) => (
+            <option key={partner.id} value={partner.id}>
+              {partner.name}
+            </option>
+          ))}
+        </select>
+        {offered.isError && <ProblemMessage error={offered.error} message="partners.error" />}
         <label htmlFor={`${id}-from`}>{t("messages.from")}</label>
         <input type="date" {...field("from")} />
         <label htmlFor={`${id}-to`}>{t("messages.to")}</label>
@@ -208,7 +228,7 @@ export function MessagesPage() {
                 <tr key={message.id}>
                   {replays && (
                     <td>
-                      {REPLAYABLE.includes(message.state) && (
+                      {replaysInBulk(message) && (
                         <input
                           type="checkbox"
                           aria-label={bt("bulk.select", {
@@ -227,7 +247,11 @@ export function MessagesPage() {
                       {message.fileName ?? t("messages.noFileName")}
                     </Link>
                   </th>
-                  <td>{message.partnerId ?? t("messages.noPartner")}</td>
+                  <td>
+                    {message.partnerId === null
+                      ? t("messages.noPartner")
+                      : nameOf(message.partnerId)}
+                  </td>
                   <td>
                     {t(`state.${message.state}`)}
                     {message.error !== null && <Why error={message.error} />}

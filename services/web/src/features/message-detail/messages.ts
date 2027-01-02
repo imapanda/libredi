@@ -24,6 +24,8 @@ export const detailEn = {
     "Once the cause is fixed, replay this message (operators in test, administrators of production in production): the same file sent again is recorded as a duplicate of this one, and does not run. A file the partner corrects is a new message.",
   "detail.failure.fileProblem":
     "The problem is in the file itself: a replay would fail the same way. Ask the partner for a corrected file, which comes as a new message.",
+  "detail.failure.partlyReceived":
+    "The file mixes interchanges that were processed before with new ones. Do not replay it: a replay processes the whole file, and delivers the first ones again. Ask the partner for the new interchanges in a file of their own, which comes as a new message.",
   "detail.failure.sendersReading": "Reading the sender from the file…",
   "detail.failure.sendersUnread":
     "The sender could not be read from the file here: see its UNB segment in the file.",

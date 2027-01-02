@@ -82,6 +82,7 @@ export function PartnersPage() {
           <thead>
             <tr>
               <th scope="col">{t("partners.column.name")}</th>
+              <th scope="col">{t("column.id")}</th>
               <th scope="col">{t("partners.column.identifiers")}</th>
               <th scope="col">{t("partners.column.status")}</th>
               {admin && <th scope="col">{t("partners.column.actions")}</th>}
@@ -91,6 +92,9 @@ export function PartnersPage() {
             {partners.data.items.map((partner) => (
               <tr key={partner.id}>
                 <th scope="row">{partner.name}</th>
+                <td>
+                  <code>{partner.id}</code>
+                </td>
                 <td>
                   <ul className="plain">
                     {partner.identifiers.map((identifier) => (

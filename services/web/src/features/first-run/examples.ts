@@ -110,6 +110,31 @@ export const EXAMPLES: readonly ExampleFlow[] = [
   ),
 ];
 
+/**
+ * The character set that carries an identifier: UNOA its capitals, digits and a few signs; UNOC the
+ * rest of ASCII; UNOW anything, in UTF-8, which is how the guide sends its file.
+ */
+const levelOf = (text: string): "UNOA" | "UNOC" | "UNOW" =>
+  /^[A-Z0-9 .,()/=-]*$/.test(text) ? "UNOA" : /^[ -~]*$/.test(text) ? "UNOC" : "UNOW";
+
+/**
+ * An example file of a partner, sent by the partner of this installation (#666): its identifier is
+ * the sender of UNB, without which the worker refuses the file (`SENDER_NOT_PARTNER`). The rest of
+ * the file, fictitious, is the example's. Its service characters are the default ones.
+ */
+export function sentBy(
+  text: string,
+  sender: { readonly value: string; readonly qualifier: string },
+): string {
+  const escaped = (part: string) => part.replace(/[?+:']/g, "?$&");
+  const party = [sender.value, sender.qualifier].filter((part) => part !== "").map(escaped);
+  return text.replace(
+    /^UNB\+UNOA:(\d)\+[^+]*/m,
+    (_, version: string) =>
+      `UNB+${levelOf(sender.value + sender.qualifier)}:${version}+${party.join(":")}`,
+  );
+}
+
 /** The example of this id: the guide's select offers only those of EXAMPLES. */
 export function exampleOf(id: ExampleFlow["id"]): ExampleFlow {
   const found = EXAMPLES.find((candidate) => candidate.id === id);

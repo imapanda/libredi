@@ -1,5 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
@@ -126,5 +126,61 @@ describe("the dashboard's counts", () => {
     expect(await screen.findByText("No message received in the last 7 days.")).toBeTruthy();
     await user.selectOptions(screen.getByLabelText("Environment"), "production");
     expect(await screen.findByRole("table")).toBeTruthy();
+  });
+});
+
+describe("the partner of a message (#592)", () => {
+  const name = (row: HTMLElement | null) => within(row as HTMLElement).getByText("Bakery");
+
+  it("is shown by its name, in the list and in the detail", async () => {
+    const { user } = await open("/messages", (api) => {
+      api.addMessage({ fileName: "bread.edi", partnerId: "2" });
+      api.addMessage({ fileName: "gone.edi", partnerId: "99" });
+    });
+    const link = await screen.findByRole("link", { name: "bread.edi" });
+    await screen.findByRole("option", { name: "Bakery" });
+    expect(name(link.closest("tr"))).toBeTruthy();
+    // A partner that cannot be found keeps its id.
+    const gone = screen.getByRole("link", { name: "gone.edi" }).closest("tr") as HTMLElement;
+    expect(within(gone).getByText("99")).toBeTruthy();
+    await user.click(link);
+    await screen.findByRole("heading", { level: 1, name: "bread.edi" });
+    expect((await screen.findByText("Bakery")).tagName).toBe("DD");
+  });
+
+  it("is chosen by its name in the filters, among those of the environment chosen", async () => {
+    const { api, user } = await open("/messages", (api) => {
+      api.config.partners.push({
+        id: "3",
+        environment: "production",
+        name: "Retailer in production",
+        active: true,
+        identifiers: [],
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+      api.addMessage({ fileName: "bread.edi", partnerId: "2" });
+      api.addMessage({ fileName: "orders.edi", partnerId: "1" });
+    });
+    await screen.findByRole("option", { name: "Bakery" });
+    const partner = screen.getByLabelText("Partner") as HTMLSelectElement;
+    await user.selectOptions(partner, "Bakery");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "orders.edi" })).toBeNull());
+    expect(screen.getByRole("link", { name: "bread.edi" })).toBeTruthy();
+
+    // Another environment has other partners: the one chosen does not follow.
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    await screen.findByRole("option", { name: "Retailer in production" });
+    expect([...partner.options].map((option) => option.label)).toEqual([
+      "Any partner",
+      "Retailer in production",
+    ]);
+    expect(partner.value).toBe("");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    await screen.findByText("No message matches these filters.");
+    expect(api.calls.filter((call) => call.startsWith("GET /api/messages?")).at(-1)).toBe(
+      "GET /api/messages?environment=production&limit=50",
+    );
   });
 });

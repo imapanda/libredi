@@ -94,6 +94,9 @@ export SFTPGO_DB_PASSWORD
 SFTPGO_DB_PASSWORD=$(random)
 export E2E_HOOK_PASSWORD
 E2E_HOOK_PASSWORD=$(random)
+# The secret of the api and the connectors, without which no endpoint is tested.
+export CONNECTORS_API_SECRET
+CONNECTORS_API_SECRET=$(random)
 free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
 export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT E2E_API_PORT
 LIBREDI_SFTP_PORT=$(free_port)

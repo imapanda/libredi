@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../EnvironmentSelect.tsx";
+import { MissingForTest } from "../features/endpoints/EndpointForm.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
@@ -77,6 +78,7 @@ export function EndpointConnectionTest({
         {t("endpointTest.title", { name: endpoint.name })}
       </h2>
       <p className="hint">{t("endpointTest.hint")}</p>
+      <MissingForTest kind={endpoint.kind} settings={endpoint.settings} />
       {writable && (
         <label>
           <input
