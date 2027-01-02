@@ -2,6 +2,7 @@ import type pg from "pg";
 import type {
   Endpoint,
   Flow,
+  InterchangeNumbering,
   ListedMapping,
   Mapping,
   MappingVersion,
@@ -9,8 +10,14 @@ import type {
   Partner,
   PartnerIdentifier,
 } from "../configuration/model.ts";
-import type { ConfigurationRepository } from "../configuration/repository.ts";
-import { change, inOpenTransaction, sharedPool } from "./transaction.ts";
+import {
+  type ConfigurationRepository,
+  type NewNumbering,
+  NumberingGoesBack,
+  NumberingTooLong,
+  NumberingUnchosen,
+} from "../configuration/repository.ts";
+import { change, inOpenTransaction, inTransaction, sharedPool } from "./transaction.ts";
 
 /*
  * The configuration of #288 (partners, endpoints, mappings and their versions, flows) on the tables
@@ -20,6 +27,27 @@ import { change, inOpenTransaction, sharedPool } from "./transaction.ts";
  */
 
 const hex = (bytes: Buffer) => bytes.toString("hex");
+
+interface CounterRow {
+  prefix: string;
+  width: number;
+  next_value: string;
+  starts_at: string | null;
+}
+const COUNTER = "c.prefix, c.width, c.next_value, c.starts_at";
+/** At most 14 digits: a reference is not longer. */
+const numberingOf = (row: CounterRow): InterchangeNumbering => ({
+  prefix: row.prefix,
+  width: row.width,
+  next: Number(row.next_value),
+  state: row.starts_at === row.next_value ? "set" : "used",
+});
+/** What api.set_interchange_numbering refuses, by SQLSTATE. */
+const NUMBERING_REFUSED: Readonly<Record<string, new () => Error>> = {
+  "55000": NumberingGoesBack, // object_not_in_prerequisite_state
+  "22003": NumberingTooLong, // numeric_value_out_of_range
+  "22004": NumberingUnchosen, // null_value_not_allowed
+};
 
 /**
  * A write for an environment the database does not have (#419). Every row of configuration and
@@ -215,6 +243,31 @@ export class PgConfigurationRepository implements ConfigurationRepository {
         );
       }
     });
+  }
+
+  async getNumbering(partnerId: string): Promise<InterchangeNumbering> {
+    const { rows } = await this.#pool.query<CounterRow>(
+      `SELECT ${COUNTER} FROM api.reference_counters c
+        WHERE c.partner_id = $1::bigint AND c.kind = 'interchange'`,
+      [partnerId],
+    );
+    return rows[0] === undefined
+      ? { prefix: "", width: 0, next: 1, state: "unset" }
+      : numberingOf(rows[0]);
+  }
+
+  async setNumbering(partnerId: string, { prefix, width, next }: NewNumbering) {
+    // Undone alone when it is refused: the service then reads the number there is, to say it.
+    const { rows } = await inTransaction(this.#pool, () =>
+      this.#pool.query<CounterRow>(
+        `SELECT ${COUNTER} FROM api.set_interchange_numbering($1::bigint, $2, $3::smallint, $4::bigint) c`,
+        [partnerId, prefix, width, next ?? null],
+      ),
+    ).catch((error: unknown) => {
+      const Refused = NUMBERING_REFUSED[(error as { code?: string }).code ?? ""];
+      throw Refused === undefined ? error : new Refused();
+    });
+    return numberingOf(rows[0] as CounterRow);
   }
 
   // Endpoints.

@@ -2,12 +2,35 @@ import {
   type Endpoint,
   type Flow,
   flowKey,
+  type InterchangeNumbering,
   type ListedMapping,
   type Mapping,
   type MappingVersion,
   type MappingVersionInfo,
+  nextReference,
   type Partner,
 } from "./model.ts";
+
+export interface NewNumbering {
+  readonly prefix: string;
+  readonly width: number;
+  readonly next?: number | undefined;
+}
+
+/** Nobody set the numbers yet, and the next one is not given: 1 is a choice too. */
+export class NumberingUnchosen extends Error {
+  override readonly name = "NumberingUnchosen";
+}
+
+/** Going back would give a reference that an interchange has already. */
+export class NumberingGoesBack extends Error {
+  override readonly name = "NumberingGoesBack";
+}
+
+/** The number does not fit the width, or the 14 characters of a reference. */
+export class NumberingTooLong extends Error {
+  override readonly name = "NumberingTooLong";
+}
 
 /**
  * Where the configuration is kept. The in-memory implementation serves tests and the first
@@ -28,6 +51,14 @@ export interface ConfigurationRepository {
   listPartners(environment: string): Promise<Partner[]>;
   getPartner(environment: string, id: string): Promise<Partner | undefined>;
   savePartner(partner: Partner): Promise<void>;
+  /** The numbering of the interchanges to a partner that exists; `unset` when it has no counter. */
+  getNumbering(partnerId: string): Promise<InterchangeNumbering>;
+  /**
+   * Sets it, as one step: without `next`, the next number stays. Throws NumberingUnchosen without
+   * `next` when it is `unset`, NumberingGoesBack for a number before the next one of a counter that
+   * gave some, and NumberingTooLong for one that does not fit.
+   */
+  setNumbering(partnerId: string, numbering: NewNumbering): Promise<InterchangeNumbering>;
 
   listEndpoints(environment: string): Promise<Endpoint[]>;
   getEndpoint(environment: string, id: string): Promise<Endpoint | undefined>;
@@ -75,6 +106,7 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   readonly #mappings = new Map<string, Mapping>();
   readonly #versions = new Map<string, MappingVersion>();
   readonly #flows = new Map<string, Flow>();
+  readonly #numbering = new Map<string, InterchangeNumbering>();
   #queue: Promise<unknown> = Promise.resolve();
 
   /** One at a time: what a transaction reads cannot change before it writes. */
@@ -101,6 +133,19 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   }
   async savePartner(partner: Partner) {
     this.#partners.set(partner.id, partner);
+  }
+
+  /** Never used here: the worker numbers in PostgreSQL. */
+  async getNumbering(partnerId: string): Promise<InterchangeNumbering> {
+    return this.#numbering.get(partnerId) ?? { prefix: "", width: 0, next: 1, state: "unset" };
+  }
+  async setNumbering(partnerId: string, { prefix, width, ...input }: NewNumbering) {
+    const next = input.next ?? this.#numbering.get(partnerId)?.next;
+    if (next === undefined) throw new NumberingUnchosen();
+    const numbering: InterchangeNumbering = { prefix, width, next, state: "set" };
+    if (nextReference(numbering) === null) throw new NumberingTooLong();
+    this.#numbering.set(partnerId, numbering);
+    return numbering;
   }
 
   async listEndpoints(environment: string) {

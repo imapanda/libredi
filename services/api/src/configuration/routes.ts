@@ -13,12 +13,14 @@ import {
   Flow,
   FlowList,
   FlowUpdate,
+  InterchangeNumbering,
   Mapping,
   MappingList,
   MappingVersion,
   MappingVersionList,
   NewEndpoint,
   NewFlow,
+  NewInterchangeNumbering,
   NewMapping,
   NewMappingVersion,
   NewPartner,
@@ -31,6 +33,7 @@ import {
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
+import { nextReference } from "./model.ts";
 import {
   ConfigurationError,
   type ConfigurationService,
@@ -46,6 +49,10 @@ const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) =>
 });
 const partnerView = (partner: model.Partner) =>
   timestamps({ ...partner, identifiers: [...partner.identifiers] });
+const numberingView = (numbering: model.InterchangeNumbering) => ({
+  ...numbering,
+  nextReference: nextReference(numbering),
+});
 /** Only an administrator, who may change them, reads the whole web addresses of the settings (#469). */
 const endpointView = (endpoint: model.Endpoint, admin: boolean) =>
   timestamps({
@@ -185,6 +192,43 @@ export function registerConfigurationRoutes(
         }),
       );
       return partnerView(partner);
+    },
+  );
+
+  api.get(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: read,
+      schema: { params: EnvironmentIdParams, response: { 200: InterchangeNumbering } },
+    },
+    async (request) =>
+      numberingView(await config.numbering(request.params.environment, request.params.id)),
+  );
+  api.put(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: write,
+      schema: {
+        params: EnvironmentIdParams,
+        body: NewInterchangeNumbering,
+        response: { 200: InterchangeNumbering },
+      },
+    },
+    async (request) => {
+      const { environment, id } = request.params;
+      const { numbering } = await audited(
+        log,
+        request,
+        () => config.setNumbering(environment, id, request.body),
+        ({ partner, numbering: { prefix, width, next } }) => ({
+          action: "partner.numbering",
+          environment: partner.environment,
+          targetType: "partner",
+          targetId: partner.id,
+          details: { name: partner.name, prefix, width, next },
+        }),
+      );
+      return numberingView(numbering);
     },
   );
 

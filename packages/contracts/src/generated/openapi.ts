@@ -494,6 +494,105 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/partners/{id}/numbering": {
+      "get": {
+        "operationId": "getPartnerNumbering",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Say how the interchanges to a partner are numbered",
+        "description": "The reference of the next interchange (UNB 0020) that Libredi sends to this partner, its\nacknowledgements (CONTRL) included. Each environment has its own numbers: a partner of test\nand the same one in production are numbered apart.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The numbering.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterchangeNumbering"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setPartnerNumbering",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Set how the interchanges to a partner are numbered",
+        "description": "Before the first interchange, for a partner that received some from another EDI provider: give\na number after the provider's last one, written the same way. A partner refuses a reference it\nreceived already, or takes the interchange for a duplicate and drops it.\n\nUntil a number is given, it can be set again, back included. After, numbers only go forward\n(409), and the prefix and the width may still change. Without `next`, the next number stays;\nit is needed while the state is `unset` (400).\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "partner.numbering",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewInterchangeNumbering"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The numbering as set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterchangeNumbering"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/endpoints": {
       "get": {
         "operationId": "listEndpoints",
@@ -3067,6 +3166,77 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "InterchangeNumbering": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "width",
+          "next",
+          "nextReference",
+          "state"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{0,8}$",
+            "description": "Written before the number."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 14,
+            "description": "The digits of the number, padded with zeros; 0 for a number as it is."
+          },
+          "next": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of the next interchange."
+          },
+          "nextReference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The next reference as it will be written, such as `IC004712`. Null when the next number\ndoes not fit: no interchange leaves for this partner until it has more digits.\n"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unset",
+              "set",
+              "used"
+            ],
+            "description": "`unset`: nobody set it and no interchange was numbered, so the first one will be 1.\n`set`: an administrator set it, and no interchange was numbered since. `used`:\ninterchanges were numbered, or the counter was written in the database by hand or by a\nrestore, and the next number only goes forward.\n"
+          }
+        }
+      },
+      "NewInterchangeNumbering": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "width"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{0,8}$",
+            "description": "At most 14 characters with the number."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 14
+          },
+          "next": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99999999999999,
+            "description": "The number of the next interchange; the one it has when this is left out. Needed while the\nstate is `unset`.\n"
+          }
+        }
+      },
       "EndpointKind": {
         "type": "string",
         "enum": [
@@ -5330,6 +5500,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "token.rotate",
           "partner.create",
           "partner.update",
+          "partner.numbering",
           "endpoint.create",
           "endpoint.update",
           "endpoint.test",
