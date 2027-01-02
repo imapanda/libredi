@@ -101,7 +101,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   whose settings hold `envelope.test`, or a `fileNames` it does not know, which 1.0.0-rc.1 took:
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
-  reads the names of your test files.
+  reads the names of your test files. The `partner-files` check lists the production flows with
+  `envelope.test` or `fileNames`, which would send something else after the upgrade.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -249,6 +250,7 @@ say to run the script.
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
+| `partner-files` | The test mark and the names of what goes to partners (#604, #608) | Each enabled flow of production that says `envelope.test: true`, whose interchanges leave marked as tests and would be real ones; and each that says `fileNames: per-message`, for its interchanges or its CONTRLs, which 1.0.0-rc.1 passed over and which now adds the id of the message to their names. | A flow on trial: turn it off in production until the partner is ready for real orders, then remove `envelope.test` in test and promote it. A flow with `fileNames`: remove it in test and promote the flow, then upgrade; set it again when the partner expects such names. |
 
 ## Rules for changes
 
