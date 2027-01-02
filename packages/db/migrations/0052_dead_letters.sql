@@ -41,8 +41,8 @@ BEGIN
   SELECT m.state, EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id),
       m.error ->> 'code' IS NOT DISTINCT FROM 'CONTRL_REJECTED'
         OR EXISTS (SELECT FROM api.transitions t WHERE t.message_id = m.id AND t.to_state = 'delivered'),
-      m.error ->> 'code' IS NOT DISTINCT FROM 'UNCONFIRMED'
-        OR coalesce(p_reason ~ 'did not say whether it took the mail|past the point of no return', false)
+      p_queue = 'connectors_deliver' AND (m.error ->> 'code' IS NOT DISTINCT FROM 'UNCONFIRMED'
+        OR coalesce(p_reason ~ 'did not say whether it took the mail|past the point of no return', false))
     INTO message_state, replayed, received, unsure
     FROM api.messages m WHERE m.id = message_id::uuid;
   IF NOT FOUND THEN

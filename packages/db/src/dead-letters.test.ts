@@ -125,6 +125,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
       { code: "UNCONFIRMED", message: "it may have been sent" },
     ]);
     expect(await fate(DELIVER, unconfirmed)).toBe("unsure");
+    // Only the delivery is in doubt: a step of the worker for it is replayed, as for any other.
+    expect(await fate("messages", unconfirmed)).toBe("replay");
     expect(await fate(DELIVER, alertId())).toBe("alert");
     // A message past its retention: its file is gone too.
     expect(await fate(DELIVER, randomUUID().replace(/^(.{14})./, "$17"))).toBe("done");
@@ -368,6 +370,18 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       });
       expect(await left()).toHaveLength(2);
       expect(run("send", DELIVER, "--yes").out).toBe(`1 letters of ${DELIVER} sent again.\n`);
+      expect(run("purge", DELIVER, "--older-than", "1", "--yes").out).toBe(
+        `0 letters of ${DELIVER} removed.\n`,
+      );
+      expect(await left()).toEqual([unsure]);
+      // Named or not, a letter whose message was replayed since stays.
+      await message("received", unsure);
+      const last = await owner.query<{ id: string }>(
+        `SELECT max(msg_id)::text AS id FROM pgmq.q_${DELIVER}_dlq`,
+      );
+      expect(run("send", DELIVER, "--letter", last.rows[0]?.id ?? "", "--yes").out).toBe(
+        `0 letters of ${DELIVER} sent again.\n`,
+      );
       expect(await left()).toEqual([unsure]);
     });
 
