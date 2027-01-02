@@ -287,6 +287,10 @@ record that comes before any it can belong to is an error. Without a `parent`, t
 one list of the document, and nothing would say which pallet each was on: give one to every record
 that depends on the line above it.
 
+Only the place of a record says what it belongs to. Two files need another tool to group their lines
+first: one with every pallet before all the contents, even if each content repeats the number of its
+pallet, and one sorted in another order. Both would put the contents under the last pallet.
+
 ### Several documents in one file
 
 A reader returns every document a file holds, one at a time, as a mapping expects them:

@@ -228,8 +228,17 @@ export function addSigns(
   if (signs.decimalMark !== undefined) {
     options["decimalMark"] = signs.decimalMark;
     const choice = `decimals after ${quoted(signs.decimalMark)}`;
-    if (signs.otherMark === undefined) choices.add("sure", "/decimalMark", choice, because);
-    else {
+    if (signs.otherMark === undefined && !signs.doubtful) {
+      choices.add("sure", "/decimalMark", choice, because);
+    } else if (signs.otherMark === undefined) {
+      choices.add(
+        "likely",
+        "/decimalMark",
+        choice,
+        `${because}, which may be a version`,
+        `decimalMark: ${quoted(signs.decimalMark === "." ? "," : ".")}, if it is one`,
+      );
+    } else {
       choices.add(
         "likely",
         "/decimalMark",
@@ -415,11 +424,13 @@ function looksLikeNames(
   if (repeated) return undefined;
   const values = rest.flat().some((cell) => /^[+-]?[0-9]/.test(cell));
   if (twice !== undefined) {
-    // Names may come twice, and so may the values of a line: numbers under them tell.
-    if (!values) return undefined;
+    // Names may come twice, and so may the values of a line: digits under them tell, in a code such
+    // as A1 too, when no name has one.
+    const digits = (cells: readonly string[]) => cells.some((cell) => /[0-9]/.test(cell));
+    if (digits(first) || !digits(rest.flat())) return undefined;
     return {
       confidence: "guess",
-      because: `it holds texts only, where the other lines hold numbers or dates, although it has ${quoted(twice)} twice`,
+      because: `it holds no digit, where the other lines do, although it has ${quoted(twice)} twice`,
     };
   }
   return values

@@ -21,6 +21,8 @@ export interface NumberSigns {
   grouping?: ThousandsSeparator;
   /** A value with the other decimal mark: 1.500 may then be one and a half or fifteen hundred. */
   otherMark?: string;
+  /** Whether the values that show the decimal mark may all be versions or positions, such as 1.0. */
+  doubtful?: boolean;
 }
 
 /** What a column was taken for: the options of its description, and why. */
@@ -133,6 +135,8 @@ interface Shown {
   weight: number;
   by: string;
   thousands?: ThousandsSeparator;
+  /** Whether all of them may be versions. */
+  versions: boolean;
 }
 
 /**
@@ -163,7 +167,13 @@ export function numberSigns(values: Iterable<string>): NumberSigns {
         (groups[0] ?? "").length > 3)
     ) {
       const thousands = [...others][0] as ThousandsSeparator | undefined;
-      const known: Shown = shown.get(last) ?? { mark: last, weight: 0, by: value };
+      const known: Shown = shown.get(last) ?? {
+        mark: last,
+        weight: 0,
+        by: value,
+        versions: true,
+      };
+      if (!VERSION.test(value)) known.versions = false;
       known.weight += thousands === undefined ? (VERSION.test(value) ? 0.5 : 1) : 1_000_000;
       if (thousands !== undefined && known.thousands === undefined) {
         known.thousands = thousands;
@@ -193,6 +203,7 @@ export function numberSigns(values: Iterable<string>): NumberSigns {
     ...(by === undefined ? {} : { shownBy: by }),
     ...(grouped === undefined ? {} : { grouping: grouped.separator }),
     ...(other === undefined ? {} : { otherMark: other.by }),
+    ...(main?.versions ? { doubtful: true } : {}),
   };
 }
 
@@ -367,7 +378,8 @@ function asNumber(
   }
   const [only] = marks;
   const shows = own.decimalMark !== undefined || ownThousands !== undefined;
-  if (signs.otherMark !== undefined && !shows && (only === "." || only === ",")) {
+  const unsure = signs.otherMark !== undefined || signs.doubtful === true;
+  if (unsure && !shows && (only === "." || only === ",")) {
     return eitherWay(values, signs, only, options, allIn);
   }
   const other = values.find((value) => /^[+-]?0[0-9]/.test(value) || value.startsWith("+"));
@@ -423,7 +435,12 @@ function eitherWay(
   allIn: (style: NumberStyle) => boolean,
 ): ColumnGuess | undefined {
   const value = quoted(values.find((each) => each.includes(only)) as string);
-  const because = `${value} has ${quoted(only)} before exactly three digits, and the file has two decimal marks (${quoted(signs.shownBy ?? "")} and ${quoted(signs.otherMark ?? "")})`;
+  const shown = quoted(signs.shownBy ?? "");
+  const why =
+    signs.otherMark === undefined
+      ? `only values that may be versions show the decimal mark of the file (${shown})`
+      : `the file has two decimal marks (${shown} and ${quoted(signs.otherMark)})`;
+  const because = `${value} has ${quoted(only)} before exactly three digits, and ${why}`;
   const mark = signs.decimalMark ?? ".";
   if (only === mark) {
     if (!allIn({ decimalMark: only })) return undefined;

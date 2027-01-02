@@ -14,6 +14,7 @@ const KINDS = {
   failed: true,
   stuck: true,
   "missing-acknowledgement": true,
+  "acknowledgement-not-delivered": true,
   "certificate-expiring": true,
   "certificate-expired": true,
   "certificate-untrusted": true,

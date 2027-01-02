@@ -35,11 +35,11 @@ const DIFFERENT = perPage((page) => {
 /** The byte of each character above U+007F, where it is not its code point. */
 const BYTES = perPage((_page, encoding) => inverse(DIFFERENT[encoding]));
 
-/** The bytes to look at: those from 0xC0 are accented letters, and the same in Western Europe. */
-const CHANGED = perPage((_page, encoding) =>
-  [...DIFFERENT[encoding].keys()].some((byte) => byte >= 0xc0)
-    ? /[\u0080-\u00ff]/g
-    : /[\u0080-\u00bf]/g,
+/** The character of every byte, ASCII included. */
+const TABLES = perPage((page) =>
+  Uint16Array.from({ length: 256 }, (_, byte) =>
+    byte < 0x80 ? byte : page.charCodeAt(byte - 0x80),
+  ),
 );
 
 function perPage<T>(make: (page: string, encoding: SingleByte) => T): Record<SingleByte, T> {
@@ -148,14 +148,26 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
       where(0),
     );
   }
-  // Every byte is a character, the one of ISO-8859-1 but for the few that the encoding changes.
-  const latin1 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
-  const nul = latin1.indexOf("\0");
-  if (nul >= 0) throw new FormatError(NUL, where(nul));
-  const different = DIFFERENT[encoding];
-  const text = latin1.replace(CHANGED[encoding], (char, offset: number) => {
-    const byte = char.charCodeAt(0);
-    const code = different.get(byte) ?? byte;
+  const table = TABLES[encoding];
+  const offsetOf = (index: number) => index;
+  // Most files of Western Europe have none of the characters that their encoding changes: they are
+  // read as they are, in strings of one byte per character.
+  let same = true;
+  for (let offset = 0; offset < bytes.length; offset++) {
+    const byte = bytes[offset] as number;
+    if (byte === 0) throw new FormatError(NUL, where(offset));
+    if (table[byte] !== byte) same = false;
+  }
+  if (same) {
+    const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { text: file.toString("latin1"), offsetOf };
+  }
+  // One table and one pass: a replacement for each character would keep them all until the end, some
+  // 25 times the size of a file in Greek or Cyrillic.
+  const codes = new Uint16Array(bytes.length);
+  for (let offset = 0; offset < bytes.length; offset++) {
+    const byte = bytes[offset] as number;
+    const code = table[byte] as number;
     if (code === NONE) {
       const instead = INSTEAD[encoding];
       const hint = instead === undefined ? "" : `: the file may be in ${instead} or utf-8`;
@@ -164,9 +176,9 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
         where(offset),
       );
     }
-    return String.fromCharCode(code);
-  });
-  return { text, offsetOf: (index) => index };
+    codes[offset] = code;
+  }
+  return { text: Buffer.from(codes.buffer).toString("utf16le"), offsetOf };
 }
 
 /** Decodes a file in UTF-16 with the low byte first, which Windows programs call Unicode. */
