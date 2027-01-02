@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { createMappingPool, type MappingPool, mappingSource, type PoolOptions } from "./pool.ts";
+import {
+  createMappingPool,
+  type MappingPool,
+  mappingSource,
+  type PoolOptions,
+  timeFor,
+} from "./pool.ts";
 import { residentBytes } from "./resident.ts";
 import { example, exampleNames } from "./testing.ts";
 
@@ -238,16 +244,17 @@ describe("what a pool says of its workers", () => {
 
 describe("the time of a document", () => {
   it("is its own when its caller gives it one, for the worker and for the pool", async () => {
+    // The worker answers by itself, if it is given the time to; then a single step, which only the pool
+    // can stop.
+    const patient = pool({ size: 1, limits: { timeoutMs: 20_000 }, graceMs: 20_000 });
     const some = pool({ size: 1, limits: { timeoutMs: 20_000 } });
     const looping = mappingSource(one("($f := function($n){ $f($n) }; $f(1))"));
-    // A single step: the pool is who stops it.
     const stuck = mappingSource(one(`$match("${"a".repeat(40)}!", /(a+)+$/)`));
-    // The worker says at which field it was; the pool, which stops it from outside, cannot.
-    for (const [endless, field] of [
-      [looping, "a"],
-      [stuck, null],
+    for (const [from, endless, field] of [
+      [patient, looping, "a"],
+      [some, stuck, null],
     ] as const) {
-      await expect(some.runJson(endless, bytes("{}"), { timeoutMs: 100 })).rejects.toMatchObject({
+      await expect(from.runJson(endless, bytes("{}"), { timeoutMs: 100 })).rejects.toMatchObject({
         code: "TIMEOUT",
         field,
         message: expect.stringContaining("longer than 100 ms"),
@@ -281,17 +288,42 @@ describe("the time of a document", () => {
     },
   );
 
-  it("ends when its caller stops waiting for it, whatever time it has left", async () => {
-    const some = pool({ size: 1, limits: { timeoutMs: 20_000 } });
-    const looping = mappingSource(one("($f := function($n){ $f($n) }; $f(1))"));
-    await some.runJson(source, bytes("{}"));
-    const until = performance.now() + 200;
-    // Its time is not over: it may be sent again, which a TIMEOUT would forbid.
-    await expect(some.runJson(looping, bytes("{}"), { until })).rejects.toMatchObject({
+  // Of a thread, the pool knows only what the clock says.
+  it.each(["thread", "process"] as const)(
+    "ends when its caller stops waiting for it, whatever time it has left, isolation %s",
+    async (isolation) => {
+      const some = pool({ size: 1, isolation, limits: { timeoutMs: 20_000 } });
+      const looping = mappingSource(one("($f := function($n){ $f($n) }; $f(1))"));
+      await some.runJson(source, bytes("{}"));
+      const until = performance.now() + 200;
+      // Its time is not over: it may be sent again, which a TIMEOUT would forbid.
+      await expect(some.runJson(looping, bytes("{}"), { until })).rejects.toMatchObject({
+        code: "WORKER_FAILED",
+      });
+      expect(performance.now()).toBeGreaterThanOrEqual(until - 1);
+      expect(text(await some.runJson(source, bytes("{}")))).toBe('{"a":1}');
+    },
+  );
+
+  it("is not begun for a caller that has stopped waiting", async () => {
+    const slow = poolOf("setTimeout(() => answer(job), 300);", { size: 1 });
+    const first = slow.runJson(source, bytes("{}"));
+    const until = performance.now() + 50;
+    await expect(slow.runJson(source, bytes("{}"), { until })).rejects.toMatchObject({
       code: "WORKER_FAILED",
+      message: "No worker was free before the document was given up.",
     });
-    expect(performance.now()).toBeGreaterThanOrEqual(until - 1);
-    expect(text(await some.runJson(source, bytes("{}")))).toBe('{"a":1}');
+    await first;
+    // The worker was not stopped for it.
+    expect(started).toHaveLength(1);
+    expect(slow.workers()).toMatchObject({ idle: 1, stopping: 0 });
+  });
+
+  it("is in proportion to its size, and whole for a small one", () => {
+    const mib = 1024 * 1024;
+    expect([0, 1000, mib].map((size) => timeFor(size, 1000))).toEqual([1000, 1000, 1000]);
+    expect(timeFor(2.5 * mib, 1000)).toBe(2500);
+    expect(timeFor(8 * mib)).toBe(8000);
   });
 
   it.runIf(linux)(

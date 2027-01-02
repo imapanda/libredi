@@ -776,17 +776,18 @@ describe("the turn of a document", () => {
 
   it("gives a document the time that its size asks for, until its caller gives up", async () => {
     const archive = memoryArchive();
-    const replica = await startReplica(archive, { timeoutMs: 1000, maxInputBytes: 8_000_000 });
+    const replica = await startReplica(archive, { timeoutMs: 10_000, maxInputBytes: 8_000_000 });
     try {
       const run = vi.spyOn(replica.app.pool, "runJson");
       const small = await archive.put(encode({}));
+      // Three times as much, but no more than what its call leaves it.
       const large = await archive.put(encode({ text: "x".repeat(3 * 1024 * 1024 - 11) }));
       const before = performance.now();
       for (const { sha256 } of [small, large]) {
         expect((await post(replica, body(one("1"), sha256))).status).toBe(200);
       }
       const given = run.mock.calls.map(([, , options]) => options);
-      expect(given.map((options) => options?.timeoutMs)).toEqual([1000, 3000]);
+      expect(given.map((options) => options?.timeoutMs)).toEqual([10_000, 24_000]);
       for (const options of given) {
         expect(options?.until).toBeGreaterThan(before + 20_000);
         expect(options?.until).toBeLessThan(performance.now() + 25_000);
