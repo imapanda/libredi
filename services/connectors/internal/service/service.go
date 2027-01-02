@@ -208,8 +208,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
 		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints()), shadow: opt.Shadow}
 	if opt.Metrics != nil {
-		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
-			Set(map[bool]float64{true: 1}[s.shadow != ""])
+		s.metrics.shadowMode.Set(map[bool]float64{true: 1}[s.shadow != ""])
 	}
 	owner := cfg.ReplicaID
 	if owner == "" {
