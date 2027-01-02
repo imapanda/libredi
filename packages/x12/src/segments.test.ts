@@ -138,6 +138,14 @@ describe("where an interchange starts and ends", () => {
       offset: interchange([], 0).length + padding.length,
     });
     expect(error.detail).toContain('goes on with "X"');
+    // Before a good interchange it is the padding that is at fault, and not the ISA.
+    const between = failure(`${interchange([], 0)}\r\n\0${interchange([], 0)}`);
+    expect(between).toMatchObject({
+      code: "MISSING_ISA",
+      interchange: 1,
+      offset: interchange([], 0).length + 2,
+    });
+    expect(between.detail).toContain("goes on with byte 0x00, where only line breaks");
     expect(read(`${isa()}~${GS}~${padding}`)).toHaveLength(2);
     expect(failure(`${isa()}~ GS~`)).toMatchObject({ code: "INVALID_SEGMENT_TAG", segment: 2 });
   });

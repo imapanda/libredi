@@ -16,9 +16,9 @@ So Libredi holds the syntax of the envelope and this format, and no definition.
 - **You bring the definitions**: from your licence of the standard, or from the implementation guide
   your partner gave you. Whether you may turn them into a schema, and share it, is between you and
   their owner.
-- **Keep your schemas out of public places.** Do not open a pull request or an issue with one. The
-  repository refuses files named `*.x12-schema.yaml`, `*.x12-schema.json` and `*.sef` outside the
-  examples of the contract (`scripts/check-derived-data.sh`).
+- **Keep your schemas out of public places.** Do not open a pull request or an issue with one. A
+  check fails when the repository holds one, or a file named `*.sef`
+  (`scripts/check-derived-data.sh`), but it runs after the push, when the file is public already.
 - **The [example](examples/fictitious-orders.x12-schema.yaml) is invented** and describes nothing
   that exists. It mimics the shape of an order to show every part of the format.
 
@@ -112,8 +112,12 @@ transactionSets:
 - **A loop is opened by its first segment.** Each time that segment comes the loop starts again, so
   it has no `max` of its own and is always there. Loops can hold loops, 20 deep at most.
 - **Where a segment goes**: to the first place it fits that has room left, in the loop it follows,
-  then in the loops around it. Nothing is read ahead. Put `max` on everything that has one: a
-  segment that may come without limit never leaves its place to one of the same tag further on.
+  then in the loops around it. Nothing is read ahead, so a structure that has the same segment in two
+  places that can follow each other can be read in a way you did not mean. With an optional `QTX` at
+  the end of a loop and a required `QTX` after the loop, a single `QTX` is the one of the loop, and
+  the other is reported missing. Tell the two apart with `when`, or make the second one optional.
+- **Put `max` on everything that has one**: a segment that may come without limit never leaves its
+  place to one of the same tag further on.
 - `when` tells apart two places that take the same tag, by the value of an element:
   `{ segment: QPT, when: { element: 1, is: [BUYER] } }`. On the first segment of a loop it says
   which loop opens, which is how levels that all open with the same segment are written, one loop

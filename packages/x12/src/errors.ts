@@ -71,7 +71,10 @@ export const X12WriteErrorCode = {
   MissingIsa: "MISSING_ISA",
   /** ISA does not have its 16 elements. */
   InvalidIsa: "INVALID_ISA",
-  /** A tag is not two or three capital letters or digits starting with a letter, or is a second ISA. */
+  /**
+   * A tag is not two or three capital letters or digits starting with a letter, or the segment cannot
+   * be where it is: a second ISA, or anything after IEA.
+   */
   InvalidTag: "INVALID_TAG",
   /** The delimiters could not be read back: a letter, a digit, a space, or one character used twice. */
   InvalidDelimiters: "INVALID_DELIMITERS",

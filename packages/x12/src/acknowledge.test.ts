@@ -4,10 +4,12 @@ import {
   type AcknowledgementDocument,
   type AcknowledgeOptions,
   acknowledge,
+  acknowledgeInterchange,
   type InterchangeAcknowledgement,
   readSegments,
   validate,
 } from "./index.ts";
+import { MAX_RECORDS } from "./summary.ts";
 import { fictitious } from "./testing/fictitious-schema.ts";
 import { bytesOf, GS, interchange, isa, textOf } from "./testing/helpers.ts";
 
@@ -116,6 +118,35 @@ describe("the answer to an interchange", () => {
     expect(tags.filter((s) => s.tag === "GS").map((s) => s.text(6))).toEqual(["5", "6"]);
     expect(tags.at(-1)?.text(1)).toBe("2");
   });
+
+  it("is the same from the summary of a validation, its numbers taken in between", () => {
+    const text = interchange([...group(set("0001")), ...group(set("0001", ["QHD*X"]))], 2)
+      .replace(/GS(.*?)\*1\*Q\*/, "GS$1*2*Q*")
+      .replace("GE*1*1", "GE*1*2");
+    const { interchanges } = validate(bytesOf(text), { schemas: [fictitious], summary: true });
+    const summary = interchanges[0] as (typeof interchanges)[number];
+    const numbers = ["8", "9", "10"];
+    expect(numbers).toHaveLength(summary.groups.length + 1);
+    const take = (): (() => string) => {
+      let next = 0;
+      return () => numbers[next++] as string;
+    };
+    const one = acknowledgeInterchange(summary, { ...options, controlNumber: take() });
+    expect(one.bytes).not.toBeNull();
+    expect(one).toEqual(answer(text, { controlNumber: take() }));
+  });
+
+  it("is written for more transaction sets than a call can have arguments", () => {
+    const count = 130_000;
+    const text = interchange([
+      GS,
+      ..."ST~SE~".repeat(count).split("~").slice(0, -1),
+      `GE*${count}*1`,
+    ]);
+    const one = answer(text);
+    expect(one).toMatchObject({ outcome: "rejected", notAnswered: null });
+    expect(told(one).at(-1)).toBe(`QAZ*NO*${count}*${count}*0`);
+  });
 });
 
 describe("what it says of the transaction sets", () => {
@@ -213,7 +244,10 @@ describe("what gets no answer", () => {
       GS.replace("QQQ", "QF").replace("*1*Q*", "*2*Q*"),
       "GE*0*2",
     ];
-    expect(told(answer(interchange(mixed, 2)))[0]).toBe("QAG*QQQ*1*Q00100");
+    const some = answer(interchange(mixed, 2));
+    expect(told(some)[0]).toBe("QAG*QQQ*1*Q00100");
+    expect(some.groups.map((one) => one.answered)).toEqual([true, false]);
+    expect(second.groups.map((one) => one.answered)).toEqual([false]);
   });
 
   it("is an interchange without a group that says its number", () => {
@@ -226,6 +260,32 @@ describe("what gets no answer", () => {
     expect(answer(interchange([GS.replace("*1*Q*", "**Q*"), "GE*0*1"])).notAnswered).toBe(
       "no_group",
     );
+  });
+
+  it("is a group without a number beside one that has it, and the result says so", () => {
+    const text = interchange([...group(set("0001")), GS.replace("*1*Q*", "**Q*"), "GE*0*2"], 2);
+    const one = answer(text);
+    expect(one.notAnswered).toBeNull();
+    expect(one.groups.map((each) => [each.answered, each.outcome])).toEqual([
+      [true, "accepted"],
+      [false, "rejected"],
+    ]);
+  });
+
+  it("is a file with more transaction sets than a summary holds", () => {
+    const body = (count: number): string =>
+      interchange([GS, ..."ST~SE~".repeat(count).split("~").slice(0, -1), `GE*${count}*1`]);
+    // One record is for the group.
+    const [summary] = acknowledge(bytesOf(body(MAX_RECORDS)), options).interchanges;
+    expect(summary).toMatchObject({
+      bytes: null,
+      notAnswered: "too_many_transaction_sets",
+      outcome: "rejected",
+      summary: { truncated: true },
+    });
+    expect(summary?.groups[0]?.accepted).toHaveLength(MAX_RECORDS - 1);
+    // What is wrong with the one left out is told of its group.
+    expect(summary?.groups[0]?.summary.errorCount).toBeGreaterThan(0);
   });
 
   it("is a file that holds no interchange", () => {
@@ -243,6 +303,12 @@ describe("what gets no answer", () => {
     });
     const long = answer(interchange(group(set("0001"))), { controlNumber: () => "1234567890" });
     expect(long.problem).toContain("ISA13 (the interchange control number) takes 9 bytes");
+    const two = interchange([...group(set("0001")), ...group(set("0002"))], 2);
+    const same = answer(
+      two.replace(/\*1\*Q\*(.*)\*1\*Q\*/, "*1*Q*$1*2*Q*").replace(/1~IEA/, "2~IEA"),
+    );
+    expect(same).toMatchObject({ bytes: null, notAnswered: "not_writable" });
+    expect(same.problem).toContain("7");
   });
 });
 

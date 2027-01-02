@@ -487,12 +487,27 @@ class Reader {
         1,
       );
     }
+    if (this.#interchange === null) {
+      throw this.#stop(
+        X12ReadErrorCode.MissingIsa,
+        `The file does not start with an ISA segment, but with ${describeByte(bytes[at] as number)}`,
+        at,
+        1,
+      );
+    }
+    // Padding can be at the end of the file only. What comes after it is at fault, unless that is
+    // the ISA that had to come: then the padding is.
+    const next = this.#paddingEnd();
+    const beforeIsa = bytes[next] === 0x49 && bytes[next + 1] === 0x53 && bytes[next + 2] === 0x41;
+    const fault = beforeIsa ? at : next;
     throw this.#stop(
       X12ReadErrorCode.MissingIsa,
-      this.#interchange === null
-        ? `The file does not start with an ISA segment, but with ${describeByte(bytes[at] as number)}`
-        : `After the IEA segment of interchange ${this.#interchange.index + 1} the file goes on with ${describeByte(bytes[this.#paddingEnd()] as number)}, where only the ISA segment of another interchange can be`,
-      this.#interchange === null ? at : this.#paddingEnd(),
+      `After the IEA segment of interchange ${this.#interchange.index + 1} the file goes on with ${describeByte(bytes[fault] as number)}, where only ${
+        beforeIsa
+          ? "line breaks can stand before the next ISA segment"
+          : "the ISA segment of another interchange can be"
+      }`,
+      fault,
       1,
     );
   }

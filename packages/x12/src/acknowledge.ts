@@ -36,17 +36,21 @@ export type NotAnswered =
   | "no_group"
   /** It holds acknowledgements only, which are never acknowledged. */
   | "is_acknowledgement"
+  /** It is one of a file with too many groups and transaction sets for its summary to hold them all. */
+  | "too_many_transaction_sets"
   /** The answer could not be written, or would not be valid itself: see `problem`. */
   | "not_writable";
 
-export interface AcknowledgeOptions extends Omit<ValidateOptions, "summary"> {
+export interface AnswerOptions {
   /** The `acknowledgement` of a schema: `schema.document.acknowledgement`. */
   readonly layout: AcknowledgementDocument;
   /** What ISA says in the answers that the partner's own ISA does not tell. */
   readonly agreement: IsaAgreement;
   /**
-   * The control number of an answer: asked for once for its interchange, and once for each of its groups.
-   * They come from the numbering of the flow, never from the file that is answered.
+   * The control number of an answer: asked for once for its interchange, and once for each group it answers,
+   * so once more than `summary.groups` has at most. They come from the numbering of the flow, never from the
+   * file that is answered, and no two groups may have the same. An answer that cannot be written has used
+   * its numbers too.
    */
   readonly controlNumber: (level: "interchange" | "group", answered: InterchangeSummary) => string;
   /** The date and time of the answers. Default: now. They are written in UTC. */
@@ -60,9 +64,16 @@ export interface AcknowledgeOptions extends Omit<ValidateOptions, "summary"> {
   readonly lineBreak?: string;
 }
 
+export interface AcknowledgeOptions extends AnswerOptions, Omit<ValidateOptions, "summary"> {}
+
 export interface GroupAcknowledgement {
   readonly summary: GroupSummary;
   readonly outcome: Outcome;
+  /**
+   * The answer names this group. False for a group of acknowledgements, and for one that does not say its
+   * number, which an answer has no way to name; always false when there is no answer.
+   */
+  readonly answered: boolean;
   /** For each transaction set of the group, in order. */
   readonly accepted: readonly boolean[];
 }
@@ -85,30 +96,36 @@ export interface AcknowledgeResult {
 }
 
 /**
- * Validates a file and answers each of its interchanges, with one acknowledgement for each of its groups.
+ * Validates a file and answers each of its interchanges: {@link validate} with a summary, then
+ * {@link acknowledgeInterchange} for each. A service that takes its control numbers from a database calls
+ * the two itself, and asks for the numbers in between.
+ */
+export function acknowledge(bytes: Uint8Array, options: AcknowledgeOptions): AcknowledgeResult {
+  const now = options.now ?? new Date();
+  const report = validate(bytes, { ...options, summary: true });
+  return {
+    report,
+    interchanges: report.interchanges.map((summary) =>
+      acknowledgeInterchange(summary, { ...options, now }),
+    ),
+  };
+}
+
+/**
+ * Answers an interchange from what its validation found, with one acknowledgement for each of its groups.
  *
  * - A transaction set with an error is rejected; a warning rejects nothing.
  * - A group is accepted, partly accepted or rejected after its transaction sets. An error of its own (its GS,
  *   its GE, its count) rejects it whole, and so does an error of its interchange: a partner whose file was
  *   cut off sends it again whole.
  * - Groups of acknowledgements are not answered, or two gateways would answer each other for ever.
- * - An answer is checked before it is given: one that is not valid itself is `not_writable`.
+ * - The envelope of an answer is checked before it is given: one with any fault, two groups of the same
+ *   number included, is `not_writable`. Whether its segments are what the partner expects is for the layout:
+ *   validate an answer against a schema of the acknowledgement when you write one.
  */
-export function acknowledge(bytes: Uint8Array, options: AcknowledgeOptions): AcknowledgeResult {
-  const { layout, agreement, controlNumber, now, rejected, lineBreak, ...validateOptions } =
-    options;
-  const report = validate(bytes, { ...validateOptions, summary: true });
-  const date = now ?? new Date();
-  return {
-    report,
-    interchanges: report.interchanges.map((summary) => answer(summary, options, date)),
-  };
-}
-
-function answer(
+export function acknowledgeInterchange(
   summary: InterchangeSummary,
-  options: AcknowledgeOptions,
-  now: Date,
+  options: AnswerOptions,
 ): InterchangeAcknowledgement {
   const groups = summary.groups.map((group) =>
     decide(group, options.rejected === true || summary.errorCount > 0),
@@ -128,14 +145,17 @@ function answer(
     notAnswered,
     problem,
   });
+  if (summary.truncated) {
+    return none("too_many_transaction_sets");
+  }
   const named = groups.filter((group) => group.summary.controlNumber !== "");
-  const answered = named.filter((group) => group.summary.type !== options.layout.group);
-  if (answered.length === 0) {
+  const answered = new Set(named.filter((group) => group.summary.type !== options.layout.group));
+  if (answered.size === 0) {
     return none(named.length === 0 ? "no_group" : "is_acknowledgement");
   }
   let bytes: Uint8Array;
   try {
-    bytes = write(summary, answered, options, now);
+    bytes = write(summary, [...answered], options);
   } catch (error) {
     if (error instanceof X12WriteError) {
       return none("not_writable", error.message);
@@ -143,9 +163,17 @@ function answer(
     throw error;
   }
   const own = validate(bytes, { encoding: summary.encoding, maxIssues: 1 });
-  return own.valid
-    ? { summary, outcome, groups, bytes, notAnswered: null, problem: null }
-    : none("not_writable", own.issues[0]?.message ?? "the answer is not valid");
+  if (own.issueCount > 0) {
+    return none("not_writable", own.issues[0]?.message ?? null);
+  }
+  return {
+    summary,
+    outcome,
+    groups: groups.map((group) => ({ ...group, answered: answered.has(group) })),
+    bytes,
+    notAnswered: null,
+    problem: null,
+  };
 }
 
 function decide(summary: GroupSummary, rejectedWhole: boolean): GroupAcknowledgement {
@@ -154,6 +182,7 @@ function decide(summary: GroupSummary, rejectedWhole: boolean): GroupAcknowledge
   return {
     summary,
     accepted,
+    answered: false,
     outcome: overall(
       accepted.map((one) => (one ? "accepted" : "rejected")),
       isRejected,
@@ -173,13 +202,11 @@ function overall(parts: readonly Outcome[], rejected: boolean): Outcome {
 function write(
   received: InterchangeSummary,
   groups: readonly GroupAcknowledgement[],
-  { layout, agreement, controlNumber, lineBreak }: AcknowledgeOptions,
-  now: Date,
+  { layout, agreement, controlNumber, lineBreak, now = new Date() }: AnswerOptions,
 ): Uint8Array {
   const { header } = received;
-  const segments: SegmentData[] = [];
   const interchangeNumber = controlNumber("interchange", received);
-  segments.push(
+  const segments: SegmentData[] = [
     isaData({
       ...agreement,
       sender: { qualifier: header.receiverQualifier, id: header.receiver },
@@ -190,7 +217,7 @@ function write(
       usage: header.usage,
       instead: header.repetition,
     }),
-  );
+  ];
   for (const group of groups) {
     const { summary } = group;
     const number = controlNumber("group", received);
@@ -205,9 +232,12 @@ function write(
         agency: clean(summary.agency),
         version: layout.version ?? clean(summary.version),
       }),
-      ...setData(layout.transactionSet, "0001", undefined, body(group, layout)),
-      { tag: "GE", elements: ["1", number] },
     );
+    // One by one: a group can have more segments than a call can have arguments.
+    for (const segment of setData(layout.transactionSet, "0001", undefined, body(group, layout))) {
+      segments.push(segment);
+    }
+    segments.push({ tag: "GE", elements: ["1", number] });
   }
   segments.push({ tag: "IEA", elements: [String(groups.length), interchangeNumber] });
   return serializeData({

@@ -2,6 +2,8 @@
 
 The ANSI X12 engine of Libredi. It reads, checks and writes the **envelope** of an X12 file:
 interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters.
+With a schema **you** supply, it also checks what the transaction sets hold and writes the functional
+acknowledgement of a file.
 The file is in memory, up to 2 GiB; reading and checking it takes the memory of one segment more,
 whatever its size. Every function runs to its end without a pause: in a service, read a large file
 in a worker thread (2 GiB take several seconds).
@@ -9,13 +11,14 @@ in a worker thread (2 GiB take several seconds).
 **It knows no transaction set.** The X12 standard is copyrighted, and its transaction sets, its
 dictionaries of segments and elements and its code lists may not be redistributed. None of them is
 here, nor in the samples: the engine holds the syntax of the envelope, described in our own words,
-and what a transaction set holds is to come from a schema the user supplies
-([ADR 7](../../docs/adr/0007-standards-licensing.md)). The schemas, the acknowledgement and the
-command line are the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no
-service uses this package yet.
+and what a transaction set holds comes from a [schema](../../contracts/x12-schema/README.md) the user
+writes ([ADR 7](../../docs/adr/0007-standards-licensing.md)). The command line and the mappings are
+the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no service uses this
+package yet.
 
-Like the other packages it is private to the monorepo and exports its TypeScript source. It has no
-dependency. Its shape is the one of [`@libredi/edifact`](../edifact/README.md): bytes in, a stream
+Like the other packages it is private to the monorepo and exports its TypeScript source. The engine
+has no dependency; only `@libredi/x12/schema`, which loads a schema, has one (Ajv). Its shape is the
+one of [`@libredi/edifact`](../edifact/README.md): bytes in, a stream
 out, one validator whose issues have the same fields.
 
 ## Read
@@ -109,13 +112,76 @@ step.
 
 - The control numbers of groups and interchanges are compared as numbers (`1` is `000000001`), those
   of transaction sets as written. One used twice in its group or interchange is a warning.
-- `valid` means that the file can be read and that its envelopes are well formed. Whether the
-  qualifiers, the versions and the flags of ISA and GS are the ones you expect is for you to check:
-  their codes belong to the standard.
+- `valid` means that the file can be read and that its envelopes are well formed, and its
+  transaction sets too when there are schemas. Whether the qualifiers, the versions and the flags of
+  ISA and GS are the ones you expect is for you to check: their codes belong to the standard.
 - `complete` is false when a problem stopped the check, and `stoppedBy` is that problem: one tag
   that is not valid, and nothing after it has been checked.
 - `maxIssues` (1,000) is how many issues are kept; all are counted. An issue has the `interchange`
   of the file it is in, from 0, and its `position` counts within that.
+
+### With your schemas
+
+```ts
+import { validate } from "@libredi/x12";
+import { loadSchema } from "@libredi/x12/schema";
+
+// The document is plain data: read your YAML or JSON file with the parser you have.
+const schema = loadSchema(document); // throws an X12SchemaError that lists all its `problems`
+const report = validate(bytes, { schemas: [schema] });
+```
+
+The [format of a schema](../../contracts/x12-schema/README.md) has its own page, with an invented
+example. Each transaction set is checked against the first schema that has the version of its group
+and its type: the segments and loops, their order and their number, and for every element whether it
+must be there, its repetitions, its type, its length, its code and the rules between elements. An
+element is named in the messages by the name your schema gives it.
+
+- **A transaction set that no schema describes is a warning**, `TRANSACTION_SET_NOT_CHECKED`, so
+  `valid` does not say that everything was checked: look for that code when it matters.
+- The transaction sets are checked a segment at a time, and nothing is read ahead. Each segment goes
+  to the first place it fits; the contract says what that means for a segment that has several.
+- A schema is code you trust: loading it takes the time and the memory its size asks for.
+
+## Acknowledge
+
+```ts
+import { acknowledge } from "@libredi/x12";
+
+const { report, interchanges } = acknowledge(bytes, {
+  schemas: [schema],
+  layout: schema.document.acknowledgement!, // a schema need not have one
+  agreement: {
+    authorization: { qualifier: "Q0" },
+    password: { qualifier: "Q0" },
+    acknowledgementRequest: "Q",
+  },
+  controlNumber: (level) => next(level), // "interchange" or "group", from your own numbering
+});
+for (const { outcome, bytes, notAnswered, problem } of interchanges) {
+  // outcome: "accepted", "partlyAccepted" or "rejected"
+  // bytes: the answer, an interchange of its own, or null, and then notAnswered says why
+}
+```
+
+Each interchange gets an answer that goes back to its sender, with the same delimiters and one
+acknowledgement for each group. **Which segments and codes say it is part of the standard, so they
+come from the `acknowledgement` of your schema**, as templates filled with what the validation found.
+
+- **A transaction set with an error is rejected, a warning rejects nothing.** An error of a group or
+  of its interchange (a count, a control number, a file that is cut) rejects every transaction set
+  in it. `rejected: true` rejects a file that your own system did not take.
+- **Acknowledgements are never acknowledged**, or two gateways would answer each other for ever. They
+  are the groups whose type is the `group` of the layout.
+- **No answer** (`bytes` is null) is given to an interchange with no group that says its number
+  (`no_group`), with acknowledgements only (`is_acknowledgement`), of a file with more than 500,000
+  groups and transaction sets (`too_many_transaction_sets`), or whose answer could not be read
+  (`not_writable`, and `problem` says what is wrong with it). `answered` tells it for each group.
+- **The answer is checked as an envelope, not against a schema.** When you write a layout, validate
+  a few answers against a schema of the acknowledgement itself.
+- **Control numbers from a database** cannot be asked for in the middle of a call. Validate with
+  `{ summary: true }`, take one number for the interchange and one for each of its groups, then call
+  `acknowledgeInterchange(summary, options)` for each of `report.interchanges`.
 
 ## Write
 
@@ -158,7 +224,10 @@ fault.
   written without this package: read, validated, written back byte for byte, and cut at every byte;
 - [fast-check](https://fast-check.dev) properties on interchanges written from a model, with any
   delimiters, line breaks and values, by a second writer that is plain string work;
-- fuzzing (`src/fuzz.test.ts`): the samples cut, joined and edited, and noise. 300 seeded runs of
+- random structures and lists of segments, on which the checker must agree with a regular expression
+  made from the structure;
+- fuzzing (`src/fuzz.test.ts`): the samples cut, joined and edited, and noise, without and with the
+  invented schema, their acknowledgements, and that schema with values changed. 300 seeded runs of
   each property here, 20,000 in the CI (see [Performance](../../docs/performance.md#fuzzing)).
 
 ## Benchmark

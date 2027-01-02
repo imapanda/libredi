@@ -449,6 +449,12 @@ export function serializeData(data: InterchangeData, options: SerializeOptions =
           : "A tag is a capital letter and one or two capital letters or digits",
       );
     }
+    if (data.segments[index - 1]?.tag === "IEA") {
+      throw writer.error(
+        X12WriteErrorCode.InvalidTag,
+        "IEA ends the interchange, and nothing can follow it: a reader would refuse the file",
+      );
+    }
     writer.ascii(segment.tag);
     if (index === 0) {
       writeIsa(segment, delimiters, writer);

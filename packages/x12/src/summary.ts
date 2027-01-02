@@ -68,9 +68,19 @@ export interface InterchangeSummary extends Faults {
   readonly header: InterchangeHeader;
   readonly delimiters: Delimiters;
   readonly encoding: Encoding;
+  /**
+   * The file has more than 500,000 groups and transaction sets, and `groups` does not hold the ones of this
+   * interchange after that. Their errors are still counted, in the group or the interchange they are in.
+   */
+  readonly truncated: boolean;
   readonly groups: readonly GroupSummary[];
 }
 
+/**
+ * Most groups and transaction sets kept of a file. One takes 150 bytes of memory, and can be 6 bytes of a
+ * file: without a limit, a small file that is made for it would fill the memory.
+ */
+export const MAX_RECORDS = 500_000;
 /** Most codes kept of what is wrong with something as a whole. */
 const MAX_CODES = 20;
 /** Most errors kept with their place: in a transaction set, and in a file. */
@@ -109,6 +119,7 @@ export class Summaries implements EnvelopeListener {
   #group: OpenGroup | null = null;
   #set: OpenSet | null = null;
   #details = 0;
+  #records = 0;
 
   openInterchange(isa: Segment): void {
     const { index, header, delimiters, encoding } = isa.interchange;
@@ -117,6 +128,7 @@ export class Summaries implements EnvelopeListener {
       header,
       delimiters,
       encoding,
+      truncated: false,
       errorCount: 0,
       errors: [],
       groups: [],
@@ -126,7 +138,23 @@ export class Summaries implements EnvelopeListener {
     this.list.push(this.#interchange);
   }
 
+  /** Whether there is room for one more; what it would have held is then told of what it is in. */
+  #hasRoom(): boolean {
+    if (this.#records < MAX_RECORDS) {
+      this.#records++;
+      return true;
+    }
+    if (this.#interchange !== null) {
+      this.#interchange.truncated = true;
+    }
+    return false;
+  }
+
   openGroup(gs: Segment | null): void {
+    if (!this.#hasRoom()) {
+      this.#group = null;
+      return;
+    }
     this.#group = {
       opened: gs !== null,
       type: fact(gs, 1),
@@ -144,6 +172,10 @@ export class Summaries implements EnvelopeListener {
   }
 
   openSet(st: Segment): void {
+    if (!this.#hasRoom()) {
+      this.#set = null;
+      return;
+    }
     this.#set = {
       first: st.number,
       type: fact(st, 1),

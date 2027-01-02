@@ -10,8 +10,11 @@ import type { Segment } from "./segments.ts";
  * One segment alone tells where it belongs, and nothing is read ahead. Its place is the first node that
  * it fits and that has room left: in the loop it follows, from the node that loop is at, then in each
  * loop around it. Going there ends the loops in between and passes over nodes, whose required ones are
- * then missing. Only when every node it fits is full is it one too many, in the innermost of them: a
- * transaction set that can be read without a fault is always read so.
+ * then missing. Only when every node it fits is full is it one too many, in the innermost of them.
+ *
+ * So a fault is found in every list of segments that the structure does not allow. In one that it allows,
+ * none is found when each tag has one place; when a tag has several, the place taken can turn out to be the
+ * wrong one further on, and the contract says how to write such a structure.
  *
  * A segment that fits nowhere is out of order when the structure has it somewhere, unknown otherwise,
  * and it is left out of the count, so that one stray segment is one issue.

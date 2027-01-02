@@ -1,7 +1,9 @@
 export {
   type AcknowledgeOptions,
   type AcknowledgeResult,
+  type AnswerOptions,
   acknowledge,
+  acknowledgeInterchange,
   type GroupAcknowledgement,
   type InterchangeAcknowledgement,
   type NotAnswered,
