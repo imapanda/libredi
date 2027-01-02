@@ -94,6 +94,7 @@ type checker struct{ timeout, total time.Duration }
 func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener, found func(Check)) {
 	ctx, cancel := context.WithTimeout(ctx, c.total)
 	defer cancel()
+	end, _ := ctx.Deadline()
 	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), Timeout: c.timeout, trusted: true}
 	var one sync.Mutex
 	report := func(name string, check Check) {
@@ -114,7 +115,9 @@ func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(strin
 		case slots <- struct{}{}:
 		case <-ctx.Done():
 		}
-		if ctx.Err() != nil {
+		// By the clock too: on a busy machine the context ends a little after its time, and every endpoint
+		// of that moment would be said not to answer.
+		if ctx.Err() != nil || !time.Now().Before(end) {
 			report(name, Check{Level: Fail, Message: "not tested: the time of the whole check ran out",
 				Next: "fix the endpoints that do not answer, then run it again"})
 			continue
