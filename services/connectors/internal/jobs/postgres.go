@@ -130,7 +130,7 @@ func (p *Postgres) Commit(ctx context.Context, c Claim, lease time.Duration) (bo
 	return p.setVT(ctx, c, lease, `, headers = coalesce(headers, '{}') || '{"`+committed+`": true}'`)
 }
 
-// Defer implements Queue: read_ct goes back to what it was before the claim.
+// Defer implements Queue: read_ct goes back to what it was before the claim, and the mark of Commit goes.
 func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
