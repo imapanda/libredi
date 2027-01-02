@@ -351,6 +351,7 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 		mime822("orders@partner.test", "2@partner.test", headers, body),
 		mime822("orders@partner.test", "3@partner.test", undecodable, undecodableBody),
 		mime822("orders@partner.test", "4@partner.test", tooMany, tooManyBody),
+		mime822("orders@partner.test", "5@partner.test", nestedHeader, nested(2000)),
 	)
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
@@ -370,16 +371,46 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	for _, want := range []string{"no file in the mail", `unknown transfer encoding "x-uuencode"`,
-		"101 files in the mail, over the limit of 100", "moved to Errors"} {
+		"101 files in the mail, over the limit of 100", "parts nested more than 20 deep", "moved to Errors"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error does not say %q: %v", want, err)
 		}
 	}
-	if n := mailboxCount(t, user, "Errors"); n != 4 {
-		t.Fatalf("%d messages in Errors, want 4", n)
+	if n := mailboxCount(t, user, "Errors"); n != 5 {
+		t.Fatalf("%d messages in Errors, want 5", n)
 	}
 	if n := mailboxCount(t, user, "INBOX"); n != 0 {
 		t.Fatalf("%d messages left in INBOX", n)
+	}
+}
+
+const nestedHeader = "Content-Type: multipart/mixed; boundary=b1"
+
+// nested is the body of a mail of multiparts one inside the other, depth of them with the mail's
+// own (nestedHeader), the deepest holding one file.
+func nested(depth int) string {
+	var b strings.Builder
+	for i := 1; i < depth; i++ {
+		fmt.Fprintf(&b, "--b%d\nContent-Type: multipart/mixed; boundary=b%d\n\n", i, i+1)
+	}
+	fmt.Fprintf(&b, "--b%d\nContent-Type: application/edifact\n\nUNH+1+ORDERS'\n", depth)
+	for i := depth; i > 0; i-- {
+		fmt.Fprintf(&b, "--b%d--\n", i)
+	}
+	return b.String()
+}
+
+// A mail whose parts are nested up to maxNesting is read; one part deeper, it is refused before
+// its parts are read.
+func TestCountFilesBoundsTheNestingOfParts(t *testing.T) {
+	mail := func(depth int) []byte {
+		return []byte(strings.ReplaceAll("From: orders@partner.test\nMIME-Version: 1.0\n"+nestedHeader+"\n\n"+nested(depth), "\n", "\r\n"))
+	}
+	if n, err := countFiles(mail(maxNesting)); n != 1 || err != nil {
+		t.Fatalf("%d parts deep: %d files, %v; want its file", maxNesting, n, err)
+	}
+	if n, err := countFiles(mail(maxNesting + 1)); n != 0 || !errors.Is(err, errNesting) {
+		t.Fatalf("%d parts deep: %d files, %v; want %v", maxNesting+1, n, err, errNesting)
 	}
 }
 
