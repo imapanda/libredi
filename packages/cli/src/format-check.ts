@@ -156,7 +156,8 @@ function tryExport(
       documents: [],
     };
   }
-  const cut = "files" in format && Object.values(files).some(endsInALine);
+  const cut =
+    "files" in format && Object.values(files).some((bytes) => endsInALine(bytes, format.encoding));
   const read = {
     file: label,
     reads: true,
@@ -181,9 +182,12 @@ function tryExport(
 }
 
 /** Whether a file of lines stops before the end of its last one. */
-const endsInALine = (bytes: Uint8Array): boolean =>
-  // In UTF-16, a zero byte follows the one of the line feed.
-  bytes.length > 0 && bytes.at(-1) !== 0x0a && !(bytes.at(-1) === 0 && bytes.at(-2) === 0x0a);
+function endsInALine(bytes: Uint8Array, encoding: string): boolean {
+  if (bytes.length === 0) return false;
+  // A character of UTF-16 has two bytes, and the last one of another may be the one of a line feed.
+  if (encoding === "utf-16le") return bytes.at(-1) !== 0 || bytes.at(-2) !== 0x0a;
+  return bytes.at(-1) !== 0x0a;
+}
 
 /** Throws when a file cannot be read: a folder opens, and only fails once it is read. */
 async function openable(path: string): Promise<void> {
@@ -215,11 +219,19 @@ function lineOf(result: Result): string {
   return `${result.file}: ${parts.join("; ")}`;
 }
 
+const KINDS = {
+  string: "text",
+  date: "date",
+  decimal: "number",
+  integer: "number",
+  boolean: "value",
+} as const;
+
 /** What the files hold at one value, for a person to recognize. */
 function seenLine(value: SeenValue): string {
   const { place, count: times, from = "", to = from, type } = value;
   const where = `  ${place} (${pathOf(value)}): `;
-  const values = count(times, type === "string" ? "text" : type === "date" ? "date" : "number");
+  const values = count(times, KINDS[type]);
   if (type === "string" || type === "boolean")
     return `${where}${values}, the first ${quoted(from)}`;
   const range = times === 1 ? from : from === to ? `all ${from}` : `from ${from} to ${to}`;

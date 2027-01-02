@@ -160,6 +160,34 @@ files:
     );
   });
 
+  it("looks at the last character, and not at the last byte, in UTF-16", async () => {
+    const wide = await write(
+      "wide.yaml",
+      (await readFile(description, "utf8")).replace("encoding: utf-8", "encoding: utf-16le"),
+    );
+    const line = (end: string) => `${HEADER}PO-1;15/10/2030;A;1;${end}`;
+    const path = join(work, "wide.csv");
+    // The last byte of this letter is the one of a line feed in other encodings.
+    for (const [end, cut] of [
+      ["\n", false],
+      ["\u0a05", true],
+      ["B\n", false],
+    ] as const) {
+      await writeFile(path, Buffer.from(line(end), "utf16le"));
+      const { out } = await check(wide, path);
+      expect(out.includes("its last line has no end"), JSON.stringify(end)).toBe(cut);
+    }
+  });
+
+  it("does not call a yes or a no a number", async () => {
+    const paid = await write(
+      "paid.yaml",
+      "formatVersion: 1\nformat: json\nlayout: lines\nfields: [{ path: paid, field: paid, type: boolean }]\n",
+    );
+    const file = await write("paid.jsonl", '{"paid":true}\n{"paid":false}\n');
+    expect((await check(paid, file)).out).toContain('/paid (paid): 2 values, the first "true"');
+  });
+
   it("fails when no file gives a document, as with the name of another element", async () => {
     const text = await readFile(DESPATCHES, "utf8");
     const other = await write("other.yaml", text.replace("root: Despatch", "root: Delivery"));
