@@ -143,6 +143,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `CONTRL_NOT_UNDERSTOOD` | The CONTRL does not say accepted, rejected or received of each interchange it names: none of it was applied, as it could be a rejection | Ask the partner what it means, and for a correct one ([details](validation-errors.md#contrl_not_understood)) |
 | `CONTRL_NO_PARTNER`, `CONTRL_SENDER_NOT_PARTNER`, `CONTRL_SENDER_AMBIGUOUS` | The CONTRL came through an endpoint of no partner, or its sender is not (only) that partner's | *Endpoints* or *Partners*, as for a file, then replay the CONTRL |
 | `NOT_A_CONTRL`, `EMPTY_INTERCHANGE` | Nothing in the file can be read as what it says it is | Ask the partner for the file again |
+| `TOO_MANY_INTERCHANGES` | More than 500 interchanges of one file ask for a CONTRL, and the flow sends them: the file is not processed, and gets none | Ask for several files ([details](validation-errors.md#too_many_interchanges)) |
 | `TOO_MANY_MESSAGES` | More than 10,000 interchanges, groups and messages in one file | Ask for several files ([details](validation-errors.md#too_many_messages)) |
 | `PROCESSING_STOPPED` | A step failed for about 50 minutes (the translator, the archive's disk or the database away), or at once on what no retry changes; the sentence ends with the reason | Repair it, then replay. Many at once: *Messages*, state `failed`, select, *Replay* ([details](operations.md#a-letter-of-the-workers-pipeline-messages_dlq)) |
 
