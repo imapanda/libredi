@@ -45,13 +45,9 @@ type IMAPConfig struct {
 	RequireAuthentication string `json:"requireAuthentication,omitempty"`
 	// AuthServID is the authserv-id the receiving mail server writes at the start of its
 	// Authentication-Results headers (often its host name); required unless
-	// RequireAuthentication is "none". Only the topmost
-	// Authentication-Results headers count, one or one per check, and only with this id: a
-	// sender can add its
-	// own, even with this id, below them. The receiving server must also remove the
-	// Authentication-Results headers that arrive from outside with its id (RFC 8601,
-	// section 5): turn it on in the mail server, for example the option of OpenDMARC or
-	// of the milter that writes the header that drops foreign ones.
+	// RequireAuthentication is "none". Only its own headers at the top of the mail count
+	// (Authenticated says which): the receiving server must report the check for every mail,
+	// and remove the headers that arrive from outside with its id (RFC 8601, section 5).
 	AuthServID string `json:"authServId,omitempty"`
 	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
 	MoveTo string `json:"moveTo,omitempty"`
@@ -100,7 +96,15 @@ func (c IMAPConfig) Authentication() string {
 	return c.RequireAuthentication
 }
 
-// Why a mail is refused, as Poller.Rejected is told: codes for the logs, never the mail itself.
+// Refusal is a mail refused for its sender, as Poller.Rejected is told. Code and Reason are from
+// bounded sets, for the logs and a metric; From and MessageID are what the mail says.
+type Refusal struct {
+	Code            string // RefusedSender or RefusedAuthentication
+	Reason          string // with RefusedAuthentication, why: ReasonNoVerdict and the others
+	From, MessageID string
+}
+
+// The codes of a Refusal.
 const (
 	RefusedSender         = "SENDER_NOT_ALLOWED"       // From is not in allowedSenders
 	RefusedAuthentication = "SENDER_NOT_AUTHENTICATED" // no DMARC or DKIM pass of the receiving server
@@ -135,11 +139,10 @@ type Poller struct {
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
 	Deliver func(ctx context.Context, r Received) error
-	// Rejected, when set, is told about the mails refused, with the reason (RefusedSender or
-	// RefusedAuthentication). A mail from a sender not allowed is marked as done; one whose
-	// sender is not authenticated goes to the error mailbox, where a person can tell a partner
-	// whose signatures broke from someone else.
-	Rejected func(reason, from, messageID string)
+	// Rejected, when set, is told about the mails refused. A mail from a sender not allowed is
+	// marked as done; one whose sender is not authenticated goes to the error mailbox, where a
+	// person can tell a partner whose signatures broke from someone else.
+	Rejected func(Refusal)
 	// TooLarge, when set, is told of a message or an attachment over its limit: the message
 	// goes to the error mailbox, where a person sees it, instead of being tried again.
 	TooLarge func(what string, size int64)
@@ -385,9 +388,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	}
 	switch {
 	case from == "" || !Allowed(from, p.Config.AllowedSenders):
-		if p.Rejected != nil {
-			p.Rejected(RefusedSender, from, env.MessageID)
-		}
+		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: env.MessageID})
 		return nil, p.done(client, uids)
 	case head[0].RFC822Size > limit:
 		p.tooLarge("message", head[0].RFC822Size)
@@ -421,11 +422,8 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
-	if mode := p.Config.Authentication(); mode != AuthNone && (!singleFrom(reader.Header, from) ||
-		!Authenticated(fieldsOf(reader.Header), domainOf(from), p.Config.AuthServID, mode)) {
-		if p.Rejected != nil {
-			p.Rejected(RefusedAuthentication, from, env.MessageID)
-		}
+	if ok, why := p.authenticated(reader.Header, from); !ok {
+		p.rejected(Refusal{Code: RefusedAuthentication, Reason: why, From: from, MessageID: env.MessageID})
 		return nil, p.failed(client, uids)
 	}
 	messageID := env.MessageID
@@ -540,6 +538,24 @@ func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 		return io.ReadAll(archive.AtMost(b.Literal, limit))
 	}
 	return nil, errors.New("no body")
+}
+
+// authenticated reports whether the sender of a mail is checked, and why not.
+func (p *Poller) authenticated(h mail.Header, from string) (bool, string) {
+	mode := p.Config.Authentication()
+	switch {
+	case mode == AuthNone:
+		return true, ""
+	case !singleFrom(h, from):
+		return false, ReasonSeveralSenders
+	}
+	return Authenticated(fieldsOf(h), domainOf(from), p.Config.AuthServID, mode)
+}
+
+func (p *Poller) rejected(r Refusal) {
+	if p.Rejected != nil {
+		p.Rejected(r)
+	}
 }
 
 func (p *Poller) tooLarge(what string, size int64) {
