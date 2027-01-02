@@ -1,0 +1,507 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:libredi:schema:x12-schema",
+  "title": "X12 schema",
+  "description": "What the transaction sets of an ANSI X12 version hold: their elements, segments, loops and rules, written by the user from the documents they have a right to use. Libredi ships none (ADR 7). The objects are closed: a misspelt property is an error, not a rule that is silently not applied. Rules that this schema cannot say, such as a reference that must exist, are listed in contracts/x12-schema/README.md.",
+  "type": "object",
+  "required": ["formatVersion", "versions", "elements", "segments", "transactionSets"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "The schema this document follows, for editors. Never read by a program.",
+      "type": "string"
+    },
+    "formatVersion": {
+      "description": "Version of this format. Readers refuse a version they do not know.",
+      "const": 1
+    },
+    "name": {
+      "description": "A name for people. Never read by a program.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "description": {
+      "description": "Where the definitions come from and what they are for. Never read by a program.",
+      "type": "string",
+      "maxLength": 5000
+    },
+    "versions": {
+      "description": "The versions this document describes, as the eighth element of GS names them. A transaction set is checked against the document that lists the version of its group.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Z0-9]{1,12}$" }
+    },
+    "elements": {
+      "description": "The simple elements, by an identifier of your choice.",
+      "type": "object",
+      "maxProperties": 5000,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/element" }
+    },
+    "composites": {
+      "description": "The composite elements, by an identifier that no simple element has.",
+      "type": "object",
+      "maxProperties": 2000,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/composite" }
+    },
+    "segments": {
+      "description": "The segments, by tag.",
+      "type": "object",
+      "maxProperties": 2000,
+      "propertyNames": { "$ref": "#/$defs/tag" },
+      "additionalProperties": { "$ref": "#/$defs/segment" }
+    },
+    "transactionSets": {
+      "description": "The transaction sets, by the first element of ST.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 500,
+      "propertyNames": { "pattern": "^[A-Z0-9]{1,6}$" },
+      "additionalProperties": { "$ref": "#/$defs/transactionSet" }
+    },
+    "acknowledgement": { "$ref": "#/$defs/acknowledgement" }
+  },
+  "$defs": {
+    "id": {
+      "description": "Letters, digits, hyphens and underscores, starting with a letter or a digit.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$"
+    },
+    "tag": {
+      "description": "A segment tag that is not one of the envelope.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,2}$",
+      "not": { "enum": ["ISA", "GS", "ST", "SE", "GE", "IEA"] }
+    },
+    "label": {
+      "description": "What messages call it, in lower case: \"order number\". Default: its identifier.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "element": {
+      "description": "A simple element: the type of its values, and how long they are.",
+      "type": "object",
+      "required": ["type", "minLength", "maxLength"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/label" },
+        "type": {
+          "description": "text: any characters. integer: digits, with a minus sign in front if need be. decimal: the same with an optional point. date: 6 digits (YYMMDD) or 8 (CCYYMMDD). time: 4 digits (HHMM), 6 (with seconds), 7 or 8 (with decimals of a second).",
+          "enum": ["text", "integer", "decimal", "date", "time"]
+        },
+        "impliedDecimals": {
+          "description": "For an integer: how many of its last digits are decimals, no mark being sent. 1250 with 2 is 12.50.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9
+        },
+        "minLength": {
+          "description": "Fewest characters. In a number only the digits count.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "maxLength": {
+          "description": "Most characters. In a number only the digits count.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "codes": {
+          "description": "The only values the element may have, if it is coded: a list, or an object whose properties are the codes and whose values say what they mean. Case counts.",
+          "oneOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20000,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/code" }
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "maxProperties": 20000,
+              "propertyNames": { "$ref": "#/$defs/code" },
+              "additionalProperties": { "type": "string", "maxLength": 500 }
+            }
+          ]
+        }
+      },
+      "if": { "required": ["impliedDecimals"] },
+      "then": { "properties": { "type": { "const": "integer" } } }
+    },
+    "composite": {
+      "type": "object",
+      "required": ["components"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/label" },
+        "components": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": ["element"],
+            "additionalProperties": false,
+            "properties": {
+              "element": { "$ref": "#/$defs/id" },
+              "required": {
+                "description": "The component has a value whenever the composite has one. Default false.",
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "rules": { "$ref": "#/$defs/rules" }
+      }
+    },
+    "segment": {
+      "type": "object",
+      "required": ["elements"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/label" },
+        "elements": {
+          "description": "The elements in order. A position that is never used still has to be there.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "element": { "$ref": "#/$defs/id" },
+              "composite": { "$ref": "#/$defs/id" },
+              "required": {
+                "description": "The element has a value whenever the segment is there. Default false.",
+                "type": "boolean"
+              },
+              "maxRepeat": {
+                "description": "How often the element may occur, with the repetition separator in between. Default 1.",
+                "$ref": "#/$defs/max"
+              }
+            },
+            "oneOf": [{ "required": ["element"] }, { "required": ["composite"] }]
+          }
+        },
+        "rules": { "$ref": "#/$defs/rules" }
+      }
+    },
+    "max": {
+      "description": "A number of times, or `unlimited`.",
+      "oneOf": [
+        { "type": "integer", "minimum": 1, "maximum": 1000000000 },
+        { "const": "unlimited" }
+      ]
+    },
+    "position": { "type": "integer", "minimum": 1, "maximum": 200 },
+    "positions": {
+      "type": "array",
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/position" }
+    },
+    "rules": {
+      "description": "Which elements go together, by position from 1: conditions between the elements of a segment, or between the components of a composite.",
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "oneOf": [
+          {
+            "description": "All of them have a value, or none has.",
+            "type": "object",
+            "required": ["allOrNone"],
+            "additionalProperties": false,
+            "properties": { "allOrNone": { "$ref": "#/$defs/positions", "minItems": 2 } }
+          },
+          {
+            "description": "One of them has a value, or several.",
+            "type": "object",
+            "required": ["atLeastOne"],
+            "additionalProperties": false,
+            "properties": { "atLeastOne": { "$ref": "#/$defs/positions", "minItems": 2 } }
+          },
+          {
+            "description": "No more than one of them has a value.",
+            "type": "object",
+            "required": ["atMostOne"],
+            "additionalProperties": false,
+            "properties": { "atMostOne": { "$ref": "#/$defs/positions", "minItems": 2 } }
+          },
+          {
+            "description": "When the first has a value, all the others have one.",
+            "type": "object",
+            "required": ["ifPresent", "thenAll"],
+            "additionalProperties": false,
+            "properties": {
+              "ifPresent": { "$ref": "#/$defs/position" },
+              "thenAll": { "$ref": "#/$defs/positions", "minItems": 1 }
+            }
+          },
+          {
+            "description": "When the first has a value, one of the others has one, or several.",
+            "type": "object",
+            "required": ["ifPresent", "thenAtLeastOne"],
+            "additionalProperties": false,
+            "properties": {
+              "ifPresent": { "$ref": "#/$defs/position" },
+              "thenAtLeastOne": { "$ref": "#/$defs/positions", "minItems": 2 }
+            }
+          }
+        ]
+      }
+    },
+    "transactionSet": {
+      "type": "object",
+      "required": ["structure"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/label" },
+        "group": {
+          "description": "The kind of group it travels in, as the first element of GS names it. Checked when it is there.",
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,6}$"
+        },
+        "structure": { "$ref": "#/$defs/structure" }
+      }
+    },
+    "structure": {
+      "description": "Segments and loops in order. ST and SE are left out.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "segment": { "$ref": "#/$defs/tag" },
+          "loop": {
+            "description": "A group of segments that occurs as a whole. Its first segment opens it: each time that segment comes, the loop starts again.",
+            "$ref": "#/$defs/id"
+          },
+          "structure": { "$ref": "#/$defs/structure" },
+          "required": { "description": "Default false.", "type": "boolean" },
+          "max": {
+            "description": "How often it may occur in its place. Default 1.",
+            "$ref": "#/$defs/max"
+          },
+          "when": {
+            "description": "Only a segment with one of these values in this element is meant: what tells apart two loops that open with the same segment. For a segment, or the first segment of a loop.",
+            "type": "object",
+            "required": ["element", "is"],
+            "additionalProperties": false,
+            "properties": {
+              "element": { "$ref": "#/$defs/position" },
+              "is": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1000,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/code" }
+              }
+            }
+          }
+        },
+        "oneOf": [
+          { "required": ["segment"], "properties": { "loop": false, "structure": false } },
+          { "required": ["loop", "structure"], "properties": { "segment": false, "when": false } }
+        ]
+      }
+    },
+    "acknowledgement": {
+      "description": "How the transaction set that acknowledges a group is written: its segments, and the codes for what the validator found. Libredi knows what happened to each transaction set, segment and element, and nothing of how an X12 acknowledgement says it, which is for you to fill in.",
+      "type": "object",
+      "required": ["transactionSet", "group", "statuses", "segments"],
+      "additionalProperties": false,
+      "properties": {
+        "transactionSet": {
+          "description": "The first element of its ST.",
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,6}$"
+        },
+        "group": {
+          "description": "The first element of the GS it travels in. A group of this kind is never acknowledged, or two gateways would answer each other for ever.",
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,6}$"
+        },
+        "version": {
+          "description": "The eighth element of the GS it travels in. Default: the version of the group it answers.",
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,12}$"
+        },
+        "agency": {
+          "description": "The seventh element of the GS it travels in. Default: the one of the group it answers.",
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,6}$"
+        },
+        "statuses": {
+          "description": "The codes for what was decided.",
+          "type": "object",
+          "required": ["transactionSet", "group"],
+          "additionalProperties": false,
+          "properties": {
+            "transactionSet": {
+              "type": "object",
+              "required": ["accepted", "rejected"],
+              "additionalProperties": false,
+              "properties": {
+                "accepted": { "$ref": "#/$defs/code" },
+                "rejected": { "$ref": "#/$defs/code" }
+              }
+            },
+            "group": {
+              "type": "object",
+              "required": ["accepted", "partlyAccepted", "rejected"],
+              "additionalProperties": false,
+              "properties": {
+                "accepted": { "$ref": "#/$defs/code" },
+                "partlyAccepted": { "$ref": "#/$defs/code" },
+                "rejected": { "$ref": "#/$defs/code" }
+              }
+            }
+          }
+        },
+        "errorCodes": {
+          "description": "The codes for what was wrong, at each level: by the code of the issue (docs/x12-validation-errors.md), with `default` for the issues that have none of their own. Without either, no code is written.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "group": {
+              "description": "Also `notTaken`, for a group that is right in a file that the receiver did not take.",
+              "$ref": "#/$defs/errorCodes"
+            },
+            "transactionSet": {
+              "description": "Also `withSegmentErrors`, for a transaction set that has something wrong inside it.",
+              "$ref": "#/$defs/errorCodes"
+            },
+            "segment": {
+              "description": "Also `withElementErrors`, for a segment that has nothing wrong but its elements.",
+              "$ref": "#/$defs/errorCodes"
+            },
+            "element": { "$ref": "#/$defs/errorCodes" }
+          }
+        },
+        "segments": {
+          "description": "The segments to write, ST and SE left out. Those of `segmentError` are written for each segment at fault and each thing wrong with it, and those of `elementError` after it for each element at fault.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "groupStart": { "$ref": "#/$defs/templates" },
+            "transactionSetStart": { "$ref": "#/$defs/templates" },
+            "segmentError": { "$ref": "#/$defs/templates" },
+            "elementError": { "$ref": "#/$defs/templates" },
+            "transactionSetEnd": { "$ref": "#/$defs/templates" },
+            "groupEnd": { "$ref": "#/$defs/templates" }
+          }
+        }
+      }
+    },
+    "errorCodes": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^([A-Z]+(_[A-Z]+)+|default|notTaken|withElementErrors|withSegmentErrors)$"
+      },
+      "additionalProperties": { "$ref": "#/$defs/code" }
+    },
+    "templates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["tag", "elements"],
+        "additionalProperties": false,
+        "properties": {
+          "tag": { "$ref": "#/$defs/tag" },
+          "elements": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "oneOf": [
+                { "$ref": "#/$defs/templateValue" },
+                {
+                  "description": "A composite.",
+                  "type": "object",
+                  "required": ["components"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "components": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 20,
+                      "items": { "$ref": "#/$defs/templateValue" }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "templateValue": {
+      "description": "What to write: a fact about what was received, or a text that is always the same. A fact that is not known is left empty, and so are the elements at the end of a segment.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["from"],
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "enum": [
+                "group.type",
+                "group.controlNumber",
+                "group.version",
+                "group.status",
+                "group.error",
+                "group.declaredCount",
+                "group.receivedCount",
+                "group.acceptedCount",
+                "transactionSet.type",
+                "transactionSet.controlNumber",
+                "transactionSet.convention",
+                "transactionSet.status",
+                "transactionSet.error",
+                "transactionSet.errorCount",
+                "segment.tag",
+                "segment.position",
+                "segment.loop",
+                "segment.error",
+                "element.position",
+                "element.component",
+                "element.repetition",
+                "element.id",
+                "element.error"
+              ]
+            },
+            "number": {
+              "description": "For `group.error` and `transactionSet.error`, which there can be several of: which one. Default 1.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["text"],
+          "additionalProperties": false,
+          "properties": { "text": { "type": "string", "maxLength": 80 } }
+        }
+      ]
+    }
+  }
+}

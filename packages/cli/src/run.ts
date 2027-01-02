@@ -7,6 +7,7 @@ import { inspect } from "./inspect.ts";
 import { pilotCommand } from "./pilot.ts";
 import { recheck } from "./recheck.ts";
 import { testMapping } from "./test-mapping.ts";
+import { x12 } from "./x12.ts";
 
 export { type CliContext, EXIT } from "./context.ts";
 
@@ -36,6 +37,9 @@ Commands:
     api: the worker runs the flows the api stores.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
+  x12 <inspect|read|acknowledge> <file>
+    Check an ANSI X12 file against a schema you wrote, read it as JSON for a mapping, or write
+    its acknowledgement.
 
 Run \`libredi <command> --help\` for the options of a command.
 
@@ -97,6 +101,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return flowCommand(rest, context);
     case "registry":
       return registryCommand(argv, context);
+    case "x12":
+      return x12(rest, context);
     case "-h":
     case "--help":
     case "help":

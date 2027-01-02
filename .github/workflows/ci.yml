@@ -99,7 +99,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # No UN/EDIFACT directory file, and no registry built from one, may be tracked (ADR 7).
+      # No UN/EDIFACT directory file, no registry built from one and no X12 schema may be tracked (ADR 7).
       - run: scripts/check-derived-data.sh
 
   actionlint:
@@ -325,7 +325,7 @@ jobs:
               # The tests of the worker and the api on PostgreSQL run there too.
               - 'services/worker/**'
               - 'services/api/**'
-            # What the fuzzing of the engines reads or runs on: the engines, their samples and registries.
+            # What the fuzzing of the engines reads or runs on: the engines, samples, registries and schemas.
             fuzz:
               - '.github/workflows/ci.yml'
               - '.nvmrc'
@@ -334,6 +334,7 @@ jobs:
               - 'samples/edifact/**'
               - 'packages/x12/**'
               - 'samples/x12/**'
+              - 'contracts/x12-schema/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
             # The invoices of packages/einvoice against the official EN 16931 rules.

@@ -119,9 +119,9 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A segment is too long",
     meaning:
-      "A segment is longer than the limit (`maxSegmentBytes`, 1 MiB by default). The check stops there.",
+      "A segment is longer than the limit (`maxSegmentBytes`, 256 KiB by default). The check stops there.",
     message:
-      'The QTX segment is longer than maxSegmentBytes (1048576 bytes): raise it if the segment really is that long, or check that the segments end with "~", the terminator that ISA declares.',
+      'The QTX segment is longer than maxSegmentBytes (262144 bytes): raise it if the segment really is that long, or check that the segments end with "~", the terminator that ISA declares.',
     hint: "The character after the sixteenth element of ISA ends every segment: check that the file really uses it.",
   },
   INVALID_CHARACTER: {
@@ -242,12 +242,73 @@ export const ISSUE_CATALOGUE = {
     hint: "Give each transaction set of a group, and each group of an interchange, a control number of its own.",
     example: { name: "The transaction set control number", found: "0001", expected: "group" },
   },
+  WRONG_GROUP: {
+    layer: "envelope",
+    severity: "error",
+    title: "A transaction set is in a group of another kind",
+    meaning:
+      "The schema says in which kind of group the transaction set travels (the first element of GS), and it is in another one.",
+    message: "The {name} transaction set is in a group {found}, and belongs in a group {expected}.",
+    hint: "Put the transaction set in a group of the right kind, or correct the first element of GS.",
+    example: { name: "Q50", found: "QF", expected: "QQQ" },
+  },
+  TRANSACTION_SET_NOT_CHECKED: {
+    layer: "structure",
+    severity: "warning",
+    title: "A transaction set has no definition, so it was not checked",
+    meaning:
+      "Schemas were given, but none describes this transaction set in the version that its group names (the eighth element of GS). Its segments and values are not checked; its envelope is.",
+    message:
+      "No schema describes the transaction set {found}, so its segments and values were not checked.",
+    hint: "Load a schema that lists this version and this transaction set, or ignore this warning if it is not meant to be checked.",
+    example: { found: "Q50 in the version Q00100" },
+  },
+  MISSING_MANDATORY_SEGMENT: {
+    layer: "structure",
+    severity: "error",
+    title: "A required segment is missing",
+    meaning:
+      "The structure of the transaction set requires a segment, or a loop (by the segment that opens it), that is not there. The position is the segment found where the missing one belongs: the next one, or SE when the transaction set ends.",
+    message: "The required {expected} segment is missing before the {found} segment.",
+    hint: "Add the segment where the structure puts it. The order matters: a segment in the wrong place can look like a missing one, and so can one that an earlier place of the schema for the same segment has taken.",
+    example: { expected: "QHD", found: "QPT" },
+  },
+  TOO_MANY_REPETITIONS: {
+    layer: "structure",
+    severity: "error",
+    title: "A segment or a loop occurs too often",
+    meaning:
+      "A segment, or a loop (counted by the segment that opens it), occurs more often in its place than the structure allows. The position is the first occurrence that is too many.",
+    message: "{name} occurs more often than allowed: {found}, and at most {expected}.",
+    hint: "Remove the extra occurrences, or check that the segment that opens a new loop is not missing in between. If the file is right, set `max` in the schema: without it, a segment or a loop occurs once.",
+    example: { name: "QHD", expected: "1 occurrence", found: "2 occurrences" },
+  },
+  SEGMENT_OUT_OF_ORDER: {
+    layer: "structure",
+    severity: "error",
+    title: "A segment is in the wrong place",
+    meaning:
+      "A segment that the structure has stands where the structure cannot go on with it: it belongs before the segments in front of it, in a loop that has not started, or nowhere with the value that tells its places apart (`when`).",
+    message:
+      "The {tag} segment is out of order: at this point the transaction set can go on with {expected}.",
+    hint: "Move the segment to its place in the structure, or correct the value that tells which place it is for. The segments of a loop follow the one that opens the loop.",
+    example: { tag: "QHD", expected: "QTX, QLN (loop line) or QTL" },
+  },
+  UNKNOWN_SEGMENT: {
+    layer: "structure",
+    severity: "error",
+    title: "A segment is not part of the transaction set",
+    meaning: "The segment is nowhere in the structure of this transaction set.",
+    message: "The {tag} segment is not part of this transaction set.",
+    hint: "Remove the segment, or check the kind of transaction set in ST and the version in GS: the segment may belong to another one.",
+    example: { tag: "QZZ" },
+  },
   MISSING_MANDATORY_ELEMENT: {
     layer: "element",
     severity: "error",
     title: "A mandatory element is empty",
     meaning:
-      "An element that the segment cannot do without has no value, or only spaces. The envelope segments (ISA, GS, ST, SE, GE, IEA) are checked without a schema: for them the issue has the layer `envelope`.",
+      "An element that the segment cannot do without, or a component that its composite cannot, has no value, or only spaces. The envelope segments (ISA, GS, ST, SE, GE, IEA) are checked without a schema: for them the issue has the layer `envelope`.",
     message: "{name} of the {tag} segment is empty.",
     hint: "Give the element a value: a mandatory element cannot be left out.",
     example: { name: "The group control number (GS06)", tag: "GS" },
@@ -266,6 +327,83 @@ export const ISSUE_CATALOGUE = {
       name: "the number of segments (SE01)",
       expected: "a whole number",
     },
+  },
+  VALUE_TOO_LONG: {
+    layer: "element",
+    severity: "error",
+    title: "A value is longer than its element allows",
+    meaning:
+      "A value has more characters than its element allows; in a number, more digits. For an envelope segment, the limit is 80 characters: it is Libredi's own, far above any real value.",
+    message: "The {tag} segment has {found} in {name}, which allows {expected} at most.",
+    hint: "Shorten the value, or send it in an element that is long enough.",
+    example: {
+      tag: "QHD",
+      name: "order number (QHD01)",
+      found: "21 characters",
+      expected: "20 characters",
+    },
+  },
+  VALUE_TOO_SHORT: {
+    layer: "element",
+    severity: "error",
+    title: "A value is shorter than its element requires",
+    meaning: "A value has fewer characters than its element requires; in a number, fewer digits.",
+    message: "The {tag} segment has {found} in {name}, which needs {expected} at least.",
+    hint: "Write the value in full, with the zeros or the spaces that fill it if that is how it is defined.",
+    example: { tag: "QLN", name: "unit (QLN03)", found: "2 characters", expected: "4 characters" },
+  },
+  UNEXPECTED_ELEMENT: {
+    layer: "element",
+    severity: "error",
+    title: "A segment has more elements than its definition",
+    meaning:
+      "A segment has a value after the last element of its definition. Separators at its end that separate nothing are accepted.",
+    message: "The {tag} segment has {found}, and its definition has {expected}.",
+    hint: "Remove the extra elements. A value that holds the element separator is read as two: X12 cannot escape it. If the file is right, the schema lacks a position of this segment, and the ones after it are read one too early.",
+    example: { tag: "QTL", expected: "1 element", found: "2 elements" },
+  },
+  UNEXPECTED_COMPONENT: {
+    layer: "element",
+    severity: "error",
+    title: "An element has more components than its definition",
+    meaning:
+      "A composite has a value after the last component of its definition, or a simple element has several. The position is the first value too many.",
+    message: "The {tag} segment has {found} in {name}, which is defined as {expected}.",
+    hint: "Remove the extra components. A value that holds the component separator is read as two: X12 cannot escape it.",
+    example: {
+      tag: "QPT",
+      name: "party name (QPT02)",
+      found: "2 components",
+      expected: "a simple value",
+    },
+  },
+  ELEMENT_REPEATED_TOO_OFTEN: {
+    layer: "element",
+    severity: "error",
+    title: "An element is repeated more often than allowed",
+    meaning: "An element has more repetitions than its definition allows.",
+    message: "The {tag} segment has {name} {found}, and it is allowed {expected}.",
+    hint: "Remove the extra repetitions.",
+    example: { tag: "QTX", name: "note (QTX01)", found: "6 times", expected: "5 times" },
+  },
+  ELEMENT_RULE_BROKEN: {
+    layer: "element",
+    severity: "error",
+    title: "Elements that go together do not",
+    meaning:
+      "A rule of the schema between elements of a segment, or between components of a composite, is broken: one is missing that another one needs, or two are there that exclude each other. The position is the first one missing, or the second of those that exclude each other.",
+    message: "The {tag} segment needs {expected}, and has {found}.",
+    hint: "Give the elements that are missing a value, or leave out those that cannot be there together.",
+    example: { tag: "QLN", expected: "QLN02 and QLN03 together, or none of them", found: "QLN02" },
+  },
+  UNKNOWN_CODE: {
+    layer: "code",
+    severity: "error",
+    title: "A coded value is not in its list",
+    meaning: "A value of an element that has a list of codes is not one of them. Case counts.",
+    message: "The {tag} segment has the code {found} in {name}, which is not in its list.",
+    hint: "Use one of the codes of the list, or add the code to the schema if your partner defines it.",
+    example: { tag: "QPT", name: "party role (QPT01)", found: "AGENT" },
   },
 } as const satisfies Record<string, CodeInfo>;
 
@@ -290,6 +428,12 @@ export interface IssueDraft {
   readonly found?: string | null;
   /** How the message names the element, "the group control number (GS06)". */
   readonly name?: string;
+  /** The identifier of the element in the schema. */
+  readonly id?: string;
+  /** The loop of the schema that the segment is in. */
+  readonly loop?: string | null;
+  /** For a segment that is missing: its tag, and the loop it would be in. */
+  readonly missing?: { readonly tag: string; readonly loop: string | null };
   /** The layer, where it is not the one of the catalogue. */
   readonly layer?: ValidationLayer;
   /** The message, when the finder has a better one. */
@@ -313,6 +457,9 @@ const MAX_SHOWN = 32;
 
 /** Characters that act on the text around them: control, format (direction, width zero), line breaks. */
 const ACTING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** Text without the characters that act: "?" stands for each, and for what was no text in the file. */
+export const inert = (text: string): string => text.replace(ACTING, "?").replaceAll("\ufffd", "?");
 
 /**
  * Text from the file, fit to be quoted in a message: cut after 32 characters, with "?" for what acts on a

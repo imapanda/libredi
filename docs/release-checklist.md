@@ -43,8 +43,8 @@ cannot be moved or deleted, and a published release cannot be changed, so the ch
       readers, zoom) on the pages the release changes.
 - [ ] **Documentation**: the install guide, the troubleshooting guide and the READMEs describe
       what the release does; nothing promises what does not exist.
-- [ ] **No real data**: no partner file, registry built from the UN/ECE directories or secret in
-      the repository (`scripts/check-derived-data.sh`, secret scanning).
+- [ ] **No real data**: no partner file, registry built from the UN/ECE directories, X12 schema or
+      secret in the repository (`scripts/check-derived-data.sh`, secret scanning).
 
 ## Cutting the release
 

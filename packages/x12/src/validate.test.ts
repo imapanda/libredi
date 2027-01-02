@@ -231,7 +231,7 @@ describe("characters", () => {
       ]),
     ).toEqual([
       [2, 2, 2, "byte 0x07"],
-      [3, null, 1, "byte 0x7F"],
+      [3, null, null, "byte 0x7F"],
     ]);
   });
 
@@ -263,6 +263,21 @@ describe("characters", () => {
     });
     expect(report.issues.map(({ position, found }) => [position.element, found])).toEqual([
       [2, "byte 0x85"],
+    ]);
+  });
+
+  it("says which component of which repetition, when the element has several", () => {
+    const places = ["\x07", "\x07:B", "A:\x07", "A^\x07", "A^\x07:B", "\x07^A:B"].map((value) => {
+      const [issue] = check(body(`QTX*${value}*C:D`)).issues;
+      return [issue?.position.component, issue?.position.repetition];
+    });
+    expect(places).toEqual([
+      [null, null],
+      [1, null],
+      [2, null],
+      [null, 2],
+      [1, 2],
+      [null, null],
     ]);
   });
 

@@ -108,13 +108,18 @@ describe("invalid samples", () => {
     expect(report.valid).toBe(expected.expectedErrors.every((one) => one.severity === "warning"));
   });
 
-  it("has a sample for every code but the one that needs a segment of a megabyte", () => {
+  it("has a sample for every code that needs no schema, but the one of a segment that is too long", () => {
     const covered = new Set(
       samples("invalid").flatMap((name) =>
         expectedOf<ExpectedInvalid>("invalid", name).expectedErrors.map((one) => one.code),
       ),
     );
-    expect(ISSUE_CODES.filter((code) => !covered.has(code))).toEqual(["SEGMENT_TOO_LARGE"]);
+    const withoutSchema = ISSUE_CODES.slice(0, ISSUE_CODES.indexOf("WRONG_GROUP"));
+    expect(withoutSchema.filter((code) => !covered.has(code))).toEqual(["SEGMENT_TOO_LARGE"]);
+    expect([...covered].filter((code) => !withoutSchema.includes(code)).sort()).toEqual([
+      "INVALID_DATA_TYPE",
+      "MISSING_MANDATORY_ELEMENT",
+    ]);
   });
 });
 

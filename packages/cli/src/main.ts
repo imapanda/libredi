@@ -30,6 +30,15 @@ function write(text: string | Uint8Array): Promise<void> {
   });
 }
 
+/** Writes a result that must arrive whole: resolves once the reader has taken all of it, or has gone. */
+async function writeResult(bytes: Uint8Array): Promise<void> {
+  await write(bytes);
+  // What is queued before an empty write is written first, and an error of it is the error of this one.
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write("", (error) => (error ? reject(error) : resolve()));
+  });
+}
+
 // An error on a closed pipe can come between two writes; write() is where it is reported.
 process.stdout.on("error", () => {});
 
@@ -37,7 +46,7 @@ try {
   process.exitCode = await run(process.argv.slice(2), {
     env: process.env,
     stdout: write,
-    stdoutBytes: write,
+    stdoutBytes: writeResult,
     stderr: (text) => process.stderr.write(text),
     stdin: readStdin,
     // pnpm runs a script in the folder of its package; the paths are the ones typed where pnpm was run.

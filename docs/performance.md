@@ -471,7 +471,8 @@ LIBREDI_FUZZ_SEED=20261029 LIBREDI_FUZZ_RUNS=20000 pnpm --filter @libredi/edifac
 
 `packages/x12/src/fuzz.test.ts` does the same for the X12 engine, from the samples of `samples/x12`,
 with the same variables and in the same job: the reader and the validator stop on the same bytes, what
-was read is written as it was or refused, and nothing throws but the documented errors.
+was read is written as it was or refused, every acknowledgement is itself valid, a schema is refused
+with its faults or can be used, and nothing throws but the documented errors.
 
 The `CI` workflow can be started by hand (Actions, Run workflow) with `fuzz-seed` and `fuzz-runs` to
 fuzz further without changing the repository. The time is bounded by the number of runs and by the

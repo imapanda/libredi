@@ -3,7 +3,10 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Each test starts Git and the script, which can take seconds on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const script = join(repoRoot, "scripts/check-derived-data.sh");
@@ -55,6 +58,11 @@ describe("scripts/check-derived-data.sh", () => {
       "contracts/overrides/examples/fictitious-retailer.overrides.json":
         '{ "schemaVersion": 1, "dataElements": { "9002": { "maxLength": 12 } } }',
       "docs/notes.md": "The licence agreement of the directories forbids redistribution.\n",
+      "contracts/x12-schema/x12-schema.schema.json":
+        '{ "properties": { "formatVersion": {}, "transactionSets": {} } }',
+      "contracts/x12-schema/examples/fictitious-orders.x12-schema.yaml": "transactionSets:\n",
+      "contracts/x12-schema/README.md": "```yaml\ntransactionSets:\n  Q50:\n```\n",
+      "samples/x12/orders.json": '{ "transactionSets": [{ "id": "Q50" }] }',
     });
     expect(guard(dir)).toMatchObject({ status: 0 });
   });
@@ -125,6 +133,35 @@ describe("scripts/check-derived-data.sh", () => {
     expect(guard(built).status).toBe(1);
   });
 
+  it.each([
+    ["an X12 schema by its name", "partners/acme.x12-schema.yaml", "x"],
+    ["an X12 schema in JSON", "partners/ACME.X12-Schema.JSON", "x"],
+    [
+      "one beside the example of the contract",
+      "contracts/x12-schema/examples/real.x12-schema.yaml",
+      "x",
+    ],
+    [
+      "one that hides its name",
+      "docs/orders.yml",
+      "formatVersion: 1\ntransactionSets:\n  Q1: {}\n",
+    ],
+    [
+      "one in JSON that hides its name",
+      "a/orders.json",
+      '{\n  "formatVersion": 1,\n  "transactionSets": {}\n}\n',
+    ],
+    ["one in JSON on one line", "a/orders.json", '{"formatVersion":1,"transactionSets":{}}'],
+    ["one in a text file", "notes/orders.TXT", "formatVersion: 1\ntransactionSets:\n  Q1: {}\n"],
+    ["one with a name that Git quotes", 'schémas/a "b".x12-schema.yaml', "x"],
+    ["a SEF file", "vendor/orders.sef", "x"],
+  ])("refuses %s", (_label, path, text) => {
+    const result = guard(repository({ [path]: text }));
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(path);
+    expect(result.output).toContain("contracts/x12-schema/README.md");
+  });
+
   it("lists every offender once", () => {
     const dir = repository({ "a/d01b.zip": "x", "b/ORDERS_D.01B": "x", "c/d96a.zip": "x" });
     const lines = guard(dir)
@@ -151,11 +188,25 @@ describe(".gitignore", () => {
         "out/d01b.registry.json",
         "registry/d01b.json",
         ".libredi/x",
+        "partners/acme.x12-schema.yaml",
+        "acme.x12-schema.json",
+        "contracts/x12-schema/examples/real.x12-schema.yaml",
+        "contracts/x12-schema/examples/fictitious-orders.x12-schema.yaml",
+        "vendor/orders.sef",
       ],
       { cwd: repoRoot, encoding: "utf8" },
     );
     expect(ignored.stdout.split("\n").filter(Boolean).sort()).toEqual(
-      ["d01b.zip", "out/d01b.registry.json", "registry/d01b.json", ".libredi/x"].sort(),
+      [
+        "d01b.zip",
+        "out/d01b.registry.json",
+        "registry/d01b.json",
+        ".libredi/x",
+        "partners/acme.x12-schema.yaml",
+        "acme.x12-schema.json",
+        "contracts/x12-schema/examples/real.x12-schema.yaml",
+        "vendor/orders.sef",
+      ].sort(),
     );
   });
 });

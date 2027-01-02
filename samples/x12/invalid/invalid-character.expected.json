@@ -13,7 +13,7 @@
         "segment": 6,
         "tag": "QPT",
         "element": 2,
-        "component": 1
+        "component": null
       },
       "expected": "utf-8 text without control characters",
       "found": "byte 0xC9"

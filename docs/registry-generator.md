@@ -164,7 +164,9 @@ warnings; there are none for D.96A and D.01B.
 - the archive of a directory, one of its parts or message files, or its licence, by name;
 - a file that carries the licence text or the title pages of the directory files, whatever its name;
 - a registry built from UN/ECE files (`"kind": "unece-directory"`), or any registry-shaped JSON
-  file outside `contracts/registry/`.
+  file outside `contracts/registry/`;
+- an [X12 schema](../contracts/x12-schema/README.md), which holds what its author took from that
+  standard, or a SEF file.
 
 It runs in the `Derived data` job of the CI, on every pull request: unlike most jobs, it does not wait
 for the path filter, since such a file can be committed anywhere. The `.gitignore` also lists the

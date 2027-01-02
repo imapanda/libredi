@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=../mapping.schema.json
+formatVersion: 1
+name: Order to fictitious X12 order
+description: >-
+  Writes a canonical order as an order of the invented X12 schema (contracts/x12-schema/examples),
+  the other way round of x12-to-order. Nothing in it is a real X12 transaction set. The schema has no
+  place for the currency, the references and the other parties of an order, and this example leaves out
+  the description of a product.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: x12
+    type: Q50
+    version: Q00100
+  canonical:
+    documentType: order
+    schemaVersion: 1
+lookups:
+  units:
+    PCE: EACH
+    CS: CASE
+fields:
+  QHD:
+    fields:
+      e1:
+        expression: documentNumber
+      e2:
+        expression: $replace($substring(issueDate, 0, 10), "-", "")
+  QTX:
+    forEach: notes
+    fields:
+      e1:
+        expression: $
+  buyer:
+    fields:
+      QPT:
+        fields:
+          e1:
+            expression: '"BUYER"'
+          e2:
+            expression: parties.buyer.name
+  party:
+    fields:
+      QPT:
+        fields:
+          e1:
+            expression: '"SELLER"'
+          e2:
+            expression: parties.supplier.name
+  line:
+    forEach: lines
+    fields:
+      QLN:
+        fields:
+          e1:
+            expression: $string(lineNumber)
+          e2:
+            expression: quantity.value
+          e3:
+            expression: 'quantity.unit ? $lookup($lookups.units, quantity.unit) ?? $error("unknown unit")'
+          e4:
+            fields:
+              c1:
+                expression: product.supplierItemId
+          e5:
+            expression: unitPrice.amount
+            note: With its point. The schema says how many decimals the file implies.
+      QTX:
+        forEach: notes
+        fields:
+          e1:
+            expression: $
+  QTL:
+    fields:
+      e1:
+        expression: $string($count(lines))
+fixtures:
+  - name: an order of two lines
+    input:
+      documentType: order
+      schemaVersion: 1
+      documentNumber: PO-0001
+      issueDate: "2030-10-15"
+      parties:
+        buyer: { name: SAMPLE RETAIL ONE }
+        supplier: { name: SAMPLE SUPPLIES }
+      notes: [HANDLE WITH CARE]
+      lines:
+        - lineNumber: 1
+          product: { supplierItemId: ITEM-100 }
+          quantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "12.50" }
+          notes: [GIFT, CALL FIRST]
+        - lineNumber: 2
+          product: { supplierItemId: ITEM-200 }
+          quantity: { value: "3.5", unit: CS }
+          unitPrice: { amount: "0.05" }
+    expected:
+      QHD: { e1: PO-0001, e2: "20301015" }
+      QTX: [{ e1: HANDLE WITH CARE }]
+      buyer:
+        QPT: { e1: BUYER, e2: SAMPLE RETAIL ONE }
+      party:
+        QPT: { e1: SELLER, e2: SAMPLE SUPPLIES }
+      line:
+        - QLN: { e1: "1", e2: "12", e3: EACH, e4: { c1: ITEM-100 }, e5: "12.50" }
+          QTX: [{ e1: GIFT }, { e1: CALL FIRST }]
+        - QLN: { e1: "2", e2: "3.5", e3: CASE, e4: { c1: ITEM-200 }, e5: "0.05" }
+      QTL: { e1: "2" }

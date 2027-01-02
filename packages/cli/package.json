@@ -26,6 +26,7 @@
     "@libredi/erp-formats": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
+    "@libredi/x12": "workspace:*",
     "ajv": "catalog:",
     "ajv-formats": "catalog:",
     "yaml": "catalog:"
