@@ -9,7 +9,7 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   UNEXPECTED_MESSAGE: "Le message n’est pas du type que le flux lit",
   DELIVERY_FAILED: "La livraison a échoué",
   CONTRL_REJECTED: "Le partenaire a refusé l’interchange (CONTRL)",
-  CONTRL_NOT_MATCHED: "Un accusé de réception qui ne correspond à rien d’envoyé",
+  CONTRL_NOT_MATCHED: "Un accusé de réception qui ne s’applique pas à ce qui a été envoyé",
   NOT_A_CONTRL: "Pas un accusé de réception (CONTRL)",
   EDIFACT_NOT_WRITTEN: "Le fichier EDIFACT ne peut pas être écrit",
   DOCUMENT_NOT_EDIFACT: "Le mapping donne ce qui ne peut pas être un message EDIFACT",
@@ -23,6 +23,8 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   CONTRL_SENDER_AMBIGUOUS:
     "L’expéditeur de l’accusé de réception (CONTRL) pourrait être plus d’un partenaire",
   INTERCHANGE_RECEIVED_ALREADY: "Des interchanges du fichier ont déjà été reçus",
+  TOO_MANY_INTERCHANGES:
+    "Le fichier contient trop d’interchanges auxquels répondre (CONTRL)\u00A0: demandez au partenaire de le scinder",
   MESSAGE_NOT_READ: "Le message contient ce que son répertoire ne prévoit pas",
   CONTRL_NOT_UNDERSTOOD: "Un accusé de réception (CONTRL) dont la réponse n’est pas claire",
   CONTRL_MIXED: "Le fichier mélange des accusés de réception (CONTRL) et d’autres messages",

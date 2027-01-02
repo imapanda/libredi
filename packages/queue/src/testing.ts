@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
+import { Claims } from "./claims.ts";
+import type { SqlClient } from "./queue.ts";
 
 /*
  * Helpers of the tests: a PostgreSQL in the process (PGlite, PostgreSQL compiled to WebAssembly)
@@ -40,4 +42,38 @@ export async function databaseWithPgmq(): Promise<PGlite> {
   const database = new PGlite();
   await database.exec(await pgmqSql());
   return database;
+}
+
+interface PlanNode {
+  readonly "Shared Hit Blocks": number;
+  readonly "Shared Read Blocks": number;
+}
+
+/**
+ * The pages PostgreSQL goes through for the next claim of a queue, which is undone: what a claim
+ * costs, counted, whatever else the machine does.
+ */
+export async function buffersOfClaim(
+  client: SqlClient,
+  queue: string,
+  claims: Claims = new Claims(),
+  limit = 1,
+): Promise<number> {
+  let buffers = Number.NaN;
+  const explaining: SqlClient = {
+    query: async (text, values) => {
+      if (!text.includes("UPDATE")) return client.query(text, values) as never;
+      await client.query("BEGIN");
+      const { rows } = await client.query<{ "QUERY PLAN": [{ Plan: PlanNode }] }>(
+        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`,
+        values,
+      );
+      await client.query("ROLLBACK");
+      const plan = rows[0]?.["QUERY PLAN"][0].Plan;
+      buffers = (plan?.["Shared Hit Blocks"] ?? 0) + (plan?.["Shared Read Blocks"] ?? 0);
+      return { rows: [] };
+    },
+  };
+  await claims.take(explaining, queue, 60, limit);
+  return buffers;
 }
