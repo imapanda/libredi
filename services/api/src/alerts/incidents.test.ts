@@ -209,6 +209,27 @@ describe("the incidents of an environment", () => {
     expect((await call("GET", "/environments/test/alerts?limit=501")).statusCode).toBe(400);
     expect((await call("GET", "/environments/test/alerts?limit=0")).statusCode).toBe(400);
   });
+
+  it("gives each kind its share, so that many of one do not hide the others (#698)", async () => {
+    const waiting = Array.from({ length: 5_001 }, (_, index) => message("delivered", 300 + index));
+    const failures = [message("failed", 2), message("failed", 1)];
+    const stuck = Array.from({ length: 60 }, (_, index) => message("mapped", 40 + index));
+    const { call } = await setup([...waiting, ...failures, ...stuck]);
+    const counts = async (limit: number) => {
+      const page = (await call("GET", `/environments/test/alerts?limit=${limit}`)).json();
+      const since = page.items.map((item: { since: string }) => item.since);
+      expect(since).toEqual([...since].sort());
+      expect(page.truncated).toBe(true);
+      const kinds = page.items.map((item: { kind: string }) => item.kind);
+      return ["failed", "stuck", "missing-acknowledgement"].map(
+        (kind) => kinds.filter((one: string) => one === kind).length,
+      );
+    };
+    expect(await counts(100)).toEqual([2, 49, 49]);
+    // What a kind leaves goes to the others.
+    expect(await counts(500)).toEqual([2, 60, 438]);
+    expect(await counts(2)).toEqual([1, 1, 0]);
+  });
 });
 
 describe("acknowledging an incident", () => {

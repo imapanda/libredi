@@ -19,7 +19,7 @@ export interface AlertMessage {
 }
 
 /**
- * Which messages to read, as `api.worker_alert_messages` takes them: received since
+ * Which messages to read, as `api.alert_messages` takes them: received since
  * `receivedAfter`, and failed (when `failed`), in a step of processing since `stuckSince` or
  * earlier, or delivered since `unacknowledgedSince` or earlier (null: never).
  */
@@ -32,6 +32,7 @@ export interface AlertCandidates {
 
 /** Where the incidents' messages are read: the api's own tables. */
 export interface AlertMessageSource {
+  /** For each kind of alert, the oldest, and one more than {@link MAX_CANDIDATES} when there are. */
   candidates(environment: Environment, query: AlertCandidates): Promise<AlertMessage[]>;
   /**
    * The messages received whose acknowledgement did not reach the partner since `failedAfter`, as
@@ -109,10 +110,37 @@ export interface AlertIncidentItem {
 }
 
 /**
- * The most messages one listing reads: far above what a person can act on. A source gives one
- * more when there are more, so that the list says it was cut.
+ * The most messages of each kind that one listing reads: far above what a person can act on. A source
+ * gives one more when there are more, so that the list says it was cut.
  */
 export const MAX_CANDIDATES = 5000;
+
+/** What a message alerts for, by its state: each kind has its own share of a list (#698). */
+function groupOf({ snapshot }: AlertMessage): "failed" | "unacknowledged" | "stuck" {
+  if (snapshot.state === "failed") return "failed";
+  return snapshot.state === "delivered" ? "unacknowledged" : "stuck";
+}
+
+/** The items by the group that `of` gives, in their order. */
+function grouped<T>(items: readonly T[], of: (item: T) => string): T[][] {
+  return [...Map.groupBy(items, of).values()];
+}
+
+/**
+ * The first `limit` items of a list, shared among their kinds when they are more: a kind with few has
+ * them all, and what it leaves goes to the others. Without it, hundreds of messages that wait for an
+ * acknowledgement would hide the one that failed this morning.
+ */
+function shared(items: readonly AlertIncidentItem[], limit: number): AlertIncidentItem[] {
+  if (items.length <= limit) return [...items];
+  const kinds = grouped(items, (item) => item.kind).sort((a, b) => a.length - b.length);
+  const kept = new Set<AlertIncidentItem>();
+  kinds.forEach((kind, index) => {
+    const share = Math.ceil((limit - kept.size) / (kinds.length - index));
+    for (const item of kind.slice(0, share)) kept.add(item);
+  });
+  return items.filter((item) => kept.has(item));
+}
 
 /** The incidents of an environment now, found as the worker's sweeps find them. */
 export class AlertIncidentService {
@@ -134,15 +162,15 @@ export class AlertIncidentService {
   }
 
   /**
-   * Oldest first, at most `limit`; `truncated` when there were more, or when the messages read
-   * reached {@link MAX_CANDIDATES} (the newest are then not listed).
+   * Oldest first, at most `limit`, each kind with its share; `truncated` when there were more, or when
+   * the messages of a kind reached {@link MAX_CANDIDATES} (its newest are then not listed).
    */
   async list(
     environment: Environment,
     limit: number,
   ): Promise<{ items: AlertIncidentItem[]; truncated: boolean }> {
     const { items, capped } = await this.#read(environment);
-    return { items: items.slice(0, limit), truncated: capped || items.length > limit };
+    return { items: shared(items, limit), truncated: capped || items.length > limit };
   }
 
   async #all(environment: Environment): Promise<AlertIncidentItem[]> {
@@ -164,8 +192,9 @@ export class AlertIncidentService {
       }),
       this.#source.undelivered(environment, receivedAfter),
     ]);
-    const capped = read.length > MAX_CANDIDATES || unanswered.length > MAX_CANDIDATES;
-    const messages = read.slice(0, MAX_CANDIDATES);
+    const kinds = grouped(read, groupOf);
+    const capped = [...kinds, unanswered].some((kind) => kind.length > MAX_CANDIDATES);
+    const messages = kinds.flatMap((kind) => kind.slice(0, MAX_CANDIDATES));
     const names = new Map(
       [...messages, ...unanswered].map((message) => [message.snapshot.id, message.fileName]),
     );

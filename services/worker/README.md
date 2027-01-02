@@ -41,17 +41,18 @@ sixth attempt.
 
 ## Alerts and scheduled jobs (#420)
 
-Every replica calls `worker.run_due_schedules` every `LIBREDI_WORKER_SCHEDULER_SECONDS`; each period
-of a schedule sends one job to `worker_schedules`, whatever the number of replicas (migrations
-`0007` and `0016`). The schedules are one `alerts.sweep` per environment, every minute: it reads the
-messages of its environment received in the last 9 days (`api.worker_alert_messages`), finds the
-incidents with [`@libredi/alerts`](../../packages/alerts/README.md) under the settings of
-`LIBREDI_ALERTS_FILE`, and sends each alert once per channel as a `transport.deliver` to the
-endpoint the channel names, recorded in `worker.alert_sends` in the same transaction: at most 100
-incidents a sweep, one sweep at a time per environment (an advisory lock). A `transport.result` that
-says an alert failed marks it `failed`; the next sweep sends it again after 5 minutes, while the
-incident lasts, up to 6 attempts. Each replica also removes, every hour, the temporary files that
-interrupted writes left in the archive's `tmp/`.
+Every replica calls `worker.run_due_schedules` every `LIBREDI_WORKER_SCHEDULER_SECONDS`; each
+period of a schedule sends one job to `worker_schedules`, whatever the number of replicas
+(migrations `0007` and `0016`). The schedules are one `alerts.sweep` per environment, every
+minute: it reads, of the messages of its environment received in the last 9 days, the ones that
+wait (`api.worker_alert_messages`), finds the incidents with
+[`@libredi/alerts`](../../packages/alerts/README.md) under the settings of `LIBREDI_ALERTS_FILE`,
+and sends each alert once per channel as a `transport.deliver` to the endpoint the channel names,
+recorded in `worker.alert_sends` in the same transaction: at most 100 incidents a sweep, one sweep
+at a time per environment (an advisory lock). A `transport.result` that says an alert failed marks
+it `failed`; the next sweep sends it again after 5 minutes, while the incident lasts, up to 6
+attempts. Each replica also removes, every hour, the temporary files that interrupted writes left
+in the archive's `tmp/`.
 
 ## Retention (#456)
 

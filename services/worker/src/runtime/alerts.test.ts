@@ -409,6 +409,20 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     expect(await deliveries()).toHaveLength(4);
   });
 
+  const recordSent = (id: string, reference: string) =>
+    owner.query("SELECT api.worker_record_sent($1, 'SENDER', NULL, 'RECIPIENT', NULL, $2)", [
+      id,
+      reference,
+    ]);
+  /** The message moved on, and its acknowledgement is awaited, since `at`. */
+  const age = async (id: string, at: Date) => {
+    await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [id, at]);
+    await owner.query(
+      "UPDATE api.interchanges SET acknowledgement_awaited_since = $2 WHERE message_id = $1 AND acknowledgement_awaited_since IS NOT NULL",
+      [id, at],
+    );
+  };
+
   it("waits for an acknowledgement of an outbound message only: an inbound one stays delivered (#499)", async () => {
     // Both delivered a day and a half ago: the delay of production is a day.
     const delivered = async (direction: "inbound" | "outbound"): Promise<string> => {
@@ -418,6 +432,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
           [environment, direction, partner, new Date(T0.getTime() - 40 * 3_600_000)],
         )
       ).rows[0].id as string;
+      // What it asks for is not known: recorded by a worker of a version before.
+      if (direction === "outbound") await recordSent(id, "IC000200");
       let from = "received";
       for (const to of ["parsed", "validated", "mapped", "delivered"]) {
         await owner.query(
@@ -426,10 +442,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
         );
         from = to;
       }
-      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
-        id,
-        new Date(T0.getTime() - 36 * 3_600_000),
-      ]);
+      await age(id, new Date(T0.getTime() - 36 * 3_600_000));
       return id;
     };
     const inbound = await delivered("inbound");
@@ -734,6 +747,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
           [environment, partner, new Date(T0.getTime() - 40 * 3_600_000)],
         )
       ).rows[0].id as string;
+      // What it asks for is not known, as of a worker of a version before: its file says it.
+      await recordSent(id, reference);
       let from = "received";
       for (const to of ["parsed", "validated", "mapped", "delivered"]) {
         await owner.query(
@@ -742,10 +757,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
         );
         from = to;
       }
-      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
-        id,
-        new Date(T0.getTime() - 36 * 3_600_000),
-      ]);
+      await age(id, new Date(T0.getTime() - 36 * 3_600_000));
       const bytes = interchange(reference, asks);
       const sha256 = await archive.put(bytes);
       await owner.query(
