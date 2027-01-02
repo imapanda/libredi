@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { CANONICAL_DOCUMENTS, loadCanonicalExample } from "./canonical.ts";
 import {
@@ -9,6 +10,7 @@ import {
   withCanonicalType,
 } from "./canonical-check.ts";
 import { canonicalSchemas } from "./generated/canonical-schemas.ts";
+import * as generated from "./generated/canonical-validators.ts";
 
 type Json = Record<string, unknown>;
 
@@ -76,7 +78,7 @@ describe("the check of a canonical document (#638)", () => {
       withLine({ lineAmount: "12,50" }),
       "lines[1].lineAmount",
       "pattern",
-      /^it is "12,50", and must match .* \(Decimal\)$/,
+      /^it is "12,50", and must match .* \(decimal\)$/,
     ],
     [
       "a misspelled property",
@@ -148,6 +150,30 @@ describe("the check of a canonical document (#638)", () => {
     expect(check({ ...invoice, ["y".repeat(10_000)]: 1 })?.path).toBe(`["${"y".repeat(32)}..."]`);
   });
 
+  it("never cuts a character in two, which a database refuses to store (review)", () => {
+    // 31 letters, then a character of two units: the cut falls in its middle.
+    const text = `${"x".repeat(31)}${"😀".repeat(20)}`;
+    const problems = [
+      check({ ...invoice, issueDate: text }),
+      check({ ...invoice, [text]: 1 }),
+      check({ ...invoice, parties: { buyer: { gln: text }, supplier: {} } }),
+      checker.check(text, 1, invoice),
+    ];
+    for (const problem of problems) {
+      expect(problem).not.toBeNull();
+      expect(JSON.stringify(problem)).not.toMatch(/\\ud83d/i);
+    }
+  });
+
+  it("keeps nothing of a document it refused, at any depth (review)", () => {
+    const name = "a name of the partner";
+    check({ ...invoice, parties: { ...(invoice["parties"] as Json), buyer: { [name]: 1 } } });
+    check({ ...invoice, lines: [{ ...lines[0], product: { [name]: 1 } }] });
+    const held = (generated.parts as { errors?: unknown }[]).map(({ errors }) => errors ?? null);
+    expect(held.length).toBeGreaterThan(5);
+    expect(held.every((errors) => errors === null)).toBe(true);
+  });
+
   it("refuses packages nested by the thousand in words, without overflowing", () => {
     let nested: Json = { type: "pallet" };
     for (let i = 0; i < 200_000; i++) nested = { packages: [nested] };
@@ -172,25 +198,40 @@ describe("the check of a canonical document (#638)", () => {
 
 // What the check costs each message, counted (#638): it runs for all of them.
 describe("the cost of the check", () => {
-  it("compiles a schema once, on the first document of its type, whatever the mappings", () => {
+  it("checks each document once, and compiles nothing for it", () => {
     const checker = new CanonicalChecker();
-    expect(checker.counts).toEqual({ compiled: 0, checked: 0 });
     for (let message = 0; message < 1000; message++) {
       // A mapping of its own for each message: nothing is kept by mapping.
       expect(outputProblem({ ...mapping("inbound"), name: message }, invoice, checker)).toBeNull();
     }
-    expect(checker.counts).toEqual({ compiled: 1, checked: 1000 });
-    outputProblem(mapping("inbound", "despatchAdvice"), despatch, checker);
-    expect(checker.counts).toEqual({ compiled: 2, checked: 1001 });
+    expect(checker.checked).toBe(1000);
   });
 
-  it("compiles at most one validator for each schema of the release, whatever it is asked", () => {
-    const checker = new CanonicalChecker();
-    for (let i = 0; i < 500; i++) {
-      checker.check(`type-${i}`, 1, invoice);
-      for (const { type } of CANONICAL_DOCUMENTS) checker.check(type, 1, {});
+  it("runs where no code may be made from text, as the process of the mappings", () => {
+    const module = new URL("./canonical-check.ts", import.meta.url).href;
+    const script = `
+      const { canonicalChecker } = await import(${JSON.stringify(module)});
+      const types = ${JSON.stringify(CANONICAL_DOCUMENTS.map(({ type }) => type))};
+      console.info(types.map((type) => canonicalChecker.check(type, 1, {}).rule).join());
+      try { new Function(""); } catch { console.info("no code from text"); }`;
+    const ran = spawnSync(
+      process.execPath,
+      ["--disallow-code-generation-from-strings", "--input-type=module", "--eval", script],
+      { encoding: "utf8" },
+    );
+    expect(ran.stdout.trim().split("\n")).toEqual([
+      CANONICAL_DOCUMENTS.map(() => "required").join(),
+      "no code from text",
+    ]);
+  });
+
+  it("has a validator for each schema of the release, and no other", () => {
+    for (const type of Object.keys(canonicalSchemas.documents)) {
+      expect(new CanonicalChecker().check(type, 1, {})?.rule, type).toBe("required");
     }
-    expect(checker.counts.compiled).toBe(Object.keys(canonicalSchemas.documents).length);
+    expect(Object.keys(generated.validators).sort()).toEqual(
+      Object.keys(canonicalSchemas.documents).sort(),
+    );
   });
 
   it("stops at the first problem, where the document is", () => {

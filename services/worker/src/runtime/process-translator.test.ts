@@ -56,6 +56,14 @@ describe("the worker without the translator service", () => {
     expect(archive.text(await translator.runMapping(mapping("1"), input))).toBe('{"a":1}');
   });
 
+  it("fails a message whose canonical document is not valid, as the service does (#638)", async () => {
+    const canonical = { documentType: "invoice", schemaVersion: 1 };
+    const giving = { ...mapping("1"), flow: { direction: "inbound", canonical } } as Mapping;
+    const failure = await translator.runMapping(giving, await put("{}")).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(MappingFailed);
+    expect(failure).toMatchObject({ code: "CANONICAL_INVALID" });
+  });
+
   it("fails a message whose mapping or document is wrong, and lets the others be tried again", async () => {
     const failing = (expression: string, sha256: string) =>
       translator.runMapping(mapping(expression), sha256).catch((error: unknown) => error);

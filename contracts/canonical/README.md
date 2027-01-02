@@ -60,7 +60,7 @@ before anything reads it (#638):
 
 | The document is produced by | Checked by |
 | --- | --- |
-| A mapping whose `flow.direction` is `inbound`: a partner's message, or the rows of an ERP file | The translator, on the output it is about to write |
+| A mapping whose `flow.direction` is `inbound`: a partner's message, or the rows of an ERP file | The process that runs the mapping, of the translator or of a worker without it, before the output is written. The limits of the document hold for its check too |
 | The ERP format, in an outbound flow without an ERP mapping | The worker, as it reads the file. `documentType` and `schemaVersion` may be left out of such a file: the mapping that reads the document names them |
 | Either of them, in `libredi convert` | The command, in the same place |
 | The fixtures of a mapping (`expected` inbound, `input` outbound) | `libredi test`, `libredi recheck` and the promotion of a flow |
@@ -79,9 +79,10 @@ The error names the first problem: its place in the document (`lines[2].unitPric
 the schema that is broken (its JSON Schema keyword) and the schema. There is no setting to turn the
 check off: an instance that could would send the invoices it exists to stop.
 
-It runs for every message, so it is counted: a schema is compiled once in a process, on the first
-document of its type; each document is checked once, in the memory it is already in, without a
-copy; the check stops at the first problem.
+It runs for every message, so it is counted: each document is checked once, in the memory it is
+already in, without a copy, and the check stops at the first problem. Nothing is compiled when it
+runs: the validators are code, generated with the types (below), which also works in the process of
+the mappings, where no code may be made from text.
 
 ## Rules between fields
 
@@ -138,9 +139,9 @@ schemas of a version live in `contracts/canonical/v<N>/` and their `$id` contain
 
 ## TypeScript types
 
-The types are generated from the schemas into
-[`packages/contracts`](../../packages/contracts/src/generated/canonical-v1.ts) and imported as
-`@libredi/contracts/canonical/v1` (a version 2 will get its own path, so both can coexist):
+The types, and the validators of the check, are generated from the schemas into
+[`packages/contracts`](../../packages/contracts/src/generated/canonical-v1.ts). The types are
+imported as `@libredi/contracts/canonical/v1` (a version 2 will get its own path, so both can coexist):
 
 ```ts
 import type { Order } from "@libredi/contracts/canonical/v1";
