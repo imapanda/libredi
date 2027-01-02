@@ -18,7 +18,7 @@ always the same bytes.
 | --- | --- |
 | `objects/<first 2 characters>/<next 2>/<the 64 characters>` | One object, whole: a file of mode `0440`, or an object of the bucket under the prefix of the archive |
 | `tmp/<32 random hexadecimal characters>.part` | A write in progress; in a bucket, of a large object only, and its lifecycle rules expire what is left there. In a folder, one that is over an hour old belongs to a process that stopped: the worker removes them, every hour |
-| `databases/<id>` | One for each database that uses the archive, by its id (a UUID, `worker.archive_watch`), left by its first sweep of retention. While there are two, no worker removes a file: neither knows what the other needs |
+| `databases/<id>` | One for each database that uses the archive, by its id (a UUID, `api.worker_installation()`), left by its worker. While there are two, no worker removes a file: neither knows what the other needs |
 
 Nothing else is written there. An object is a regular file: a file of `objects/` whose name is not
 the SHA-256 of its bytes, or anything that is not a regular file at the address of an object, is

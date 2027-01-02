@@ -540,8 +540,8 @@ there they go as any other: an hour later, asked about once more.
   or was noted on another server or timeline or in another table (a recovery, a dump restored), the
   time between the two goes to `worker.archive_blind_times`, and no file stored then is ever removed
   here. Nor is any stored before the first sweep.
-- **The archive has to be this database's alone.** `worker.archive_watch.installation` is a random id
-  that each sweep leaves in the archive (the folder `databases`). While there are two, no worker
+- **The archive has to be this database's alone.** `api.worker_installation()` is a random id, drawn by
+  the migration, that the worker leaves in the archive (the folder `databases`). While there are two, no worker
   removes a file from it: each would take those that only the other knows.
 - **A delivery refers to its file too**: the text of an alert has no row. Files named by a job of
   `connectors_deliver` or by a letter of its dead-letter queue (`api.files_to_deliver()`) are not

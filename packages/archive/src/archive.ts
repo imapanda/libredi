@@ -128,8 +128,6 @@ export interface ListableArchive extends Archive {
    * know each other's.
    */
   claim(database: string): Promise<string[]>;
-  /** The ids of the databases that claimed the archive, in order. */
-  claims(): Promise<string[]>;
 }
 
 /**

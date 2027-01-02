@@ -919,8 +919,8 @@ What a sweep that applies does:
   place, and leaves what was stored in the time between. It leaves what was there before its first
   sweep too.
 
-  **One archive has one database.** The first sweep leaves the id of its database in the archive
-  (an empty file, `databases/<id>`). While two databases have left theirs, no file goes from the
+  **One archive has one database.** The worker leaves the id of its database in the archive when it
+  starts, and at each sweep (an empty file, `databases/<id>`). While two databases have left theirs, no file goes from the
   archive, whichever lets it go: the log of each worker says so at every sweep (`no file is removed
   from the archive, which 2 databases use`), with both ids. Messages go from each database all the
   same.

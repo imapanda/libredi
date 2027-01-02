@@ -197,13 +197,12 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
         const mine = archive as ListableArchive;
         const ids = ["a", "b", "c"].map((letter) => `00000000-0000-4000-8000-${letter.repeat(12)}`);
         const [a, b, c] = ids as [string, string, string];
-        expect(await mine.claims()).toEqual([]);
         expect(await mine.claim(b)).toEqual([b]);
         expect(await mine.claim(b)).toEqual([b]);
         // Together: the last to ask sees them all.
         const seen = await Promise.all([a, c].map((id) => mine.claim(id)));
         for (const claims of seen) expect(claims.length).toBeGreaterThanOrEqual(2);
-        expect(await mine.claims()).toEqual(ids);
+        expect(await mine.claim(b)).toEqual(ids);
         await expect(mine.claim("../objects")).rejects.toThrow(RangeError);
         // And it is none of its objects.
         for await (const _ of mine.list({ stray: () => expect.unreachable() }))

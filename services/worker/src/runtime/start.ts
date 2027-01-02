@@ -23,6 +23,7 @@ import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
+import { claimArchive } from "./orphans.ts";
 import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
@@ -224,6 +225,15 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   );
   await checkConnections(shared, connectionsOf(config), log);
   const heartbeat = shared as unknown as SqlClient;
+  // Now, and not at the first sweep of retention only: from here on, another database that uses this
+  // archive removes none of the files that this one stores.
+  void claimArchive(heartbeat, files).catch((error: unknown) =>
+    log({
+      level: "error",
+      msg: "the archive is not this database's alone, or does not say",
+      error: String(error),
+    }),
+  );
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
   const retention = createRetentionSweep({

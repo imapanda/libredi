@@ -380,27 +380,17 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
   async claim(database: string): Promise<string[]> {
     const path = join(this.#databases, checkClaim(database));
     return answering("leave the id of the database", null, async () => {
+      await stat(this.#objects); // not in the place of a volume that is not there
       await mkdir(this.#databases, { recursive: true, mode: 0o750 });
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
-      try {
-        // Its name says it all: nothing is written in it.
-        await (await open(path, flags, 0o440)).close();
-        await flushFolder(this.#databases);
-        await flushFolder(this.root);
-      } catch (error) {
+      // Its name says it all: nothing is written in it.
+      const file = await open(path, flags, 0o440).catch((error: unknown) => {
         if (!isCode(error, "EEXIST")) throw error;
-      }
-      return this.claims();
-    });
-  }
-
-  async claims(): Promise<string[]> {
-    return answering("read whose it is", null, async () => {
-      const names = await readdir(this.#databases).catch(async (error: unknown) => {
-        if (isCode(error, "ENOENT") && (await this.#isThere())) return [];
-        throw error;
       });
-      return names.filter(isClaim).sort();
+      await file?.close();
+      await flushFolder(this.#databases);
+      await flushFolder(this.root);
+      return (await readdir(this.#databases)).filter(isClaim).sort();
     });
   }
 

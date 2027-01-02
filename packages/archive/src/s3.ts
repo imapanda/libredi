@@ -644,14 +644,8 @@ export class S3Archive implements RemovableArchive, ListableArchive {
       } catch (error) {
         if (!isTaken(error)) throw error;
       }
-      return this.claims();
-    });
-  }
-
-  async claims(): Promise<string[]> {
-    const Prefix = `${this.#prefix}databases/`;
-    return answering("read whose it is", null, async () => {
       // One page, of a thousand: two are too many already.
+      const Prefix = `${this.#prefix}databases/`;
       const { Contents } = await this.#call((options) =>
         this.#client.listObjectsV2({ Bucket: this.#bucket, Prefix }, options),
       );

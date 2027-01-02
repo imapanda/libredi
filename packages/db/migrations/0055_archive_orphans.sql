@@ -10,19 +10,22 @@
 
 SET LOCAL ROLE libredi_owner;
 
--- When the last sweep looked at the archive, and the part that the next one looks at: one row, none
--- before the first. `place` is where the database then was: another server, another timeline (a
+-- When the last sweep looked at the archive, and the part that the next one looks at: one row, without
+-- a time before the first. `place` is where the database then was: another server, another timeline (a
 -- recovery to a point in time) or another table (a dump restored) is another place. `installation` is
 -- left in the archive too, where the worker sees that another database uses it: it then removes none.
+-- It is drawn here, once: one drawn in a transaction that is undone would stay in the archive.
 CREATE TABLE worker.archive_watch (
   only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
   installation uuid NOT NULL DEFAULT gen_random_uuid(),
-  last_sweep timestamptz NOT NULL,
-  place text NOT NULL,
-  next_part integer NOT NULL,
+  last_sweep timestamptz,
+  place text,
+  next_part integer NOT NULL DEFAULT 0,
   -- The last address looked at, when the time of a sweep was up before the end of that part.
-  resume_after text
+  resume_after text,
+  CHECK ((last_sweep IS NULL) = (place IS NULL))
 );
+INSERT INTO worker.archive_watch DEFAULT VALUES;
 -- The times this database cannot answer for: it was not there, or was restored from before.
 CREATE TABLE worker.archive_blind_times (
   from_time timestamptz NOT NULL,
@@ -33,6 +36,17 @@ CREATE TABLE worker.archive_blind_times (
 -- Written by the functions below only (the default privileges of the schema, 0001, are wider).
 REVOKE ALL ON worker.archive_watch, worker.archive_blind_times FROM libredi_worker;
 
+-- The id of this database, for the archive.
+CREATE FUNCTION api.worker_installation() RETURNS uuid
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT w.installation FROM worker.archive_watch w
+$$;
+REVOKE ALL ON FUNCTION api.worker_installation() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_installation() TO libredi_worker;
+
 -- Notes a sweep: gives the time of the database, and which of `p_parts` parts of the archive to look
 -- at (from 1, each in turn). No row when another sweep is noting one, that of the other environment:
 -- what it notes is not to be seen yet. The first sweep answers for nothing before it. One that comes
@@ -40,7 +54,7 @@ REVOKE ALL ON worker.archive_watch, worker.archive_blind_times FROM libredi_work
 -- since: the worker was stopped, or the database comes from a backup. An hour more on each side, for
 -- the clocks and for what was stored before the last sweep and recorded after it.
 CREATE FUNCTION api.worker_archive_watch(p_parts integer)
-RETURNS TABLE (at_time timestamptz, part integer, resume_after text, installation uuid)
+RETURNS TABLE (at_time timestamptz, part integer, resume_after text)
 LANGUAGE plpgsql VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -62,13 +76,10 @@ BEGIN
     INSERT INTO worker.archive_blind_times (from_time, to_time)
     VALUES (least(last.last_sweep, now()) - interval '1 hour', now() + interval '1 hour');
   END IF;
-  this_part := coalesce(last.next_part, 0) % p_parts;
-  INSERT INTO worker.archive_watch AS w (last_sweep, place, next_part)
-  VALUES (now(), here, this_part + 1)
-  ON CONFLICT (only_row) DO UPDATE SET last_sweep = EXCLUDED.last_sweep, place = EXCLUDED.place,
-    next_part = EXCLUDED.next_part, resume_after = NULL;
-  RETURN QUERY SELECT now(), this_part + 1, last.resume_after, w.installation
-    FROM worker.archive_watch w;
+  this_part := last.next_part % p_parts;
+  UPDATE worker.archive_watch AS w
+  SET last_sweep = now(), place = here, next_part = this_part + 1, resume_after = NULL;
+  RETURN QUERY SELECT now(), this_part + 1, last.resume_after;
 END
 $$;
 REVOKE ALL ON FUNCTION api.worker_archive_watch(integer) FROM PUBLIC;

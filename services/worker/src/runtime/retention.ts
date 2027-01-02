@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
+  ArchiveError,
   applyRetention,
   DEFAULT_RETENTION,
   type ListableArchive,
@@ -11,7 +12,7 @@ import {
 } from "@libredi/archive";
 import { type Job, type SqlClient, sendJob } from "@libredi/queue";
 import { RETENTION_QUEUE, retentionJobs } from "../pipeline/jobs.ts";
-import { findOrphans, nextTurn, ORPHAN_AGE_DAYS, SharedArchive } from "./orphans.ts";
+import { claimArchive, findOrphans, nextTurn, ORPHAN_AGE_DAYS, SharedArchive } from "./orphans.ts";
 
 /*
  * Retention (#456): the policy of contracts/retention, applied by the worker to each environment
@@ -210,10 +211,6 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       });
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT orphans");
-      if (error instanceof SharedArchive) {
-        options.log({ level: "error", msg: error.message, environment });
-        return;
-      }
       options.log({
         level: "error",
         msg: "could not look for files that nothing refers to in a part of the archive: it waits for a month",
@@ -223,18 +220,34 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       });
     }
   };
-  /** Whether one database claims the archive, and no other: none does before its first sweep. */
-  const mayRemoveFiles = async (environment: string): Promise<boolean> => {
+  /**
+   * Whether this database alone uses the archive. A file that it lets go may be one that another
+   * needs, and a file that it does not know another's: it then removes none, and says so at each
+   * scheduled sweep.
+   */
+  const isAlone = async (
+    client: SqlClient,
+    environment: string,
+    continuation: number,
+  ): Promise<boolean> => {
     if (options.orphans === undefined) return true;
     try {
-      return (await options.orphans.archive.claims()).length === 1;
+      await claimArchive(client, options.orphans.archive);
+      return true;
     } catch (error) {
-      options.log({
-        level: "error",
-        msg: "could not read whose the archive is: no file is removed from it, and the next sweep tries again",
-        environment,
-        error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
-      });
+      if (!(error instanceof SharedArchive || error instanceof ArchiveError)) throw error;
+      const said = error.message.slice(0, 1000);
+      if (continuation === 0) {
+        options.log({
+          level: "error",
+          msg:
+            error instanceof SharedArchive
+              ? said
+              : "the archive does not say whose it is: no file is removed from it, and the next sweep tries again",
+          environment,
+          ...(error instanceof SharedArchive ? {} : { error: said }),
+        });
+      }
       return false;
     }
   };
@@ -281,7 +294,8 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
     ];
 
     const continuation = Number(job.payload["continuation"] ?? 0);
-    if (options.orphans !== undefined && continuation === 0) {
+    const alone = await isAlone(client, environment, continuation);
+    if (options.orphans !== undefined && alone && continuation === 0) {
       await lookForOrphans(client, environment, options.orphans);
     }
 
@@ -311,14 +325,12 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       return;
     }
 
-    // A file that this database lets go may be one that another needs, when they share the archive
-    // (said above, at each scheduled sweep): the plans wait until it is alone.
-    const alone = await mayRemoveFiles(environment);
     const files: RetentionResult = { dryRun: false, removed: 0, missing: 0, failed: [] };
     const storedAgain: string[] = [];
     const perJob = options.perJob ?? SWEEP_MESSAGES;
     let after = "";
     let read = 0;
+    // The plans wait until the database is alone on its archive.
     while (alone && read < Math.min(perJob, SWEEP_FILES)) {
       const { rows: batch } = await client.query<{
         file: string;

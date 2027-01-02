@@ -29,8 +29,6 @@ export interface Turn {
   readonly now: Date;
   /** The address after which to go on, when the sweep before had no time for the whole part. */
   readonly after: string | undefined;
-  /** The id of the database, which the archive has to have, and no other. */
-  readonly installation: string;
 }
 
 export interface Orphans {
@@ -60,8 +58,7 @@ export async function nextTurn(
     at_time: Date;
     part: number;
     resume_after: string | null;
-    installation: string;
-  }>("SELECT at_time, part, resume_after, installation FROM api.worker_archive_watch($1)", [parts]);
+  }>("SELECT at_time, part, resume_after FROM api.worker_archive_watch($1)", [parts]);
   const [watch] = rows;
   if (watch === undefined) return undefined;
   return {
@@ -69,7 +66,6 @@ export async function nextTurn(
     parts,
     now: watch.at_time,
     after: watch.resume_after ?? undefined,
-    installation: watch.installation,
   };
 }
 
@@ -86,9 +82,19 @@ export class SharedArchive extends Error {
 }
 
 /**
+ * Leaves the id of this database in the archive, for another one that uses it to see. Throws
+ * SharedArchive when another has left its own.
+ */
+export async function claimArchive(client: SqlClient, archive: ListableArchive): Promise<void> {
+  const { rows } = await client.query<{ id: string }>("SELECT api.worker_installation() AS id");
+  const installation = rows[0]?.id ?? "";
+  const claims = await archive.claim(installation);
+  if (claims.length !== 1) throw new SharedArchive(claims, installation);
+}
+
+/**
  * Looks for the files that nothing refers to in a part of the archive, and plans their removal with
- * `apply`. In the transaction of the sweep. Throws SharedArchive when another database claims the
- * archive too.
+ * `apply`. In the transaction of the sweep, of the only database of the archive (claimArchive).
  */
 export async function findOrphans(
   client: SqlClient,
@@ -96,8 +102,6 @@ export async function findOrphans(
   turn: Turn,
   { environment, apply, budgetMs = BUDGET_MS }: OrphanOptions,
 ): Promise<Orphans> {
-  const claims = await archive.claim(turn.installation);
-  if (claims.length > 1) throw new SharedArchive(claims, turn.installation);
   const found: Orphans = { whole: true, asked: 0, files: 0, bytes: 0 };
   const range = addressesOfPart(turn.part, turn.parts);
   const after = turn.after ?? range.after;

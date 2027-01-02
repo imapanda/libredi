@@ -16,7 +16,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import type { Job } from "@libredi/queue";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { findOrphans, nextTurn, type Turn } from "./orphans.ts";
+import { claimArchive, findOrphans, nextTurn, type Turn } from "./orphans.ts";
 import {
   createRetentionSweep,
   loadRetentionFile,
@@ -627,7 +627,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         },
         storedAt: async () => daysAgo(days),
         claim: (id: string) => archive.claim(id),
-        claims: () => archive.claims(),
       });
     const run = async (
       from: MemoryArchive,
@@ -742,7 +741,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
           }
         },
         claim: (id: string) => archive.claim(id),
-        claims: () => archive.claims(),
       });
       await owner.query("UPDATE worker.archive_watch SET last_sweep = now() - interval '50 days'");
       await run(from, true); // the first sweep since: it notes a time it cannot answer for
@@ -765,24 +763,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(rowCount).toBe(1);
 
       // And a database that never swept answers for nothing that was there before it.
-      const known = await owner.query("DELETE FROM worker.archive_watch RETURNING installation");
+      await owner.query(
+        "UPDATE worker.archive_watch SET last_sweep = NULL, place = NULL, next_part = 0, resume_after = NULL",
+      );
       await owner.query("DELETE FROM worker.archive_blind_times");
-      // And a new archive, or the same through scripts/restore.sh: its new id alone is there.
-      const ids = new Set<string>();
-      const fresh = Object.assign(aged(40), {
-        claim: async (id: string) => [...ids.add(id)],
-        claims: async () => [...ids],
-      });
       const older = await stored("a file of before the upgrade");
-      await run(fresh, true);
+      await run(aged(40), true);
       expect(await planned(older)).toBe(false);
       const { rows } = await owner.query(
         "SELECT from_time::text AS from_time FROM worker.archive_blind_times ORDER BY from_time LIMIT 1",
       );
       expect(rows[0].from_time).toBe("-infinity");
-      await owner.query("UPDATE worker.archive_watch SET installation = $1", [
-        known.rows[0].installation,
-      ]);
     });
 
     it("stay when they were stored again since their removal was planned", async () => {
@@ -836,7 +827,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       const shared = () =>
         Object.assign(aged(40), {
           claim: async (id: string) => [...ids.add(id)].sort(),
-          claims: async () => [...ids].sort(),
         });
       // Planned while this database was alone: a file without a row, and one whose message went.
       const lost = await stored("a file that nothing refers to, before the other came");
@@ -844,7 +834,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(await planned(lost)).toBe(true);
       const expired = await stored("a file whose message went");
       await owner.query(
-        "INSERT INTO worker.archive_removals (sha256, environment) VALUES ($1, 'test')",
+        "INSERT INTO worker.archive_removals (sha256, environment, planned_at) VALUES ($1, 'test', now())",
         [expired],
       );
       await owner.query(
@@ -880,8 +870,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         for (const file of [lost, expired, order]) expect(await archive.has(file)).toBe(true);
 
         // It went to an archive of its own, and its id from this one.
-        const { rows: watch } = await theirs.query("SELECT installation FROM worker.archive_watch");
-        ids.delete(watch[0].installation);
+        const { rows: id } = await theirs.query("SELECT api.worker_installation() AS theirs");
+        ids.delete(id[0].theirs);
         await run(shared(), true);
         expect(await planned(order)).toBe(true);
         for (const file of [lost, expired]) expect(await archive.has(file)).toBe(false);
@@ -893,25 +883,46 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
 
     it("stay when the archive cannot say whose it is", async () => {
       const unsure = await stored("a file of an archive that does not say whose it is");
-      await run(aged(40), true);
+      const new_ = await stored("a file of that archive without a plan");
+      await run(aged(40, new Set([new_])), true);
       await owner.query(
         "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
       );
       const silent = Object.assign(aged(40), {
-        claims: async () => {
-          throw new ArchiveError("UNAVAILABLE", "EIO: i/o error");
+        claim: async () => {
+          throw new ArchiveError("UNAVAILABLE", "EACCES: permission denied");
         },
       });
+      const past = await message(400);
       await run(silent, true);
       expect(await archive.has(unsure)).toBe(true);
+      expect(await planned(new_)).toBe(false);
       expect(logs).toContainEqual(
         expect.objectContaining({
           level: "error",
-          msg: expect.stringContaining("could not read whose the archive is"),
+          msg: expect.stringContaining("the archive does not say whose it is: no file is removed"),
+          error: expect.stringContaining("EACCES"),
         }),
       );
+      // The messages go all the same.
+      const { rowCount } = await owner.query("SELECT 1 FROM api.messages WHERE id = $1", [past]);
+      expect(rowCount).toBe(0);
       await run(aged(40), true);
       expect(await archive.has(unsure)).toBe(false);
+    });
+
+    it("leave one id in the archive, whatever becomes of the sweep that left it", async () => {
+      const own = new MemoryArchive();
+      const client = await worker.connect();
+      try {
+        for (const end of ["ROLLBACK", "COMMIT"]) {
+          await client.query("BEGIN");
+          await claimArchive(client, own); // throws when there are two
+          await client.query(end);
+        }
+      } finally {
+        client.release();
+      }
     });
 
     it("are looked for over several sweeps when one has not the time", async () => {
@@ -1015,7 +1026,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
           throw new ArchiveError("UNAVAILABLE", "the volume is not there");
         },
         claim: (id: string) => archive.claim(id),
-        claims: () => archive.claims(),
       });
       const past = await message(400);
       await run(silent, true);
@@ -1055,7 +1065,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
             yield { ...object, storedAt: daysAgo(31) };
         },
         claim: (id: string) => archive.claim(id),
-        claims: () => archive.claims(),
       });
       await client.query("SELECT * FROM api.worker_archive_watch(1)");
       await pipeline.owner.query("DELETE FROM worker.archive_blind_times");

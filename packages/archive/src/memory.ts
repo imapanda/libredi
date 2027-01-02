@@ -77,12 +77,7 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
   }
 
   async claim(database: string): Promise<string[]> {
-    this.#claims.add(checkClaim(database));
-    return this.claims();
-  }
-
-  async claims(): Promise<string[]> {
-    return [...this.#claims].sort();
+    return [...this.#claims.add(checkClaim(database))].sort();
   }
 
   async storedAt(sha256: Sha256): Promise<Date | undefined> {

@@ -373,6 +373,22 @@ describe("the filesystem archive", () => {
     }
   });
 
+  it("is claimed where it is, not in the place of a volume that is not there", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      const root = join(parent, "volume");
+      const archive = await FilesystemArchive.open(root);
+      await expect(archive.claim("../objects")).rejects.toThrow(RangeError);
+      expect((await readdir(root)).sort()).toEqual(["objects", "tmp"]);
+      await rm(root, { recursive: true });
+      const id = "00000000-0000-4000-8000-000000000000";
+      await expect(archive.claim(id)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      expect(await readdir(parent)).toEqual([]);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it("opens an archive that is there without making anything in it", async () => {
     const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
     try {
