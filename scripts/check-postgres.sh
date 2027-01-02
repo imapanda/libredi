@@ -88,8 +88,15 @@ SELECT 'longest_transaction_seconds ' || coalesce(round(max(extract(epoch FROM n
 SELECT 'longest_idle_in_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - state_change))), 0)
   FROM pg_stat_activity WHERE state LIKE 'idle in transaction%';
 SELECT 'xid_age ' || max(age(datfrozenxid)) FROM pg_database;
-SELECT format('database_size_bytes{database="%s"} %s', translate(datname, '"\', ''), pg_database_size(datname))
-  FROM pg_database WHERE NOT datistemplate;
+-- The size of a database dropped meanwhile is an error, which would lose every figure: it is asked for
+-- only while the database is there, which pg_describe_object sees as of now, not as of the query.
+SELECT format('database_size_bytes{database="%s"} %s', translate(datname, '"\', ''), size)
+  FROM (
+    SELECT datname, CASE WHEN pg_describe_object('pg_database'::regclass, oid, 0) IS NOT NULL
+        THEN pg_database_size(oid) END AS size
+      FROM pg_database WHERE NOT datistemplate
+  ) AS sizes
+  WHERE size IS NOT NULL;
 SELECT format('deadlocks_total{database="%s"} %s', translate(datname, '"\', ''), deadlocks)
   FROM pg_stat_database WHERE datname IS NOT NULL AND datname NOT LIKE 'template%';
 SELECT 'wal_bytes ' || coalesce(sum(size), 0) FROM pg_ls_waldir();
