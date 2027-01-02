@@ -40,6 +40,8 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     TOO_MANY_INTERCHANGES:
       "The file holds too many interchanges to answer (CONTRL): ask the partner to split it",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
+    ARCHIVE_FILE_MISSING: "A file of the message is missing from the archive: restore it",
+    ARCHIVE_FILE_DAMAGED: "A file of the message is damaged in the archive: restore it",
     TOO_MANY_DOCUMENTS: "The ERP file holds too many documents: write them in several files",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
     MESSAGE_NOT_READ: "The message has what its directory gives no place to",

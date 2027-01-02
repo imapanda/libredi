@@ -6,6 +6,7 @@ import {
   planRetention,
   type RemovableArchive,
   type RetentionPolicy,
+  RetentionPolicyError,
   type RetentionResult,
 } from "@libredi/archive";
 import { type Job, type SqlClient, sendJob } from "@libredi/queue";
@@ -112,7 +113,7 @@ export async function loadRetentionFile(path: string): Promise<RetentionPolicy |
   try {
     document = JSON.parse(text);
   } catch {
-    throw new Error(`${path} is not JSON`);
+    throw new RetentionPolicyError([`${path} is not JSON`]);
   }
   return loadRetentionPolicy(document);
 }

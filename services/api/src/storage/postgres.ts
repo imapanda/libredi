@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
-import { PgTokenRepository } from "@libredi/db";
+import { connectionConfig, PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import {
   type AcknowledgementStore,
@@ -64,6 +64,7 @@ import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
+import { inTransaction } from "./transaction.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -182,20 +183,7 @@ function recordedPartner(p: {
  * transaction can go on to say why.
  */
 async function atomically(db: Db, work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
-  if (db instanceof pg.Pool) {
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      await work(client);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-    return;
-  }
+  if (db instanceof pg.Pool) return inTransaction(db, work);
   await db.query("SAVEPOINT adapter_write");
   try {
     await work(db);
@@ -1111,36 +1099,21 @@ export class PgTokens implements TokenRepository {
   ): Promise<StoredToken | undefined> {
     if (check === undefined)
       return (await this.#repository.revoke(id, at)) as StoredToken | undefined;
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
+    return inTransaction(this.#pool, async (client) => {
       await client.query(
         "SELECT id FROM api.tokens WHERE role = 'admin' OR id = $1 ORDER BY id FOR UPDATE",
         [id],
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (target === undefined) {
-        await client.query("COMMIT");
-        return target;
-      }
+      if (target === undefined) return target;
       // The check sees the token as it is, revoked or retiring (a rotation refuses one already
       // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
-      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
-        await client.query("COMMIT");
-        return target;
-      }
-      const revoked = await tokens.revoke(id, at);
-      await client.query("COMMIT");
-      return revoked as StoredToken | undefined;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) return target;
+      return (await tokens.revoke(id, at)) as StoredToken | undefined;
+    });
   }
 }
 
@@ -1156,22 +1129,13 @@ export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
   }
 
   async run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T> {
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work({
+    return inTransaction(this.#pool, (client) =>
+      work({
         duplicates: new PgDuplicateCheck(client),
         messages: new PgMessageRepository(client),
         queue: new PgProcessingQueue(client),
-      });
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      }),
+    );
   }
 }
 
@@ -1193,15 +1157,19 @@ export interface PostgresStorage {
   readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
+  /** Answers when the database runs a statement for this api, on its own connections (/readyz). */
+  ping(): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface PostgresStorageOptions {
   /**
    * Longest a statement may run before PostgreSQL cancels it (#396): an expensive query cannot
-   * hold a connection of the pool. None by default.
+   * hold a connection of the pool. Default {@link STATEMENT_TIMEOUT_MS}.
    */
   readonly statementTimeoutMs?: number;
+  /** Longest to open a connection, or to wait for a free one. Default 10 s (@libredi/db). */
+  readonly connectTimeoutMs?: number;
   /**
    * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
    * open by a fault would hold its locks. Above the longest route, since a promotion keeps its
@@ -1215,6 +1183,8 @@ export interface PostgresStorageOptions {
   readonly maxConnections?: number;
 }
 
+const STATEMENT_TIMEOUT_MS = 30_000;
+
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
 export async function postgresStorage(
   databaseUrl: string,
@@ -1222,14 +1192,15 @@ export async function postgresStorage(
   options: PostgresStorageOptions = {},
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
-    connectionString: databaseUrl,
+    // Nothing waits for ever for a database that does not answer (docs/failure-modes.md).
+    ...connectionConfig(databaseUrl, {
+      statementMs: options.statementTimeoutMs ?? STATEMENT_TIMEOUT_MS,
+      ...(options.connectTimeoutMs === undefined ? {} : { connectMs: options.connectTimeoutMs }),
+      ...(options.idleInTransactionTimeoutMs === undefined
+        ? {}
+        : { idleInTransactionMs: options.idleInTransactionTimeoutMs }),
+    }),
     max: options.maxConnections ?? 10,
-    ...(options.statementTimeoutMs === undefined
-      ? {}
-      : { statement_timeout: options.statementTimeoutMs }),
-    ...(options.idleInTransactionTimeoutMs === undefined
-      ? {}
-      : { idle_in_transaction_session_timeout: options.idleInTransactionTimeoutMs }),
   });
   // A session that PostgreSQL ends (one of the timeouts above, a restart) emits "error" on its
   // client, or on the pool when the client is idle. Unheard, the event would stop the process; the
@@ -1255,6 +1226,9 @@ export async function postgresStorage(
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
     archive: await FilesystemArchive.open(archiveDir),
+    ping: async () => {
+      await pool.query("SELECT 1");
+    },
     close: () => pool.end(),
   };
 }

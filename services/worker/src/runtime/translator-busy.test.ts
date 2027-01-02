@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
+import { UnavailableError } from "@libredi/queue";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   countingArchive,
@@ -65,7 +66,7 @@ async function backlog(replicas: number) {
   const files = [50, 50, 50, 150].map((orders, i) => ordersFile(orders, 1, `IC${i}`));
   const runs = await Promise.all(
     Array.from({ length: replicas }, () => {
-      const receive = startWorker(archive, new HttpTranslator(url, 30_000, pause), {
+      const receive = startWorker(archive, new HttpTranslator(url, 30_000, { pause }), {
         mappingsAtOnce: 4,
       });
       return Promise.all(files.map(receive));
@@ -92,9 +93,10 @@ describe("a backlog of files and the capacity of the translator", () => {
       expect(run.jobs.filter((job) => job.failed !== undefined)).toEqual([]);
     }
     expect(refused).toBeGreaterThan(0);
-    // A replica waits as a whole, for what the translator asks and as much again at most.
+    // A replica waits as a whole, a little at first, and as long as the translator asks and as much
+    // again at most.
     expect(waits.length).toBeLessThanOrEqual(refused);
-    expect(Math.min(...waits)).toBeGreaterThanOrEqual(1000);
+    expect(Math.min(...waits)).toBeLessThan(200);
     expect(Math.max(...waits)).toBeLessThanOrEqual(2000);
   }, 30_000);
 
@@ -105,18 +107,27 @@ describe("a backlog of files and the capacity of the translator", () => {
       job.abort(new Error("the job has no more time"));
       return new Promise(() => {});
     };
-    const client = new HttpTranslator(url, 30_000, forEver);
+    const client = new HttpTranslator(url, 30_000, { pause: forEver });
     const calls = [1, 2, 3].map(() =>
       client.runMapping({ fields: {} }, "a".repeat(64), job.signal),
     );
     for (const call of calls) await expect(call).rejects.toThrow("the job has no more time");
   });
 
-  it("is a failure, to be retried, when it takes no call for long", async () => {
+  it("is waited for by the job, no attempt spent, when it takes no call for long", async () => {
     admitted = 0;
     waits.length = 0;
-    const call = new HttpTranslator(url, 30_000, pause).runMapping({ fields: {} }, "a".repeat(64));
-    await expect(call).rejects.toThrow("the translator answered 503: This replica is busy");
+    const call = new HttpTranslator(url, 30_000, { pause }).runMapping(
+      { fields: {} },
+      "a".repeat(64),
+    );
+    const error = await call.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(UnavailableError);
+    expect(error).toMatchObject({
+      name: "TranslatorBusy",
+      message: "the translator answered 503: This replica is busy",
+      downForSeconds: 0,
+    });
     const waited = waits.reduce((sum, ms) => sum + ms, 0);
     expect(waited).toBeGreaterThanOrEqual(60_000);
     expect(waited).toBeLessThan(62_000);

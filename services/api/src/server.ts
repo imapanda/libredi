@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
+import { databaseFault } from "@libredi/db";
 import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { AlertIncidentService } from "./alerts/incidents.ts";
@@ -18,7 +19,6 @@ import { databaseConnectionsFromEnv, idleInTransactionTimeoutMs, limitsFromEnv }
 import { IntakeService } from "./messages/intake.ts";
 import { partnerLimitsFromEnv } from "./messages/partner-limits.ts";
 import { type MessageMetrics, startMessageMetrics } from "./metrics.ts";
-import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
@@ -163,6 +163,8 @@ export async function createApiServer(
     try {
       await tokens.registerBootstrap(adminToken);
     } catch (error) {
+      // The first statement of a start: a database that is down is not a wrong token.
+      if (databaseFault(error) !== undefined) throw error;
       throw new Error(`LIBREDI_ADMIN_TOKEN is invalid: ${(error as Error).message}`);
     }
   }
@@ -191,7 +193,9 @@ export async function createApiServer(
     samples: new SampleValidator(await loadSampleLibrary(env), {
       ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
     }),
-    readiness: { database: databaseCheck(env) },
+    // A statement on the api's own connections (#705): a port that answers says nothing of a wrong
+    // password, a database still restoring, or a server that hangs.
+    readiness: storage === undefined ? {} : { database: () => storage.ping() },
     limits,
     ...(intake === undefined ? {} : { intake }),
     // In the database when there is one (#468): kept across restarts, one log for every replica.

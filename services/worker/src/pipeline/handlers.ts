@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type Acknowledged,
@@ -33,11 +34,19 @@ import {
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
-import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
+import {
+  type Delivery,
+  type Job,
+  PermanentError,
+  type SqlClient,
+  sendJob,
+  UnavailableError,
+} from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
 import { advance, inParallel, places } from "./in-parallel.ts";
+import { afterTries, jobArchive } from "./job-archive.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
@@ -53,12 +62,14 @@ import {
   type AcknowledgementReceived,
   type AcknowledgementSent,
   type Archive,
+  ArchiveNotShared,
   type DocumentRecord,
   type Flow,
   FlowNotConfigured,
   type Flows,
   type InboundFlow,
   MappingFailed,
+  MappingInputUnreadable,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
@@ -245,6 +256,8 @@ const sameList = (a: readonly string[], b: readonly string[]): boolean =>
  * After any other outcome the partner has its answer (#606).
  */
 const UNANSWERED: ReadonlySet<string> = new Set([
+  "ARCHIVE_FILE_DAMAGED",
+  "ARCHIVE_FILE_MISSING",
   "FLOW_NOT_CONFIGURED",
   "PROCESSING_STOPPED",
   "SENDER_AMBIGUOUS",
@@ -541,8 +554,10 @@ export function validationError(issues: readonly ValidationIssue[], count: numbe
 
 export function createPipeline(dependencies: PipelineDependencies) {
   const { store, translator, flows } = dependencies;
+  // The signal of the job in hand, which its steps pass to what can take long.
+  const stopping = new AsyncLocalStorage<{ signal?: AbortSignal | undefined }>();
   // Each job's files are stored again before it commits if retention removed them meanwhile.
-  const guard = guardArchive(dependencies.archive);
+  const guard = guardArchive(jobArchive(dependencies.archive, () => stopping.getStore()?.signal));
   const archive = guard.archive;
   const component = dependencies.component ?? "worker";
   const room = dependencies.room ?? createRoom();
@@ -617,6 +632,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        // What took too long has a job of its own from here: what is left of this one is short (the
+        // CONTRL of a file), and must commit with it, or the file would be read again each time.
+        const job = stopping.getStore();
+        if (job !== undefined) job.signal = undefined;
       }
     }
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group: partnerGroup(message) });
@@ -1194,6 +1213,15 @@ export function createPipeline(dependencies: PipelineDependencies) {
         const input = current;
         current = await calling(() => translator.runMapping(mapping, input, signal), signal);
       } catch (error) {
+        if (error instanceof MappingInputUnreadable) {
+          // Lost for this worker too: `get` says so. Otherwise they do not share one archive, and no
+          // message can be mapped until they do.
+          await archive.get(current);
+          throw new ArchiveNotShared(
+            `the translator cannot read a file that the worker reads (${error.message}): both must use the same archive folder`,
+            { cause: error },
+          );
+        }
         if (!(error instanceof MappingFailed)) throw error;
         throw new DocumentNotMapped(mapping.name, error);
       }
@@ -1222,12 +1250,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
     } = job.payload as { documents: string[]; outputs?: string[]; mappedWith?: string[] };
     const done = sameList(earlierVersions, versions) ? earlier : [];
     const many = documents.length > MOST_DOCUMENTS_CHAINED;
-    const signal = AbortSignal.timeout(dependencies.translatingMs ?? TRANSLATING_MS);
+    const limit = AbortSignal.timeout(dependencies.translatingMs ?? TRANSLATING_MS);
+    const stopped = stopping.getStore()?.signal;
+    const signal = stopped === undefined ? limit : AbortSignal.any([limit, stopped]);
     const mapOne = async (document: string): Promise<string> => {
       try {
         return await mapDocument(flow, document, signal);
       } catch (error) {
-        const lasting = error instanceof DocumentNotMapped || error instanceof PermanentError;
+        // Nor is it worth a second call at once when what it needs is down.
+        const lasting =
+          error instanceof DocumentNotMapped ||
+          error instanceof PermanentError ||
+          error instanceof UnavailableError;
         if (!many || lasting || signal.aborted) throw error;
         // One call in thousands that fails must not stop the others.
         await sleep(SECOND_CALL_MS);
@@ -1715,10 +1749,16 @@ export function createPipeline(dependencies: PipelineDependencies) {
   };
 
   /** The handler of the messages queue, for `consume` of @libredi/queue. */
-  return async (job: Job, client: SqlClient, { attempt }: Delivery): Promise<void> => {
+  return async (job: Job, client: SqlClient, delivery: Delivery): Promise<void> => {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
-    await room.run(() => guard.run(() => step(job, client, attempt)));
+    try {
+      await stopping.run({ signal: delivery.signal }, () =>
+        room.run(() => guard.run(() => step(job, client, delivery.attempt))),
+      );
+    } catch (error) {
+      throw afterTries(error, delivery.attempt);
+    }
   };
 }
 

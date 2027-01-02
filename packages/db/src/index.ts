@@ -1,4 +1,13 @@
 export {
+  CLIENT_MARGIN_MS,
+  CONNECT_TIMEOUT_MS,
+  type ConnectionLimits,
+  connectionConfig,
+  type DatabaseFault,
+  databaseFault,
+  inTransaction,
+} from "./connection.ts";
+export {
   DEFAULT_ENVIRONMENTS,
   type EnvironmentRow,
   ensureEnvironments,
