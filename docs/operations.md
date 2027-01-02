@@ -365,6 +365,38 @@ from the SFTP gateway.
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).
 
+### When a call to the api fails
+
+What the clients of Libredi do, and what yours should do, an ERP that sends its files to
+`POST /messages` for example. The console, the MCP server and the command line share one client
+(`packages/api-client`); the connectors follow the same rules
+(`services/connectors/internal/intake`).
+
+| The call ended with | Was anything done? | Make it again? |
+| --- | --- | --- |
+| 503 with the code `OVERLOADED`, `SHUTTING_DOWN` or `PARTNER_BUSY`, or 429 with `Retry-After` | No | Yes, whatever the call, no sooner than `Retry-After` |
+| No connection, a connection cut, 502, any other 503 | Perhaps | Only a read, or a call with its `Idempotency-Key`: the same key, and nothing is done twice |
+| No answer in time, 504, 503 with the code `ROUTE_TIMEOUT` | Perhaps, and it may still be running | No: look at what became of it, or send it later with the same `Idempotency-Key` |
+| Any other 4xx, 500 | What the answer says | No: the answer would be the same |
+
+- **A few times, and not together.** The clients of Libredi make a call three times at most, wait up
+  to 250 ms, then up to 500 ms, at random, on top of `Retry-After`, and give up when the api asks for
+  more than 5 seconds. That covers a replica that restarts; a longer outage is for whoever called: the
+  connectors keep the file for the next poll, the console reads the page again every 15 seconds.
+- **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the
+  MCP server, 60 in the connectors, and more for the few calls of the console that run a check.
+- **An `Idempotency-Key` costs nothing**: the client chooses one when the operation takes it and the
+  caller gave none. Choose yours from what you send (the number of the order, not the time), so that
+  a program that restarts sends the same one.
+- **Compare the code, not the words.** `code` in the problem document is stable; `detail` is for a
+  person.
+- **An api that keeps failing is left alone**: after 10 failures in a row (a call made three times
+  counts for three), the MCP server and the connectors stop calling it for 5 seconds, then twice as
+  long each time, a minute at most, and try one call to see whether it is back. Meanwhile an
+  assistant is told when to come back, and the files stay where they are.
+  `libredi_circuit_open{dependency="api"}` is 1, and the log says `the api keeps failing`, then `the
+  api answers again`. Nothing is to be done but to repair the api.
+
 ### Limits and several replicas
 
 Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are
@@ -390,14 +422,17 @@ On `main`.
 ```bash
 docker compose ps                                   # every service: running and healthy
 curl -s http://127.0.0.1:8080/api/healthz          # {"status":"ok","service":"api"}
-curl -s http://127.0.0.1:8080/api/readyz           # 503 while the database cannot be reached
+curl -s http://127.0.0.1:8080/api/readyz           # 503 while the database cannot be used
 docker compose logs --since 1h api                  # the last hour of one service
 docker compose logs -f worker connectors            # follow several
 ```
 
-- **`healthz`** says the process answers; **`readyz`** says it can work (its database is
-  reachable). The proxy routes only `/api`, `/mcp` and the console: the other services are
-  checked by Compose itself, which runs each one's health check (`docker compose ps`).
+- **`healthz`** says the process answers; **`readyz`** says it can work: it has started, it is not
+  stopping, and what it needs answers (the api, the worker and the connectors: a statement on their
+  own connections to the database; the translator: its archive folder and its workers). Every
+  service has both, and the health check of its container asks the second: a service that
+  `docker compose ps` calls healthy can do its work. The proxy routes only `/api`, `/mcp` and the
+  console: the others are seen through `docker compose ps`.
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 
@@ -417,6 +452,45 @@ docker compose logs -f worker connectors            # follow several
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
+
+## Stopping and starting
+
+On `main` since #895. Restarting a service, or the whole stack, loses nothing, and does nothing
+twice but for one case, which its receiver can tell (below). `docker compose restart worker`,
+`docker compose up -d` after a change, `docker compose stop` and a reboot all send `SIGTERM`, and
+each service then:
+
+1. says it is not ready, accepts no connection and takes no more work;
+2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
+   receiving, the jobs it has begun. The jobs it had read and not begun go back to their queue;
+3. hands back what is not over: a job is undone and goes back at once, for another replica or for
+   the next start, without counting as an attempt; a request gets a 503 with the code `INTERRUPTED`.
+   **A delivery whose file has left** (the request of a webhook, the end of a mail, the rename on a
+   server) has 4 seconds more to hear from its destination;
+4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
+   (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
+
+**When the destination has not answered by then**, nobody knows whether it has the file, and what
+follows depends on whether it can tell a file it had already:
+
+- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than
+  a few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
+- **a file on a server** is looked for under its name, and not sent again when it is there;
+- **a mail** is not sent again: its message fails with the code `UNCONFIRMED`, for a person to ask the
+  recipient ([mails](connectors.md#files-out)).
+
+An exit code other than 0 is a failure, never a slow stop: `docker compose ps -a` shows it, and the
+last lines of the log say why.
+
+**Starting**, the api, the worker and the connectors wait for their database rather than being
+restarted in a loop: `waiting for the database to start` in the log, every 30 seconds, for 5 minutes.
+A wrong password is said at once. The order in which the containers start does not matter.
+
+**Without an interruption**: with two replicas of a service
+(`docker compose up -d --scale api=2 --scale worker=2`), restart them one at a time
+(`docker restart -t 20 libredi-api-1`, wait until `docker compose ps` says it is healthy, then the
+second): the proxy sends the requests to the one that answers. With one replica, requests wait or
+fail for the few seconds of its restart; files wait where they are, and are taken after it.
 
 ## Dashboards and alerts
 
@@ -447,6 +521,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessagesStuck` | A message has been in a step of processing for an hour: the alert names the step (received, parsed, validated, mapped) | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
+| `LibrediMessagesWaiting` (critical) | Messages wait for the translator or the archive, which cannot be used | [Failure modes](failure-modes.md#the-worker): nothing is lost; end the outage |
+| `LibrediDependencyUnavailable` (critical) | A service keeps failing its calls to another one, and leaves it alone for a while | The logs of both, by the name of the dependency |
 | `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
@@ -608,6 +684,14 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 `oldest_msg_age_sec` is since the oldest job was sent: a job tried again while a partner's server is
 down is old too. The alert and the script count since a job was ready to be taken.
 
+**Whose jobs wait?** The consumers take turns between partners, and between endpoints, so one that
+has thousands waiting does not hold back the others (#811). This lists the ten with the most, as
+`<environment>/<partner id>` in `messages` and `<environment>/<endpoint>` in `connectors_deliver`:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT headers->>'x-pgmq-group' AS whose, count(*) AS jobs, min(vt) AS first_ready FROM pgmq.q_messages GROUP BY 1 ORDER BY 2 DESC LIMIT 10;"
+```
+
 | The queue | Likely cause | What to do |
 | --- | --- | --- |
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
@@ -631,10 +715,29 @@ and how many times it was tried. Its `id` is a string, in the connectors (Go) as
 (TypeScript), as #312 decides. The connectors write `connectors_deliver_dlq`, and the worker
 `messages_dlq`, `worker_events_dlq` and `worker_schedules_dlq` (migrations `0011` and `0016`).
 
-**Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
+**See what there is**, however many: how many letters, whose they are, the kind of their error,
+and what can be done with them.
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id;"
+scripts/dead-letters.sh list connectors_deliver
+```
+
+| `fate` | The letter | What to do |
+| --- | --- | --- |
+| `waits` | Its job was not done. A CONTRL for a partner waits whatever became of the message it answers | Fix the cause, then `send` |
+| `alert` | An alert that was not sent | Nothing: the worker sends it again by itself while its incident lasts |
+| `unsure` | A mail whose server did not say whether it took it (`UNCONFIRMED`) | Ask its recipient. If it did not come, send that letter: `send connectors_deliver --letter <msg_id> --yes`. If it did, remove it: `purge connectors_deliver --letter <msg_id> --yes` |
+| `replay` | A step of the worker whose message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |
+| `replayed` | Its message was replayed since, or the same file by another replay | Nothing: sending it too would deliver the file twice |
+| `done` | Its message was delivered or acknowledged, or refused by the partner (`CONTRL_REJECTED`), who has the file then; or it is a duplicate, or past its retention | Nothing |
+| `scheduled` | A sweep of the alerts or of the retention | Nothing to send: the next one does its work. Why it failed is in its reason |
+| `unreadable` | It names no message | Find who sent it, below |
+
+**Read one** whole, with the text of its error, which can quote the partner's file (the table of a
+pgmq queue is `pgmq.q_<queue>`):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id LIMIT 20;"
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(message) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42;"
 ```
 
@@ -666,29 +769,43 @@ goes to `failed` with the code `INVALID_JOB`.
 > ERP would receive the file twice. Replay only to run the message again with other mapping
 > versions ([below](#a-failed-message-and-replay)).
 
-The state of the message of a letter:
+**Send them again**, one first to see that the cause is fixed, then the rest:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
+scripts/dead-letters.sh send connectors_deliver --limit 1 --yes
+scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --per-minute 600 --yes
 ```
 
-**Delete the letter** of a message that is `acknowledged`, or `failed` with `CONTRL_REJECTED`: the
-partner answered it, so it has the file, and would get it twice. The `pgmq.delete` of the command
-below does it, alone.
+- Only the letters that wait go: never one whose message was delivered or replayed since. A mail that
+  may have arrived, or an alert, goes only when you name its letter.
+- The CONTRL of a message received goes the same way, whatever the state of its message, which does
+  not wait for it: never replay the message for it, since a replay answers the partner nothing more
+  (#606). The name of its file ends in `.contrl.edi`. The history of the message then says that it is
+  on its way, and its alert ends. The api sends one again too
+  (`POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, #684).
+- They go by thousands, each thousand in one transaction: a letter is either back in the queue or
+  still dead, and a command that was stopped can be run again.
+- Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
+  for one do not hold back the others. `--per-minute` spares a server that has just come back; each
+  run counts from its own start, so two at once send twice as fast.
+- It takes the letters there are when it starts, not those that fail again meanwhile.
+- Without `--yes`, it shows which would go and changes nothing.
+- Do not replay a message whose letter you sent again: nothing can tell that the file is on its way.
 
-**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
-moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
-`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
-letter of the connectors, the same in SQL as the owner, in one transaction:
+**Remove those nobody needs**, by their age in days:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+scripts/dead-letters.sh purge connectors_deliver --older-than 90 --yes
 ```
 
-The CONTRL of a message received is delivered the same way, whatever the state of its message, which
-does not wait for it: always send its letter again, rather than replay the message (a replay
-answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
+It removes what is `replayed`, `done`, `scheduled`, `alert` or `unreadable`: look at what it shows
+without `--yes`, as an alert that was never sent is among them. It never removes a letter whose job
+is still to be done, or may be (`unsure`), nor one that keeps the error of a message that is still
+`failed`. One that you settled with the partner, and that nobody is to send, goes by its name:
+`purge connectors_deliver --letter <msg_id> --yes`. Nothing removes dead letters by itself.
+
+The audit log has an entry for each batch sent or removed (`dead-letters.send`,
+`dead-letters.purge`): the queue, how many letters, the first and the last, and the database role.
 
 What a delivery sent twice does depends on the endpoint:
 
@@ -703,19 +820,30 @@ What a delivery sent twice does depends on the endpoint:
   send the letter again only if it did not come. If it came, there is nothing to send: the message
   stays `failed`.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder. Partners that
-share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
-one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
-flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
-message.
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
+after their control reference) means that something else writes those names in that folder.
+Partners that share one endpoint do not: the worker adds the message id to their names. Two
+endpoints that reach one folder do, and the worker cannot tell: set `fileNames` to `per-message` in
+the settings of their flows, beside the endpoint of `acknowledgements` for the CONTRLs
+([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Then, for the file
+refused:
+
+- **an interchange**: its message is `failed`; replay it, and it leaves under a new reference;
+- **a CONTRL**: its message is the order it answers, which the ERP has. **Do not replay it: the ERP
+  would receive the order again.** Send the letter of the CONTRL again under a name that is free,
+  as the owner, in one transaction (here `12-again.contrl.edi`, for the letter 42):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+```
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
-A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes
-(16 attempts, the delay doubling from 5 s up to 5 minutes), so an outage of the translator, the
-archive's disk or the database that ends within that time needs nobody (#439). When the worker
-gives a job up:
+A pipeline job (reading, mapping, writing the ERP files) that fails is tried again for about 50
+minutes (16 attempts, the delay doubling from 5 s up to 5 minutes). While the translator does not
+answer or the archive's disk is full, it waits instead, without spending its attempts, for up to
+three days: an outage needs nobody but to end it ([failure modes](failure-modes.md)). When the
+worker gives a job up:
 
 - **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
   names the step, the attempts and the reason. It is moved in the same transaction as the letter,
@@ -726,8 +854,11 @@ gives a job up:
 - **Error log lines** say so: the job's line (`"msg":"job"`, `"result":"dead"`) and
   `"msg":"message processing stopped"`, with the message id, the type of the job and the kind of
   the error (never its text, ADR 14). A retry or a lost lease is a `warn` line.
-- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 408 and
-  429), and a step that finds its message moved on by another attempt.
+- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 404, 408
+  and 429), and a step that finds its message moved on by another attempt.
+- **A file that the archive has lost** is given up at the third attempt, about 15 seconds later: the
+  message fails with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. Restore the archive from a
+  [backup](backup.md), then replay the message.
 - **The letter keeps the whole error**, to read as above with `pgmq.q_messages_dlq`.
 
 **Send such a message back by replaying it**, once the cause is fixed: from its page, or many at
@@ -735,8 +866,9 @@ once from *Messages* (state `failed`, select, *Replay*), with **the versions its
 which the console proposes by default; or `POST /environments/{environment}/messages/{id}/replay`
 with no `mappings` and an `Idempotency-Key` (required: a client that retries gets the same
 replay back). Do not move its letter back to `messages`: the message is `failed` now, and a
-step starts only from the state it expects, so the job would do nothing. Its letters stay as a
-record; empty the queue once read: `SELECT pgmq.purge_queue('messages_dlq');`.
+step starts only from the state it expects, so the job would do nothing. Its letter stays as a
+record, and `scripts/dead-letters.sh purge messages --older-than 90 --yes` removes it once the
+message is replayed.
 
 An ERP file that the ERP format cannot write from what the mappings gave (a value it requires is
 missing from the partner's document) fails the message with `ERP_FILE_NOT_WRITTEN` and the
@@ -816,11 +948,18 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   asks you to say that you looked at its orders (`newOrders` in the api, which refuses one whose
   bytes are those of its original). Tell the partner that they are processed, since its CONTRL said
   duplicate (26) and a replay does not answer again, and ask it to number its interchanges on from
-  where it was. A replay claims nothing: replay each such message once.
-- **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
-  has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
-  later message of the partner with the same interchange. A replay of a duplicate claims nothing
-  either: a later copy from the partner is a duplicate of the first original, still.
+  where it was. The replay of a duplicate claims nothing: replay each such message once. A later
+  copy from the partner is a duplicate of the first original, still.
+- **A replay of a file that failed its checks** claims its interchanges, which the file itself did
+  not do. If the partner also sent it again, corrected, **under the same control reference**, the
+  worker processes the one it reads first, and the other is its `duplicate`: one order for the ERP.
+  Under another reference, as when its system exports the file again, nothing links the two: **the
+  ERP receives the order twice**. So look for the partner's copy before you replay: if there is one,
+  it also holds the correction, and there is nothing to replay. Once a replay is processed, tell the
+  partner not to send the file again: a copy would be answered as a duplicate (26), or be a second
+  order.
+- **A replay of a file that was processed**, by itself or by another replay, claims nothing and is
+  processed again, as asked: the ERP receives its orders each time.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
   only a file that reached that endpoint can claim that partner's references, and no other partner
@@ -828,7 +967,8 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
-  identifier has no qualifier, and those whose reference is longer than 14 characters.
+  identifier has no qualifier. One whose reference is longer than 14 characters is now refused
+  (`VALUE_TOO_LONG`).
 
 ## Backups and restore
 
@@ -909,7 +1049,7 @@ data is removed.
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
 | Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
-| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
+| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue), with `scripts/dead-letters.sh` |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
@@ -1084,6 +1224,25 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5,
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
 ```
 
+No service can take them all: the login of the api, of the worker and of the connectors may open
+three quarters of them each, and the SFTP gateway's a tenth (147 and 19 of 197). `migrate` sets
+these shares at each start, from the budget of that moment. A service past its share is refused
+(`53300`, `too many connections for role`) while the others go on: raise
+`LIBREDI_POSTGRES_MAX_CONNECTIONS`, then run `docker compose up --detach`. Two installations on one
+server share these roles, and so their connections. On a server whose owner may not change the
+gateway's role, `migrate` says so and its share is yours to set:
+
+```sql
+ALTER ROLE sftpgo CONNECTION LIMIT 19;
+ALTER ROLE sftpgo SET idle_in_transaction_session_timeout = '10min';
+```
+
+The shares as they are:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT rolname, rolconnlimit, rolconfig FROM pg_roles WHERE rolname LIKE 'libredi%login' OR rolname = 'sftpgo';"
+```
+
 More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
 ([measured](performance.md#the-database-at-a-year-of-production-2027-01-01)). Before you run with more
 than about 150 in use, whatever `LIBREDI_POSTGRES_MAX_CONNECTIONS` allows, give the postgres service
@@ -1175,8 +1334,10 @@ curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/
 ```
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
-"expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
-revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
+"expiresInDays":…,"assistant":…}`), or on the console's *API tokens* page; `assistant` is for an [AI
+assistant](mcp-remote.md), to which the api refuses what is left to a person. The last active admin
+token cannot be revoked, and the bootstrap token of `.env` is not rotated: create a named admin
+token instead.
 
 **Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
 create your own admin token with it at once (the bootstrap token stops working when you do).

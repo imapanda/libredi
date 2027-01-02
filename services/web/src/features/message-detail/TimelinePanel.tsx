@@ -31,7 +31,7 @@ function Event({ event }: { event: TimelineEvent }) {
           )}
           {event.error !== null && (
             <p className="event-error">
-              {event.error.message} (<code>{event.error.code}</code>)
+              <span lang="en">{event.error.message}</span> (<code>{event.error.code}</code>)
             </p>
           )}
         </>
@@ -79,7 +79,7 @@ export function TimelinePanel({ message, history }: { message: Message; history:
       </ol>
       {history.transitionsTruncated && (
         <p className="hint">
-          {dt("detail.timeline.truncated", { count: String(history.transitions.length) })}
+          {dt("detail.timeline.truncated", { count: history.transitions.length })}
         </p>
       )}
       {history.transitions.length === 0 && message.state === "received" && (

@@ -111,12 +111,16 @@ What a server answers is limited too, apart from the content of files, because i
 memory:
 
 - 1 MiB for the reply to a command or a greeting;
-- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
-  longer one fails the poll, or the connection test, and the folder needs sorting out at its
-  source: move the files already processed elsewhere (`poll.moveTo`).
+- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. Of a
+  longer one, the first files are taken, and the others as the folder goes down, a minute later for
+  each listing; the log says so once. Files that are never taken, because they have other names than
+  the `pattern` or were set aside, stay in front: new files may be behind them for ever. No poll of
+  such a folder counts as clean (alert `LibrediEndpointFilesFailing` after 3 hours), it fails when
+  none of the first files is one to take, and the folder needs sorting out at its source.
 
-The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
-deep goes to the error mailbox (`MAIL_NESTED_TOO_DEEP` in the logs).
+The logs, and the connection test for any folder over the limit, say `ANSWER_TOO_LONG`. A mail
+whose parts are nested more than 20 deep goes to the error mailbox (`MAIL_NESTED_TOO_DEEP` in the
+logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -482,7 +486,9 @@ The pollers and the SFTP gateway hook record files through one client
 reading of the answers are written once: a 413 (over what the partner may send, #398) refuses the
 file for good, and sets it aside; anything else leaves it at its source, to be tried again (429: a
 rate or a quota of the partner, later; any other 4xx: once the token or the configuration is
-fixed). See [files that keep failing](#files-that-keep-failing).
+fixed). See [files that keep failing](#files-that-keep-failing). What may pass
+in a moment is asked again at once, twice at most, and an api that keeps failing is left alone for a
+while ([the rules](operations.md#when-a-call-to-the-api-fails)).
 
 ## Files out
 
@@ -520,6 +526,11 @@ marker a stopped try did not write); webhooks carry a key of the delivery as
 id, the endpoint, the file name and the archive reference: the same on every retry of one
 delivery, and another for each file of a message, so that a receiver that drops a key it
 already had never drops the second file of a message.
+
+Deliveries to an SFTP or FTP server that follow each other share a connection, so that a backlog of
+thousands of files does not log in once for each. It is closed 2 seconds after the last file, when a
+delivery fails, and after a hundred files. At most `deliver.perEndpoint` of them are open at once in
+each replica, as before.
 
 A delivery is completed in the database once its file is sent. When that statement fails
 (PostgreSQL restarting, a dropped connection), the connectors try it again with the same
@@ -559,8 +570,9 @@ mail, and no answer came. The connectors:
   a mail without its end is no mail;
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
   and after a 4xx answer to the end itself: the server said it did not take the mail;
-- do **not** try again when no answer came, or when the connectors were stopped during that wait: the
-  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+- do **not** try again when no answer came, or when the connectors were stopped during that wait and
+  none came in the 4 seconds that a stop leaves it: the message fails with the code `UNCONFIRMED`.
+  Ask the recipient whether the mail came; if it did not,
   [send the delivery again](operations.md#the-dead-letter-queue).
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
@@ -735,19 +747,22 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A server that stops answering** (a network partition, a half-open connection, a firewall
   that drops packets) ends what was under way within the endpoint's `timeout` (30 s by
   default):
-  - the connection and the handshake, then every read and write;
+  - the connection and the handshake (twice the `timeout` for an FTP login, which takes several
+    exchanges), then every read and write;
   - SFTP sessions send keepalives, so a healthy but idle session is not cut.
 
   The file stays at its source, nothing is delivered or set aside, and the next poll connects
   again. No goroutine stays stuck on the dead connection.
 - **A poll is bounded three times:**
   - by `PollTimeout` (10 minutes);
-  - by what a server may answer: 4 MiB and 50,000 entries for the listing of the folder
-    (`ANSWER_TOO_LONG`, [above](#in-compose));
+  - by what is read of the listing of the folder: 4 MiB and 50,000 entries
+    ([above](#in-compose));
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
     file the one before took, so names that sort first do not keep the others waiting. The
-    files after the 500th are still looked at, so they are found stable at the next poll.
+    files after the 500th are still looked at, so they are found stable at the next poll, and a
+    listing serves the polls of the minute that follows it: what a backlog costs grows with its
+    files, not with their square.
 - **An FTP server with MLST** (RFC 3659): each file is checked with MLST, not by listing its
   folder again. A poll of 500 files in a folder of 10,000 reads the folder once. An MLST that
   fails for another reason than the connection (a 5xx, a reply that does not parse, one
@@ -756,10 +771,12 @@ service restarted; this check then reads the key the server presents and alerts 
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
     never all of them (two endpoints on one server that no longer answers can: give a mail server
     one endpoint, or `deliver.concurrency` more workers);
-  - a job beyond is given back without its attempts running out (`deferred` in
-    `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
-    at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
-    at most, with as much again at random;
+  - the jobs beyond stay in the queue, and the workers take those of the other endpoints, in turn
+    (#811): 100,000 deliveries that wait for one server cost the others nothing. One that is
+    taken all the same, as a slot goes at the same moment, is given back without its attempts
+    running out (`deferred` in `libredi_jobs_total`). It waits 5 to 10 seconds at first, then
+    longer the longer the endpoint has been full: a tenth of that time, a minute at most, with as
+    much again at random;
   - once no slot of the endpoint was freed for 30 minutes, the endpoint is taken as stuck: a job
     that meets it fails as any other for what may pass (next point). An endpoint that is slow but
     delivers frees its slots, so its jobs only wait, whatever their age.
@@ -810,10 +827,11 @@ service restarted; this check then reads the key the server presents and alerts 
 - **PostgreSQL that stops answering** with its connections open holds nothing either:
   - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
     the connectors take and give back jobs again once it answers;
-  - a replica that stops waits for it a second for a claim under way and five to give its jobs
-    back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
-    log line `jobs stopped` counts them (`left`). During those five seconds, a mail that waits for
-    the last answer of its server has three to end (`completing` counts those that did not);
+  - a replica that stops waits for it a second for a claim under way, and a second, past the grace
+    period of the deliveries (10 s), to give its jobs back, all at once; then it leaves them to their
+    leases: the log line `jobs stopped` counts them (`left`). A file that has left has four seconds
+    more to hear from its destination, and a mail three more to end (`completing` counts those that
+    did not);
   - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
     another replica may have the job by then, and runs again. One that was sent and waits for
     its completion is not: it is completed with its claim once PostgreSQL answers. Nor is a mail
@@ -825,6 +843,9 @@ service restarted; this check then reads the key the server presents and alerts 
   holds once the api has recorded the first file. An ERP that may export again before that, such as
   while the api is down, removes the marker before it writes the file again (#987).
 
+`services/connectors/internal/outages/outages_test.go` puts every transport in front of a server that
+refuses, says nothing, answers something else, resets, or sends a byte now and then for ever: each
+call ends in its time, and leaves no goroutine behind.
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
 download or an upload. The `*fault_test.go` files serve FTP, IMAP, SMTP and webhook servers
@@ -862,6 +883,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
+| `libredi_connector_files_changing` | gauge | `endpoint`, `environment`: files that changed at every poll for an hour or more, and ten polls, so that they are not taken. Each replica counts from its own polls: read the `max` of them |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
@@ -870,6 +892,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_shadow_mode` | gauge | 1 in [shadow mode](#shadow-mode), 0 otherwise |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose server refuses the connectors, which try it again every hour (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_last_intake_refusal_timestamp_seconds` | gauge | `endpoint`, `environment`: when it last did |
 | `libredi_connector_intake_turned_off_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because an administrator turned the endpoint or its partner off in the api (no alert) |
 | `libredi_sftp_gateway_uploads_total` | counter | `outcome` (`recorded`, `refused`, `unnamed`, `failed`, `crowded`, `denied`, `invalid`, `skipped`): the calls of the hook ([many uploads at once](sftp-gateway.md#from-an-upload-to-a-libredi-message)) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
@@ -952,9 +975,10 @@ step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_SEAL_P
 
 ## Stopping
 
-On `SIGTERM` the service stops polling, lets running jobs finish for 8 seconds, gives the
-others back to the queue for another replica, then stops its HTTP server: within the
-20 seconds `compose.yaml` allows.
+On `SIGTERM` the service stops polling, lets running jobs finish for 10 seconds, gives the others
+back to the queue for another replica, and ends: within 18 seconds, where `compose.yaml` allows 20.
+A delivery whose file has left has 4 seconds more to hear from its destination
+([what happens then](operations.md#stopping-and-starting)).
 
 ## Not there yet
 

@@ -1,9 +1,13 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { freePort, runServiceProcess } from "@libredi/service-kit/testing-process";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -335,6 +339,39 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
   }, 30_000);
 
+  it("runs the flow that reads the message, when the partner's endpoint has one of another type (#679)", async () => {
+    // The flow of invoices is the first of the endpoint: the intake, which reads no file, gives it
+    // to every file.
+    const invoices = String(
+      (
+        await one(
+          `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+              message_version, destination_endpoint_id, settings)
+            SELECT environment_id, partner_id, 'Invoices', 'inbound', 'INVOIC', 'D.96A',
+              destination_endpoint_id, settings
+            FROM api.flows WHERE id = $1 RETURNING id`,
+          [ids["test flow"]],
+        )
+      )["id"],
+    );
+    try {
+      const id = await receive("test", invoices);
+      expect(await until(id, ["mapped", "delivered", "failed"])).toMatchObject({ error: null });
+      expect(await mappedWith(id)).toEqual([ids["v1"]]);
+      const kept = await one("SELECT flow_id::text AS flow FROM api.messages WHERE id = $1", [id]);
+      expect(kept["flow"]).toBe(ids["test flow"]);
+      // Its history names that flow from the first move on.
+      expect(
+        await one(
+          "SELECT array_agg(DISTINCT flow_id::text) AS flows FROM api.transitions WHERE message_id = $1",
+          [id],
+        ),
+      ).toEqual({ flows: [ids["test flow"]] });
+    } finally {
+      await owner.query("UPDATE api.flows SET enabled = false WHERE id = $1", [invoices]);
+    }
+  });
+
   it("alerts a message left received for two hours, through the scheduler and the sweep (#420)", async () => {
     const stuck = (
       await one(
@@ -649,6 +686,126 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     await worker.closed();
     worker = undefined;
   }, 30_000);
+
+  describe("told to stop in the middle of its work", () => {
+    const environment = () => {
+      const url = new URL(database.url);
+      url.username = "libredi_test_worker";
+      url.password = "test-only-password";
+      return {
+        LIBREDI_DATABASE_URL: url.toString(),
+        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
+        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
+      };
+    };
+    const jobs = async (id: string) =>
+      (
+        await owner.query(
+          `SELECT message->>'type' AS type, read_ct, vt <= clock_timestamp() AS ready
+            FROM pgmq.q_messages WHERE message->>'messageId' = $1`,
+          [id],
+        )
+      ).rows;
+    const deliveries = async (messages: readonly string[]) =>
+      (
+        await owner.query(
+          `SELECT message->>'messageId' AS id, count(*)::int AS n
+            FROM pgmq.q_connectors_deliver WHERE message->>'messageId' = ANY($1) GROUP BY 1`,
+          [messages],
+        )
+      ).rows as { id: string; n: number }[];
+
+    it("hands the job it cannot finish back at once, as if it had not been read", async () => {
+      // A translator that takes the message and never answers.
+      let asked = () => {};
+      const working = new Promise<void>((resolve) => {
+        asked = resolve;
+      });
+      const translator = createServer((request) => {
+        request.resume();
+        if (request.method === "POST") asked();
+      });
+      await new Promise<void>((resolve) => translator.listen(0, "127.0.0.1", resolve));
+      const { port } = translator.address() as AddressInfo;
+      try {
+        const id = await receive("test", ids["test flow"] as string);
+        logs.length = 0;
+        worker = await startWorker(
+          readConfig({ ...environment(), LIBREDI_TRANSLATOR_URL: `http://127.0.0.1:${port}` }),
+          (entry) => logs.push(entry),
+        );
+        await working;
+        const began = performance.now();
+        worker.stop(300);
+        await worker.closed();
+        worker = undefined;
+        // The translator has 30 s to answer, and the lease of the job lasts a minute.
+        expect(performance.now() - began).toBeLessThan(10_000);
+        expect(logs).toContainEqual(
+          expect.objectContaining({ msg: "the jobs in hand take too long: handed back" }),
+        );
+        const left = await jobs(id);
+        expect(left).toHaveLength(1);
+        expect(left[0]).toMatchObject({ read_ct: 0, ready: true });
+        expect((await message(id)).error).toBeNull();
+
+        worker = await startWorker(readConfig(environment()), (entry) => logs.push(entry));
+        expect((await until(id, ["mapped"])).state).toBe("mapped");
+        expect(await deliveries([id])).toEqual([{ id, n: 1 }]);
+        worker.stop();
+        await worker.closed();
+        worker = undefined;
+      } finally {
+        translator.closeAllConnections();
+        await new Promise<void>((resolve) => translator.close(() => resolve()));
+      }
+    }, 60_000);
+
+    it("loses nothing and does nothing twice, as its container runs it", async () => {
+      const messages: string[] = [];
+      for (let n = 0; n < 12; n++) {
+        messages.push(await receive("test", ids["test flow"] as string));
+      }
+      const main = fileURLToPath(new URL("../main.ts", import.meta.url));
+      const mapped = async () => {
+        const { rows } = await owner.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM api.messages WHERE id = ANY($1) AND state = 'mapped'",
+          [messages],
+        );
+        return rows[0]?.n ?? 0;
+      };
+      for (const last of [false, false, true]) {
+        const service = runServiceProcess(main, {
+          ...environment(),
+          PORT: String(await freePort()),
+          LIBREDI_WORKER_CONCURRENCY: "2",
+          // A job that is done is said at this level only.
+          LOG_LEVEL: "debug",
+        });
+        try {
+          const before = await mapped();
+          if (last) await expect.poll(mapped, { timeout: 30_000 }).toBe(messages.length);
+          // Told to stop as soon as it has done something, with the next jobs in hand.
+          else await service.says('"result":"done"');
+          service.child.kill("SIGTERM");
+          expect(await service.exit).toEqual({ code: 0, signal: null });
+          expect(await mapped()).toBeGreaterThan(before);
+        } finally {
+          service.child.kill("SIGKILL");
+        }
+        // What it had read and not begun is there for the next one, now.
+        const { rows } = await owner.query<{ held: number }>(
+          "SELECT count(*)::int AS held FROM pgmq.q_messages WHERE message->>'messageId' = ANY($1) AND vt > clock_timestamp()",
+          [messages],
+        );
+        expect(rows[0]?.held).toBe(0);
+      }
+      const sent = await deliveries(messages);
+      expect(sent).toHaveLength(messages.length);
+      expect(sent.every(({ n }) => n === 1)).toBe(true);
+    }, 120_000);
+  });
 });
 
 describe("the retry budget of the pipeline", () => {

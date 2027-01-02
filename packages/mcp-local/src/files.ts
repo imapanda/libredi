@@ -1,10 +1,22 @@
 import { constants } from "node:fs";
 import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { type Said, say, visible } from "@libredi/mcp-text";
 
-/** A problem to report to the assistant as it is: the text says what to do. */
+/**
+ * A problem to report to the assistant: a sentence of the server, which says what to do, and the
+ * name or the text it is about, given as data: a partner may have chosen it.
+ */
 export class ToolProblem extends Error {
   override readonly name = "ToolProblem";
+  readonly said: Said;
+  readonly about: string | undefined;
+  constructor(said: Said, about = "") {
+    // A person reads this one, in a terminal: nothing of it writes over the line.
+    super(about === "" ? String(said) : `${said} (${visible(about)})`);
+    this.said = said;
+    this.about = about === "" ? undefined : about;
+  }
 }
 
 /** The largest file a tool reads, in bytes. */
@@ -14,12 +26,14 @@ export const MAX_FILE_BYTES = 64 * 1024 * 1024;
  * The bytes of a regular file, read through one handle that is checked once it is open. The path
  * was resolved a moment ago, but a link or a pipe may have taken its place since: O_NOFOLLOW
  * refuses a link, O_NONBLOCK keeps a pipe from making the server wait, and the size checked is the
- * one of the file that is read. `what` starts the messages: "The specification".
+ * one of the file that is read. `what` starts the messages: "The specification"; `about` is its name,
+ * when it says more.
  */
 export async function readRegularFile(
   path: string,
   maxBytes: number,
-  what: string,
+  what: Said,
+  about = "",
 ): Promise<Buffer> {
   let handle: FileHandle;
   try {
@@ -29,19 +43,19 @@ export async function readRegularFile(
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ELOOP") {
-      throw new ToolProblem(`${what} is a link, not a file: it is left alone.`);
+      throw new ToolProblem(say`${what} is a link, not a file: it is left alone.`, about);
     }
     throw error;
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new ToolProblem(`${what} is not a regular file.`);
+    if (!info.isFile()) throw new ToolProblem(say`${what} is not a regular file.`, about);
     if (info.size > maxBytes) {
-      throw new ToolProblem(`${what} is larger than ${maxBytes / 1024 / 1024} MB.`);
+      throw new ToolProblem(say`${what} is larger than ${maxBytes / 1024 / 1024} MB.`, about);
     }
     const bytes = await handle.readFile();
     if (bytes.length > maxBytes) {
-      throw new ToolProblem(`${what} is larger than ${maxBytes / 1024 / 1024} MB.`);
+      throw new ToolProblem(say`${what} is larger than ${maxBytes / 1024 / 1024} MB.`, about);
     }
     return bytes;
   } finally {
@@ -64,12 +78,14 @@ export class Folders {
     const roots: string[] = [];
     for (const path of paths) {
       const real = await realpath(resolve(cwd, path)).catch(() => {
-        throw new ToolProblem(`The folder ${path} does not exist or cannot be read.`);
+        throw new ToolProblem(say`This folder does not exist or cannot be read.`, path);
       });
-      if (!(await stat(real)).isDirectory()) throw new ToolProblem(`${path} is not a folder.`);
+      if (!(await stat(real)).isDirectory())
+        throw new ToolProblem(say`This is not a folder.`, path);
       roots.push(real);
     }
-    if (roots.length === 0) throw new ToolProblem("The server needs at least one folder to read.");
+    if (roots.length === 0)
+      throw new ToolProblem(say`The server needs at least one folder to read.`);
     return new Folders(roots);
   }
 
@@ -84,20 +100,18 @@ export class Folders {
 
   /**
    * The real path of an existing path inside the folders. A relative path is looked for in each
-   * folder in turn. Refuses a path outside the folders, and one that does not exist.
+   * folder in turn. A path outside the folders and one that does not exist are refused alike: which
+   * of them it is would say what the rest of the disk holds.
    */
   async #resolve(path: string): Promise<string> {
     const candidates = isAbsolute(path) ? [path] : this.#roots.map((root) => resolve(root, path));
-    let found: string | undefined;
     for (const candidate of candidates) {
       const real = await realpath(candidate).catch(() => undefined);
-      if (real === undefined) continue;
-      if (this.#inside(real)) return real;
-      found ??= real;
+      if (real !== undefined && this.#inside(real)) return real;
     }
-    if (found === undefined) throw new ToolProblem(`${path} does not exist or cannot be read.`);
     throw new ToolProblem(
-      `${path} is outside the folders this server may read. Copy it into one of them, or start the server with its folder.`,
+      say`This path is not in the folders this server may read, or cannot be read. Check it; a file that is elsewhere is copied into one of them, or the server started with its folder.`,
+      path,
     );
   }
 
@@ -105,9 +119,12 @@ export class Folders {
   async file(path: string): Promise<string> {
     const real = await this.#resolve(path);
     const info = await stat(real);
-    if (!info.isFile()) throw new ToolProblem(`${path} is not a file.`);
+    if (!info.isFile()) throw new ToolProblem(say`This is not a file.`, path);
     if (info.size > MAX_FILE_BYTES) {
-      throw new ToolProblem(`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+      throw new ToolProblem(
+        say`This file is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+        path,
+      );
     }
     return real;
   }
@@ -126,7 +143,7 @@ export class Folders {
     const files: string[] = [];
     for (const name of names) files.push(await this.file(join(real, name)));
     if (files.length === 0)
-      throw new ToolProblem(`The folder ${path} holds no registry (.json file).`);
+      throw new ToolProblem(say`This folder holds no registry (.json file).`, path);
     return files;
   }
 
@@ -136,4 +153,26 @@ export class Folders {
       return rest === "" || (!rest.startsWith(`..${sep}`) && rest !== ".." && !isAbsolute(rest));
     });
   }
+}
+
+/** Whether a folder is the root of the disk, or holds the user's home folder. */
+export function holdsHome(folder: string, home: string): boolean {
+  const rest = relative(folder, home);
+  const inside = !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
+  return inside || dirname(folder) === folder;
+}
+
+/**
+ * The folder read when none is given: the working directory, which is the client's choice. A client
+ * that starts its servers in the root of the disk or in a folder that holds the user's own would open
+ * all of it: the folder must then be named.
+ */
+export function defaultFolder(cwd: string, home: string): string {
+  if (holdsHome(cwd, home)) {
+    throw new ToolProblem(
+      say`No folder is given, and the working directory is the root of the disk or holds your home folder: name the folder of your EDIFACT files.`,
+      cwd,
+    );
+  }
+  return cwd;
 }

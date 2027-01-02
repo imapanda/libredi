@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,43 +31,70 @@ const (
 
 const jobGroup = `(coalesce(headers->>'` + groupHeader + `', '') collate "C")`
 
-// claimStatement takes $1 the lease in seconds, $2 and $3 the last group served of the jobs
-// read before and of the others, $4 and $5 what vt is known to be above for each, $6 whether
-// the jobs read before come first. Its limits are constants: pgx keeps the statement prepared,
-// and PostgreSQL then plans it once for every value.
+// claimStatement takes $1 the lease in seconds, $2 and $3 the stretches of groups to go through
+// for the jobs read before, in order (from each $2, included, to its $3, excluded), $4 and $5
+// those for the others, $6 and $7 what vt is known to be above for each, $8 whether the jobs
+// read before come first. Its limits are constants: pgx keeps the statement prepared, and
+// PostgreSQL then plans it once for every value.
 func claimStatement(table string) string {
-	ready := func(kind, side, from string) string {
-		return `select msg_id from ` + table + `
-			where ` + kind + ` and ` + jobGroup + ` ` + side + `
-				and vt > ` + from + `::timestamptz and vt <= (select clock_timestamp())
-			order by ` + jobGroup + `, vt limit 1 for update skip locked`
+	ready := func(kind, from, to, above string) string {
+		return `select job.msg_id from unnest(` + from + `::text[], ` + to + `::text[]) as stretch(first, beyond)
+			cross join lateral (
+				select msg_id from ` + table + `
+				where ` + kind + ` and ` + jobGroup + ` >= stretch.first and ` + jobGroup + ` < stretch.beyond
+					and vt > ` + above + `::timestamptz and vt <= (select clock_timestamp())
+				order by ` + jobGroup + `, vt limit 1 for update skip locked
+			) as job limit 1`
 	}
-	const read, fresh = claimedBefore, neverClaimed
 	return `with
-		read_next as materialized (` + ready(read, "> $2", "$4") + `),
-		read_first as materialized (` + ready(read, "<= $2", "$4") + `),
-		fresh_next as materialized (` + ready(fresh, "> $3", "$5") + `),
-		fresh_first as materialized (` + ready(fresh, "<= $3", "$5") + `),
-		read as materialized (
-			select msg_id from read_next
-			union all select msg_id from read_first where not exists (select from read_next)
-		),
-		fresh as materialized (
-			select msg_id from fresh_next
-			union all select msg_id from fresh_first where not exists (select from fresh_next)
-		),
+		read as materialized (` + ready(claimedBefore, "$2", "$3", "$6") + `),
+		fresh as materialized (` + ready(neverClaimed, "$4", "$5", "$7") + `),
 		picked as materialized (
-			select msg_id, true as again from read where $6::boolean or not exists (select from fresh)
+			select msg_id, true as again from read where $8::boolean or not exists (select from fresh)
 			union all
-			select msg_id, false as again from fresh where not $6::boolean or not exists (select from read)
+			select msg_id, false as again from fresh where not $8::boolean or not exists (select from read)
 		)
 		update ` + table + ` as job
-			set vt = clock_timestamp() + make_interval(secs => $1), read_ct = read_ct + 1,
+			set vt = clock_timestamp()
+					+ make_interval(secs => $1::float8 * case when picked.again then 1 + random() else 1 end),
+				read_ct = read_ct + 1,
 				last_read_at = clock_timestamp()
 			from picked where job.msg_id = picked.msg_id
 			returning job.msg_id, job.read_ct, job.enqueued_at, job.vt, job.message,
 				coalesce(job.headers->>'` + groupHeader + `', ''),
 				coalesce(job.headers ? '` + committed + `', false), picked.again`
+}
+
+// beyondAll comes after every group: more of the last character there is than a name can hold.
+var beyondAll = strings.Repeat("\U0010FFFF", maxGroup/4+1)
+
+// stretches are the parts of the order of groups to go through, those after the last one served
+// first, without the groups left out: PostgreSQL goes from one to the next without reading what
+// is between, were it 100,000 deliveries to a server that has all it takes at once. It takes them
+// in the order of the arrays, and stops at the first that has a job; to ask for that order would
+// make it look at all of them, and lock a job of each.
+func stretches(after string, leaveOut []string) (first, beyond []string) {
+	out := slices.Clone(leaveOut)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	next := func(group string) string { return group + "\x01" } // the first name after it
+	add := func(from, to string) {
+		for _, group := range out {
+			if group < from || group >= to {
+				continue
+			}
+			if from < group {
+				first, beyond = append(first, from), append(beyond, group)
+			}
+			from = next(group)
+		}
+		if from < to {
+			first, beyond = append(first, from), append(beyond, to)
+		}
+	}
+	add(next(after), beyondAll)
+	add("", next(after))
+	return first, beyond
 }
 
 // boundsStatement says where the jobs of each kind begin: the earliest vt, or now when it is
@@ -162,6 +191,11 @@ func (p *Postgres) cursorOf(queue string) (*queueCursor, error) {
 // Claim implements Queue. Each job is a claim of its own, so that the slots of a consumer are
 // shared between the groups; when one fails, the jobs already taken are returned with the error.
 func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
+	return p.ClaimExcept(ctx, queue, limit, lease, nil)
+}
+
+// ClaimExcept implements Queue.
+func (p *Postgres) ClaimExcept(ctx context.Context, queue string, limit int, lease time.Duration, leaveOut []string) ([]ClaimedJob, error) {
 	c, err := p.cursorOf(queue)
 	if err != nil {
 		return nil, err
@@ -180,7 +214,7 @@ func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease tim
 	defer conn.Release()
 	var out []ClaimedJob
 	for len(out) < limit {
-		job, ok, err := takeOne(ctx, conn, queue, &c.at, lease)
+		job, ok, err := takeOne(ctx, conn, queue, &c.at, lease, leaveOut)
 		if err != nil {
 			return out, fmt.Errorf("jobs: claim from %s: %w", queue, err)
 		}
@@ -194,7 +228,7 @@ func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease tim
 
 // takeOne takes one job. When the answer of the database is lost, the job may be taken all the
 // same: it comes back when its lease ends, one attempt spent, as when a worker dies.
-func takeOne(ctx context.Context, conn *pgxpool.Conn, queue string, at *cursor, lease time.Duration) (ClaimedJob, bool, error) {
+func takeOne(ctx context.Context, conn *pgxpool.Conn, queue string, at *cursor, lease time.Duration, leaveOut []string) (ClaimedJob, bool, error) {
 	started := time.Now()
 	readFirst := at.readFirst(started)
 	readAbove, freshAbove := unbounded, unbounded
@@ -206,7 +240,9 @@ func takeOne(ctx context.Context, conn *pgxpool.Conn, queue string, at *cursor, 
 	var msg []byte
 	var again bool
 	job := ClaimedJob{Claim: Claim{Queue: queue}}
-	err := conn.QueryRow(ctx, at.statement, seconds(lease), at.readAfter, at.freshAfter,
+	readFrom, readTo := stretches(at.readAfter, leaveOut)
+	freshFrom, freshTo := stretches(at.freshAfter, leaveOut)
+	err := conn.QueryRow(ctx, at.statement, seconds(lease), readFrom, readTo, freshFrom, freshTo,
 		readAbove, freshAbove, readFirst).
 		Scan(&id, &job.Attempt, &job.EnqueuedAt, &job.LeaseEndsAt, &msg, &job.Group, &job.Committed, &again)
 	took := err == nil

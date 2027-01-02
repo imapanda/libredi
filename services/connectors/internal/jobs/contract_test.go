@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -67,6 +68,7 @@ func postgresHarness(t *testing.T) harness {
 	if err := p.Create(t.Context(), name); err != nil {
 		t.Fatal(err)
 	}
+	createQueueState(t, pool)
 	return harness{q: p, pass: func() { time.Sleep(1100 * time.Millisecond) }, queue: name,
 		archived: func(t *testing.T) int {
 			_, a, _ := tables(name)
@@ -93,6 +95,39 @@ func postgresHarness(t *testing.T) harness {
 		}}
 }
 
+// createQueueState runs the migration of api.queue_state, which Stats calls, on a database that
+// has pgmq only. Found by its name, whatever its number.
+func createQueueState(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	files, err := filepath.Glob("../../../../packages/db/migrations/*_queue_state.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the queue_state migration: %v, %v", files, err)
+	}
+	sql, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := `select pg_advisory_xact_lock(7230002);`
+	for _, role := range []string{"libredi_owner", "libredi_api", "libredi_worker", "libredi_connectors"} {
+		stub += `do $$ begin create role ` + role + ` nologin; exception when duplicate_object then null; end $$;`
+	}
+	stub += `create schema if not exists api; create schema if not exists connectors;
+		grant usage, create on schema api, connectors to libredi_owner;
+		drop function if exists connectors.queue_state; drop function if exists api.queue_state;`
+	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		for _, script := range []string{stub, string(sql), `reset role; alter function api.queue_state owner to current_user;
+			alter function connectors.queue_state owner to current_user`} {
+			if _, err := tx.Exec(t.Context(), script); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueueContract(t *testing.T) {
 	for name, h := range map[string]func(*testing.T) harness{"memory": memoryHarness, "postgres": postgresHarness} {
 		t.Run(name, func(t *testing.T) {
@@ -105,6 +140,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
+			t.Run("groups left out", func(t *testing.T) { contractLeaveOut(t, h(t)) })
 			t.Run("a deferred job keeps its turn", func(t *testing.T) { contractDeferredTurn(t, h(t)) })
 			t.Run("claimed before and new by turns", func(t *testing.T) { contractTurns(t, h(t)) })
 		})
@@ -368,6 +404,33 @@ func contractGroups(t *testing.T, h harness) {
 	}
 }
 
+// The jobs of the groups left out stay as they are, and the others go on.
+func contractLeaveOut(t *testing.T, h harness) {
+	sendGroups(t, h, "a", "a", "b", "b", "c", "")
+	claim := func(limit int, leaveOut ...string) (got []string) {
+		jobs, err := h.q.ClaimExcept(t.Context(), h.queue, limit, time.Minute, leaveOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.Attempt != 1 {
+				t.Fatalf("attempt %d", j.Attempt)
+			}
+			got = append(got, j.Group)
+		}
+		return got
+	}
+	if got := claim(9, "b", "no such group", "b"); !slices.Equal(got, []string{"a", "c", "", "a"}) {
+		t.Fatalf("without b: %q", got)
+	}
+	if got := claim(9, "b"); len(got) != 0 {
+		t.Fatalf("nothing but b is left: %q", got)
+	}
+	if got := claim(9, "", "a"); !slices.Equal(got, []string{"b", "b"}) {
+		t.Fatalf("b: %q", got)
+	}
+}
+
 // A job given back to be tried again does not wait for all those never claimed, nor they for
 // it: they are taken by turns.
 func contractTurns(t *testing.T, h harness) {
@@ -458,6 +521,60 @@ func TestPostgresClaimsStartWhereTheJobsBegin(t *testing.T) {
 	}
 }
 
+// The leases of the jobs claimed before end at different moments, never sooner than asked for:
+// those the claim gives, and those renewed (#903). Counted by PostgreSQL: how long this test takes
+// changes nothing.
+func TestPostgresLeasesOfRetriesDoNotEndTogether(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	table, _, _ := tables(h.queue)
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 30)...)
+	leases := func() (least, most float64, moments int) {
+		if err := p.Pool.QueryRow(t.Context(), `select min(lease), max(lease), count(distinct round(lease))
+			from (select extract(epoch from vt - last_read_at)::float8 as lease from `+table+`) as leases`).
+			Scan(&least, &most, &moments); err != nil {
+			t.Fatal(err)
+		}
+		return least, most, moments
+	}
+	// What is left of a lease right after its renewal: more than the lease only if it is longer.
+	renewed := func(jobs []ClaimedJob) (most float64) {
+		for _, j := range jobs {
+			if ok, err := h.q.Extend(t.Context(), j.Claim, time.Minute); !ok || err != nil {
+				t.Fatalf("extend: %v, %v", ok, err)
+			}
+			var left float64
+			if err := p.Pool.QueryRow(t.Context(), `select extract(epoch from vt - clock_timestamp())::float8 from `+table+
+				` where msg_id::text = $1`, j.ID).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			most = max(most, left)
+		}
+		return most
+	}
+
+	first := claimFor(t, h, 30)
+	if least, most, _ := leases(); least < 59.9 || most > 60.1 {
+		t.Fatalf("first leases of a minute last from %v to %v s", least, most)
+	}
+	if most := renewed(first); most > 60 {
+		t.Fatalf("a first lease of a minute was renewed for %v s", most)
+	}
+	for _, j := range first {
+		if ok, err := h.q.Release(t.Context(), j.Claim, 0); !ok || err != nil {
+			t.Fatalf("release: %v, %v", ok, err)
+		}
+	}
+	h.pass()
+	again := claimFor(t, h, 30)
+	if least, most, moments := leases(); least < 59.9 || most > 120.1 || moments < 8 {
+		t.Fatalf("the leases of retries last from %v to %v s, and end at %d moments", least, most, moments)
+	}
+	if most := renewed(again); most < 65 || most > 120 {
+		t.Fatalf("the leases of retries were renewed for %v s at most", most)
+	}
+}
+
 // A claim waits for the one under way no longer than it may.
 func TestPostgresClaimWaitsNoLongerThanItsContext(t *testing.T) {
 	h := postgresHarness(t)
@@ -508,7 +625,19 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 		select now() + interval '1 hour', g % 2, case when g % 2 = 1 then now() end, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
 		t.Fatal(err)
 	}
-	sendGroups(t, h, "up")
+	// As many that are ready, for an endpoint that has all it takes at once.
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, headers, message)
+		select now() - interval '1 hour', '{"x-pgmq-group": "full"}', '{}' from generate_series(1, 20000) g`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, headers, message)
+		values (now(), '{"x-pgmq-group": "up"}', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	// The gauges neither read the table: as many pages as jobs they count.
+	if s, err := h.q.Stats(t.Context(), h.queue); err != nil || s.Depth < countCap || s.InFlight != countCap || s.OldestAgeSeconds < 3600 {
+		t.Fatalf("stats %+v, %v", s, err)
+	}
 	conn, err := p.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -532,7 +661,8 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 	}
 	var text string
 	if err := conn.QueryRow(t.Context(), `explain (analyze, buffers, format json)
-		execute one_claim(60, '', '', '-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
+		execute one_claim(60, array['', 'down!'], array['down', chr(1114111)], array['', 'full!'], array['full', chr(1114111)],
+			'-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(text), &plan); err != nil {

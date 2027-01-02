@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // New returns a handler that only answers GET and HEAD /healthz: liveness of the process.
@@ -38,6 +40,22 @@ func New(service string) http.Handler {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(body)
 		}
+	})
+}
+
+// Guarded logs the bug that a request meets, where it is and nothing of what the request or a
+// partner's server said, and closes its connection: the caller gets no answer, and the others go on.
+func Guarded(handler http.Handler, log *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := obs.Caught(func() error { handler.ServeHTTP(w, r); return nil })
+		if err == nil {
+			return
+		}
+		var bug *obs.PanicError
+		if !errors.As(err, &bug) || bug.Value != http.ErrAbortHandler {
+			obs.LogError(r.Context(), log, "a request met a bug", err)
+		}
+		panic(http.ErrAbortHandler) // net/http closes the connection, and logs nothing
 	})
 }
 
@@ -70,8 +88,12 @@ var DefaultTimeouts = Timeouts{Header: 5 * time.Second, Read: 10 * time.Second, 
 // MaxHeaderBytes is the largest request line and headers.
 const MaxHeaderBytes = 1 << 16
 
+// ErrCut is the error of Serve when requests were still not answered at the end of the shutdown:
+// their connections were cut. Nothing else is wrong.
+var ErrCut = errors.New("requests were cut: they were not over in time")
+
 // Serve answers requests on listener until ctx is cancelled, then stops accepting
-// connections and gives requests in flight up to shutdownTimeout to finish.
+// connections and gives requests in flight up to shutdownTimeout to finish, or cuts them (ErrCut).
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler, shutdownTimeout time.Duration) error {
 	return serveWith(ctx, listener, handler, shutdownTimeout, DefaultTimeouts)
 }
@@ -99,6 +121,9 @@ func serveWith(ctx context.Context, listener net.Listener, handler http.Handler,
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		_ = srv.Close()
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = ErrCut
+		}
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 	if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -107,10 +132,11 @@ func serveWith(ctx context.Context, listener net.Listener, handler http.Handler,
 	return nil
 }
 
-// Check returns nil when url answers 200 within two seconds, and says why otherwise.
+// Check returns nil when url answers 200 within two and a half seconds (the checks of /readyz have
+// two, Docker gives the probe three), and says why otherwise.
 // It backs the container HEALTHCHECK. A redirect is a failure: a health endpoint answers itself.
 func Check(ctx context.Context, url string) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

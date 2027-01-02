@@ -1,8 +1,20 @@
 import { consoleUrlProblem } from "@libredi/alerts";
 import { FilesystemArchive } from "@libredi/archive";
-import { PgMessageStore, PgReferences } from "@libredi/db";
+import {
+  connectionConfig,
+  databaseFault,
+  databaseMayPass,
+  PgMessageStore,
+  PgReferences,
+} from "@libredi/db";
 import type { Outcome, RetryPolicy, SqlClient } from "@libredi/queue";
-import { errorDetails, errorFields, readMetricsPort } from "@libredi/service-kit";
+import {
+  errorDetails,
+  errorFields,
+  readMetricsPort,
+  SHUTDOWN_MS,
+  waitFor as waitForDependency,
+} from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
 import {
@@ -22,7 +34,7 @@ import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
-import { outcomeEntries } from "./log.ts";
+import { deferralNotice, outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
 import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
@@ -45,10 +57,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
 export type Log = (entry: Record<string, unknown>) => void;
 
 export interface RunningWorker {
-  /** Stops taking jobs: each consumer finishes the job in hand and hands the others back. */
-  stop(): void;
+  /**
+   * Stops taking jobs: each consumer finishes the job in hand and hands the others back. A job that
+   * is not over after `drainMs` is told to stop and handed back too, as if it had not been read.
+   */
+  stop(drainMs?: number): void;
   /** Resolves once the consumers have stopped and the connections are closed. */
   closed(): Promise<void>;
+  /** Rejects when the worker cannot use its database now (/readyz). */
+  ready(): Promise<void>;
 }
 
 /**
@@ -56,6 +73,20 @@ export interface RunningWorker {
  * of its queues: short statements.
  */
 export const SHARED_CONNECTIONS = 2;
+
+/**
+ * How long a statement of the worker may run (docs/failure-modes.md): those of a message are short,
+ * those of the alert and retention sweeps read more, and the shared pool's are the heartbeats of
+ * the leases, which must fail well within a lease to be tried again.
+ */
+const STATEMENT_MS = { message: 60_000, sweep: 240_000, shared: 10_000 };
+
+/**
+ * Longest a transaction of a job may wait with no statement running: the 5 minutes of a job's time
+ * limit and its grace, and a margin. PostgreSQL then ends the session of a replica that froze or
+ * that the network cut off, and its locks with it.
+ */
+const IDLE_IN_TRANSACTION_MS = 6 * 60_000;
 
 /**
  * The PostgreSQL connections a replica holds (docs/operations.md#connections): one per consumer,
@@ -76,13 +107,26 @@ export function connectionsOf(config: Pick<WorkerConfig, "concurrency" | "notify
  * SHARED_CONNECTIONS. Without a database it starts nothing and says why: the queues are in
  * PostgreSQL.
  */
-export async function startWorker(config: WorkerConfig, log: Log): Promise<RunningWorker> {
+export async function startWorker(
+  config: WorkerConfig,
+  log: Log,
+  /** For the tests. */
+  options: {
+    /** What a consumer that fails does. By default the process exits, and is started again. */
+    readonly failed?: () => void;
+    /** Ends the wait for the database: the service is told to stop. */
+    readonly signal?: AbortSignal;
+    readonly statementMs?: typeof STATEMENT_MS;
+  } = {},
+): Promise<RunningWorker> {
+  const failed = options.failed ?? (() => process.exit(1));
+  const limits = options.statementMs ?? STATEMENT_MS;
   if (config.databaseUrl === undefined) {
     log({
       level: "warn",
       msg: "no LIBREDI_DATABASE_URL: the worker takes no job (its queues are in PostgreSQL); it only answers its health check",
     });
-    return { stop() {}, closed: async () => {} };
+    return { stop() {}, closed: async () => {}, ready: async () => {} };
   }
   for (const name of config.ignored) {
     log({
@@ -147,7 +191,26 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     config.translatorUrl === undefined
       ? new ProcessTranslator(archive, bundledMappingWorker(import.meta.url))
       : undefined;
-  const translator = local ?? new HttpTranslator(config.translatorUrl as string);
+  const translator =
+    local ??
+    new HttpTranslator(config.translatorUrl as string, undefined, {
+      onChange: (state, openMs) =>
+        log(
+          state === "open"
+            ? {
+                level: "warn",
+                msg: "the translator keeps failing: it is left alone for a while, and the messages to map wait for it",
+                dependency: "translator",
+                openMs,
+              }
+            : {
+                level: "info",
+                msg:
+                  state === "closed" ? "the translator works again" : "trying the translator again",
+                dependency: "translator",
+              },
+        ),
+    });
   if (local !== undefined) {
     log({
       level: "warn",
@@ -172,16 +235,41 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   cleaning.unref();
 
   const stop = new AbortController();
+  // The end of the time the jobs in hand have once the worker stops.
+  const handBack = new AbortController();
+  let handingBack: ReturnType<typeof setTimeout> | undefined;
   const store: MessageStore = new PgMessageStore();
   const references: References = new PgReferences();
-  const connect = async () => {
-    const client = new pg.Client({ connectionString: config.databaseUrl });
+  const databaseUrl = config.databaseUrl;
+  const connect = async (statementMs: number = limits.message) => {
+    const client = new pg.Client(
+      connectionConfig(databaseUrl, { statementMs, idleInTransactionMs: IDLE_IN_TRANSACTION_MS }),
+    );
+    // Before it connects: PostgreSQL may end the session as soon as it has opened it, and an event
+    // without a listener stops the process. The next statement of the connection then fails.
+    client.on("error", () => undefined);
     await client.connect();
     return client;
   };
+  // A database that is not there yet, or not any more: waited for here, rather than by stopping and
+  // being started again until it is.
+  await waitForDependency(async () => (await connect()).end(), {
+    what: "database",
+    mayPass: databaseMayPass,
+    signal: options.signal,
+    logger: {
+      debug: (msg, fields) => log({ level: "debug", msg, ...fields }),
+      info: (msg, fields) => log({ level: "info", msg, ...fields }),
+      warn: (msg, fields) => log({ level: "warn", msg, ...fields }),
+    },
+  });
   const clients: pg.Client[] = [];
-  const run = async (name: string, start: (client: SqlClient) => Promise<void>) => {
-    const client = await connect();
+  const run = async (
+    name: string,
+    start: (client: SqlClient) => Promise<void>,
+    statementMs?: number,
+  ) => {
+    const client = await connect(statementMs);
     clients.push(client);
     // A connection that ends is told as an event too, and one without a listener would stop the
     // process with the driver's own text. It fails the consumer at once, even between two jobs.
@@ -189,8 +277,10 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     log({ level: "info", msg: "consuming", queue: name });
     return Promise.race([start(client as unknown as SqlClient), lost]);
   };
+  const tellDeferral = deferralNotice(log);
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
+    tellDeferral(queue, outcome);
   };
   const pipeline = createPipeline({
     store,
@@ -224,12 +314,11 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   // lease, and the scheduler: a connection of their own each would sit idle (#557). Opened once
   // the listeners have started: a start that fails before leaves nothing open.
   const shared = new pg.Pool({
-    connectionString: config.databaseUrl,
-    max: SHARED_CONNECTIONS,
-    idleTimeoutMillis: 60_000,
     // A database that does not answer fails the heartbeat, which is tried again, rather than
     // holding it forever.
-    connectionTimeoutMillis: 10_000,
+    ...connectionConfig(databaseUrl, { statementMs: limits.shared }),
+    max: SHARED_CONNECTIONS,
+    idleTimeoutMillis: 60_000,
   });
   // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
   // statement opens another.
@@ -246,12 +335,13 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     archive: files,
     log,
   });
-  const running = Promise.all([
+  const consumers = [
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
       run(MESSAGES_QUEUE, (client) =>
         consumeCounted(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
           signal: stop.signal,
+          handBack: handBack.signal,
           batch: config.batch,
           visibilitySeconds: 60,
           heartbeat,
@@ -267,6 +357,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     run(EVENTS_QUEUE, (client) =>
       consumeCounted(client, eventJobs, EVENTS_QUEUE, events, {
         signal: stop.signal,
+        handBack: handBack.signal,
         batch: config.batch,
         heartbeat,
         ...waitFor(EVENTS_QUEUE),
@@ -274,27 +365,36 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       }),
     ),
     // One job every minute per environment: polling is enough.
-    run(SCHEDULES_QUEUE, (client) =>
-      consumeCounted(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
-        signal: stop.signal,
-        batch: 1,
-        heartbeat,
-        idleMs: 2000,
-        onOutcome: onOutcome(SCHEDULES_QUEUE),
-      }),
+    run(
+      SCHEDULES_QUEUE,
+      (client) =>
+        consumeCounted(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
+          signal: stop.signal,
+          handBack: handBack.signal,
+          batch: 1,
+          heartbeat,
+          idleMs: 2000,
+          onOutcome: onOutcome(SCHEDULES_QUEUE),
+        }),
+      limits.sweep,
     ),
     // Retention on a queue of its own (#456), so that the alert sweeps never wait behind it: a job
     // an hour per environment, and its follow-ups.
-    run(RETENTION_QUEUE, (client) =>
-      consumeCounted(client, retentionJobs, RETENTION_QUEUE, retention, {
-        signal: stop.signal,
-        batch: 1,
-        heartbeat,
-        idleMs: 5000,
-        onOutcome: onOutcome(RETENTION_QUEUE),
-      }),
+    run(
+      RETENTION_QUEUE,
+      (client) =>
+        consumeCounted(client, retentionJobs, RETENTION_QUEUE, retention, {
+          signal: stop.signal,
+          handBack: handBack.signal,
+          batch: 1,
+          heartbeat,
+          idleMs: 5000,
+          onOutcome: onOutcome(RETENTION_QUEUE),
+        }),
+      limits.sweep,
     ),
-  ]);
+  ];
+  const running = Promise.all(consumers);
   const scheduler = runScheduler({
     database: shared,
     log,
@@ -306,7 +406,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     readMetricsPort() === undefined
       ? Promise.resolve()
       : watchQueues({
-          database: shared,
+          database: heartbeat,
           queues: [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE],
           intervalMs: 30_000,
           signal: stop.signal,
@@ -314,21 +414,43 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
+    if (stop.signal.aborted) {
+      // Stopping already: a job that did not stop in time, or a database that went meanwhile. Its
+      // job comes back to another worker, at once or when its lease ends.
+      log({ level: "warn", msg: "a job was left to its lease", ...errorFields(error) });
+      log({ level: "debug", msg: "a job was left to its lease", ...errorDetails(error) });
+      return;
+    }
     // The kind of error at error level; its text, which a handler's error could take from a
     // document, at debug only (#400).
-    log({ level: "error", msg: "a consumer stopped", ...errorFields(error) });
+    const fault = databaseFault(error);
+    log({
+      level: "error",
+      msg:
+        fault === undefined
+          ? "a consumer stopped"
+          : "the database cannot be used: the worker stops, and is started again until it can",
+      ...(fault === undefined ? {} : { dependency: "database", fault }),
+      ...errorFields(error),
+    });
     log({ level: "debug", msg: "a consumer stopped", ...errorDetails(error) });
-    process.exit(1);
+    failed();
   });
   return {
-    stop: () => {
+    stop: (drainMs = SHUTDOWN_MS.drain) => {
       stop.abort();
+      handingBack = setTimeout(() => {
+        log({ level: "warn", msg: "the jobs in hand take too long: handed back", drainMs });
+        handBack.abort();
+      }, drainMs);
       clearInterval(cleaning);
       for (const wakeup of wakeups.values()) void wakeup.close();
       void configuration.close();
     },
     closed: async () => {
-      await running.catch(() => undefined);
+      // Each of them: one that failed must not hide a job another still works on.
+      await Promise.allSettled(consumers);
+      clearTimeout(handingBack);
       await scheduler;
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
@@ -336,6 +458,9 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       await local?.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
       await shared.end().catch(() => undefined);
+    },
+    ready: async () => {
+      await shared.query("SELECT 1");
     },
   };
 }

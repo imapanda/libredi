@@ -23,9 +23,8 @@ import (
 // silent is a queue whose named statements never answer: the first n of them, or all with n < 0.
 type silent struct {
 	*Memory
-	mu         sync.Mutex
-	times      map[string]int
-	unanswered map[string]int // the statements that ended without an answer
+	mu    sync.Mutex
+	times map[string]int
 }
 
 func (q *silent) wait(ctx context.Context, statement string) error {
@@ -39,12 +38,6 @@ func (q *silent) wait(ctx context.Context, statement string) error {
 		return nil
 	}
 	<-ctx.Done()
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.unanswered == nil {
-		q.unanswered = map[string]int{}
-	}
-	q.unanswered[statement]++
 	return ctx.Err()
 }
 
@@ -194,7 +187,7 @@ func TestNoReturnIsRefusedWhenTheDatabaseDoesNotAnswer(t *testing.T) {
 // Stop returns in time, whatever the database does: Docker kills the process otherwise
 // (stop_grace_period), with the deliveries that could still have finished.
 func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
-	q := &silent{Memory: &Memory{}, times: map[string]int{"release": -1}}
+	q := &silent{Memory: &Memory{}, times: map[string]int{"defer": -1, "release": -1}}
 	for range 4 {
 		send(t, q, `{}`)
 	}
@@ -224,19 +217,11 @@ func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
 	time.Sleep(20 * time.Millisecond) // a claim is under way, which has 20 s to answer otherwise
 	stopped := make(chan StopReport, 1)
 	go func() { stopped <- c.Stop(50 * time.Millisecond) }()
-	// No delivery goes on while the jobs are given back, one by one, to a database that is away.
+	// No delivery goes on while the jobs are given back to a database that is away.
 	eventually(t, "the four deliveries cancelled", func() bool { return cancelled.Load() == 4 })
-	// The job past NoReturn had its time while the others were given back: its answer, which comes
-	// after that, is waited for no more.
-	go func() {
-		defer close(answer)
-		for given := 0; given < 4; time.Sleep(time.Millisecond) {
-			q.mu.Lock()
-			given = q.unanswered["release"]
-			q.mu.Unlock()
-		}
-		time.Sleep(endingGrace / 2)
-	}()
+	// The job past NoReturn has CommitGrace, then endingGrace, to hear its answer: one that comes
+	// after Stop has returned was not waited for.
+	defer close(answer)
 	select {
 	case report := <-stopped:
 		if report != (StopReport{Left: 4, Completing: 1}) {
