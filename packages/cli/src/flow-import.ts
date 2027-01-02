@@ -62,7 +62,8 @@ export interface FlowImport {
  * Reads a flow file, checked as `libredi convert` checks it, as the api stores a flow: the ERP
  * format as a document in `settings.format`, the envelope in `settings.envelope`, the agency of
  * UNH in `settings.message`, and the file name of a JSON or XML format in `settings.outputName`
- * (contracts/flow, "In the database").
+ * (contracts/flow, "In the database"). The envelope's `test` stays in the file, for
+ * `libredi convert`: on the platform, the environment says what is a test (#604).
  */
 export async function readFlowImport(path: string): Promise<FlowImport> {
   const flow = await loadFlow(path);
@@ -78,6 +79,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
     string,
     unknown
   >;
+  const { test: _forConvert, ...envelope } = file.envelope ?? {};
   const mappings = flow.mappings.map((document) => ({
     name: document.name,
     document: document as unknown as Record<string, unknown>,
@@ -90,12 +92,15 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
     associationCode: flow.message.associationCode ?? "",
     settings: {
       format,
-      ...(file.envelope === undefined ? {} : { envelope: file.envelope }),
+      ...(file.envelope === undefined ? {} : { envelope }),
       ...(file.message?.agency === undefined ? {} : { message: { agency: file.message.agency } }),
       ...(format["format"] === "json" || format["format"] === "xml"
         ? { outputName: flow.outputName }
         : {}),
       ...(file.parties === undefined ? {} : { parties: file.parties }),
+      ...(flow.overrides.length === 0
+        ? {}
+        : { overrides: flow.overrides.map(({ overrides }) => overrides) }),
     },
     mappings,
   };
