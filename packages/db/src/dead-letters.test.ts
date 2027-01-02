@@ -118,6 +118,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     );
     await owner.query("COMMIT");
     expect(await fate(DELIVER, delivered)).toBe("done");
+    // A mail whose server did not answer: whoever it is for may have it.
+    const unconfirmed = await message("failed");
+    await owner.query("UPDATE api.messages SET error = $2 WHERE id = $1", [
+      unconfirmed,
+      { code: "UNCONFIRMED", message: "it may have been sent" },
+    ]);
+    expect(await fate(DELIVER, unconfirmed)).toBe("unsure");
     expect(await fate(DELIVER, alertId())).toBe("alert");
     // A message past its retention: its file is gone too.
     expect(await fate(DELIVER, randomUUID().replace(/^(.{14})./, "$17"))).toBe("done");
@@ -175,6 +182,30 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     expect(await left(DELIVER)).toEqual([waits, alert]);
     const sent = await owner.query(`SELECT DISTINCT headers, read_ct FROM pgmq.q_${DELIVER}`);
     expect(sent.rows).toEqual([{ headers: { "x-pgmq-group": "test/erp" }, read_ct: 0 }]);
+  });
+
+  // The worker has not recorded yet what the connectors reported: the reason of the letter tells.
+  it.each([
+    "the mail server did not say whether it took the mail: read tcp: i/o timeout",
+    "jobs: the last run of the job stopped past the point of no return",
+  ])("sends a mail that may have arrived only when it is named: %s", async (reason) => {
+    const unsure = await message("mapped");
+    const waits = await message("failed");
+    await bury(DELIVER, unsure, { reason, days: 400 });
+    await bury(DELIVER, waits);
+    const moved = async (...more: unknown[]) =>
+      (
+        await owner.query(
+          "SELECT moved::int FROM api.redrive_letters($1, 10, $2, NULL, NULL, 0, $3, $4)",
+          [DELIVER, ...more],
+        )
+      ).rows[0];
+    expect(await moved(0, null, false)).toEqual({ moved: 1 });
+    expect(await left()).toEqual([unsure]);
+    await owner.query("SELECT * FROM api.purge_letters($1, interval '90 days')", [DELIVER]);
+    expect(await left()).toEqual([unsure]);
+    expect(await moved(0, null, true)).toEqual({ moved: 1 });
+    expect(await left()).toEqual([]);
   });
 
   it("removes only what nobody needs, and only once it is old", async () => {
@@ -317,6 +348,29 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       expect(run("send", DELIVER, "--yes").out).toBe(`500 letters of ${DELIVER} sent again.\n`);
     }, 60_000);
 
+    it("sends a mail that may have arrived when its letter is named, and no other", async () => {
+      const unsure = await message("failed");
+      const reason = "the mail server did not say whether it took the mail: EOF";
+      for (const id of [unsure, await message("failed"), unsure]) {
+        await bury(DELIVER, id, id === unsure ? { reason } : {});
+      }
+      const { rows } = await owner.query<{ id: string }>(
+        `SELECT min(msg_id)::text AS id FROM pgmq.q_${DELIVER}_dlq`,
+      );
+      const letter = rows[0]?.id ?? "";
+      expect(run("list", DELIVER).out).toMatch(/unsure/);
+      expect(run("send", DELIVER).out).not.toMatch(/unsure/);
+      expect(run("send", DELIVER, "--letter", letter).out).toMatch(/unsure.*\| +1 \|/);
+      expect(await left()).toHaveLength(3);
+      expect(run("send", DELIVER, "--letter", letter, "--yes")).toMatchObject({
+        status: 0,
+        out: `1 letters of ${DELIVER} sent again.\n`,
+      });
+      expect(await left()).toHaveLength(2);
+      expect(run("send", DELIVER, "--yes").out).toBe(`1 letters of ${DELIVER} sent again.\n`);
+      expect(await left()).toEqual([unsure]);
+    });
+
     it("sends nothing of the steps whose message is to be replayed", async () => {
       await bury("messages", await message("failed"));
       expect(run("send", "messages", "--yes")).toMatchObject({
@@ -336,6 +390,9 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       [["purge", DELIVER, "--older-than", "4000"], 2],
       [["send", DELIVER, "--group", "", "--yes"], 2],
       [["send", DELIVER, "--limit", "ten"], 2],
+      [["send", DELIVER, "--letter", "0"], 2],
+      [["send", DELIVER, "--letter", "1; SELECT 1"], 2],
+      [["purge", DELIVER, "--letter", "1"], 2],
       [["send", DELIVER, "--older-than", "3"], 2],
       [["send", DELIVER, "--limit"], 2],
     ])("refuses %j with the status %i, and changes nothing", async (args, status) => {
