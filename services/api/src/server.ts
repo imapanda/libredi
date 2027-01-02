@@ -201,8 +201,9 @@ export async function createApiServer(
     limits,
     downloadsAtOnce: places.files,
     ...(intake === undefined ? {} : { intake }),
-    // In the database when there is one (#468): kept across restarts, one log for every replica.
-    ...(storage === undefined ? {} : { audit: storage.audit }),
+    // In the database when there is one (#468): kept across restarts, one log for every replica,
+    // and the usage counted from the messages it keeps (#582).
+    ...(storage === undefined ? {} : { audit: storage.audit, usage: storage.usage }),
     configuration,
     endpointSecrets,
     specifications,
