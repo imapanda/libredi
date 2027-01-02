@@ -327,6 +327,10 @@ expiry dates, and whether they are revoked.
 - **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
   empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
   it*. Only a hash of it is kept.
+- **For an AI assistant**: tick the box. Whatever its role, such a token changes nothing in
+  production, promotes nothing, and manages no token and no secret; its calls are in the audit log
+  ([remote MCP server](mcp-remote.md)). It is an assistant's for good: a token made without the box
+  is replaced by another, then revoked.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token

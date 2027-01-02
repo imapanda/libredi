@@ -26,6 +26,7 @@ export const AUDIT_ACTIONS = [
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.resend-acknowledgement",
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
@@ -220,9 +221,13 @@ function visibleTo(entry: AuditEntry, environments: readonly string[]): boolean 
   return true;
 }
 
-/** How the request came: the console and the MCP server say so in a header; informative only. */
+/**
+ * How the request came: the console and the MCP server say so in a header; informative only, but that
+ * a token made for an assistant never passes for a person in the console.
+ */
 export function viaOf(request: FastifyRequest): AuditVia {
   const client = request.headers["libredi-client"];
+  if (client === "console" && request.token?.assistant === true) return "api";
   return client === "console" || client === "mcp" ? client : "api";
 }
 
@@ -245,7 +250,8 @@ function entryOf(request: FastifyRequest, facts: AuditFacts): NewAuditEntry {
     role: token.role,
     via: facts.via ?? viaOf(request),
     outcome: facts.outcome ?? "success",
-    details: facts.details ?? {},
+    // A token made for an assistant says so itself, whatever the caller says it is.
+    details: { ...facts.details, ...(token.assistant ? { assistant: true } : {}) },
     action: facts.action,
     environment: facts.environment,
     targetType: facts.targetType,

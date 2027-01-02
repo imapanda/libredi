@@ -249,6 +249,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the CONTRL of a replayed interchange 
   });
 
   it.each([
+    "ARCHIVE_FILE_DAMAGED",
+    "ARCHIVE_FILE_MISSING",
     "FLOW_NOT_CONFIGURED",
     "PROCESSING_STOPPED",
     "SENDER_AMBIGUOUS",

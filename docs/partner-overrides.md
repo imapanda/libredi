@@ -78,6 +78,10 @@ place that says why a file that fails the directory is accepted from this partne
   make these acceptable, and the schema does not accept their codes in `severity`. The warnings
   about values that were read (`SUSPECT_ENCODING`, `CHARACTER_OUTSIDE_UNOA`,
   `UNNEEDED_RELEASE_CHARACTER`) can be made errors for a strict flow, or dropped.
+- **What an interchange must name stays needed in part.** With `MISSING_MANDATORY_ELEMENT` lowered,
+  the worker still refuses an interchange without a sender (`SENDER_NOT_PARTNER`). It processes one
+  without a control reference, but cannot know it when it comes again: only the same bytes are then
+  a duplicate.
 - **Valid is not always read.** A rule that lowers the severity of a segment that comes again, or
   that the directory does not know, makes the file valid, and the tree that the mappings read still
   has no place for it. `libredi inspect`, the sample check of the api and the MCP tools only
@@ -111,8 +115,8 @@ the registry package; a document that passed the check above is one, and so is a
 the registry package. `overrides` is always a list, even for one document. For a document that is
 applied after others, check it against the registry they leave (`applyOverrides` of the earlier
 ones), which is what `libredi inspect` does: it then sees the codes they added, and the lengths of
-both documents are compared. Where documents are stored, and which belong to a flow, is for the
-service that stores partners.
+both documents are compared. The documents of a flow are in its settings (`overrides`,
+[contracts/flow](../contracts/flow/README.md#the-partners-rules)).
 
 From the command line:
 
