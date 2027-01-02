@@ -517,15 +517,46 @@ unpack() {
   chmod "$mode" "$dir"
 }
 
+# The checks of the new version, whose files are in $1, on the data of the running one (docs/upgrades.md,
+# "Checks before an upgrade"): what it would refuse is fixed while the old version runs, before a file of
+# the installation changes, and before anything is built, pulled or stopped. Not when going back: what the
+# older version would refuse, the newer one took, and a restore has brought its own data back.
+check_data() {
+  [ -n "$previous" ] && [ -z "$backup_done" ] && [ -z "$downgrade" ] || return 0
+  step "Checking the data of Libredi $previous against the $origin"
+  if [ -n "$dry" ]; then
+    echo "    would run the checks before an upgrade of the $origin (scripts/check-upgrade.sh) on the running stack"
+    return 0
+  fi
+  if [ ! -f "$1/scripts/check-upgrade.sh" ]; then
+    echo "    the $origin has no checks before an upgrade"
+    return 0
+  fi
+  checked=0
+  # On this installation's stack, whatever LIBREDI_STACK_DIR the caller's environment has.
+  LIBREDI_STACK_DIR="$dir" sh "$1/scripts/check-upgrade.sh" || checked=$?
+  case "$checked" in
+    0) ;;
+    1)
+      [ -n "$accept_checks" ] ||
+        fail "the $origin would refuse what is listed above. $still: fix it, then run this command again (none of its files changed; docs/upgrades.md, \"Checks before an upgrade\"). If all of it is past and cannot be fixed, such as a test file received from no partner, run it again with --accept-checks"
+      echo "    going on with what is listed above, as --accept-checks says"
+      ;;
+    *) fail "cannot run the checks before an upgrade on the database: is PostgreSQL running (docker compose ps)? Nothing was changed; $still" ;;
+  esac
+}
+
 # Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
 # configuration and the data, the admin token) is not in either, so it is never overwritten.
 install_files() {
   if [ -n "$source_dir" ]; then
     run mkdir -p "$dir"
     if [ -n "$dry" ]; then
+      check_data "$source_dir"
       echo "    would copy the files of $source_dir into $dir"
     else
       check_migrations "$source_dir"
+      check_data "$source_dir"
       tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
         --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
         --exclude=./compose.override.yaml --exclude=./tls-extra.caddy \
@@ -537,6 +568,7 @@ install_files() {
   base="https://github.com/$repository/releases/download/$version"
   archive="libredi-$image_tag.tar.gz"
   if [ -n "$dry" ]; then
+    check_data ""
     echo "    would download $base/$archive, check it against SHA256SUMS and its signature,"
     echo "    and copy its files into $dir"
     return
@@ -572,6 +604,7 @@ install_files() {
   [ -f "$work/bundle/compose.yaml" ] && [ -f "$work/bundle/compose.images.yaml" ] ||
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
   check_migrations "$work/bundle"
+  check_data "$work/bundle"
   mkdir -p "$dir"
   # The checks before an upgrade are those of this version only: a newer one's, left there when going
   # back, would run on tables it does not have.
@@ -720,28 +753,6 @@ compose() {
 # services that take files stop, and the backup, with the scripts of the new version, is the last
 # state of the old one. If it fails, those services start again and nothing is migrated.
 if [ -n "$previous" ] && [ -z "$backup_done" ]; then
-  # First the checks of the new version on the data of the running one (docs/upgrades.md, "Checks
-  # before an upgrade"): what it would refuse is fixed while the old version runs, before anything
-  # is built, pulled or stopped.
-  step "Checking the data of Libredi $previous against the $origin"
-  if [ -n "$dry" ]; then
-    echo "    would run the checks before an upgrade of the $origin (scripts/check-upgrade.sh) on the running stack"
-  elif [ -f "$dir/scripts/check-upgrade.sh" ]; then
-    checked=0
-    # On this installation's stack, whatever LIBREDI_STACK_DIR the caller's environment has.
-    (cd "$dir" && LIBREDI_STACK_DIR="$dir" sh scripts/check-upgrade.sh) || checked=$?
-    case "$checked" in
-      0) ;;
-      1)
-        [ -n "$accept_checks" ] ||
-          fail "the $origin would refuse what is listed above. $still: fix it, then run this command again (nothing was migrated; docs/upgrades.md, \"Checks before an upgrade\"). If all of it is past and cannot be fixed, such as a test file received from no partner, run it again with --accept-checks"
-        echo "    going on with what is listed above, as --accept-checks says"
-        ;;
-      *) fail "cannot run the checks before an upgrade on the database: is PostgreSQL running (docker compose ps)? Nothing was migrated; $still" ;;
-    esac
-  else
-    echo "    the $origin has no checks before an upgrade"
-  fi
   if [ -n "$build" ]; then
     step "Building the images of the new version, while Libredi $previous runs"
     compose build || fail "the images did not build: $still"
@@ -783,6 +794,43 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
       0) ;;
       1) fail "the migrations of the $origin cannot start, for the reason above. Nothing was stopped; $still. To accept the time they take, set LIBREDI_MIGRATE_MAX_WAIT_SECONDS in .env, then run this again" ;;
       *) fail "cannot ask the $origin what its migrations would do (exit $planned). Nothing was stopped; $still" ;;
+    esac
+  fi
+  # Whether its connectors would start with the configuration of this installation, which can hold what
+  # a newer version refuses: asked now, as they would say it once the database is migrated.
+  step "Asking the $origin whether its connectors would start with your configuration"
+  if [ -n "$dry" ]; then
+    echo "    would run their check-config, which calls no partner and changes nothing"
+  elif ! grep -q 'check-config' "$dir/scripts/install.sh" 2>/dev/null; then
+    # Older connectors take it for nothing, and would start: never asked.
+    echo "    they cannot say: a version from before check-config"
+  else
+    asked=$(cd "$dir" && LIBREDI_VERSION=$image_tag docker compose config --images connectors |
+      grep -E '(/libredi-connectors[:@][^/]*|-connectors)$' | head -n 1)
+    # With all that Compose gives them, your override included, but the network: PostgreSQL's own, since
+    # those of the new version are not there yet. In a project of its own, next to the one that runs.
+    cat >"$work/check-config.yaml" <<EOF
+services:
+  connectors:
+    image: "$asked"
+    build: !reset null
+    network_mode: "container:$(cd "$dir" && docker compose ps --quiet postgres)"
+    networks: !reset null
+    depends_on: !reset null
+EOF
+    started=0
+    (cd "$dir" && LIBREDI_VERSION=$image_tag COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
+      docker compose --project-name "$project_name-check" run --rm --no-deps -T connectors check-config) \
+      >"$work/check-config" 2>"$work/check-config.err" </dev/null || started=$?
+    sed 's/^/    /' "$work/check-config"
+    case "$started" in
+      0) ;;
+      1)
+        [ -n "$accept_checks" ] ||
+          fail "the connectors of the $origin would not start, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#configuration), then run this again. --accept-checks goes on all the same: partners' files then wait until it is fixed"
+        echo "    going on with what is listed above, as --accept-checks says"
+        ;;
+      *) echo "    they did not answer (exit $started): $(tail -n 1 "$work/check-config.err" | cut -c1-200)" ;;
     esac
   fi
   takers="api worker connectors"

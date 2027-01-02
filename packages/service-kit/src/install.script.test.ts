@@ -285,10 +285,11 @@ describe("scripts/install.sh", () => {
     const upgrade = install([...args, "--upgrade", "--backup-plaintext"]);
     expect([upgrade.status, upgrade.err]).toEqual([0, ""]);
     const order = [
-      `would copy the files of ${root} into ${dir}`,
       "would run the checks before an upgrade of the source",
+      `would copy the files of ${root} into ${dir}`,
       "Pulling the images sha-2222222, while Libredi images:sha-1111111 (source) runs",
       `would run: docker compose pull --quiet, in ${dir}`,
+      "would run their check-config, which calls no partner and changes nothing",
       "Stopping the services that take files (api worker connectors sftp-gateway)",
       `would run: docker compose stop api worker connectors sftp-gateway, in ${dir}`,
       "would run: scripts/backup.sh --plaintext --out backups/before-sha-2222222-",

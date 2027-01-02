@@ -59,6 +59,9 @@ case "$*" in
   "compose config --images migrate") echo "postgres:18"; echo "ghcr.io/imapanda/libredi-api:$LIBREDI_VERSION" ;;
   "compose ps --quiet postgres") echo c0ffee ;;
   *"--entrypoint grep "*) exit "\${STUB_KNOWS_PLAN:-1}" ;;
+  "compose config --images connectors") echo "postgres:18"; echo "ghcr.io/imapanda/libredi-connectors:$LIBREDI_VERSION" ;;
+  *" connectors check-config") echo "$COMPOSE_FILE" >"$CALLS.files"; cat "\${COMPOSE_FILE##*:}" >>"$CALLS.files"
+    echo "\${STUB_CONFIG_SAYS:-OK: the connectors would start}"; exit "\${STUB_CONFIG:-0}" ;;
   *"migrate.js --plan") echo "the database is at migration 21, 13 to apply"; exit "\${STUB_PLAN:-0}" ;;
   "compose config --quiet") [ -z "\${STUB_CONFIG_FAILS:-}" ] || { echo "undefined network edge" >&2; exit 1; } ;;
 esac
@@ -150,6 +153,8 @@ function install(
     out: result.stdout,
     err: result.stderr,
     calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean),
+    // The Compose files that the question to the connectors was asked with, and the last of them.
+    extra: existsSync(`${calls}.files`) ? readFileSync(`${calls}.files`, "utf8") : "",
   };
 }
 const setting = (name: string): string | undefined =>
@@ -309,8 +314,8 @@ describe("an upgrade", () => {
     expect(stopped.status).toBe(1);
     expect(stopped.err).toContain("undefined network edge");
     expect(stopped.err).toContain("most often compose.override.yaml names something");
-    // Before the checks, the pull and the stop: the old version runs as it did.
-    expect(steps(stopped.calls)).toEqual([]);
+    // Before the pull and the stop: the old version runs as it did.
+    expect(steps(stopped.calls)).toEqual(["check"]);
     expect(install(upgrade).status).toBe(0);
   });
 
@@ -325,6 +330,61 @@ describe("an upgrade", () => {
     expect(steps(stopped.calls)).toEqual([]);
     rmSync(join(dir, ".rotation/service-secret"));
     expect(install(upgrade).status).toBe(0);
+  });
+
+  // #875: a check that lists something left the old version in a folder of the new one.
+  it("changes no file of the installation before the checks have passed", () => {
+    installed();
+    const before = readFileSync(join(dir, "compose.yaml"), "utf8");
+    const newer = files(join(folder, `newer-${n}`), 3);
+    const args = ["--source", newer, "--images", "sha-3333333", "--upgrade", "--backup-plaintext"];
+    const stopped = install(args, { STUB_CHECK: "1" });
+    expect(stopped.status).toBe(1);
+    expect(stopped.err).toContain("none of its files changed");
+    expect(steps(stopped.calls)).toEqual(["check"]);
+    expect(readFileSync(join(dir, "compose.yaml"), "utf8")).toBe(before);
+    expect(existsSync(join(dir, "scripts/upgrade-checks/from-3.sql"))).toBe(false);
+    expect(marker()).toContain("state=complete");
+    expect(install(args).status).toBe(0);
+    expect(readFileSync(join(dir, "compose.yaml"), "utf8")).not.toBe(before);
+  });
+
+  // #876: what the new connectors refuse showed once the database was migrated.
+  it("asks the new connectors whether they would start, before it stops anything", () => {
+    installed();
+    const newer = files(join(folder, `asking-${n}`), 2, "# knows check-config\n");
+    const args = ["--source", newer, "--images", "sha-4444444", "--upgrade", "--backup-plaintext"];
+    const refused = {
+      STUB_CONFIG: "1",
+      STUB_CONFIG_SAYS: "deliver.concurrency must be from 1 to 16",
+    };
+    const stopped = install(args, refused);
+    expect(stopped.status).toBe(1);
+    expect(stopped.out).toContain("    deliver.concurrency must be from 1 to 16");
+    expect(stopped.err).toContain("the connectors of the source");
+    expect(steps(stopped.calls)).toEqual(["check", "pull"]);
+    // The new image, in the network of the PostgreSQL that runs, in a project beside it.
+    const asked = stopped.calls.find((call) => call.endsWith("connectors check-config"));
+    expect(asked).toMatch(/^docker compose --project-name \S+-check run --rm --no-deps -T /);
+    expect(stopped.extra).toContain('image: "ghcr.io/imapanda/libredi-connectors:sha-4444444"');
+    expect(stopped.extra).toContain('network_mode: "container:c0ffee"');
+    expect(stopped.extra).toMatch(
+      /^compose\.yaml:compose\.images\.yaml:compose\.override\.yaml:\//,
+    );
+    expect(install([...args, "--accept-checks"], refused).status).toBe(0);
+  });
+
+  it("goes on when the new connectors cannot say, and never asks a version that would start instead", () => {
+    installed();
+    const old = install(upgrade);
+    expect(old.status).toBe(0);
+    expect(old.out).toContain("they cannot say: a version from before check-config");
+    expect(old.calls.join("\n")).not.toContain("check-config");
+    const newer = files(join(folder, `silent-${n}`), 2, "# knows check-config\n");
+    const args = ["--source", newer, "--images", "sha-5555555", "--upgrade", "--backup-plaintext"];
+    const silent = install(args, { STUB_CONFIG: "125", STUB_CONFIG_SAYS: " " });
+    expect(silent.status).toBe(0);
+    expect(silent.out).toContain("they did not answer (exit 125)");
   });
 
   // #820, #821: migrate refused once the services were stopped and the backup taken.
@@ -403,14 +463,15 @@ describe("an upgrade", () => {
 
   // #656: such a machine was asked to restore a backup over its good database.
   it.each([
-    ["the checks listed something", { STUB_CHECK: "1" }],
-    ["the backup failed", { STUB_BACKUP_FAILS: "1" }],
-    ["the new version did not start", { STUB_UP_FAILS: "1" }],
-  ])("is taken up on a machine recovered before, when %s", (_when, failure) => {
+    // Nothing changed yet: the old version is as complete as it was.
+    ["the checks listed something", { STUB_CHECK: "1" }, "complete"],
+    ["the backup failed", { STUB_BACKUP_FAILS: "1" }, "incomplete"],
+    ["the new version did not start", { STUB_UP_FAILS: "1" }, "incomplete"],
+  ])("is taken up on a machine recovered before, when %s", (_when, failure, state) => {
     installed("kept");
     const stopped = install(upgrade, failure);
     expect(stopped.status).toBe(1);
-    expect(marker()).toContain("state=incomplete\n");
+    expect(marker()).toContain(`state=${state}\n`);
     const resumed = install(upgrade);
     expect([resumed.status, resumed.err]).toEqual([0, ""]);
     expect(resumed.out).not.toContain("waits for the restore");
@@ -542,8 +603,8 @@ describe("the way back to an older release", () => {
     onNewer();
     const result = go("1.0.0", back, { STUB_MIGRATION: "2" });
     expect([result.status, result.err]).toEqual([0, ""]);
+    // Without the checks of the older one: a restore brought its own data back.
     expect(steps(result.calls)).toEqual([
-      "check",
       "pull",
       "stop api worker connectors",
       expect.stringMatching(/^backup backups\/before-v1\.0\.0-/),
@@ -557,10 +618,10 @@ describe("the way back to an older release", () => {
 
   it("says that the services are to stay stopped, and runs the older one from then on", () => {
     onNewer();
-    const listed = go("1.0.0", back, { STUB_CHECK: "1" });
-    expect(listed.status).toBe(1);
-    expect(listed.err).toContain("leave the services stopped");
-    expect(listed.err).not.toContain("still runs");
+    const stopped = go("1.0.0", back, { STUB_KNOWS_PLAN: "0", STUB_PLAN: "1" });
+    expect(stopped.status).toBe(1);
+    expect(stopped.err).toContain("leave the services stopped");
+    expect(stopped.err).not.toContain("still runs");
     // A `docker compose up` by hand, to correct it, does not migrate the database forward.
     expect(setting("LIBREDI_VERSION")).toBe("1.0.0");
   });

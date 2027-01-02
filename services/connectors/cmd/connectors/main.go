@@ -101,6 +101,12 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		return 0
 	}
 
+	if len(args) > 0 {
+		// Started instead, it would take the files of partners while a script waits for an answer.
+		logger.Error("unknown command", "command", args[0])
+		return 2
+	}
+
 	// Every interface: inside a container the port is only reachable through the proxy.
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {

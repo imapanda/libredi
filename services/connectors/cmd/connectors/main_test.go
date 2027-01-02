@@ -244,6 +244,13 @@ func TestCheckEndpoints(t *testing.T) {
 	}
 }
 
+func TestAnUnknownCommandStartsNothing(t *testing.T) {
+	var out strings.Builder
+	if code := run([]string{"check-everything"}, func(string) string { return "" }, &out); code != 2 || !strings.Contains(out.String(), "unknown command") {
+		t.Errorf("exit code %d, %s", code, out.String())
+	}
+}
+
 // check-config says all that would stop the start, at once, and starts nothing: no partner of the
 // configuration is called.
 func TestCheckConfig(t *testing.T) {
