@@ -127,12 +127,14 @@ during received >"$work/replicas-received"
 during delivered >"$work/replicas-delivered"
 received=$(awk '{ s += $2 } END { print s + 0 }' "$work/replicas-received")
 delivered_files=$(awk '{ s += $2 } END { print s + 0 }' "$work/replicas-delivered")
-takers=$(awk '$2 > 0' "$work/replicas-received" | wc -l)
+# One replica can take every file: the one that polled an endpoint last comes first for its next poll
+# (docs/scaling.md). The deliveries are jobs of a queue, which the replicas share.
+senders=$(awk '$2 > 0' "$work/replicas-delivered" | wc -l)
 echo "  Received from the partner's folder, by replica: $(awk '{ printf "%s%d", (NR > 1 ? ", " : ""), $2 }' "$work/replicas-received") (total $received)"
 echo "  Delivered to the ERP's folder, by replica: $(awk '{ printf "%s%d", (NR > 1 ? ", " : ""), $2 }' "$work/replicas-delivered") (total $delivered_files)"
 [ "$received" -eq "$replicas_n" ] || { echo "  POLLED TWICE OR MISSED: $received receptions for $replicas_n files"; replicas_ok=0; }
 [ "$delivered_files" -eq "$replicas_n" ] || { echo "  DELIVERED TWICE OR MISSED: $delivered_files deliveries for $replicas_n files"; replicas_ok=0; }
-[ "$takers" -ge 2 ] || { echo "  ONE REPLICA TOOK EVERY FILE: the others did not take part"; replicas_ok=0; }
+[ "$senders" -ge 2 ] || { echo "  ONE REPLICA DELIVERED EVERY FILE: the others did not take part"; replicas_ok=0; }
 
 echo "  Samples with an advisory lock held by two sessions: $doubled"
 [ "$doubled" -eq 0 ] || replicas_ok=0
