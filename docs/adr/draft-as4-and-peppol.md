@@ -192,6 +192,7 @@ Peppol"**.
 - ADR 3's "phase4 for AS4 later" becomes "an existing AS4 implementation, Holodeck B2B or phase4,
   when a partner asks".
 - The roadmap's "Later: AS4 (Peppol)" becomes two lines, one for each need.
+- ADR 4 says where Java of our own is allowed, before any work on option A.
 - The documentation says "Libredi does not speak AS4" and never suggests access to Peppol.
 - The French facts are read again once `impots.gouv.fr` is open.
 
