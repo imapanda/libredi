@@ -78,7 +78,7 @@ const FUNCTIONS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
     for (const _segment of readSegments(bytes)) segments++;
     return segments;
   },
-  validate: (bytes) => validate(bytes, { summary: true, maxIssues: 1_000_000 }),
+  validate: (bytes) => validate(bytes, { maxIssues: 1_000_000 }),
   write: (bytes) => {
     for (const interchange of readInterchanges(bytes)) serializeData(interchange);
   },
