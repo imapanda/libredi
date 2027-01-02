@@ -159,4 +159,54 @@ export function registerPartnerTools(tools: Toolbox): void {
       );
     },
   });
+
+  tools.read({
+    name: "get_partner_numbering",
+    title: "Read how the interchanges to a partner are numbered",
+    description:
+      "Gives the prefix, the width and the next number of the interchanges sent to one partner (UNB 0020), its CONTRLs included, and the reference the next one will have. `state` says whether anyone set them: `unset` starts at 1, which a partner refuses, or drops as a duplicate, when another EDI provider sent it interchanges before. `nextReference` is null when the next number no longer fits: nothing leaves for this partner until it has more digits.",
+    input: { environment, id: itemId("The id of the partner, from list_partners.") },
+    run: async ({ environment, id }, api) =>
+      result(untrusted(json(await api.getPartnerNumbering({ params: { environment, id } })))),
+  });
+
+  tools.action({
+    name: "set_partner_numbering",
+    title: "Set how the interchanges to a partner are numbered, in test",
+    description:
+      "Sets the prefix, the width (digits, padded with zeros; 0 for none) and the next number of the interchanges to a partner of a test environment, such as prefix IC, width 6 and next 4712 for IC004712. Look with get_partner_numbering first. Once an interchange was numbered, the next number only goes forward; without `next`, it stays. In production, a person does it in the console, before the first interchange.",
+    input: {
+      environment: testEnvironment,
+      id: itemId("The id of the partner, from list_partners."),
+      prefix: z.string().regex(/^[A-Z0-9]{0,8}$/),
+      width: z.int().min(0).max(14),
+      next: z.int().min(1).max(99_999_999_999_999).optional(),
+    },
+    role: "admin",
+    idempotent: true,
+    plan: async ({ environment, id, ...wanted }, api) => {
+      const now = await api.getPartnerNumbering({ params: { environment, id } });
+      const changes = changesOf(now, wanted);
+      const back = now.state === "used" && wanted.next !== undefined && wanted.next < now.next;
+      return {
+        would: `set ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} of the numbers of partner ${id} in ${environment}`,
+        details: changes,
+        problems: [
+          ...(back ? [`the next number is ${now.next}, and only goes forward`] : []),
+          ...(now.state === "unset" && wanted.next === undefined
+            ? ["nobody set these numbers yet: give next"]
+            : []),
+        ],
+      };
+    },
+    run: async ({ environment, id, prefix, width, next }, api) => {
+      const numbering = await api.setPartnerNumbering({
+        params: { environment, id },
+        body: { prefix, width, ...(next === undefined ? {} : { next }) },
+      });
+      return result(
+        `The next interchange to partner ${id} of ${environment} has the reference ${numbering.nextReference}.`,
+      );
+    },
+  });
 }

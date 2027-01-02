@@ -1,6 +1,6 @@
 # @libredi/queue
 
-Jobs on [pgmq](https://github.com/pgmq/pgmq) queues, used through their SQL API as
+Jobs on [pgmq](https://github.com/pgmq/pgmq) queues, used through SQL as
 [ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md) decides: sends checked against
 the job schemas of [`contracts/jobs`](../../contracts/jobs), handlers that run in one transaction
 with the removal of their job, retries with backoff, a dead-letter queue and redrive. It works
@@ -15,7 +15,8 @@ const types = new JobTypes([{ type: "message.parse", version: 1, payloadSchema }
 // In the transaction of the state change that triggers it: both commit, or neither.
 await client.query("BEGIN");
 await client.query("SELECT api.try_transition(...)");
-await sendJob(client, types, "parse", job);
+// The group says whose job it is: the groups of a queue are served in turn.
+await sendJob(client, types, "parse", job, { group: partnerId });
 await client.query("COMMIT");
 
 // A worker: read, handle, remove, in one transaction per job.
@@ -38,26 +39,58 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
 | The handler succeeds | The job is deleted (or archived, `done: "archive"`) in the handler's transaction |
 | The handler throws | Its writes are rolled back; the job comes back after a delay of 5 s, then 10, 20, 40... up to 1 hour, ±20 % at random so that failed jobs do not all come back together (`retry`) |
 | The handler throws a `PermanentError`, or the attempts run out (5 by default) | The job goes to the dead-letter queue `<queue>_dlq` as the letter `{id, message, reason, attempts}`, the same queue and letter as the Go connectors (#300); the letter is sent and the job deleted in one transaction (the letter keeps it). The letter follows `contracts/jobs/dead-letter.schema.json`; its `id`, like every job id here (`msgId`, `sendJob`), is pgmq's `bigint` as a string, so that no digit is lost past 2^53 |
-| `onDeadLetter(client, letter)` (an option of `processJobs` and `consume`) | Called whenever a job is dead-lettered (a permanent failure, the last attempt, a poison job, a job that is not valid), in the transaction that sends the letter and removes the job, before the letter is sent: what it records commits with them. It runs in a savepoint: if it throws, its writes are rolled back and the job is dead-lettered all the same, never left in the queue because of the hook. The worker uses it to fail the message of a pipeline job given up |
+| `onDeadLetter(client, letter)` (an option of `processJobs` and `consume`) | Called whenever a job is dead-lettered (a permanent failure, the last attempt, a poison job, a job that is not valid), in the transaction that sends the letter and removes the job, before the letter is sent: what it records commits with them. It runs in a savepoint: if it throws, its writes are rolled back and the job is dead-lettered all the same, never left in the queue because of the hook; the outcome then says why (`hookFailed`), which the worker logs at error with the message's id. A statement of the hook that lasts more than 30 s (a lock nobody gives back) fails it too. The worker uses it to fail the message of a pipeline job given up |
 | A **poison** job: read more than `maxAttempts` times without finishing (its worker died each time, so no failure was recorded) | Dead-lettered without being run again |
-| A handler past `timeoutMs` (5 minutes) | It is told to stop (`delivery.signal`) and `processJobs` throws a `JobTimeoutError` without another query on that connection, which the handler may still be using: the service exits, its transaction rolls back with its connection, and the job comes back when its lease ends. Checked on PostgreSQL with a handler stuck in `pg_sleep` (`src/postgres.test.ts`, run by `scripts/chaos-queue.sh`) |
+| A handler past `timeoutMs` (5 minutes) | It is told to stop (`delivery.signal`) and `processJobs` throws a `JobTimeoutError` without another query on that connection, which the handler may still be using: the service exits, its transaction rolls back with its connection, and the job is ready again at once (the run is counted through `heartbeat`, the other connection; without one, the job comes back when its lease ends). After 2 such runs (`MAX_TIMEOUTS`), whatever the retry policy, it is dead-lettered without being run again: each one costs minutes and a replica, with the jobs of other partners it has in hand. The jobs of its batch that were not started are handed back at once. The error's `code` is `JOB_TIMEOUT`, or `JOB_TIMEOUT_NOT_COUNTED` when the other connection did not answer within 5 s. Checked on PostgreSQL with a handler stuck in `pg_sleep` (`src/postgres.test.ts`, run by `scripts/chaos-queue.sh`) |
 | A job read that is not valid (sent by hand, an old version nobody reads) | Dead-lettered without being handled: it will never become valid |
-| The worker dies or takes longer than `visibilitySeconds` (30 s), its **lease** | Its transaction is rolled back with its connection, and pgmq makes the job visible again when the lease ends: another worker takes it, as attempt 2. Delivery is at least once, so handlers are idempotent |
-| A handler that may take longer than the lease | Pass `heartbeat`, a second connection: the lease is pushed back by `visibilitySeconds` every third of it while the handler runs, and stopped when it ends. A heartbeat that fails (a network blip) is tried again at the next tick; after 3 failures in a row (`HEARTBEAT_TRIES`, a whole lease), the handler is told to stop and the job comes back when its lease ends. A push that changes nothing means another worker has read the job: the lease is lost, and the handler is told to stop (`delivery.signal`, a `LeaseLostError`) |
+| The worker dies or takes longer than `visibilitySeconds` (30 s), its **lease** | Its transaction is rolled back with its connection, and the job is visible again when the lease ends: another worker takes it, as attempt 2. Delivery is at least once, so handlers are idempotent |
+| A worker dies with a **batch** in hand (`batch` above 1) | Each job of the batch comes back once its lease ends, and is then taken alone: the one that killed the worker, if one did, runs out of attempts by itself, and the others are done at their second attempt |
+| A job of a batch whose lease has run down by a third or more while the ones before it ran | Its lease is renewed before it starts; when another worker has read it meanwhile, it is not run (`lost`) |
+| A handler that may take longer than the lease | Pass `heartbeat`, a second connection: the lease is pushed back by `visibilitySeconds` every third of it while the handler runs, and stopped when it ends. A heartbeat that fails (a network blip), or has no answer by the next tick, is tried again; after 3 failures in a row (`HEARTBEAT_TRIES`, a whole lease), the handler is told to stop and the job comes back when its lease ends. A push that changes nothing means another worker has read the job: the lease is lost, and the handler is told to stop (`delivery.signal`, a `LeaseLostError`) |
 | A worker whose lease ended and whose job another worker read (**fencing**) | Every change it makes to the job (removal, archive, retry delay, release, heartbeat, dead letter) names the attempt it read (`read_ct`) and changes nothing for a later attempt. Its removal then removes nothing, its transaction rolls back (outcome `lost`): the effect of a job is committed once. The statements go to the queue's tables directly, which `api.grant_queue` gives to consumers (#237), since pgmq's functions take the id only |
-| The worker is stopped (`signal` aborted, from SIGTERM) | It reads no more jobs, finishes the job in hand, and hands the other jobs it had read back at once (`released`), rather than when their leases end. A released job keeps the read it was given in its attempts |
+| The worker is stopped (`signal` aborted, from SIGTERM) | It reads no more jobs, finishes the job in hand, and hands the other jobs it had read back at once (`released`), rather than when their leases end. A released job is as if it had not been read: the attempt is not counted, and it takes its place again |
 | `consume` | Loops on `processJobs` until the signal is aborted, waiting `idleMs` (1 s) when the queue is empty, and returns at once when stopped during that wait. A failure of the database is thrown: the service exits and is restarted |
 | `redrive` | Moves dead letters (all, or those `select` chooses) back to their queue as new jobs, one transaction each, so a letter is either back or still dead |
 
+- **Taking a job costs a few pages, whatever waits** (`src/claims.ts`). `pgmq.read` takes jobs by id:
+  it goes through every job that is not ready before one that is. With a million deliveries waiting
+  for a partner that is down, one claim read 68,011 pages, against 47 here. The claim is a
+  statement of ours on pgmq's table, by two indexes that replace pgmq's index on `vt`
+  (`queueIndexes`, `api.prepare_queue` in the migrations); `read_ct` is the fence, as with pgmq.
+  While PostgreSQL cannot remove the rows of the jobs done, because an old transaction runs (the
+  dump of a backup), a consumer whose claim took more than 25 ms looks where the jobs begin and
+  starts its next claims there, for 20 times what that took and 10 s at most: a job that appears
+  before that place meanwhile, its sender late to commit, waits until then at the latest.
+- **The groups of a queue are served in turn** (`group` of `sendJob`, in pgmq's own header
+  `x-pgmq-group`): each claim of a consumer takes the oldest ready job of the next group, so a job
+  waits for at most one job of each other group per consumer before the first of its group is
+  taken, not for the 100,000 of another partner. With a batch, a claim takes up to `batch` jobs,
+  from the next group first. The jobs sent without a group make one group together. Who
+  they are for: the partner on `messages` (`<environment>/<partner id>`; for a file whose partner
+  is not known, `<environment>/endpoint/<id>` at the intake, then `<environment>/flow/<id>`), the
+  endpoint on `connectors_deliver` and `worker_events` (`<environment>/<endpoint>`) (#811). `consume`
+  remembers the last group served; a caller of `processJobs` keeps a `Claims` from a call to the
+  next (`claims`).
+- **The state of a queue** (`queueState(client, queue, { cap, group })`, on `api.queue_state` of
+  `packages/db`): the jobs ready now, and how long the one ready the longest has waited, for the
+  whole queue or for one group. A producer reads it before it adds to a queue that does not
+  drain, even one that may only send to it. It counts up to `cap` (10,000), then gives
+  PostgreSQL's estimate and says so (`estimated`). A million jobs that wait cost it about 3,600
+  pages over 500 groups, and one group about 100: look at the partner first. The estimate is of
+  the whole table, jobs that wait for their time included: refuse a file on the count of its group or
+  on the age, never on an estimate. Keep the answer a second or more rather than ask for each file.
+- **The jobs read before have a line of their own**: a retry that is due, or the job of a worker that
+  died, is taken by turns with the jobs never read, at the latest a second after it is ready. It
+  does not wait behind a backlog again, and a storm of retries takes half of the claims at most.
 - **One transaction per job.** The handler gets the client inside the transaction that removes its
   job, so that "the state changed and the next job was sent" and "this job is done" commit
   together. A handler that fails leaves no trace but the retry.
 - **Deleted by default, not archived.** pgmq archives keep every payload for ever, and were the
   largest item of the load test (`docs/research/pgmq-load-test.md`, finding 4); the history of a
   message is in its transitions.
-- **Queues are created by migrations** (`createQueue` makes the queue and its dead-letter queue),
-  as the owner of the database, and granted to the services that use them. Services do not create
-  queues.
+- **Queues are created by migrations**, as the owner of the database, with `pgmq.create` then
+  `api.prepare_queue` (the indexes and the autovacuum settings of a consumed queue), and granted to
+  the services that use them. Services do not create queues; `createQueue` does the same for tests.
 - **No driver here.** The package depends on no PostgreSQL client, so that the worker, the api and
   the tests choose theirs. The redrive command of the operator (`libredi-worker redrive <queue>`)
   belongs to the worker service, which has the connection; it calls `redrive`.
@@ -72,11 +105,18 @@ process, checked, and kept in memory (nothing is written to disk). The tests cov
 the schemas of jobs, a send rolled back with its transaction, a handler's writes committed with the
 removal of its job or rolled back with its failure, the delays of the retries, the dead-letter
 queue after the last attempt, a permanent failure, a job that is not valid, a redrive of the dead
-letters chosen, fencing (a worker whose job another one read keeps nothing, and cannot release
-it), a poison job, a handler past its time limit, a heartbeat that finds its lease lost, a property
-of the backoff, and leases: the job of a worker killed after reading it is taken by another once
+letters chosen, the claims (`src/claims.test.ts`: the pages one reads while 20,000 jobs wait for
+their time, the turns between groups and between new and read jobs, a batch whose worker is killed),
+fencing (a worker whose job another one read keeps nothing, and cannot release it), a poison job, a
+handler past its time limit, a heartbeat that finds its lease lost, a property of the backoff, and
+leases: the job of a worker killed after reading it is taken by another once
 its lease ends, a stopped worker finishes its job and hands the others back, `consume` returns at
 once when stopped, and the heartbeat pushes the lease and stops with the handler.
+
+`src/postgres.test.ts` needs a real PostgreSQL (`scripts/chaos-queue.sh` runs it first): 8 replicas
+on a queue where 200,000 jobs wait for their time, the claims under an old transaction, a handler
+stuck in a query. What a claim costs is counted in pages (`buffersOfClaim` of
+`@libredi/queue/testing`), never timed.
 
 ## Chaos test
 

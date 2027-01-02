@@ -17,6 +17,7 @@ is in the repository; build your registries on your machine with `libredi regist
 | Order changes in | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv) | ORDCHG D.96A → canonical order change → CSV of the ERP |
 | Receiving advices in | [`recadv-to-csv`](../examples/flows/recadv-to-csv) | RECADV D.96A → canonical receiving advice → CSV of the customer receipts |
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
+| Invoices as electronic invoices (UBL or CII), from the INVOIC your system already sends | [`invoic-to-einvoice`](../examples/flows/invoic-to-einvoice) | INVOIC D.96A → canonical invoice, completed with what you give and checked → file in a syntax of EN 16931, for the endpoint of your choice. Libredi is not a French *plateforme agréée*: see [what it does not do](../packages/einvoice/README.md#what-this-is-not) |
 | CONTRL out, for the orders | A setting of the inbound flow | Below |
 | CONTRL in, for what you send | A setting and an endpoint | Below |
 
