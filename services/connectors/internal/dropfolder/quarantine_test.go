@@ -109,3 +109,32 @@ type downArchive struct{ archive.Memory }
 func (*downArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) {
 	return "", 0, fmt.Errorf("%w: disk full", archive.ErrUnavailable)
 }
+
+// Files the intake does not take for a reason it says is not theirs stop the scan, without being
+// set aside (#648), but they do not hold the others back: each goes last at the next scans.
+func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {
+	var delivered []string
+	w, dir, set := quarantineWatcher(t, func(r Received) error {
+		if r.Name == "a.csv" || r.Name == "b.csv" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		delivered = append(delivered, r.Name)
+		return nil
+	})
+	for _, name := range []string{"a.csv", "b.csv", "c.csv", "d.csv"} {
+		drop(t, dir, name)
+	}
+	for range 3 {
+		if _, err := w.Scan(t.Context()); err == nil {
+			t.Fatal("the files the intake does not take gave no error")
+		}
+	}
+	if fmt.Sprint(delivered) != "[c.csv d.csv]" || len(*set) != 0 {
+		t.Fatalf("delivered %v, set aside %v; want the two other files by the third scan", delivered, *set)
+	}
+	for _, name := range []string{"a.csv", "b.csv"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s is not in the folder any more: %v", name, err)
+		}
+	}
+}

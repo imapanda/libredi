@@ -52,7 +52,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
-| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
+| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), how the SFTP gateway takes each of its users (#646), and when each of its sources is due next (`turns`) |
 
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
@@ -405,13 +405,14 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
-### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
+### The turns of the connectors' sources ([`0035`](migrations/0035_connectors_turns.sql))
 
-Two rules that only the code of the api held (#804). Triggers refuse, whoever asks:
-
-- to undo the revocation of a token, or to put it off (`api.tokens.revoked_at` only moves earlier);
-- to take the status of a mapping version backwards, or from draft to retired at once, and to change
-  the date of its promotion.
+`connectors.turns` says when each source the connectors look at again and again (a partner's server
+or mailbox, a folder, the sweep of the SFTP gateway) is due next, for every replica: an endpoint
+polled every five minutes is, whatever the number of replicas
+([scaling](../../docs/scaling.md#who-polls-an-endpoint)). One row for each source, updated at each
+turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
+PostgreSQL frees with the connection of a replica that dies.
 
 ## What the load test of PR #201 changed
 
@@ -540,6 +541,14 @@ works in a database of its own, copied from a template.
 - A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
+
+### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
+
+Two rules that only the code of the api held (#804). Triggers refuse, whoever asks:
+
+- to undo the revocation of a token, or to put it off (`api.tokens.revoked_at` only moves earlier);
+- to take the status of a mapping version backwards, or from draft to retired at once, and to change
+  the date of its promotion.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 
