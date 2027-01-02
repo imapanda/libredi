@@ -715,8 +715,8 @@ export interface As2CertificateDetail {
 }
 export interface NewAs2Certificate {
   /**
-   * The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,
-   * backslashes, `$`, `%` or a space at either end.
+   * The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+   * either end. Quotes, backslashes, `$` and `%` are refused (400).
    *
    */
   as2Id: string;

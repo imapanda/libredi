@@ -2940,10 +2940,10 @@ components:
       properties:
         as2Id:
           type: string
-          pattern: "^[!#&-[\\]-~]([ !#&-[\\]-~]{0,126}[!#&-[\\]-~])?$"
+          pattern: "^[!-~]([ -~]{0,126}[!-~])?$"
           description: |
-            The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,
-            backslashes, `$`, `%` or a space at either end.
+            The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+            either end. Quotes, backslashes, `$` and `%` are refused (400).
         certificate:
           type: string
           minLength: 1

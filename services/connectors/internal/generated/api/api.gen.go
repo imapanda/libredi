@@ -2073,8 +2073,8 @@ type NewApiTokenEnvironments string
 
 // NewAs2Certificate defines model for NewAs2Certificate.
 type NewAs2Certificate struct {
-	// As2Id The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,
-	// backslashes, `$`, `%` or a space at either end.
+	// As2Id The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+	// either end. Quotes, backslashes, `$` and `%` are refused (400).
 	As2Id string `json:"as2Id"`
 
 	// Certificate One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.

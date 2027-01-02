@@ -4131,8 +4131,8 @@ export const openapi: { readonly [key: string]: unknown } = {
         "properties": {
           "as2Id": {
             "type": "string",
-            "pattern": "^[!#&-[\\]-~]([ !#&-[\\]-~]{0,126}[!#&-[\\]-~])?$",
-            "description": "The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,\nbackslashes, `$`, `%` or a space at either end.\n"
+            "pattern": "^[!-~]([ -~]{0,126}[!-~])?$",
+            "description": "The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at\neither end. Quotes, backslashes, `$` and `%` are refused (400).\n"
           },
           "certificate": {
             "type": "string",
