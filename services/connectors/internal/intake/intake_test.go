@@ -95,6 +95,19 @@ func TestRecordSendsTheContractRequest(t *testing.T) {
 	}
 }
 
+// The api refuses an empty name, as an error of the connectors: none is sent (#908).
+func TestRecordSendsNoEmptyName(t *testing.T) {
+	fake := &capture{status: http.StatusCreated, body: `{"id":"msg-1"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 42, IdempotencyKey: "k-1", EndpointID: "ep"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fake.bodies[0], "remoteName") {
+		t.Errorf("body %s", fake.bodies[0])
+	}
+}
+
 func ptr(s string) *string { return &s }
 
 func sameFile(a, b api.ArchivedFile) bool {
