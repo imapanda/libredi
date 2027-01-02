@@ -21,6 +21,8 @@ writeFileSync(
   `#!/bin/sh
 case "$*" in
   "compose config --format json") [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1; printf '%s' "$STUB_CONFIG" ;;
+  "compose ps --quiet api") echo api1 ;;
+  *".Config.Env"*" api1") printf 'PATH=/bin\\n%s\\n' "\${STUB_API_ENV-LIBREDI_SHADOW_MODE=on}" ;;
   "compose ps --quiet connectors") printf '%s\\n' \${STUB_IDS-c1} ;;
   *".Config.Env"*) printf 'PATH=/bin\\n%s\\n' "\${STUB_ENV-LIBREDI_SHADOW_DIR=/var/lib/libredi/shadow}" ;;
   *".State.Status"*) echo "\${STUB_STATE-running}" ;;
@@ -131,6 +133,7 @@ describe("scripts/check-shadow.sh", () => {
       "the console would not say that nothing is sent",
     ],
     ["a stack that cannot be read", { STUB_CONFIG_FAILS: "1" }, "cannot read the stack"],
+    ["an api that started without it", { STUB_API_ENV: "" }, "the console does not say"],
     ["connectors that run without it", { STUB_ENV: "" }, "stop them now"],
     ["connectors that stopped", { STUB_IDS: "" }, "the connectors do not run"],
     ["connectors that restart", { STUB_STATE: "restarting" }, "are restarting"],

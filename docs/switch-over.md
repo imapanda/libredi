@@ -15,9 +15,10 @@ Two rules hold all the way:
 
 - **One sender and one receiver at a time.** For each partner and each direction, either the
   provider works or Libredi does. The hours when both do are how an order reaches the ERP twice.
-- **Libredi takes what it can reach.** An endpoint that fetches from a partner's server or from a
-  mailbox empties it from the minute the connectors know it, flow or no flow. So an endpoint stays
-  **closed** until the partner's hour, and is closed again on the way back.
+- **Libredi takes what it can reach.** When it fetches files from a partner's server or from a
+  mailbox, it empties them from the minute the connectors know the endpoint, flow or no flow; a file
+  that comes in before its flow fails, and cannot be replayed. So the connectors learn of a partner
+  **at the partner's hour**, not before.
 
 ## Before the first partner
 
@@ -45,23 +46,17 @@ Two rules hold all the way:
    filters. What does not change: your identifiers and the content of the messages. The names of the
    files do change: have both the partner and the ERP accept Libredi's.
 2. **Exchange a file in test**, each way, with the partner's own system: it proves the connection,
-   which the pilot could not. A test interchange says so (`test: true` in the envelope of the flow):
-   **take it out again** before the promotion, which carries the settings of the flow as they are.
+   which the pilot could not. What test sends says so by itself (UNB 0035), and what production
+   sends does not. On your SFTP gateway, the partner has one user for test and another for
+   production.
 3. **Create the partner in production**, with the same name and the same identifiers as in test.
 4. **Create its endpoints in production**, with the names they have in test: the partner's, the
-   ERP's, and the one for the CONTRLs. Close those that files come in by, **before** the connectors
-   know them:
-
-   ```bash
-   curl -sSf -X PATCH -H @.auth -H 'content-type: application/json' -d '{"enabled": false}' \
-     http://127.0.0.1:8080/api/environments/production/endpoints/<id>
-   ```
-
-   While it is closed, its files stay where they are. Then add the endpoints to `connectors.json`,
-   with `"environment": "production"` and the id that the partner has in production, and restart the
-   connectors. On your SFTP gateway, the partner has one user for test and another for production.
-5. **Look at the promotion without doing it**: *Review and promote*, in the console. Every check
-   passes, and the envelope has no `test`.
+   ERP's, and the one for the CONTRLs. In the api only: **not in `connectors.json` yet**.
+5. **Write what the connectors will be told**, in a copy: `connectors.json` as it is, with these
+   endpoints, `"environment": "production"` and the id that the partner has in production (and, on
+   your gateway, its user). Compare the two with `diff`, and have someone else read it.
+6. **Look at the promotion without doing it**: *Review and promote*, in the console. Every check
+   passes.
 
 ## The day
 
@@ -73,12 +68,12 @@ The times are an example. One person is on the ERP's side, one on Libredi's.
 3. **Set the next number** in production, after that one, written the same way (console, *Partners*,
    production, *Change*, *Numbers of the interchanges*). A partner refuses a number that it has
    already, or drops the interchange as a duplicate and says nothing.
-4. **09:30, promote the flows** of the partner. Then run `scripts/check-go-live.sh` again: no
-   problem is left.
-5. **Open the partner's endpoints** (`{"enabled": true}`), never before the promotion: a file that
-   comes in before its flow fails, and cannot be replayed. A folder that Libredi reads on the
-   partner's server must hold **nothing that the provider has taken already**, or it goes to the ERP
-   again.
+4. **09:30, promote the flows** of the partner.
+5. **Tell the connectors**, after the promotion and never before: the prepared copy takes the place
+   of `connectors.json`, then `docker compose restart connectors`. Their log names no endpoint left
+   off, and `scripts/check-go-live.sh` ends without a problem. A folder that Libredi reads on the
+   partner's server must hold **nothing that the provider has taken already**: it would go to the
+   ERP again.
 6. **The partner sends to the new address.** What it sent to the provider before 09:15, the provider
    finishes.
 7. **Point the ERP's exports** for this partner to its folder, empty at the start, and let them go.
@@ -110,21 +105,38 @@ Decide by the clock, not by hope: when the first exchanges are not through **wit
 back, and try another day. The order of these steps matters: a number or an order is given twice
 otherwise.
 
-1. **Hold the ERP's exports** for this partner, and **close its endpoints** in Libredi
-   (`{"enabled": false}`). The partner sends to the old address from now on.
-2. **Wait** until each of its messages is `delivered`, `acknowledged` or `failed`. A delivery that
-   fails is tried again for about an hour: what the provider sends meanwhile would reach the partner
-   twice.
-3. **Read the next number** of the partner, in the console: it does not move any more. The provider
-   goes on from it.
-4. Give the provider the **failed** ones only (*Download the file*, on the page of each). An order
-   that Libredi answered with a rejection is the partner's to send again.
-5. **The provider starts** the partner again, and the ERP's exports go to it.
-6. From now on, replay nothing of this partner in Libredi, and send no dead letter back to its
-   queue.
+1. **Hold the ERP's exports** for this partner, and **close its endpoints** in Libredi, which then
+   leaves their files where they are, and says so with an alert:
 
-The next attempt begins at the provider's new highest number, with the endpoints closed until its
-hour.
+   ```bash
+   curl -sSf -X PATCH -H @.auth -H 'content-type: application/json' -d '{"enabled": false}' \
+     http://127.0.0.1:8080/api/environments/production/endpoints/<id>
+   ```
+
+2. **Tell the partner** to send to the old address from now on.
+3. **Wait** until none of its messages is between two states: each is `delivered`, `acknowledged` or
+   `failed`. One that is `mapped` is still being sent, and is tried again while the partner's server
+   does not answer ([queues](operations.md)): the provider must not send it as well.
+4. **Read the next number** of the partner, in the console: it does not move any more. The provider
+   goes on from it.
+5. Give the provider the **failed** ones only (*Download the file*, on the page of each). An order
+   that Libredi answered with a rejection is the partner's to send again.
+6. **The provider starts** the partner again, and the ERP's exports go to it.
+7. Take the endpoints out of `connectors.json`, and restart the connectors. From now on, replay
+   nothing of this partner in Libredi, and send no dead letter back to its queue.
+
+The next attempt begins at the provider's new highest number.
+
+**After some days**, the way back is the same, with more to settle:
+
+- It is there only as long as the provider keeps the partner ready: its account, its mapping, its
+  archive. Agree on how long with it, and ask nothing of it that would undo this before the end of
+  the contract.
+- The acknowledgements of what Libredi sent last come to the provider, which does not know these
+  interchanges. Have it send them to you: they say what the partner has.
+- Look in the ERP for what Libredi delivered in those days: the provider has never seen it, and a
+  correction or a cancellation that refers to it will come through the provider.
+- The partner changes its address again: give it the same week of notice, unless nothing works.
 
 ## The end of the contract
 

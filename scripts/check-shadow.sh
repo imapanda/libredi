@@ -108,6 +108,15 @@ if [ -n "$running" ]; then
   done
 fi
 
+# The console says what its api was started with.
+if [ -n "$running" ]; then
+  for id in $(timeout "$limit" docker compose ps --quiet api 2>/dev/null); do
+    timeout "$limit" docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null |
+      grep -q '^LIBREDI_SHADOW_MODE=on$' ||
+      problem "the console does not say that nothing is sent: the api that runs ($id) started without LIBREDI_SHADOW_MODE (docker compose up --detach --wait)"
+  done
+fi
+
 if [ "$problems" -eq 0 ]; then
   echo "OK: in shadow mode, nothing reaches anyone"
   exit 0

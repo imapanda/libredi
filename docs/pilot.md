@@ -75,9 +75,10 @@ What shadow mode does not hold back is Alertmanager, when you add `compose.monit
 the receivers you set. Its alerts can name an endpoint: then give the endpoints names that say
 nothing of the partner, or leave the monitoring out of the pilot.
 
-Shadow mode ends by taking both out, `compose.shadow.yaml` of `COMPOSE_FILE` and `"shadow": true` of
-`connectors.json`, which is a step of the switch, not of the pilot; `scripts/check-go-live.sh`
-refuses a go-live while it is on.
+**Shadow mode is never turned off on the pilot's machine.** What is queued there, or failed and is
+tried again, would go to the real ERP and the real partners, which the provider served already, and
+every partner would switch at once. Production is another installation, empty at its start, where
+each partner comes in its turn. `scripts/check-go-live.sh` refuses a go-live in shadow mode.
 
 ## The machine
 
