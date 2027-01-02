@@ -1,12 +1,12 @@
-// Fictitious orders of any number and size, for the end-to-end scenarios (e2e/edi.mjs). They follow
-// the test registries (packages/edifact/src/testing): 99 lines an order at most, 9 descriptions a
-// line, of 1 to 35 characters.
+// Fictitious orders of any number and size, for the end-to-end scenarios (e2e/edi.mjs) and the load
+// (e2e/load.mjs). They follow the test registries (packages/edifact/src/testing): 99 lines an
+// order at most, 9 descriptions a line, of 1 to 35 characters.
 
 const [shortest, longest] = [5, 35];
 
 /**
  * One ORDERS message: its reference in the interchange, its number, its lines, and the descriptions
- * of each (1 to 9), of which the reference flow reads the first. 90 lines of 9 make about 50 KB.
+ * of each (1 to 9), of which the reference flow reads the first. 90 lines of 9 make about 42 KB.
  */
 function message({ sender, n, number, lines, descriptions = 1, extra = 0 }) {
   let left = extra;
@@ -37,9 +37,18 @@ function message({ sender, n, number, lines, descriptions = 1, extra = 0 }) {
   return `${parts.join("\n")}\n`;
 }
 
-const head = (sender, reference) =>
-  `UNA:+.? '\nUNB+UNOA:3+${sender}:14+9520000000035:14+301015:0830+${reference}'\n`;
+const head = (sender, reference, acknowledge) =>
+  `UNA:+.? '\nUNB+UNOA:3+${sender}:14+9520000000035:14+301015:0830+${reference}${acknowledge ? "++++1" : ""}'\n`;
 const tail = (count, reference) => `UNZ+${count}+${reference}'\n`;
+
+/** An interchange of one order of that many lines; `acknowledge` asks for a CONTRL. */
+export function orderOf({ sender, reference, number, lines, acknowledge = false }) {
+  return (
+    head(sender, reference, acknowledge) +
+    message({ sender, n: 1, number, lines }) +
+    tail(1, reference)
+  );
+}
 
 /**
  * One interchange of exactly `bytes` bytes: as many orders of `lines` lines as fit, numbered
@@ -55,7 +64,7 @@ export function ordersOfSize({ sender, reference, number, lines, descriptions = 
       descriptions,
       extra,
     });
-  const start = head(sender, reference);
+  const start = head(sender, reference, false);
   const messages = [];
   let size = start.length;
   for (let n = 1; ; n++) {

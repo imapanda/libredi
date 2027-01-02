@@ -164,7 +164,7 @@ PostgreSQL, loses less ([backup](backup.md#not-yet)).
 machines:
 
 ```bash
-flock /home/ubuntu/.cache/libredi/heavy.lock e2e/disaster-drill.sh --messages 20000
+e2e/disaster-drill.sh --messages 20000
 ```
 
 1. `install.sh` installs the old machine from the checkout, with the SFTP gateway.

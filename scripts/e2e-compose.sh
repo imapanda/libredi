@@ -19,6 +19,12 @@
 #   E2E_REPLICAS=60 scripts/e2e-compose.sh # then three connectors replicas take each file once
 #                                          # (e2e/replicas.sh, #109)
 #   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
+#   E2E_SCENARIOS=0 E2E_... scripts/e2e-compose.sh # without the scenarios of e2e/pilot.sh, which
+#                                          # every run goes through otherwise
+#   E2E_LOAD=600 scripts/e2e-compose.sh    # then ten minutes at the pilot's volume (e2e/load.sh)
+#   E2E_SCALE=500 scripts/e2e-compose.sh   # then 500 partners and 2,000 flows (e2e/scale.sh)
+#   E2E_DRILLS=all scripts/e2e-compose.sh  # then breaks each part in the middle of the traffic,
+#                                          # and counts every file (e2e/drills.sh)
 #   E2E_DRILL=1 scripts/e2e-compose.sh     # then backs up, destroys every volume and restores
 #                                          # (e2e/restore-drill.sh)
 #   E2E_CONSOLE=1 scripts/e2e-compose.sh   # then runs the console in a real browser (e2e/console.sh)
@@ -53,10 +59,14 @@ cleanup() {
     compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink proxy partner-sftp partner-ftp 2>&1 |
       sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
+  # What the drills and the load run in the background (e2e/drills.sh, e2e/load.sh).
+  for pid in ${drill_sender:-} ${drill_takers_pid:-} ${load_pid:-} ${load_sampler:-}; do kill "$pid" 2>/dev/null || true; done
+  [ -z "${drill_holder:-}" ] || docker rm --force "$drill_holder" >/dev/null 2>&1 || true
   if [ "${E2E_KEEP:-}" = "" ]; then
     # The images built for this run go too (they are named after the project): only the pulled
     # base images stay, shared with the other stacks.
     compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+    docker volume rm "${project}_small-archive" >/dev/null 2>&1 || true
     as_root sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
     rm -rf "$work"
   else
@@ -104,6 +114,16 @@ E2E_SFTPGO_API_PORT=$(free_port)
 # The api, published on 127.0.0.1 for the run (e2e/compose.e2e.yaml): the flows are created
 # through it.
 E2E_API_PORT=$(free_port)
+
+# What one partner may send a minute and a day (#398) would be what is measured: a batch of 300
+# orders of one partner takes three minutes at the default of 120 a minute.
+if [ "${E2E_MEASURE:-}${E2E_CHAOS:-}${E2E_LOAD:-}" != "" ]; then
+  export LIBREDI_PARTNER_FILES_PER_MINUTE=100000 LIBREDI_PARTNER_FILES_PER_DAY=1000000
+fi
+# Thousands of partners, endpoints and flows are made with one token in a minute or two.
+if [ "${E2E_SCALE:-}" != "" ]; then
+  export LIBREDI_API_REQUESTS_PER_MINUTE=100000 LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN=100000
+fi
 
 # The configuration folder, as scripts/init-env.sh makes it: the connectors' endpoints (the
 # partner's and the ERP's folders of the run), and the registries of the corpus, which the worker
@@ -430,8 +450,12 @@ echo "OK: the synthetic probe was delivered, and its figures are written."
 mail_check
 
 # FTP and SFTP servers of the partners, CONTRL both ways, refusals, duplicates, limits, replay and
-# production (e2e/pilot.sh).
-pilot_check
+# production (e2e/pilot.sh). E2E_SCENARIOS=0 only sets them up, for the drills and the load.
+if [ "${E2E_SCENARIOS:-1}" = 0 ]; then
+  pilot_setup
+else
+  pilot_check
+fi
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
@@ -445,6 +469,18 @@ fi
 
 if [ "${E2E_CHAOS:-}" != "" ]; then
   . ./e2e/chaos.sh
+fi
+
+if [ "${E2E_LOAD:-}" != "" ]; then
+  . ./e2e/load.sh
+fi
+
+if [ "${E2E_SCALE:-}" != "" ]; then
+  . ./e2e/scale.sh
+fi
+
+if [ "${E2E_DRILLS:-}" != "" ]; then
+  . ./e2e/drills.sh
 fi
 
 if [ "${E2E_DRILL:-}" != "" ]; then

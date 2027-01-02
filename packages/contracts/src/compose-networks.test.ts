@@ -102,6 +102,7 @@ const RUNS: Readonly<Record<string, { on: string[]; adds: Topology }>> = {
     adds: { "e2e-api": { kind: "published", services: ["api"] } },
   },
   "compose.sftp.yaml": { on: [], adds: {} },
+  "compose.small-archive.yaml": { on: [], adds: {} },
 };
 
 function services(network: string): string[] {

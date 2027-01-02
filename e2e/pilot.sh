@@ -221,7 +221,9 @@ pilot_answer() {
   pilot_put "$1" "contrl-$2.edi" "$work/pilot/contrl.edi"
 }
 
-pilot_check() {
+# The partners, their endpoints and flows, the proxy and an operator: what the scenarios run on, and
+# the drills and the load after them.
+pilot_setup() {
   echo
   echo "The first production setup: two partners with servers of their own (e2e/pilot.sh)..."
   # The console's path: the proxy, and what it waits for.
@@ -255,7 +257,12 @@ pilot_check() {
     --source pilot-ftp --destination erp-ftp-orders --acknowledgements pilot-ftp
   libredi flow import "$work/pilot/ftp-despatch/flow.yaml" --api "$api" --partner 'Sample FTP Retail' \
     --source erp-ftp-despatch --destination pilot-ftp
+  # An operator of test, whose token the console would send.
+  pilot_operator=$(post tokens '{"name":"e2e-operator","role":"operator","environments":["test"],"expiresInDays":1}' | field secret)
+}
 
+pilot_check() {
+  pilot_setup
   pilot_both_ways sftp pilot $pilot_gln PS
   echo "OK: an order polled from a partner's SFTP server and its CONTRL back; a despatch pushed there, acknowledged by the partner's CONTRL."
   pilot_both_ways ftp ftp $pilot_ftp_gln PF
@@ -292,9 +299,8 @@ pilot_refused() {
   echo "  The operator reads: $pilot_said"
 
   echo "The operator replays it from the console..."
-  # A token of their own: an operator of test, through the proxy, as the console sends it.
-  pilot_operator=$(post tokens '{"name":"e2e-operator","role":"operator","environments":["test"],"expiresInDays":1}' | field secret)
-  # pilot_ask <message id> <idempotency key> <body>: what the api answers.
+  # pilot_ask <message id> <idempotency key> <body>: what the api answers, asked as the
+  # console does it, through the proxy, with an operator's token.
   pilot_ask() {
     printf 'Authorization: Bearer %s\n' "$pilot_operator" | curl --silent --show-error --header @- \
       --header 'content-type: application/json' --header "Idempotency-Key: $2" --data "$3" \
@@ -382,7 +388,8 @@ pilot_duplicates() {
 pilot_sizes() {
   echo
   echo "A file of exactly the size limit, $pilot_limit bytes..."
-  # Orders of about 50 KB each. One of many small orders can outlast the worker's job (#720).
+  # Orders of about 42 KB each. A file of many small ones takes minutes (#720): e2e/load.sh has it,
+  # with E2E_LOAD_DESCRIPTIONS=1.
   set -- --sender $pilot_gln --reference PS0005 --number PO-PS-5 --lines 90 --descriptions 9 --bytes $pilot_limit
   node e2e/edi.mjs orders "$@" >"$work/pilot/limit.edi"
   pilot_expect=$(node e2e/edi.mjs orders "$@" --describe)

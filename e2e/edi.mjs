@@ -12,9 +12,11 @@
 //     `--describe` prints its number of orders and of lines instead.
 //   node e2e/edi.mjs contrl --file desadv.edi --reference CT000001 [--reject]
 //     the CONTRL a partner sends back for an interchange it received, accepting or rejecting it.
+//   node e2e/edi.mjs contrls --from <folder> --to <folder> --reference A01
+//     a CONTRL accepting each DESADV of a folder, each in a file of its own.
 //
 // Fictitious data only.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { acknowledge } from "../packages/edifact/src/index.ts";
@@ -37,6 +39,8 @@ const { positionals, values } = parseArgs({
     describe: { type: "boolean" },
     file: { type: "string" },
     reject: { type: "boolean" },
+    from: { type: "string" },
+    to: { type: "string" },
   },
 });
 
@@ -73,10 +77,9 @@ function orders() {
 }
 
 /** The partner's answer to an interchange it received. */
-function contrl() {
-  const file = required("file");
+function answerTo(file, reference) {
   const answer = acknowledge(readFileSync(file), {
-    reference: required("reference"),
+    reference,
     always: true,
     rejected: values.reject === true,
     // Its message refused for a value of it (code 12 of ISO 9735).
@@ -84,13 +87,29 @@ function contrl() {
     validate: { registries: corpusRegistries },
   }).interchanges[0];
   if (!answer?.contrl) {
-    console.error(`edi.mjs contrl: ${file} holds no interchange to answer`);
+    console.error(`edi.mjs: ${file} holds no interchange to answer`);
     process.exit(1);
   }
   return Buffer.from(answer.contrl);
 }
 
-const commands = { order, orders, contrl };
+const contrl = () => answerTo(required("file"), required("reference"));
+
+/** An answer to each DESADV of a folder: the CONTRL beside them are answers to the partner. */
+function contrls() {
+  const from = required("from");
+  const despatches = readdirSync(from)
+    .filter((name) => name.endsWith(".edi"))
+    .map((name) => join(from, name))
+    .filter((file) => readFileSync(file, "latin1").includes("+DESADV:"));
+  despatches.forEach((file, i) => {
+    const reference = `${required("reference")}${String(i + 1).padStart(5, "0")}`;
+    writeFileSync(join(required("to"), `contrl-${reference}.edi`), answerTo(file, reference));
+  });
+  return "";
+}
+
+const commands = { order, orders, contrl, contrls };
 const command = commands[positionals[0]];
 if (command === undefined) {
   console.error(`Usage: node e2e/edi.mjs ${Object.keys(commands).join("|")} ...`);

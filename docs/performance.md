@@ -339,6 +339,114 @@ received): the connectors hand the files of the folder over one after the other,
 2026-12-11. The next step is that intake (several files at a time, or the endpoints spread over
 several connectors), not the worker, the translator or PostgreSQL (26 % of a core on average).
 
+### The pilot's volume, both ways (2027-01-02)
+
+Measured on `main` (`9c0f2dde`) with `E2E_SCENARIOS=0 E2E_LOAD=480 scripts/e2e-compose.sh`
+(`e2e/load.sh`): the first production setup, two partners with an SFTP and an FTP server of their
+own, orders in and despatches out, a CONTRL for each. One replica of each service, within the limits
+of `compose.yaml`.
+
+**Read the times as an upper bound.** The machine (16 vCPU, 61 GiB) was saturated by other work,
+with a load average of 60 to 85: latencies and CPU are those of a stack that waits for its turn. The
+counts, the sizes and the memory do not depend on it.
+
+**The volume.** The [pilot's exit criteria](pilot-exit-criteria.md) ask for 500 messages in four
+weeks. This run takes 50,000 messages a day, sent in ten hours: 1.4 files a second. On top, every
+minute, a burst of 20 a second for 10 seconds, so 4.7 files a second on average for 8 minutes. Half
+are orders of 3, 20 and 90 lines, half are despatches, and two files have exactly the size limit,
+50 MiB (1,243 orders of about 42 KB each).
+
+**Nothing lost, nothing twice:** 2,273 files sent and 1,135 CONTRL of the partners made 3,408
+messages, each in its final state. The 4,757 orders and despatches in them arrived once, every order
+got its CONTRL, and no control reference was used twice.
+
+| | Steady, 559 files | In a burst, 1,712 files | 50 MiB, 2 files |
+| --- | --- | --- | --- |
+| | p50 / p95 / p99 | p50 / p95 / p99 | both |
+| Sent to recorded: the poll (every 2 s, twice), the download, the intake | 3.2 / 4.3 / 4.9 s | 3.9 / 5.7 / 6.4 s | 3.7, 4.4 s |
+| Recorded to read: the worker's queue | 0.03 / 3.9 / 8.5 s | 1.1 / 9.9 / 10.3 s | 1.5, 1.6 s |
+| Read, mapped and written | 0.05 / 0.14 / 0.23 s | 0.06 / 0.11 / 0.21 s | 64, 74 s |
+| Mapped to delivered: the queue, the transfer | 0.35 / 0.62 / 1.3 s | 0.39 / 1.1 / 2.3 s | 2.7, 2.8 s |
+| **Recorded to delivered** | 0.48 / **4.4** / 9.0 s | 1.6 / **10.4** / 12.0 s | 68, 78 s |
+
+The objective (95 % within 5 s at nominal load) holds in the steady minutes, barely, and not for what
+comes in a burst.
+
+**The first bottleneck: two jobs of one partner that wait for each other.** 47 deadlocks in 8
+minutes. An order that asks for a CONTRL takes the queue's notification row, then the partner's
+counter of references; a despatch to the same partner takes them the other way round. PostgreSQL ends
+one after a second, and its job is tried again 4 to 6 seconds later. Nothing is lost, but the other
+jobs wait ([#699](https://github.com/imapanda/libredi/issues/699)).
+
+The same load with the change that removes it
+([#851](https://github.com/imapanda/libredi/pull/851), on `main` a few hours later, the machine as
+busy): **no deadlock, no job tried again**, and within the objective in the bursts too.
+
+| 95 % of the files within | Before | With #851 |
+| --- | ---: | ---: |
+| Steady: the worker's queue | 3.9 s | 0.13 s |
+| Steady: recorded to delivered | 4.4 s | **0.73 s** |
+| In a burst: the worker's queue | 9.9 s | 2.6 s |
+| In a burst: recorded to delivered | 10.4 s | **3.0 s** |
+
+| Container | At rest | Highest | Of its limit | CPU, mean (highest) |
+| --- | ---: | ---: | ---: | ---: |
+| worker | 32 MiB | 308 MiB | 60 % of 512 | 14 (97) % |
+| translator | 41 MiB | 163 MiB | 21 % of 768 | 18 (103) % |
+| api | 79 MiB | 127 MiB | 25 % of 512 | 5 (41) % |
+| postgres | 124 MiB | 144 MiB | 14 % of 1,024 | 16 (56) % |
+| connectors | 9 MiB | 27 MiB | 10 % of 256 | 5 (18) % |
+| sftp-gateway, mcp, web, proxy | 24 to 55 MiB | 28 to 56 MiB | 22 % at most | 2 % at most |
+
+Seen every few seconds: a shorter peak is not in them. The worker's is the 50 MiB files: two at once
+were not tried.
+
+**What a message leaves** (CONTRL counted as messages): 5.0 KiB of database, 5.1 files of the archive
+and, less what an idle stack writes, 16 KiB of journal and 15 transactions. The archive grew by
+131 KiB a message, most of it the two files of 50 MiB and the trees made of them: not a figure to
+extrapolate. At most 157 jobs waited for the worker, and PostgreSQL held 22 connections of 200.
+
+**A file of many messages** is another matter. The same 50 MiB made of 6,309 orders of 90 lines,
+within every limit, outlasted the 5 minutes of a job and began again from zero
+([#720](https://github.com/imapanda/libredi/issues/720)). Since
+[#817](https://github.com/imapanda/libredi/pull/817) it goes through: in the ERP's folder 208 s
+after it was sent, in a run of 4 minutes with the same traffic around it
+(`E2E_LOAD_DESCRIPTIONS=1`, `main` at `e6890a68`, the machine as busy), the worker at 43 % of its
+memory. 1,703 messages, none lost, none twice. Meanwhile 5 % of the other files waited 25 to 30 s
+in the worker's queue; with [#851](https://github.com/imapanda/libredi/pull/851), 0.8 s, and the
+large file took 66 s from recorded to delivered instead of 203 s
+([#992](https://github.com/imapanda/libredi/issues/992)).
+
+**One partner sends 120 files a minute at most by default** (`LIBREDI_PARTNER_FILES_PER_MINUTE`), then
+waits for the next minute. The limit was raised for this run, as two partners stand for all of them.
+The bursts of 2026-12-11 and 2026-12-12 above came from one partner before the limit existed:
+`E2E_MEASURE` and `E2E_CHAOS` raise it too.
+
+### 500 partners and 2,000 flows (2027-01-02)
+
+Measured the same night, on the same saturated machine, with `E2E_SCENARIOS=0 E2E_SCALE=500
+scripts/e2e-compose.sh` (`e2e/scale.sh`). Each partner had two flows each way; the script now makes
+one outbound and three inbound, as an endpoint of the ERP is the source of one outbound flow only
+([#1006](https://github.com/imapanda/libredi/pull/1006)).
+
+- **Made through the api** in 61 s, 8 requests at a time: 500 partners, 1,000 endpoints, 2,000 flows.
+- **The connectors** with 1,000 more endpoints, 500 of them polled every 10 s: ready in 7 s, 22 MiB,
+  9 connections to PostgreSQL. At rest they took 9 % of a core, and **PostgreSQL 41 %**, against 4 %
+  before, probably for the turns the connectors take at each poll.
+- **An order of every partner at once**: each in its own ERP folder within 33 s, once.
+- **A flow changed while its orders come in**: the first message ran the change 2.6 s after it, the
+  last ran the version before 0.5 s after it. No restart.
+
+| The console asks for | Items | Size | p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Flows | 2,007 | **3.9 MB** | 98 / 114 ms |
+| Endpoints | 1,016 | 204 KiB | 9 / 50 ms |
+| Partners | 505 | 113 KiB | 6 / 9 ms |
+| A page of messages, their counts, the alerts, the audit log | | 14 KiB at most | 7 ms at most |
+
+The list of flows sends each flow whole
+([#838](https://github.com/imapanda/libredi/issues/838)). With 7 flows it takes 2 ms.
+
 ### Reception over SFTP
 
 Measured on 2027-01-02 with `LIBREDI_TEST_GATEWAY_LOAD=full scripts/test-sftp-intake.sh`: SFTPGo in
@@ -465,6 +573,8 @@ request, that a page reads a few pages of the tables.
 - A poller that hands several files over at once: the limit found on 2026-12-11.
 - Several translator replicas, and the translator alone on orders of a typical size (measured alone
   on 2026-12-12 on the fixture of 793 bytes only).
+- The pilot's volume on a quiet machine of the size of the first production (the times of
+  2027-01-02 are those of a saturated one), and for hours.
 - Reception over SFTP with the real api behind it (the load of the chain goes through a polled
   folder), and the outbound flows.
 - `pg_stat_statements` (not loaded in the image of `infra/postgres`).

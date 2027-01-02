@@ -16,7 +16,8 @@
 #   - the replicas' own metrics, added up, count each file received from the partner's folder once
 #     and each delivery to the ERP's folder once. A file two replicas polled would be counted by
 #     both, though the api's idempotency would record it once: the counts are what shows it;
-#   - more than one replica received files, so the leases did move between them;
+#   - more than one replica delivered files: the jobs of the queue are shared (the polls of one
+#     endpoint stay with the replica that polled it last, docs/scaling.md);
 #   - no lease of the connectors, an exclusive advisory lock, was ever held by two sessions. Their
 #     shared ones say which replicas are there, and each of them holds the same (#914).
 # A loop stands for the ERP and takes each CSV as soon as it is there (see e2e/measure.sh for why).
