@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { sendProblem } from "../problem.ts";
@@ -33,6 +33,12 @@ export function tokenView(token: StoredToken, now: Date = new Date()): z.input<t
   };
 }
 
+/** The token of the caller, which decides what it may create, rotate or revoke: never absent. */
+function callerOf(request: FastifyRequest): StoredToken {
+  if (request.token === null) throw new Error("authenticated route without a token");
+  return request.token;
+}
+
 export function registerAuthRoutes(
   app: FastifyInstance,
   tokens: TokenService,
@@ -43,10 +49,7 @@ export function registerAuthRoutes(
   api.get(
     "/auth/me",
     { config: { access: "viewer" }, schema: { response: { 200: ApiToken } } },
-    (request) => {
-      if (request.token === null) throw new Error("authenticated route without a token");
-      return tokenView(request.token, tokens.now());
-    },
+    (request) => tokenView(callerOf(request), tokens.now()),
   );
 
   api.get(
@@ -67,7 +70,7 @@ export function registerAuthRoutes(
       schema: { body: NewApiToken, response: { 201: CreatedApiToken } },
     },
     async (request, reply) => {
-      const created = await tokens.create(request.body, request.token ?? undefined);
+      const created = await tokens.create(request.body, callerOf(request));
       request.log.info(
         { createdTokenId: created.token.id, role: created.token.role },
         "token created",
@@ -100,7 +103,7 @@ export function registerAuthRoutes(
       },
     },
     async (request, reply) => {
-      const rotated = await tokens.rotate(request.params.id, request.token ?? undefined, {
+      const rotated = await tokens.rotate(request.params.id, callerOf(request), {
         graceHours: request.body.graceHours ?? 24,
         expiresInDays: request.body.expiresInDays,
       });
@@ -141,7 +144,7 @@ export function registerAuthRoutes(
       schema: { params: z.strictObject({ id: z.string() }), response: { 204: z.null() } },
     },
     async (request, reply) => {
-      const revoked = await tokens.revoke(request.params.id, request.token ?? undefined);
+      const revoked = await tokens.revoke(request.params.id, callerOf(request));
       if (revoked === undefined) {
         return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
       }

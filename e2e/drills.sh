@@ -214,10 +214,11 @@ drill_up() {
 
 # --- The counts ---------------------------------------------------------------------------------
 
-# drill_settled: every file of the drill is one message that ended, and nothing is under way.
+# drill_settled: every file of the drill is one message that ended, and nothing is under way. (Its
+# duplicates, which only the backup drill makes, are counted there.)
 drill_settled() {
   [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL
-    AND m.state IN ('delivered', 'acknowledged', 'failed', 'duplicate')" 2>/dev/null)" = $((drill_rounds * 5)) ] && pilot_idle
+    AND m.duplicate_of IS NULL AND m.state IN ('delivered', 'acknowledged', 'failed', 'duplicate')" 2>/dev/null)" = $((drill_rounds * 5)) ] && pilot_idle
 }
 drill_dead() {
   query "SELECT (SELECT count(*) FROM pgmq.q_messages_dlq) + (SELECT count(*) FROM pgmq.q_worker_events_dlq) + (SELECT count(*) FROM pgmq.q_connectors_deliver_dlq)"
@@ -626,8 +627,11 @@ drill_backup() {
   drill_takers_stop
   drill_gather
   query "SELECT regexp_replace(m.file_name, '^.*/', '') FROM api.messages m
-    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL" | sort >"$drill/recorded"
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL AND m.duplicate_of IS NULL" | sort >"$drill/recorded"
   drill_same "messages recorded for the files sent" "$drill/sent" "$drill/recorded"
+  # What the backup held and was sent again is a duplicate, and nothing else is.
+  drill_copies=$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.duplicate_of IS NOT NULL")
+  [ "$drill_copies" = "$drill_held" ] || drill_bad "$drill_copies duplicates for the $drill_held files the backup held"
   cat "$drill"/got-PO-? "$drill"/got-DES-? | sort >"$drill/got-all"
   [ -z "$(uniq -d "$drill/got-all")" ] || drill_bad "arrived twice after the restore: $(uniq -d "$drill/got-all" | head -n 5 | tr '\n' ' ')"
   drill_again=$(comm -12 "$drill/got-all" "$work/drills/held-delivered" | wc -l)
@@ -659,7 +663,7 @@ drill_backup() {
     done
   done
   drill_left=$(query "SELECT m.state || coalesce(' ' || (m.error ->> 'code'), '') || ': ' || count(*) FROM api.messages m
-    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND m.replay_of IS NULL AND m.duplicate_of IS NULL
       AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY m.state, m.error ->> 'code'")
   [ -z "$drill_left" ] || drill_bad "messages not in their final state: $drill_left"
   drill_dead_same

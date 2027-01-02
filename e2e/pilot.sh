@@ -353,11 +353,13 @@ pilot_invalid() {
 pilot_duplicates() {
   echo
   echo "The partner sends an interchange again..."
-  pilot_before=$(pilot_count "e.name = 'pilot-sftp'")
-  # The same bytes, at the same place, under another name: the message it already is.
+  # The same bytes, under another name: recorded as a duplicate, and not processed (#579).
   pilot_put pilot/sftp/out po-PS-again.edi "$work/pilot/PS0003.edi"
-  pilot_until 60 "the same file taken from the server" pilot_gone pilot/sftp/out/po-PS-again.edi
-  [ "$(pilot_count "e.name = 'pilot-sftp'")" = "$pilot_before" ] || pilot_fail "The same file made a second message"
+  pilot_until 60 "the same file recorded" pilot_recorded po-PS-again.edi
+  pilot_again=$(pilot_message po-PS-again.edi)
+  pilot_until 60 "the same file found a duplicate" pilot_reached "$pilot_again" duplicate
+  [ "$(query "SELECT duplicate_of FROM api.messages WHERE id = '$pilot_again'")" = "$pilot_id" ] ||
+    pilot_fail "The same file is not the duplicate of the first"
   # The same interchange in a file that is not the same bytes: a duplicate, refused with 26.
   { cat "$work/pilot/PS0003.edi"; echo; } >"$work/pilot/again.edi"
   pilot_put pilot/sftp/out po-PS-copy.edi "$work/pilot/again.edi"
@@ -521,16 +523,15 @@ test pilot-ftp acknowledged 1
 test pilot-ftp delivered 2
 test pilot-sftp acknowledged 3
 test pilot-sftp delivered 5
-test pilot-sftp duplicate 1
+test pilot-sftp duplicate 2
 test pilot-sftp failed 1
 END
   query "SELECT en.key || ' ' || e.name || ' ' || m.state || ' ' || count(*) FROM api.messages m
     JOIN api.endpoints e ON e.id = m.endpoint_id JOIN api.environments en ON en.id = m.environment_id
     WHERE $pilot_endpoints GROUP BY en.key, e.name, m.state" | LC_ALL=C sort >"$work/pilot/states"
   pilot_same "messages by state" expected-states states
-  # What was sent, one message each, but for the two that make none: the same bytes again, and the
-  # file over the limit.
-  grep -v -x -e po-PS-again.edi -e po-PS-over.edi "$work/pilot/sent" | LC_ALL=C sort >"$work/pilot/sent-names"
+  # What was sent, one message each, but for the file over the limit, which makes none.
+  grep -v -x -e po-PS-over.edi "$work/pilot/sent" | LC_ALL=C sort >"$work/pilot/sent-names"
   query "SELECT regexp_replace(m.file_name, '^.*/', '') FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id
     WHERE m.replay_of IS NULL AND ($pilot_endpoints)" | LC_ALL=C sort >"$work/pilot/recorded-in"
   pilot_same "files sent and recorded" sent-names recorded-in

@@ -19,6 +19,7 @@ export interface Guide {
 
 /** The codes of a mapping that fails on a document, as @libredi/mapping names them. */
 export const MAPPING_ERROR_CODES = [
+  "INVALID_MAPPING",
   "INVALID_EXPRESSION",
   "UNAVAILABLE_FUNCTION",
   "EXPRESSION_FAILED",
@@ -43,6 +44,10 @@ export interface MappingProblem {
 }
 
 export const MAPPING_GUIDE_EN: Record<MappingErrorCode, Guide> = {
+  INVALID_MAPPING: {
+    title: "The mapping is not built as a mapping must be",
+    hint: "A field has either an expression or fields of its own, never both nor neither, and a lookup table holds texts only. Open the mapping in the editor, correct the field that is named, and run the fixtures again.",
+  },
   INVALID_EXPRESSION: {
     title: "An expression of the mapping is not valid JSONata",
     hint: "Open the mapping in the editor: the field is marked, with the line and the column where the expression stops making sense. Correct it, and run the fixtures again.",

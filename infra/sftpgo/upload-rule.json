@@ -14,6 +14,7 @@
           "parts": [
             { "name": "user", "body": "{{.Name}}" },
             { "name": "path", "body": "{{.VirtualPath}}" },
+            { "name": "timestamp", "body": "{{.Timestamp}}" },
             { "name": "file", "filepath": "{{.VirtualPath}}" }
           ]
         }
@@ -57,6 +58,7 @@
           "parts": [
             { "name": "user", "body": "{{.Name}}" },
             { "name": "path", "body": "{{.VirtualTargetPath}}" },
+            { "name": "timestamp", "body": "{{.Timestamp}}" },
             { "name": "file", "filepath": "{{.VirtualTargetPath}}" }
           ]
         }
@@ -85,17 +87,65 @@
           ]
         }
       }
+    },
+    {
+      "name": "libredi-mkdir-waiting",
+      "description": "Make sure the folder of the files to send again exists",
+      "type": 9,
+      "options": {
+        "fs_config": { "type": 3, "mkdirs": ["/in/.waiting"] }
+      }
+    },
+    {
+      "name": "libredi-move-waiting",
+      "description": "Move a file Libredi did not record out of the in folder, for the connectors to send it again",
+      "type": 9,
+      "options": {
+        "fs_config": {
+          "type": 1,
+          "renames": [
+            {
+              "key": "{{.VirtualPath}}",
+              "value": "/in/.waiting/{{.Timestamp}}-{{.ObjectName}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "libredi-move-waiting-renamed",
+      "description": "Move a renamed file Libredi did not record out of the in folder, for the connectors to send it again",
+      "type": 9,
+      "options": {
+        "fs_config": {
+          "type": 1,
+          "renames": [
+            {
+              "key": "/in/{{.TargetName}}",
+              "value": "/in/.waiting/{{.Timestamp}}-{{.TargetName}}"
+            }
+          ]
+        }
+      }
     }
   ],
   "event_rules": [
     {
       "name": "libredi-upload-to-intake",
-      "description": "Every file uploaded into an in folder becomes a Libredi message, then moves to in/.processed",
+      "description": "A file uploaded into an in folder, but under a client's temporary name, becomes a Libredi message, then moves to in/.processed, or to in/.waiting when the call fails",
       "status": 1,
       "trigger": 1,
       "conditions": {
         "fs_events": ["upload"],
-        "options": { "fs_paths": [{ "pattern": "/in/*" }] }
+        "options": {
+          "fs_paths": [
+            { "pattern": "/in/*" },
+            { "pattern": "/in/.*", "inverse_match": true },
+            { "pattern": "/in/*.[tT][mM][pP]", "inverse_match": true },
+            { "pattern": "/in/*.[pP][aA][rR][tT]", "inverse_match": true },
+            { "pattern": "/in/*.[fF][iI][lL][eE][pP][aA][rR][tT]", "inverse_match": true }
+          ]
+        }
       },
       "actions": [
         { "name": "libredi-intake", "order": 1, "relation_options": { "stop_on_failure": true } },
@@ -104,17 +154,30 @@
           "order": 2,
           "relation_options": { "stop_on_failure": true }
         },
-        { "name": "libredi-move-processed", "order": 3 }
+        { "name": "libredi-move-processed", "order": 3 },
+        {
+          "name": "libredi-mkdir-waiting",
+          "order": 4,
+          "relation_options": { "is_failure_action": true }
+        },
+        {
+          "name": "libredi-move-waiting",
+          "order": 5,
+          "relation_options": { "is_failure_action": true }
+        }
       ]
     },
     {
       "name": "libredi-rename-to-intake",
-      "description": "A file renamed into an in folder (a client that uploads under a temporary name, then renames it) becomes a Libredi message, then moves to in/.processed",
+      "description": "A file renamed into an in folder (a client that uploads under a temporary name, then renames it) becomes a Libredi message, then moves to in/.processed, or to in/.waiting when the call fails",
       "status": 1,
       "trigger": 1,
       "conditions": {
         "fs_events": ["rename"],
-        "options": { "fs_paths": [{ "pattern": "/in/*" }, { "pattern": "/*" }] }
+        "options": {
+          "fs_paths": [{ "pattern": "/in/*" }, { "pattern": "/*" }],
+          "protocols": ["SFTP", "SCP", "FTP", "DAV"]
+        }
       },
       "actions": [
         {
@@ -127,7 +190,17 @@
           "order": 2,
           "relation_options": { "stop_on_failure": true }
         },
-        { "name": "libredi-move-processed-renamed", "order": 3 }
+        { "name": "libredi-move-processed-renamed", "order": 3 },
+        {
+          "name": "libredi-mkdir-waiting",
+          "order": 4,
+          "relation_options": { "is_failure_action": true }
+        },
+        {
+          "name": "libredi-move-waiting-renamed",
+          "order": 5,
+          "relation_options": { "is_failure_action": true }
+        }
       ]
     }
   ]
