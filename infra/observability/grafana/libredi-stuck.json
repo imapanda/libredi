@@ -840,7 +840,7 @@
     {
       "type": "stat",
       "title": "Acknowledgements awaited",
-      "description": "Interchanges delivered to a partner, without their CONTRL yet.",
+      "description": "Messages delivered to a partner who was asked for a CONTRL, which has not come yet.",
       "id": 12,
       "datasource": {
         "type": "prometheus",

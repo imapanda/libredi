@@ -188,7 +188,9 @@ minutes, a burst on Monday morning
   allowed: left out as configured, and counted for the mails only
   (`libredi_connector_mails_refused_total`, reason `sender_not_allowed`).
 - A file that a server lists with another time or size at every poll: it looks as if it were still
-  being written.
+  being written (#879).
+- The console down, with the api up: whoever opens it sees it, and no file waits for it. The proxy
+  down is told by the [synthetic probe](#the-synthetic-probe), which goes through it.
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The

@@ -406,7 +406,7 @@ export const STUCK: Dashboard = dashboard({
     ),
     stat(
       "Acknowledgements awaited",
-      "Interchanges delivered to a partner, without their CONTRL yet.",
+      "Messages delivered to a partner who was asked for a CONTRL, which has not come yet.",
       [[`sum(max by (environment) (libredi_acknowledgements_awaited{${IN}}))`, ""]],
       { w: 6, h: 5, unit: "short" },
     ),
