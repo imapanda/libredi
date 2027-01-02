@@ -606,6 +606,43 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     return nothing;
   },
 
+  // 0050 (#904): the flow of an inbound file is the one that reads its first message.
+  async worker_route_message(tx, [id, type, version, association]) {
+    const asked = text(id);
+    if (tx.get(messages, asked) === undefined)
+      throw new DatabaseError("P0002", `no message ${asked}`);
+    await tx.lock(messages, asked, "no key update");
+    const message = tx.get(messages, asked) as MessageRow;
+    const routed = message.direction === "inbound" && message.state === "received";
+    if (!routed || message.replayOf !== null || message.partnerId === null) {
+      return { value: message.flowId };
+    }
+    const reading = tx
+      .all(flows)
+      .filter(
+        (flow) =>
+          flow.environment === message.environment &&
+          flow.partnerId === message.partnerId &&
+          flow.direction === "inbound" &&
+          flow.messageType === type &&
+          flow.messageVersion.replaceAll(".", "") === version &&
+          [flow.sourceEndpointId, null].includes(message.endpointId),
+      );
+    const code = (flow: (typeof reading)[number]) => flow.associationCode === (association ?? "");
+    const [found] = reading
+      .filter((flow) => reading.length === 1 || flow.associationCode === "" || code(flow))
+      .sort(
+        (a, b) =>
+          Number(code(b)) - Number(code(a)) ||
+          Number(b.id === message.flowId) - Number(a.id === message.flowId) ||
+          Number(a.id) - Number(b.id),
+      );
+    if (found !== undefined && found.id !== message.flowId) {
+      tx.put(messages, message.id, { ...message, flowId: found.id });
+    }
+    return { value: found?.id ?? message.flowId };
+  },
+
   // 0034
   async worker_sender_partners(tx, [environment, value, qualifier]) {
     if (Array.isArray(value)) {
