@@ -11,6 +11,8 @@ The `libredi` command line program. Its commands:
 | `libredi lint <mapping>...` | Reads mappings for the mistakes that no fixture needs to show, and lists what they do not read of their fixtures |
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
+| `libredi format propose <sample>` | Drafts the description of an ERP file from a sample of it, with each choice it made and how sure it is ([Describing an ERP file](../../docs/erp-files.md)) |
+| `libredi format check <description> [<file>...]` | Checks the description of an ERP file, and reads files of the ERP with it: how many documents each holds, what does not follow, and what has no value in any of them |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
@@ -330,6 +332,97 @@ Result: 1 message mapped lately would fail on this release: do not upgrade befor
 | 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or no enabled flow runs a promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
 
+## `libredi format propose`
+
+```text
+libredi format propose <sample> [--kind <kind>] [--document <path>] [--output <path>] [--json]
+```
+
+Drafts the description of an ERP file ([`contracts/erp-formats`](../../contracts/erp-formats/README.md))
+from a sample: CSV, fixed width, XML, JSON or JSON Lines, of up to 2 MiB. The draft is YAML, on
+standard output or in the file of `--output`, which is never written over. Every choice is listed on
+standard error, the least sure first:
+
+```text
+despatches.csv: 18 choices, 3 of them guesses to check.
+  guess   /files/0/records/0/columns/3: DATE is a date written dd/MM/yyyy, because the 12 values are dates, such as "01/02/2030".
+          Otherwise: MM/dd/yyyy, which the sample fits too.
+  likely  /files/0/header: the first line names the columns, because it holds texts only, where the other lines hold numbers or dates.
+  sure    /separator: a semicolon between values, because no other separator cuts the lines into the same number of values.
+The draft reads 3 documents in the sample, and writes the same file again.
+```
+
+`sure` means that the sample fits one only of the forms that are tried, `likely` that it speaks for
+the choice, and `guess` that it does not say: a column of digits is drafted as a text, which loses
+nothing, until you say that it is a number. What is not sure is also a comment in the draft, next to
+what it is about. In a fixed-width file, the draft is cut so that a longer value of another file is
+refused, and not split. The comments and the list quote values of the sample, and so do the names of
+the columns when a line of values was taken for names: read the draft before you share it.
+
+| Option | Meaning |
+| --- | --- |
+| `--kind <kind>` | `csv`, `fixed-width`, `xml` or `json`, when the file is taken for something else |
+| `--document <path>` | XML and JSON: where the documents are, such as `Export/Orders/Order` |
+| `--output <path>` | Write the draft there |
+| `--json` | The draft, the choices and the trial on the sample as one JSON document |
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The draft reads the sample |
+| 1 | It does not: the reason is given, and the draft is written to be corrected |
+| 2 | The command line is wrong |
+| 3 | The sample cannot be read, or looks like no format |
+| 4 | Something else went wrong: the output exists already or cannot be written, or a bug |
+
+[Describing an ERP file](../../docs/erp-files.md) says what to do with the draft.
+
+## `libredi format check`
+
+```text
+libredi format check <description> [<file>...] [--documents | --json]
+```
+
+Checks the description of an ERP file, with every problem it has, then reads files of the ERP with
+it and writes them again, without a flow, a mapping or a registry:
+
+```text
+despatches.csv.yaml: a valid description of CSV files
+2030-10-01.csv: 12 documents; written again, the same file
+2030-10-02.csv: 3 documents; written again, another file from line 4
+2030-10-03.csv: line 3, character 8, byte 52, record line, column DATE: "31/02/2030" is not a date such as 15/10/2030
+2 of 3 files read
+What the files hold, to compare with what you know of them:
+  ORDER (lines[].number): 84 texts, the first "PO-1"
+  DATE (date): 15 dates, from 2030-10-01 to 2030-10-12; no day is over 12, so that dd/MM/yyyy may take the month for the day
+  QUANTITY (lines[].quantity): 84 numbers, from 1 to 1250.00
+No file that was read has a value for:
+  BATCH (lines[].batch)
+```
+
+A file written again as another one is read all the same: `007,50` is written `7,50`, for instance.
+It matters when Libredi writes that file.
+
+**The same file is not a right description**: it proves that nothing was lost, and a quantity taken
+for a price, a day for a month or a column cut too early are written back where they were. Read what
+the files hold at each column: an amount of 9520000010010, a day that is never over 12 or a text
+that starts in the middle of a word show there. The list at the end is where a mistake in a path
+shows: a field whose element or property has another name in the files is empty in every document,
+and no file is refused for it when the description says `unknown: ignore`.
+
+For a description of several files, give the files of one export, named as the description says, and
+one export at a time. All the files are opened before the first is read.
+`--documents` writes the documents to standard output, and the report to standard error: they are
+what a mapping takes, so a document is the start of a fixture, once the names, the prices and the
+numbers of your customers are replaced. The report quotes some of them too.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The description is valid, reads every file, and finds a document |
+| 1 | A file does not follow the description, or none of them gives a document |
+| 2 | The command line is wrong |
+| 3 | The description is not valid, or a file cannot be opened |
+| 4 | Something else went wrong: the output cannot be written, or a bug |
+
 ## `libredi convert`
 
 ```text
@@ -356,6 +449,9 @@ one stops the conversion (`CANONICAL_INVALID`, status 1).
 - The output goes to standard output, or to `--output`: a file, or, for a format of several files,
   a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
   Windows-1252 stays Windows-1252.
+- A column, a field or an element of the format whose path is neither in the canonical document nor
+  in what the ERP mapping gives (`parties.buyer.glm`) is empty in every file, and nothing fails for
+  it: `convert` and `flow import` warn of it on standard error, with the names that are there.
 
 ```bash
 # An order from a distributor to the CSV of the ERP.
