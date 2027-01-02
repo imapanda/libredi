@@ -1,11 +1,12 @@
 import { mappingSchema } from "@libredi/contracts/mapping-schema";
 import { evaluateMapping } from "@libredi/contracts/reference-evaluator";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MappingError } from "./errors.ts";
 import { compileMapping, type Mapping } from "./evaluate.ts";
-import { UNAVAILABLE_FUNCTIONS } from "./expression.ts";
+import { type Expression, UNAVAILABLE_FUNCTIONS } from "./expression.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
+import { RecentlyUsed } from "./recently-used.ts";
 import { example, exampleNames } from "./testing.ts";
 
 /** The runner's result, or the code of its error. */
@@ -384,9 +385,36 @@ describe("compileMapping", () => {
     let spent = 0;
     await expect(compileMapping(long, limits).run({})).rejects.toMatchObject({ code: "TIMEOUT" });
     // A processor that did nothing for this document in all that time.
-    expect(await compileMapping(long, limits, () => spent).run({})).toEqual({ n: 200_000 });
-    const counting = compileMapping(long, limits, () => (spent += 15));
+    expect(await compileMapping(long, limits, { spent: () => spent }).run({})).toEqual({
+      n: 200_000,
+    });
+    const counting = compileMapping(long, limits, { spent: () => (spent += 15) });
     await expect(counting.run({})).rejects.toMatchObject({ code: "TIMEOUT" });
+  });
+
+  it("does not count the time it takes to compile, when its expressions are not kept any more", async () => {
+    const expressions = new RecentlyUsed<Expression>(0);
+    const fields = Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [`f${i}`, { expression: `${i} + 1` }]),
+    );
+    let clock = 0;
+    // A processor that is at work only while the expressions are looked for.
+    vi.spyOn(expressions, "get").mockImplementation(() => {
+      clock += 10;
+      return undefined;
+    });
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    try {
+      const mapping = compileMapping(
+        { fields },
+        { ...DEFAULT_LIMITS, timeoutMs: 1000 },
+        { expressions },
+      );
+      expect((await mapping.run({}))["f199"]).toBe(200);
+      expect(clock).toBe(2000);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("quotes at most 500 characters of what an expression failed on", async () => {

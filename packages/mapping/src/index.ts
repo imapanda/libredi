@@ -11,6 +11,7 @@ export {
   compileMapping,
   type FieldNode,
   type Mapping,
+  type Surroundings,
 } from "./evaluate.ts";
 export type { MappingErrorReason } from "./explain.ts";
 export { UNAVAILABLE_FUNCTIONS } from "./expression.ts";

@@ -44,6 +44,16 @@ describe("a worker, for a mapping that gives a canonical document", () => {
     expect(canonicalChecker.checked).toBe(before + 5);
   });
 
+  it("holds each of two mappings that share every expression to what it says it gives", async () => {
+    const two = createHandler(DEFAULT_LIMITS);
+    const file = (mapping: Mapping) => two.run({ id: 1, ...mappingSource(mapping), json: bytes });
+    for (let round = 0; round < 3; round++) {
+      expect(await file(giving("inbound"))).toMatchObject({ ok: false });
+      expect(await file(giving("outbound"))).toMatchObject({ ok: true });
+    }
+    expect(two.stats().stats).toEqual({ mappings: 2, expressions: Object.keys(fields).length });
+  });
+
   it("gives a value as it is: a fixture shows what its mapping gives, right or wrong", async () => {
     const source = mappingSource(giving("inbound"));
     expect(await handler.run({ id: 1, ...source, input: { n: "PO-1" } })).toEqual({

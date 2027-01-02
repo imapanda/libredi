@@ -1,7 +1,9 @@
 import { canonicalProblemText, outputProblem } from "@libredi/contracts/canonical-check";
 import { MappingError, type MappingErrorData, toMappingError } from "./errors.ts";
-import { type CompiledMapping, checkShape, compileMapping, type Mapping } from "./evaluate.ts";
+import { type CompiledMapping, compileMapping, type Mapping } from "./evaluate.ts";
+import type { Expression } from "./expression.ts";
 import type { Limits } from "./limits.ts";
+import { RecentlyUsed } from "./recently-used.ts";
 
 interface AnyJob {
   readonly id: number;
@@ -9,6 +11,8 @@ interface AnyJob {
   readonly key: string;
   /** The mapping as JSON, parsed and compiled once per worker. */
   readonly source: string;
+  /** The time of this document, when it is not that of the limits. */
+  readonly timeoutMs?: number;
 }
 
 /** A document to map, as the pool sends it: a value, or the bytes of a JSON file. */
@@ -34,22 +38,38 @@ export interface StatsRequest {
   readonly stats: true;
 }
 
+/** What a worker keeps from one document to the next. */
+export interface Kept {
+  readonly mappings: number;
+  readonly expressions: number;
+}
+
 export interface StatsReply {
-  readonly stats: { readonly compiled: number };
+  readonly stats: Kept;
 }
 
 /**
- * Compiled mappings kept by a worker, the least recently used dropped first, and its compilation
- * with it. A few dozen: a flow uses one or two mappings, and a compiled mapping weighs hundreds of
- * KiB.
+ * Most memory for the expressions a worker keeps compiled, for all its mappings, in bytes: about 2,500
+ * of them, where parsing one again takes 0.15 ms of a processor. More would fill the 128 MiB of heap
+ * of a worker, and the document in hand would fail for the memory of those before it.
+ *
+ * A mapping that weighs more is compiled again for each of its documents, and holds its expressions
+ * while one runs. The largest there can be, of 2,000 fields and 500,000 characters, takes 74 MB: not
+ * beside what is kept, since its expressions take the place of the others as they come.
  */
-const CACHE_SIZE = 32;
+const KEPT_BYTES = 50_000_000;
 
 /**
- * Expressions of all of them together, about 20 KB each: 32 mappings of a few hundred fields would
- * fill the heap of a worker, and the document in hand would fail for the memory of those before it.
+ * The most a compiled expression takes, in bytes, from its length: measured for a dozen shapes, of
+ * which a long sum (`1+1+1...`) is the heaviest and ordinary ones weigh a third less.
  */
-const CACHE_EXPRESSIONS = 2_000;
+const weightOf = (source: string): number => 18_000 + 75 * source.length;
+
+/**
+ * Most characters of the mappings a worker keeps read, their expressions apart: several hundred of a
+ * few thousand characters, or a few with large lookup tables.
+ */
+const KEPT_CHARACTERS = 2_000_000;
 
 /**
  * Refuses an output that is not the canonical document its mapping says it gives (`flow`, #638).
@@ -68,7 +88,7 @@ function holdTo(mapping: Mapping, output: unknown): void {
 }
 
 /** A mapping of the cache: compiled, and what it says it gives, without the rest of it. */
-interface Kept {
+interface KnownMapping {
   readonly compiled: CompiledMapping;
   readonly given: Mapping;
 }
@@ -104,28 +124,19 @@ function parseJson(bytes: Uint8Array): unknown {
  * has used so far, in milliseconds, for a worker whose pool counts it too.
  */
 export function createHandler(limits: Limits, spent?: () => number): Handler {
-  const cache = new Map<string, Kept>();
-  const mappingOf = (job: Job): Kept => {
-    let mapping = cache.get(job.key);
-    if (mapping === undefined) {
-      const source = JSON.parse(job.source) as Mapping;
-      // Room is made before the mapping is compiled, so that the heap never holds both.
-      let { expressions } = checkShape(source, limits);
-      for (const kept of cache.values()) expressions += kept.compiled.expressions;
-      for (const [key, oldest] of cache) {
-        if (cache.size < CACHE_SIZE && expressions <= CACHE_EXPRESSIONS) break;
-        cache.delete(key);
-        expressions -= oldest.compiled.expressions;
-      }
-      const { flow } = source as Mapping & { readonly flow?: unknown };
-      mapping = {
-        compiled: compileMapping(source, limits, spent),
-        given: { fields: {}, flow } as Mapping,
-      };
-    } else {
-      cache.delete(job.key);
-    }
-    cache.set(job.key, mapping);
+  const expressions = new RecentlyUsed<Expression>(KEPT_BYTES, weightOf);
+  const mappings = new RecentlyUsed<KnownMapping>(KEPT_CHARACTERS);
+  const surroundings = { expressions, ...(spent === undefined ? {} : { spent }) };
+  const mappingOf = (job: Job): KnownMapping => {
+    const known = mappings.get(job.key);
+    if (known !== undefined) return known;
+    const source = JSON.parse(job.source) as Mapping;
+    const { flow } = source as Mapping & { readonly flow?: unknown };
+    const mapping = {
+      compiled: compileMapping(source, limits, surroundings),
+      given: { fields: {}, flow } as Mapping,
+    };
+    mappings.set(job.key, mapping, job.source.length);
     return mapping;
   };
   return {
@@ -134,7 +145,10 @@ export function createHandler(limits: Limits, spent?: () => number): Handler {
         if ("json" in job) {
           const input = parseJson(job.json);
           const { compiled, given } = mappingOf(job);
-          const text = await compiled.runToJson(input, (output) => holdTo(given, output));
+          const text = await compiled.runToJson(input, {
+            inspect: (output) => holdTo(given, output),
+            ...(job.timeoutMs === undefined ? {} : { timeoutMs: job.timeoutMs }),
+          });
           return { id: job.id, ok: true, output: new TextEncoder().encode(text) };
         }
         return { id: job.id, ok: true, output: await mappingOf(job).compiled.run(job.input) };
@@ -146,6 +160,6 @@ export function createHandler(limits: Limits, spent?: () => number): Handler {
         return { id: job.id, ok: false, error: toMappingError(thrown, limits).toData() };
       }
     },
-    stats: () => ({ stats: { compiled: cache.size } }),
+    stats: () => ({ stats: { mappings: mappings.size, expressions: expressions.size } }),
   };
 }

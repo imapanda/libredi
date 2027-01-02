@@ -7,6 +7,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { parse } from "yaml";
 import { archiveWith, json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
 
+/** How long a test waits for what should come at once: a runner may be very busy. */
+const SOON = { timeout: 10_000 };
+
 const examples = fileURLToPath(new URL("../../../contracts/mapping/examples/", import.meta.url));
 
 const one = (expression: string) => ({ fields: { a: { expression } } });
@@ -448,7 +451,7 @@ describe("a replica that cannot do the work", () => {
         release();
         await vi.waitFor(async () => {
           expect((await post(replica, body(sha256))).status).toBe(200);
-        });
+        }, SOON);
       } finally {
         release();
         await replica.stop();
@@ -746,13 +749,13 @@ describe("the turn of a document", () => {
         );
         return { caller, answer };
       });
-      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(8));
+      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(8), SOON);
       // One worker, and two places: what maps, and what is read meanwhile.
       expect(reads).toHaveLength(2);
       for (const { caller } of callers) caller.abort();
-      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(0));
+      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(0), SOON);
       open();
-      await vi.waitFor(() => expect(replica.app.places.taken).toBe(0));
+      await vi.waitFor(() => expect(replica.app.places.taken).toBe(0), SOON);
       expect(reads).toHaveLength(2);
       expect((await post(replica, body(one("1"), sha256))).status).toBe(200);
       for (const { answer } of callers) expect(await answer).toBe("left");
@@ -779,10 +782,10 @@ describe("the turn of a document", () => {
         body: body(one("1"), sha256),
         signal: caller.signal,
       }).catch(() => "left");
-      await vi.waitFor(() => expect(replica.app.places.enter).toHaveBeenCalled());
+      await vi.waitFor(() => expect(replica.app.places.enter).toHaveBeenCalled(), SOON);
       caller.abort();
       expect(await answer).toBe("left");
-      await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), SOON);
       expect(reads).toEqual([]);
     } finally {
       vi.restoreAllMocks();
@@ -797,7 +800,7 @@ describe("the turn of a document", () => {
     try {
       const { sha256 } = await working.put(encode({}));
       const first = [1, 2].map(() => post(replica, body(one("1"), sha256)));
-      await vi.waitFor(() => expect(replica.app.places.taken).toBe(2));
+      await vi.waitFor(() => expect(replica.app.places.taken).toBe(2), SOON);
       const response = await post(replica, body(one("1"), sha256));
       expect(response.status).toBe(503);
       expect(response.headers.get("retry-after")).toBe("1");
@@ -818,6 +821,30 @@ describe("the turn of a document", () => {
       for (const answer of first) expect((await answer).status).toBe(200);
     } finally {
       open();
+      vi.restoreAllMocks();
+      await replica.stop();
+    }
+  });
+
+  it("gives a document the time that its size asks for, until its caller gives up", async () => {
+    const archive = memoryArchive();
+    const replica = await startReplica(archive, { timeoutMs: 10_000, maxInputBytes: 8_000_000 });
+    try {
+      const run = vi.spyOn(replica.app.pool, "runJson");
+      const small = await archive.put(encode({}));
+      // Three times as much, but no more than what its call leaves it.
+      const large = await archive.put(encode({ text: "x".repeat(3 * 1024 * 1024 - 11) }));
+      const before = performance.now();
+      for (const { sha256 } of [small, large]) {
+        expect((await post(replica, body(one("1"), sha256))).status).toBe(200);
+      }
+      const given = run.mock.calls.map(([, , options]) => options);
+      expect(given.map((options) => options?.timeoutMs)).toEqual([10_000, 24_000]);
+      for (const options of given) {
+        expect(options?.until).toBeGreaterThan(before + 20_000);
+        expect(options?.until).toBeLessThan(performance.now() + 25_000);
+      }
+    } finally {
       vi.restoreAllMocks();
       await replica.stop();
     }

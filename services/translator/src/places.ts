@@ -4,7 +4,7 @@ export interface Ask {
   readonly key: string;
   /** What it is expected to cost, in milliseconds of a worker. */
   readonly cost: number;
-  /** It may hold a worker for long: such documents never have every worker at once. */
+  /** It may hold a worker for long: such documents never have every worker while small ones come. */
   readonly large: boolean;
 }
 
@@ -32,8 +32,16 @@ export class CallerLeftError extends Error {
 export interface PlacesOptions {
   /** Documents that have a place at once. */
   readonly places: number;
-  /** How many of them may be large. */
+  /** How many of them may be large, while there are small ones too. */
   readonly large: number;
+  /** How many may be large once no small one has come for `quietMs`. */
+  readonly largeAlone: number;
+  /**
+   * How long after the last small document the next one is still expected, in milliseconds. A batch of
+   * large files then has every worker, and the first small document to come waits for one of them to
+   * end, once: the others find a worker kept for them again.
+   */
+  readonly quietMs: number;
   /** Longest wait, in milliseconds; past it, the document is refused. */
   readonly maxWaitMs: number;
 }
@@ -71,7 +79,11 @@ export class FairPlaces {
   readonly #lines = new Map<string, Line>();
   #taken = 0;
   #large = 0;
+  /** When the last small document came. */
+  #lastSmall = Number.NEGATIVE_INFINITY;
+  #quiet: ReturnType<typeof setTimeout> | undefined;
   #waiting = 0;
+  #waitingLarge = 0;
   #order = 0;
   #closed = false;
 
@@ -102,6 +114,7 @@ export class FairPlaces {
   async enter(ask: Ask, left: AbortSignal): Promise<(workerMs: number) => void> {
     if (left.aborted) throw new CallerLeftError();
     if (this.#closed) throw new NoPlaceError("closing");
+    if (!ask.large) this.#lastSmall = performance.now();
     const line = this.#lineOf(ask.key);
     if (this.#taken >= this.#options.places || !this.#mayStart(ask)) {
       await this.#wait(ask, line, left);
@@ -126,6 +139,7 @@ export class FairPlaces {
   /** Refuses the documents that wait, and those that come from now on. */
   close(): void {
     this.#closed = true;
+    clearTimeout(this.#quiet);
     for (const { small, large } of [...this.#lines.values()]) {
       for (const waiter of [...small, ...large]) waiter.refuse(new NoPlaceError("closing"));
     }
@@ -138,6 +152,7 @@ export class FairPlaces {
         clearTimeout(timer);
         left.removeEventListener("abort", leave);
         this.#waiting -= 1;
+        if (ask.large) this.#waitingLarge -= 1;
       };
       const waiter: Waiter = {
         ask,
@@ -161,6 +176,8 @@ export class FairPlaces {
       left.addEventListener("abort", leave, { once: true });
       queue.push(waiter);
       this.#waiting += 1;
+      if (ask.large) this.#waitingLarge += 1;
+      this.#nextWhenQuiet();
     });
   }
 
@@ -183,7 +200,7 @@ export class FairPlaces {
   }
 
   #mayStart(ask: Ask): boolean {
-    return !ask.large || this.#large < this.#options.large;
+    return !ask.large || this.#roomForLarge();
   }
 
   #take(ask: Ask, line: Line): void {
@@ -193,8 +210,13 @@ export class FairPlaces {
     line.used += ask.cost;
   }
 
-  /** Gives the free places: to the key that has used the least, and within it to who came first. */
   #next(): void {
+    this.#give();
+    this.#nextWhenQuiet();
+  }
+
+  /** Gives the free places: to the key that has used the least, and within it to who came first. */
+  #give(): void {
     while (this.#taken < this.#options.places) {
       let best: Line | undefined;
       for (const line of this.#lines.values()) {
@@ -214,6 +236,19 @@ export class FairPlaces {
   }
 
   #roomForLarge(): boolean {
-    return this.#large < this.#options.large;
+    const { large, largeAlone, quietMs } = this.#options;
+    return this.#large < (performance.now() - this.#lastSmall < quietMs ? large : largeAlone);
+  }
+
+  /** Nothing else happens when the small documents stop coming: this gives the places then. */
+  #nextWhenQuiet(): void {
+    if (this.#waitingLarge === 0 || this.#quiet !== undefined) return;
+    const left = this.#lastSmall + this.#options.quietMs - performance.now();
+    if (left <= 0) return;
+    this.#quiet = setTimeout(() => {
+      this.#quiet = undefined;
+      this.#next();
+    }, Math.ceil(left));
+    this.#quiet.unref();
   }
 }

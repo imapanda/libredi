@@ -113,9 +113,16 @@ thread once a worker has mapped a few hundred orders of 80 lines, and 0 to 13 % 
 **The time is the processor's.** `TIMEOUT` is for good: its caller does not send the document again.
 So a worker, and the pool of processes that watches it from outside (on Linux), count what a
 processor spent on the document once its time on the clock is over: a machine with too much to do
-fails no document for being slow. One that has not had its time after `longestMs` (10 times
-`timeoutMs`) fails with `WORKER_FAILED`, to be sent again. In the browser, and in a pool of threads,
-the clock decides.
+fails no document for being slow. One that has not had its time after ten times its `timeoutMs` (5 s
+at least), or `longestMs` if it is less, fails with `WORKER_FAILED`, to be sent again. In the
+browser, and in a pool of threads, the clock decides.
+
+**A document may have a time of its own**: `runJson(source, bytes, { timeoutMs, until })`. Mapping
+takes time in proportion to the document, so a caller that accepts large files gives them more, and
+keeps the limit of the others short: `timeFor(bytes.length)` is a second for each MiB and for one at
+least, which is what the translator, a worker service without one and `libredi convert` give.
+`until` is when the caller stops waiting: a document still in a worker then fails with
+`WORKER_FAILED`, and one still waiting for a worker is not begun.
 
 **A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is
 JSON in UTF-8: the worker reads it and writes the output, within the limits, and the process of the
@@ -163,9 +170,12 @@ so that a mistake of the caller gets a message rather than a `TypeError`:
 
 ## Choices
 
-- **Expressions are compiled once** per mapping and per worker (each worker keeps its last 32
-  mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
-  input, `$root`, `$lookups` and `$index` as bindings.
+- **Expressions are compiled once** per worker, whatever the number of mappings they are in, then
+  evaluated with the input, `$root`, `$lookups` and `$index` as bindings. A worker keeps the last 50
+  MB of them, about 2,500, by their text, and the last mappings read, two million characters of
+  them. Parsing the 35 expressions of a mapping takes about 5 ms of a processor, and mapping a small
+  order with them 0.4 ms: with a compiled copy for each of the last 32 mappings, a worker that
+  served more partners than that parsed one again for each document.
 - **An error is explained where it is caught**, from the text of the expression. JSONata gives the
   position of the outermost call with the name of the innermost one, and quotes the value whole: the
   runner keeps the last step that ended, which tells which call was being made, and writes the

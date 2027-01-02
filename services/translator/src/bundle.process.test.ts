@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type BundledService, hasProcessList, startBundle } from "./bundled.ts";
 
 /*
@@ -30,6 +30,22 @@ afterAll(() => service.clean());
 const workers = () => service.workers();
 const seen = new Set<number>();
 
+/**
+ * The one worker there is after a document. On a machine that is busy, listing the processes can take
+ * longer than a worker may be idle: another document then starts another one.
+ */
+const workerOfNow = () =>
+  vi.waitFor(
+    async () => {
+      expect((await service.run("1 + 1")).status).toBe(200);
+      const [worker, ...others] = workers();
+      expect(others).toEqual([]);
+      if (worker === undefined) throw new Error("the worker has been stopped already");
+      return worker;
+    },
+    { timeout: 20_000 },
+  );
+
 describe("the bundled translator", () => {
   it("runs a mapping in a worker process of its bundle, through the archive", async () => {
     const response = await service.run("$uppercase(order.n)", '{"order":{"n":"a-7"}}');
@@ -52,27 +68,21 @@ describe("the bundled translator", () => {
 
   it.skipIf(!hasProcessList)(
     "runs that worker as a process of its own, with the heap limit of the settings",
-    () => {
-      const started = workers();
-      expect(started).toHaveLength(1);
-      expect(started[0]?.args).toContain(join(service.folder, "dist/worker-process.js"));
-      expect(started[0]?.args).toContain("--max-old-space-size=32");
-      seen.add(started[0]?.pid ?? 0);
+    async () => {
+      const worker = await workerOfNow();
+      expect(worker.args).toContain(join(service.folder, "dist/worker-process.js"));
+      expect(worker.args).toContain("--max-old-space-size=32");
+      seen.add(worker.pid);
     },
   );
 
   it.skipIf(!hasProcessList)(
     "stops the worker once it has been idle, and starts another for the next document",
     async () => {
-      for (let waited = 0; waited < 10_000 && workers().length > 0; waited += 100) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(workers()).toEqual([]);
-      expect((await service.run("1 + 1")).status).toBe(200);
-      const started = workers();
-      expect(started).toHaveLength(1);
-      expect(seen.has(started[0]?.pid ?? 0)).toBe(false);
-      seen.add(started[0]?.pid ?? 0);
+      await vi.waitFor(() => expect(workers()).toEqual([]), { timeout: 20_000, interval: 100 });
+      const next = await workerOfNow();
+      expect(seen.has(next.pid)).toBe(false);
+      seen.add(next.pid);
     },
   );
 

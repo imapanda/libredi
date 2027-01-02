@@ -31,6 +31,7 @@ import {
 import { MappingError } from "@libredi/mapping";
 import type { MappingPool } from "@libredi/mapping/pool";
 import type { Flow } from "./flow.ts";
+import { mapFile } from "./map-file.ts";
 
 /*
  * The conversions of a flow, bytes in and bytes out, with nothing read or written on disk:
@@ -105,7 +106,7 @@ async function mapped(flow: Flow, pool: MappingPool, documents: readonly unknown
     let current = document;
     for (const mapping of flow.mappings) {
       try {
-        current = await pool.run(mapping, current);
+        current = await mapFile(pool, mapping, current);
         const invalid = outputProblem(mapping, current);
         if (invalid !== null) {
           const field = invalid.path === "" ? "" : ` in ${invalid.path}`;

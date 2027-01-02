@@ -10,6 +10,7 @@ import {
 } from "@libredi/contracts/canonical-check";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
+import { mapFile } from "./map-file.ts";
 import type { MappingDocument } from "./mapping-file.ts";
 
 /*
@@ -45,6 +46,7 @@ async function refusalOf(
   mappings: readonly MappingDocument[],
   read: unknown,
   pool: MappingPool,
+  timeoutMs: number,
 ): Promise<string | null> {
   const [reader] = mappings;
   if (reader === undefined) return null;
@@ -54,7 +56,7 @@ async function refusalOf(
     // What comes after the canonical document is not what the check is about.
     if (problem !== null || canonicalSide(mapping)?.side !== "output") break;
     try {
-      current = await pool.run(mapping, current);
+      current = await mapFile(pool, mapping, current, timeoutMs);
     } catch (error) {
       if (!(error instanceof MappingError)) throw error;
       const field = error.field === null ? "" : ` in ${error.field}`;
@@ -150,7 +152,8 @@ export async function recheckMessages(
       count.documents++;
       let why: string | null;
       try {
-        why = await refusalOf(mappings, JSON.parse(new TextDecoder().decode(bytes)), pool);
+        const read = JSON.parse(new TextDecoder().decode(bytes));
+        why = await refusalOf(mappings, read, pool, options.timeoutMs);
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         why = "the document the instance keeps is not JSON";

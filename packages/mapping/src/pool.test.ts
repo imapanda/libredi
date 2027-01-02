@@ -570,30 +570,34 @@ describe.each(["thread", "process"] as const)(
       try {
         for (let n = 1; n <= 400; n++) {
           await pool.run(JSON.parse(ordersMapping) as Mapping, {});
-          if (n % 50 === 0) expect(await pool.compiledMappings()).toEqual([1]);
+          if (n % 50 === 0) expect(await pool.kept()).toMatchObject([{ mappings: 1 }]);
         }
       } finally {
         await pool.close();
       }
     });
 
-    it("forgets the compilation of the least recently used mappings beyond a few dozen", {
+    it("compiles the expressions of several hundred mappings once, and keeps them all", {
       timeout: 60_000,
     }, async () => {
       const pool = createMappingPool({ size: 1, isolation });
       try {
         const base = JSON.parse(ordersMapping) as Mapping & { name: string };
-        const kept: number[] = [];
-        for (let n = 1; n <= 300; n++) {
-          // A distinct mapping each time: the name is part of the content.
-          await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
-          if (n % 50 === 0) kept.push(...(await pool.compiledMappings()));
+        await pool.run(base, {});
+        const [alone] = await pool.kept();
+        expect(alone?.expressions).toBeGreaterThan(20);
+        // A partner each: the same mapping but for a field. As many as the two million characters that a
+        // worker keeps, whatever the length of the example.
+        const partners = Math.floor(2_000_000 / (ordersMapping.length + 100)) - 1;
+        expect(partners).toBeGreaterThan(100);
+        for (let n = 1; n <= partners; n++) {
+          const own = { partner: { expression: `"partner ${n}"` } };
+          const output = await pool.run({ ...base, fields: { ...base.fields, ...own } }, {});
+          expect(output["partner"]).toBe(`partner ${n}`);
         }
-        // One worker throughout, which keeps the 32 it used last and no more (serve.ts).
-        expect(kept).toEqual([32, 32, 32, 32, 32, 32]);
-        // The one used again is kept, the least recently used is compiled again.
-        await pool.run({ ...base, name: "orders 300" } as Mapping, {});
-        expect(await pool.compiledMappings()).toEqual([32]);
+        expect(await pool.kept()).toEqual([
+          { mappings: partners + 1, expressions: (alone?.expressions ?? 0) + partners },
+        ]);
       } finally {
         await pool.close();
       }
@@ -601,21 +605,136 @@ describe.each(["thread", "process"] as const)(
   },
 );
 
+describe("expressions shared by the mappings of a worker", () => {
+  const pool = createMappingPool({ size: 1 });
+  afterAll(() => pool.close());
+
+  it("read the lookup tables and the input of the mapping that runs them", async () => {
+    const price = (currency: string): Mapping => ({
+      lookups: { currency: { code: currency } },
+      fields: { total: { expression: "amount & ' ' & $lookups.currency.code" } },
+    });
+    for (let round = 0; round < 3; round++) {
+      expect(await pool.run(price("EUR"), { amount: 1 })).toEqual({ total: "1 EUR" });
+      expect(await pool.run(price("USD"), { amount: 2 })).toEqual({ total: "2 USD" });
+    }
+    expect((await pool.kept()).map(({ expressions }) => expressions)).toEqual([1]);
+  });
+
+  it("are not marked by a document that failed half-way", async () => {
+    // Its members are evaluated side by side: one fails while the other still has work.
+    const both: Mapping = {
+      fields: { a: { expression: '{"n": $number(v), "sum": $sum([1..20000].($ * 2))}' } },
+    };
+    for (let round = 0; round < 3; round++) {
+      await expect(pool.run(both, { v: "x" })).rejects.toMatchObject({ code: "EXPRESSION_FAILED" });
+      expect(await pool.run(both, { v: "1" })).toEqual({ a: { n: 1, sum: 400_020_000 } });
+    }
+  });
+
+  it("name the field they fail in when a mapping has them twice", async () => {
+    const twice = {
+      fields: {
+        first: { forEach: "first", fields: { n: { expression: "$number(v)" } } },
+        second: { forEach: "second", fields: { n: { expression: "$number(v)" } } },
+      },
+    };
+    const good = [{ v: "1" }];
+    const bad = [{ v: "1" }, { v: "x" }];
+    await expect(pool.run(twice, { first: good, second: bad })).rejects.toMatchObject({
+      field: "second[1].n",
+    });
+    await expect(pool.run(twice, { first: bad, second: good })).rejects.toMatchObject({
+      field: "first[1].n",
+    });
+  });
+
+  it("fail with the name of the field they are in, each time", async () => {
+    const at = (name: string, expression: string): Mapping => ({
+      fields: { [name]: { expression } },
+    });
+    for (const name of ["first", "second", "first"]) {
+      // One that fails on the document, and one that does not parse.
+      for (const [expression, code] of [
+        ["$number(code)", "EXPRESSION_FAILED"],
+        ["1 +", "INVALID_EXPRESSION"],
+      ] as const) {
+        await expect(pool.run(at(name, expression), { code: "x" })).rejects.toMatchObject({
+          code,
+          field: name,
+        });
+      }
+    }
+  });
+});
+
 describe("the cache of a worker, for mappings of many fields", () => {
-  it("counts their expressions too, so that they do not fill its heap", async () => {
-    const wide = (n: number): Mapping => ({
-      fields: Object.fromEntries(
-        Array.from({ length: 900 }, (_, i) => [`f${i}`, { expression: `${n} + ${i}` }]),
-      ),
+  /** As many sums that differ, each followed by a text that changes nothing. */
+  const wide = (n: number, count: number, rest = ""): Mapping => ({
+    fields: Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`f${i}`, { expression: `${n} + ${i}${rest}` }]),
+    ),
+  });
+
+  it("is bounded by what its expressions weigh, so that they do not fill its heap", async () => {
+    const pool = createMappingPool({ size: 1, limits: { timeoutMs: 20_000 } });
+    const expressions = async () => (await pool.kept())[0]?.expressions ?? 0;
+    try {
+      // All of them kept, they filled the 128 MiB of the worker after a few.
+      for (let n = 1; n <= 12; n++) expect((await pool.run(wide(n, 900), {}))["f1"]).toBe(n + 1);
+      expect(await pool.kept()).toMatchObject([{ mappings: 12 }]);
+      // About 2,500 short ones.
+      expect(await expressions()).toBeGreaterThan(2000);
+      expect(await expressions()).toBeLessThan(3000);
+      // The first one's are long gone: compiled again, and right.
+      expect((await pool.run(wide(1, 900), {}))["f899"]).toBe(900);
+      // And fewer of the longest: 90 KB each.
+      for (let n = 1; n <= 5; n++) await pool.run(wide(n, 300, " ".repeat(990)), {});
+      expect(await expressions()).toBeGreaterThan(400);
+      expect(await expressions()).toBeLessThan(700);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("leaves room for the largest mapping there can be, in a heap of the default size", {
+    timeout: 60_000,
+  }, async () => {
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      limits: { timeoutMs: 20_000 },
+    });
+    try {
+      // All that a worker keeps is taken, by others.
+      for (let n = 1; n <= 3; n++) await pool.run(wide(n, 900), {});
+      // 2,000 fields, and 500,000 characters of the heaviest expressions, but for a few.
+      const largest = wide(7, 2000, "+0".repeat(120));
+      for (let round = 0; round < 3; round++) {
+        expect((await pool.run(largest, {}))["f1999"]).toBe(2006);
+      }
+      // In the same worker, which did not run out of memory and start again.
+      expect((await pool.kept())[0]?.mappings).toBe(4);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("is bounded by the size of the mappings too, lookup tables included", async () => {
+    const table = (n: number): Mapping => ({
+      lookups: {
+        codes: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`${i}`, `${n} ${i}`])),
+      },
+      fields: { a: { expression: "$lookups.codes.`7`" } },
     });
     const pool = createMappingPool({ size: 1, limits: { timeoutMs: 20_000 } });
     try {
-      // Kept by their number alone, they filled the 128 MiB of the worker after a few.
-      for (let n = 1; n <= 12; n++) expect((await pool.run(wide(n), {}))["f1"]).toBe(n + 1);
-      // 2,000 expressions at most: two of these mappings, where 32 small ones are kept.
-      expect(await pool.compiledMappings()).toEqual([2]);
-      expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
-      expect(await pool.compiledMappings()).toEqual([3]);
+      for (let n = 1; n <= 12; n++) expect(await pool.run(table(n), {})).toEqual({ a: `${n} 7` });
+      // About 350,000 characters each, for 2,000,000 in all.
+      const [kept] = await pool.kept();
+      expect(kept?.expressions).toBe(1);
+      expect(kept?.mappings).toBeGreaterThan(2);
+      expect(kept?.mappings).toBeLessThan(8);
     } finally {
       await pool.close();
     }

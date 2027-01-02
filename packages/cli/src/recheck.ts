@@ -34,7 +34,8 @@ Options:
   --messages <n>        How many messages to check in each environment for each state of a mapped
                         message (mapped, delivered, acknowledged), the newest first: 0 to 100.
                         Default ${DEFAULT_MESSAGES}. With 0, the fixtures only.
-  --timeout <ms>        Most time for one fixture or document, in milliseconds. Default ${DEFAULT_LIMITS.timeoutMs}.
+  --timeout <ms>        Most time for one fixture, and for each MiB of a document of a message,
+                        in milliseconds. Default ${DEFAULT_LIMITS.timeoutMs}.
   -h, --help            Show this help.
 
 Exit status:
