@@ -29,11 +29,11 @@ export const USAGE_SQL = `SELECT to_char(u.day, 'YYYY-MM-DD') AS day, e.key AS e
     u.received::text, u.duplicates::text, u.delivered::text, u.failed::text, u.archived_bytes::text
   FROM (
     SELECT (m.received_at AT TIME ZONE 'UTC')::date AS day, m.environment_id, m.direction,
-      count(*) FILTER (WHERE m.duplicate_of IS NULL AND m.replay_of IS NULL) AS received,
+      count(*) FILTER (WHERE m.duplicate_of IS NULL AND NOT m.replay) AS received,
       count(*) FILTER (WHERE m.duplicate_of IS NOT NULL) AS duplicates,
       count(*) FILTER (WHERE m.state IN ('delivered', 'acknowledged')) AS delivered,
       count(*) FILTER (WHERE m.state = 'failed') AS failed,
-      coalesce(sum(a.size) FILTER (WHERE m.duplicate_of IS NULL AND m.replay_of IS NULL), 0)
+      coalesce(sum(a.size) FILTER (WHERE m.duplicate_of IS NULL AND NOT m.replay), 0)
         AS archived_bytes
     FROM api.messages m LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
     WHERE m.environment_id = ANY(ARRAY(SELECT id FROM api.environments WHERE key = ANY($3::text[])))
