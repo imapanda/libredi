@@ -41,8 +41,27 @@ incident The worker is gone, and the deliveries have a problem of their own
 
 incident The translator is gone
   tells LibrediServiceDown service=translator
+  holds LibrediDependencyUnavailable service=worker dependency=translator
+  holds LibrediMessagesWaiting
   holds LibrediJobsFailing queue=messages
   holds LibrediMessagesStuck environment=production state=parsed
+  holds LibrediProbeFailing
+
+incident The translator answers its health check and nothing else
+  tells LibrediDependencyUnavailable service=worker dependency=translator
+  holds LibrediMessagesWaiting
+  holds LibrediMessagesStuck environment=production state=validated
+  holds LibrediProbeFailing
+
+incident The volume of the archive is full
+  tells LibrediStorageAlmostFull volume=archive
+  holds LibrediStorageFilling volume=archive
+  holds LibrediMessagesWaiting
+  holds LibrediMessagesStuck environment=production state=received
+
+incident The folder of the archive is not mounted
+  tells LibrediMessagesWaiting
+  holds LibrediMessagesStuck environment=production state=received
   holds LibrediProbeFailing
 
 incident A partner's host key changed
