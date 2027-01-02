@@ -76,11 +76,13 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, metrics *obs.Re
 			return err
 		}
 		delivered[of[0]] = key
+		environment, endpoint, _ := strings.Cut(key, "/")
+		s.endpoint(environment, endpoint).destination()
 	}
 	if len(delivered) > 0 {
 		if metrics != nil {
-			s.outboxes.untaken = metrics.Gauge("libredi_sftp_gateway_untaken_files", "Files delivered into the out folder of a user of the SFTP gateway that it has not taken and deleted, at the last look, every hour", "endpoint", "environment")
-			s.outboxes.oldest = metrics.Gauge("libredi_sftp_gateway_oldest_untaken_seconds", "Age of the oldest of them; 0 when none waits", "endpoint", "environment")
+			s.outboxes.untaken = metrics.Gauge("libredi_sftp_gateway_untaken_files", "Files delivered into the out folder of a user of the SFTP gateway that it has not taken and deleted, at the last look, every hour", "endpoint", "environment").AtMost(max(obs.MostSeries, len(delivered)))
+			s.outboxes.oldest = metrics.Gauge("libredi_sftp_gateway_oldest_untaken_seconds", "Age of the oldest of them; 0 when none waits", "endpoint", "environment").AtMost(max(obs.MostSeries, len(delivered)))
 		}
 		s.watchOutboxes(cfg.Intake.Environment+":"+api.URL, api, delivered, leaser, owner)
 	}
@@ -179,6 +181,6 @@ func (s *Service) watchOutboxes(gateway string, api *sftpgateway.API, users map[
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, key, owner, untakenInterval, "sftp-gateway", look)
+		s.every(ctx, leaser, key, owner, untakenInterval, "sftp-gateway", func() {}, look)
 	})
 }
