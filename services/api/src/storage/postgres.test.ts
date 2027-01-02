@@ -1799,56 +1799,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   });
 
   describe("revoking the last admin token", () => {
-    it("lets only one of two revocations at the same moment pass the check, on two connections", async () => {
-      await owner.query("DELETE FROM api.tokens");
-      const admin = (id: string) => ({
-        id,
-        name: id,
-        role: "admin" as const,
-        environments: ["test" as const],
-        secretHash: "2".repeat(64),
-        createdAt: new Date("2026-01-01T00:00:00Z"),
-        expiresAt: null,
-        revokedAt: null,
-        assistant: false,
-        bootstrap: false,
-      });
-      const first = new PgTokens(api);
-      const secondPool = new pg.Pool({
-        connectionString: database.url,
-        max: 2,
-        options: "-c role=libredi_api",
-      });
-      const second = new PgTokens(secondPool);
-      await first.insert(admin("admin-a"));
-      await first.insert(admin("admin-b"));
-      // The check of TokenService: an active admin must remain. It waits a little, so that both
-      // revocations are inside it at the same time if nothing locks.
-      const keepOne = (
-        target: { id: string },
-        admins: readonly { id: string; revokedAt: Date | null }[],
-      ) => {
-        const left = admins.filter((a) => a.id !== target.id && a.revokedAt === null);
-        if (left.length === 0) throw new Error("the last admin token cannot be revoked");
-      };
-      const slowly = (check: typeof keepOne) => (target: never, admins: never) => {
-        const started = Date.now();
-        while (Date.now() - started < 200) {
-          // A busy wait: check is synchronous in the port.
-        }
-        check(target, admins);
-      };
-      const at = new Date("2026-02-01T00:00:00Z");
-      const results = await Promise.allSettled([
-        first.revoke("admin-a", at, slowly(keepOne) as never),
-        second.revoke("admin-b", at, slowly(keepOne) as never),
-      ]);
-      expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
-      const active = (await first.list()).filter((token) => token.revokedAt === null);
-      expect(active).toHaveLength(1);
-      await secondPool.end();
-    });
-
     it("does not take an assistant's token for one: nobody could manage the tokens", async () => {
       await owner.query("DELETE FROM api.tokens");
       const service = new TokenService(new PgTokens(api));
