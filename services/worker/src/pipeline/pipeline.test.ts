@@ -966,26 +966,20 @@ describe("an interchange received again (#556)", () => {
     expect((await toErp()).map((job) => job.messageId)).toEqual([first]);
   });
 
-  it("is a duplicate whatever the length of its reference, which is claimed by its hash (#847)", async () => {
+  it("is refused, and claimed by nothing, when its reference is longer than the syntax allows (#693)", async () => {
     const original = await text();
-    const numbered = (reference: string, time = "0830") =>
-      bytes(original.replaceAll("IC000101", reference).replace("301015:0830", `301015:${time}`));
     const long = "IC0001010000001";
-    const first = await receiveBytes(numbered(long));
-    const again = await receiveBytes(numbered(long, "0835"));
-    // Another one that begins the same is another interchange.
-    const other = await receiveBytes(numbered(`${long}2`));
+    const numbered = (time: string) =>
+      bytes(original.replaceAll("IC000101", long).replace("301015:0830", `301015:${time}`));
+    const ids = [await receiveBytes(numbered("0830")), await receiveBytes(numbered("0835"))];
     await work(undefined, undefined, true);
-    expect([states(first)?.at(-1), states(again), states(other)?.at(-1)]).toEqual([
-      "mapped",
-      ["duplicate"],
-      "mapped",
-    ]);
-    // Within what the database takes of a reference, and never one an interchange may have.
-    for (const key of store.interchanges.keys()) {
-      const reference = (JSON.parse(key) as string[]).at(-1) as string;
-      expect(reference).toMatch(/^#[0-9A-Z]{13}$/);
+    for (const id of ids) {
+      expect(store.transitions.get(id)?.map((t) => [t.to, t.error?.code])).toEqual([
+        ["failed", "VALUE_TOO_LONG"],
+      ]);
     }
+    expect([...store.interchanges.keys()]).toEqual([]);
+    expect(await toErp()).toEqual([]);
   });
 
   it("fails a file that holds the same interchange twice, and claims neither", async () => {

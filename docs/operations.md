@@ -686,7 +686,8 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
-  identifier has no qualifier, and those whose reference is longer than 14 characters.
+  identifier has no qualifier. One whose reference is longer than 14 characters is now refused
+  (`VALUE_TOO_LONG`).
 
 ## Backups and restore
 

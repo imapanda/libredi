@@ -147,7 +147,7 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   the settings of its flows before you upgrade
   ([flow](../contracts/flow/README.md#in-the-database)).
 - **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
-  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  no qualifier. Those received before the
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
   references again had its new orders processed until now: they become duplicates. Ask it for
   references of its own for each interchange, and for those orders again under new ones.

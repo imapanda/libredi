@@ -273,8 +273,9 @@ function documentReference(reference: string | undefined): { reference?: string 
 
 /**
  * A text as the key of an interchange holds it: itself, or, longer than the `most` characters the
- * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). A
- * reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
+ * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). The
+ * validation refuses one (`VALUE_TOO_LONG`), whatever the partner's rules: this is for one that would
+ * pass. A reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
  */
 function claimKey(text: string, most: number): string {
   if (text.length <= most) return text;

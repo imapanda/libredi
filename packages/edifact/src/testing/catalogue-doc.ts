@@ -147,7 +147,7 @@ the message.
 
 **The partner marked the interchange as a test, and sent it to production.** Severity: error.
 
-The test indicator (UNB 0035 = 1) says that an interchange is a test. Its orders are not real, so
+The test indicator (UNB 0035, 1 to 5 or T) says that an interchange is a test. Its orders are not real, so
 production does not process the file: nothing goes to the ERP, and its CONTRL rejects it. A file is
 processed whole or not at all, so a test among real interchanges stops them too. The test
 environment takes every file, marked or not.
