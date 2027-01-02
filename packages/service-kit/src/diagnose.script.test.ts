@@ -64,6 +64,10 @@ case "$*" in
   "image inspect "*) echo "\${STUB_IMAGE_ID-sha256:1}" ;;
   *" pg_isready "*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   *" date +%s") case "$*" in *connectors*) echo "exec: date: not found" >&2; exit 127 ;; *) echo $(($(date +%s) + \${STUB_SKEW:-0})) ;; esac ;;
+  "compose config --images connectors") echo "ghcr.io/imapanda/libredi-postgres:1.2.3"; echo "ghcr.io/imapanda/libredi-connectors:1.2.3" ;;
+  "run --rm --network none --pull never ghcr.io/imapanda/libredi-connectors:1.2.3 check-config")
+    [ -n "\${STUB_OLD_CONNECTORS:-}" ] || { echo "CONNECTORS_CONFIG names no configuration to check"; exit 2; } ;;
+  "compose run --rm --no-deps --pull never --no-TTY connectors check-config") cat "$WORLD/check-config"; echo asked >>"$WORLD/asked" ;;
   *"/connectors check-endpoints") cat "$WORLD/endpoints"; exit "\${STUB_ENDPOINTS_EXIT:-0}" ;;
   *"--host=postgres --username="*)
     role=\${*#*--username=}; role=\${role%% *}
@@ -519,6 +523,42 @@ describe("scripts/diagnose.sh", () => {
       /^fail endpoints: not checked: the connectors do not run/,
     );
     expect(run.status).toBe(1);
+  });
+
+  it("says what keeps the connectors from starting, as they say it", () => {
+    const asked = () => existsSync(join(world, "asked"));
+    containers({ connectors: { state: "restarting" } });
+    write("check-config", [
+      'endpoint "zanzibar": sftp.password: The secret was sealed to sealing key k1, which is not in LIBREDI_SEAL_PRIVATE_KEYS',
+      "the intake token cannot be read",
+      "The connectors would not start as they should: 2 to fix in /etc/libredi/connectors.json, or in the secrets it names.",
+    ]);
+    const refused = diagnose();
+    expect(refused.status).toBe(1);
+    expect(of(refused.out, "connectors")).toEqual([
+      'fail connectors: they do not start: endpoint "zanzibar": sftp.password: The secret was sealed to sealing key k1, which is not in LIBREDI_SEAL_PRIVATE_KEYS -> docs/connectors.md#checking-a-configuration',
+      "fail connectors: they do not start: the intake token cannot be read -> docs/connectors.md#checking-a-configuration",
+    ]);
+    expect(of(refused.out, "endpoints")[0]).toMatch(/^fail endpoints: not checked/);
+
+    write("check-config", ["OK: the connectors would start, with 3 endpoints."]);
+    const good = diagnose();
+    expect(of(good.out, "connectors")).toEqual([]);
+    expect(of(good.out, "endpoints")).toEqual([
+      "fail endpoints: not checked: the connectors do not run, and their configuration is not why -> docker compose logs --tail 50 connectors",
+    ]);
+
+    // Connectors from before check-config take it for nothing, and would start: never with the stack.
+    rmSync(join(world, "asked"));
+    const old = diagnose({ STUB_OLD_CONNECTORS: "1" });
+    expect(of(old.out, "endpoints")[0]).toMatch(/the connectors do not run -> docker compose logs/);
+    expect(asked()).toBe(false);
+    // Nor without the database: Compose would make the networks of a stack that is down.
+    diagnose({ STUB_DB_DOWN: "1" });
+    expect(asked()).toBe(false);
+    containers();
+    diagnose();
+    expect(asked()).toBe(false);
   });
 
   it("compares the migrations of the database with the files of the version", () => {

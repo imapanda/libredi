@@ -153,7 +153,7 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
 | `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning |
 | `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
-| `connectors` | They gave up on an endpoint after an error that they do not try again, and no file is taken from it until they restart; or `connectors.json` changed since they started (a warning) |
+| `connectors` | They do not start, with each thing of their configuration that keeps them from it ([`check-config`](connectors.md#checking-a-configuration)): a secret that cannot be read, or that is sealed to a key `.env` no longer has; they gave up on an endpoint after an error that they do not try again, and no file is taken from it until they restart; or `connectors.json` changed since they started (a warning) |
 | `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
 
 It exits 1 when a check failed, 0 otherwise, 2 on a wrong option. A check that could not be made says

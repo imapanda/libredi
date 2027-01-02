@@ -42,8 +42,8 @@ connectors that run, before you restart them with a new configuration. It exits 
 start, 1 when they would not or would leave an endpoint off, 2 without a configuration. It does
 not look at the queues, which the migrations make, and connects to the database only to open
 stored secrets. An [upgrade](upgrades.md#running-an-upgrade) runs it with the new version before
-it stops anything. To see that the endpoints answer as well, there is
-[`check-endpoints`](#testing-an-endpoint).
+it stops anything, and `scripts/diagnose.sh` when the connectors do not run. To see that the
+endpoints answer as well, there is [`check-endpoints`](#testing-an-endpoint).
 
 ## In Compose
 

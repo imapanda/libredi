@@ -677,7 +677,28 @@ if ! runs connectors; then
 elif [ -z "$endpoints" ]; then
   report warn endpoints "not checked, nor the alert channels (--skip-endpoints)" "scripts/diagnose.sh"
 elif [ -z "$connectors" ]; then
-  report fail endpoints "not checked: the connectors do not run" "docker compose logs --tail 50 connectors"
+  # Why, as they say it: a container of their own puts them together without running them, which calls no
+  # partner and changes nothing. Only next to a database that answers: Compose would make the networks of
+  # a stack that is down. And asked first without a configuration nor a network whether they know
+  # check-config: connectors from before it would start.
+  : >"$work/check-config"
+  image=$(compose config --images connectors 2>/dev/null | grep -E '(/libredi-connectors[:@][^/]*|-connectors)$' | head -n 1 || true)
+  if [ -n "$database" ] && [ -n "$image" ] &&
+    bounded run --rm --network none --pull never "$image" check-config 2>/dev/null </dev/null |
+    grep -q '^CONNECTORS_CONFIG names no configuration'; then
+    timeout -k 10 60 docker compose run --rm --no-deps --pull never --no-TTY connectors check-config \
+      >"$work/check-config" 2>/dev/null </dev/null || true
+  fi
+  if grep -q '^OK: ' "$work/check-config"; then
+    report fail endpoints "not checked: the connectors do not run, and their configuration is not why" "docker compose logs --tail 50 connectors"
+  else
+    grep -q '^The connectors would not start' "$work/check-config" || : >"$work/check-config"
+    grep -v '^The connectors would not start' "$work/check-config" | head -n 20 >"$work/refused" || true
+    while read -r line; do
+      report fail connectors "they do not start: $line" "docs/connectors.md#checking-a-configuration"
+    done <"$work/refused"
+    report fail endpoints "not checked: the connectors do not run" "docker compose logs --tail 50 connectors"
+  fi
 else
   # What this command reads and tests is connectors.json as it is now. The connectors run with the one
   # they read when they started, and an endpoint that failed for good is not polled again until then.
