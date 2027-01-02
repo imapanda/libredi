@@ -132,26 +132,44 @@ export function missingForTest(
   );
 }
 
+// What follows is the api's rule (`checkSettings` of services/api/src/configuration/service.ts),
+// checked here too so that a pasted password is refused before it leaves the browser. Both run
+// packages/contracts/src/secret-setting-cases.json. The api stays the one that decides.
 const SECRET_WORDS = new Set(
-  "password passwords passwd pwd pass passphrase secret secrets token tokens credential credentials authorization key apikey privatekey".split(
+  "password passwords passwd pwd pass passphrase secret secrets token tokens credential credentials authorization key apikey apikeys privatekey bearer hmac pw auth".split(
     " ",
   ),
 );
+/** What may follow the name of a secret and says how it is written: `privateKeyPem`. */
+const WRITTEN_AS = new Set(["pem", "base64", "hex", "value", "text"]);
 const PUBLIC_KEYS = new Set(["publickey", "hostkey"]);
+/** What `auth: { ... }` may say in clear: who logs in, and how. */
+const LOGIN = new Set(["type", "scheme", "method", "mechanism", "user", "username", "realm"]);
 
-/**
- * Whether the api takes a setting of this name for a secret, and so refuses its value
- * (`namesASecret` of services/api/src/configuration/service.ts): the last word of the name decides,
- * so `tokenUrl` and `passwordFile` are not secrets. Checked here too, so that a pasted password
- * is refused before it leaves the browser; the api stays the one that decides.
- */
-export function namesASecret(name: string): boolean {
-  const words = name
+const words = (name: string) =>
+  name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== "");
-  return SECRET_WORDS.has(words.at(-1) ?? "") && !PUBLIC_KEYS.has(words.slice(-2).join(""));
+
+/**
+ * Whether the name of a setting is that of a secret, whose value is refused: its last word decides,
+ * so `tokenUrl` and `passwordFile` are not secrets.
+ */
+export function namesASecret(name: string): boolean {
+  const all = words(name);
+  while (all.length > 1 && WRITTEN_AS.has(all.at(-1) ?? "")) all.pop();
+  // `apiKeys` is two words, and `keys` alone says nothing: `hostKeys` are public.
+  const two = all.slice(-2).join("");
+  return (SECRET_WORDS.has(all.at(-1) ?? "") || SECRET_WORDS.has(two)) && !PUBLIC_KEYS.has(two);
+}
+
+/** Whether a text is an address with a password in it, or a web address with a user. */
+function holdsCredentials(text: string): boolean {
+  if (!/^\s*[a-z][a-z0-9+.-]*:/i.test(text) || !URL.canParse(text)) return false;
+  const url = new URL(text);
+  return url.password !== "" || (/^https?:$/.test(url.protocol) && url.username !== "");
 }
 
 /** Whether the page hides the value of a setting of this name, in case a secret was pasted in it. */
@@ -180,30 +198,49 @@ export function storedSecrets(settings: unknown): string[] {
   return Object.values(settings).flatMap(storedSecrets);
 }
 
-/** Whether a setting of this name holds the value of a secret, which the api refuses. */
-const holdsSecret = (name: string, value: unknown): boolean =>
-  namesASecret(name) &&
+/** Whether a value is given in clear where a secret has to be named. */
+const inClear = (value: unknown): boolean =>
+  value !== null && typeof value !== "boolean" && secretReference(value) === undefined;
+
+/** Whether a setting opens the settings of a login, `auth: { ... }`. */
+const opensALogin = (name: string, value: unknown): value is Readonly<Record<string, unknown>> =>
+  words(name).at(-1) === "auth" &&
+  typeof value === "object" &&
   value !== null &&
-  typeof value !== "boolean" &&
+  !Array.isArray(value) &&
   secretReference(value) === undefined;
 
-/** The names of the settings that hold the value of a secret, at any depth. */
-function heldSecrets(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(heldSecrets);
+/** Whether the part `name` of a value, or of a login, holds the value of a secret. */
+const holdsSecret = (name: string, value: unknown, login = false): boolean =>
+  inClear(value) &&
+  (login ? !LOGIN.has(name.toLowerCase()) : namesASecret(name) && !opensALogin(name, value));
+
+interface Held {
+  readonly name: string;
+  readonly reason: "secret" | "address";
+}
+/** The settings that hold the value of a secret, at any depth, and the addresses that do. */
+export function heldSecrets(value: unknown, at = "", login = false): Held[] {
+  if (Array.isArray(value)) return value.flatMap((item) => heldSecrets(item, at));
+  if (typeof value === "string" && holdsCredentials(value))
+    return [{ name: at, reason: "address" }];
   if (typeof value !== "object" || value === null) return [];
+  if (secretReference(value) !== undefined) return [];
   return Object.entries(value).flatMap(([name, inner]) =>
-    holdsSecret(name, inner) ? [name] : heldSecrets(inner),
+    holdsSecret(name, inner, login)
+      ? [{ name, reason: "secret" as const }]
+      : heldSecrets(inner, name, opensALogin(name, inner)),
   );
 }
 
 /** A value with the secrets it holds emptied: the page never has them, and they have to be named. */
-function withoutSecrets(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutSecrets);
+function withoutSecrets(value: unknown, login = false): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutSecrets(item));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.entries(value).map(([name, inner]) => [
       name,
-      holdsSecret(name, inner) ? "" : withoutSecrets(inner),
+      holdsSecret(name, inner, login) ? "" : withoutSecrets(inner, opensALogin(name, inner)),
     ]),
   );
 }
@@ -227,7 +264,11 @@ function rowOf(name: string, value: unknown): Row {
   if (holdsSecret(name, value)) return { ...row, type: "secret" };
   if (typeof value === "string") return { ...row, value };
   if (typeof value === "number") return { ...row, type: "number", value: String(value) };
-  return { ...row, type: "json", value: JSON.stringify(withoutSecrets(value), null, 2) };
+  return {
+    ...row,
+    type: "json",
+    value: JSON.stringify(withoutSecrets(value, opensALogin(name, value)), null, 2),
+  };
 }
 
 /** The row of a known setting, or undefined when its value is not what the setting takes. */
@@ -272,7 +313,7 @@ export function draftOf(kind: EndpointKind, settings: Settings): SettingsDraft {
 
 /** Why the rows cannot be saved, with the setting to change. */
 export interface SettingsProblem {
-  readonly reason: "secret" | "secretName" | "number" | "json" | "twice" | "noName";
+  readonly reason: "secret" | "address" | "secretName" | "number" | "json" | "twice" | "noName";
   readonly name: string;
   /** The row to change: the name of a known setting, or the place of another one. */
   readonly row: string | number;
@@ -332,7 +373,7 @@ export function settingsOf(
     const read = readRow(row);
     if (typeof read === "string") return problem(read);
     const [held] = heldSecrets({ [name]: read.value });
-    if (held !== undefined) return problem("secret", held);
+    if (held !== undefined) return problem(held.reason, held.name);
     entries.push([name, read.value]);
   }
   return { settings: Object.fromEntries(entries) as Settings };

@@ -1,6 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { ChangedSinceNotice, useRecord } from "../../changed-since.tsx";
 import { changesOf } from "../../changes.ts";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../../focus.tsx";
@@ -315,6 +316,23 @@ function OtherField({
   );
 }
 
+/** The fields of the form, each known setting being one: two people may change two of them. */
+const KNOWN = "known.";
+interface FormFields {
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly others: readonly Row[];
+  readonly [known: `known.${string}`]: Row;
+}
+const formFields = (name: string, enabled: boolean, draft: SettingsDraft): FormFields => ({
+  name,
+  enabled,
+  others: draft.others,
+  ...Object.fromEntries(
+    Object.entries(draft.known).map(([setting, row]) => [`${KNOWN}${setting}`, row]),
+  ),
+});
+
 /**
  * Creates an endpoint, or changes one: its name, its settings and whether it is enabled. Each
  * setting is sent in the type the connectors decode (#587): a port as a number, a password as the
@@ -359,6 +377,25 @@ export function EndpointForm({
 
   const held = { name, kind, partnerId, enabled, draft };
   const keep = useFormGuard(held);
+  const { record, changed, onRefused } = useRecord(endpoint, {
+    heldOf: (of) =>
+      formFields(of?.name ?? "", of?.enabled ?? true, draftOf(kind, of?.settings ?? {})),
+    read: async () => {
+      const { items } = await queryClient.fetchQuery({
+        queryKey: ["endpoints", environment],
+        queryFn: () => api.listEndpoints({ params: { environment } }),
+      });
+      return items.find(({ id: of }) => of === endpoint?.id);
+    },
+    take: (next) => {
+      setName(next.name);
+      setEnabled(next.enabled);
+      const known = Object.entries(next).flatMap(([field, row]) =>
+        field.startsWith(KNOWN) ? [[field.slice(KNOWN.length), row]] : [],
+      );
+      setDraft({ others: next.others, known: Object.fromEntries(known) });
+    },
+  });
 
   const form = useRef<HTMLFormElement>(null);
   const focusNext = useFocusNext();
@@ -376,7 +413,7 @@ export function EndpointForm({
 
   const save = useMutation({
     mutationFn: async (settings: Settings) => {
-      if (endpoint === undefined) {
+      if (record === undefined) {
         return api.createEndpoint({
           params: { environment },
           body: {
@@ -387,10 +424,14 @@ export function EndpointForm({
           },
         });
       }
-      const body = changesOf(endpoint, { name: name.trim(), settings, enabled });
-      if (body === undefined) return endpoint;
-      return api.updateEndpoint({ params: { environment, id: endpoint.id }, body });
+      const changes = changesOf(record, { name: name.trim(), settings, enabled });
+      if (changes === undefined) return record;
+      return api.updateEndpoint({
+        params: { environment, id: record.id },
+        body: { ...changes, expectedUpdatedAt: record.updatedAt },
+      });
     },
+    onError: (error) => onRefused(error, formFields(name, enabled, draft)),
     onSuccess: () => {
       keep(held);
       return queryClient.invalidateQueries({ queryKey: ["endpoints", environment] });
@@ -545,7 +586,34 @@ export function EndpointForm({
           {et(`endpointForm.problem.${problem.reason}`, { name: problem.name })}
         </p>
       )}
-      {save.isError && <ProblemMessage error={save.error} message="endpoints.saveError" />}
+      {save.isError &&
+        (changed === undefined ? (
+          <ProblemMessage error={save.error} message="endpoints.saveError" />
+        ) : (
+          <ChangedSinceNotice
+            changed={changed}
+            labelOf={(field) =>
+              field === "name"
+                ? t("endpoints.column.name")
+                : field === "enabled"
+                  ? t("endpoints.column.status")
+                  : field === "others"
+                    ? et("endpointForm.others")
+                    : field.slice(KNOWN.length)
+            }
+            textOf={(field, now) => {
+              if (field === "name") return now.name;
+              if (field === "enabled")
+                return t(now.enabled ? "endpoints.enabled" : "endpoints.disabled");
+              const rows = field === "others" ? now.others : [now[field]];
+              return (
+                rows
+                  .flatMap((row) => (row === undefined ? [] : [`${row.name}: ${row.value}`]))
+                  .join(", ") || t("changed.none")
+              );
+            }}
+          />
+        ))}
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
           {t(save.isPending ? "form.saving" : "form.save")}

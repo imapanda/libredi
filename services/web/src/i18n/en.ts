@@ -117,6 +117,14 @@ export const en = {
   "form.save": "Save",
   "form.saving": "Saving…",
   "form.cancel": "Cancel",
+  "changed.since":
+    "Not saved yet: someone else changed this while you had it open ({fields}). What you typed is still here, and the rest is now as they left it. Check it, then save again.",
+  "changed.elsewhere":
+    "Not saved yet: someone else changed this while you had it open, in something this form does not show, and which stays. What you typed is still here: save again.",
+  "changed.both":
+    "You both changed these: saving puts what you typed in place of what there is now.",
+  "changed.now": "{field}, now:",
+  "changed.none": "nothing",
   "form.discard": "What you typed in the form is not saved. Lose it?",
   "form.saved": "“{name}” is saved.",
   "partners.title": "Partners",

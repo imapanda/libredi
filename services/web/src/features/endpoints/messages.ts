@@ -12,7 +12,7 @@ export const endpointsEn = {
   "endpointForm.fixed":
     "{kind}, {partner}. Neither changes: create another endpoint for another kind or partner.",
   "endpointForm.enabled":
-    "Enabled (when off, the files received through it are refused and set aside)",
+    "Enabled (when off, the files that come through it wait where they are, and come in once it is on again)",
   "endpointForm.settingsHint":
     "The connectors transfer files with their own configuration (connectors.json), which names the endpoint by its name. What is saved here is what the connection test uses and, for the largest file accepted, what the API applies: change both.",
   "endpointForm.missing": "To be tested, its settings still need {settings}.",
@@ -66,6 +66,8 @@ export const endpointsEn = {
   "endpointForm.no": "No",
   "endpointForm.problem.secret":
     "The setting “{name}” has the value of a secret: remove the value and give the name of the secret instead.",
+  "endpointForm.problem.address":
+    "The setting “{name}” is an address with a password or a user in it: take them out, and name the secret in a setting of its own.",
   "endpointForm.problem.secretName": "Give the name of the secret of the setting “{name}”.",
   "endpointForm.problem.number": "The setting “{name}” needs a number.",
   "endpointForm.problem.json": "The setting “{name}” is not valid JSON.",

@@ -27,3 +27,34 @@ export function changesOf<T extends object>(
   ) as Partial<T>;
   return Object.keys(changes).length === 0 ? undefined : changes;
 }
+
+/**
+ * What a form holds once the record it was `opened` with is another one, `now`: what was changed in
+ * the form stays, and the rest follows the record. With the fields someone else changed, and those
+ * both did, to another value.
+ */
+export function rebased<T extends object>(
+  held: T,
+  opened: T,
+  now: T,
+): {
+  readonly held: T;
+  readonly theirs: readonly (keyof T & string)[];
+  readonly both: readonly (keyof T & string)[];
+} {
+  const keys = [
+    ...new Set([...Object.keys(now), ...Object.keys(opened), ...Object.keys(held)]),
+  ] as (keyof T & string)[];
+  const differ = (a: unknown, b: unknown) => canonical(a) !== canonical(b);
+  const theirs = keys.filter((key) => differ(now[key], opened[key]));
+  const mine = (key: keyof T) => differ(held[key], opened[key]);
+  return {
+    held: Object.fromEntries(
+      keys
+        .map((key) => [key, mine(key) ? held[key] : now[key]] as const)
+        .filter(([, value]) => value !== undefined),
+    ) as T,
+    theirs,
+    both: theirs.filter((key) => mine(key) && differ(held[key], now[key])),
+  };
+}

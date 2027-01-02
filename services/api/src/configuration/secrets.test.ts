@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { keyringFrom, open, type SealKey, sealKeyOf } from "@libredi/secrets";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
@@ -11,7 +12,7 @@ import {
   sealKeyFromEnv,
   secretContext,
 } from "./secrets.ts";
-import { ConfigurationService } from "./service.ts";
+import { ConfigurationService, checkSettings } from "./service.ts";
 
 // Fictitious private sealing keys, for tests only.
 const K1 = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
@@ -433,6 +434,23 @@ describe("the settings of an endpoint", () => {
         settings,
       });
     }
+  });
+
+  // The console's form refuses the same ones before it sends them (services/web, settings.test.ts).
+  it.each(
+    (
+      JSON.parse(
+        readFileSync(
+          new URL("../../../../packages/contracts/src/secret-setting-cases.json", import.meta.url),
+          "utf8",
+        ),
+      ) as { cases: { settings: Record<string, unknown>; held: string | null }[] }
+    ).cases,
+  )("hold a secret or not, as the console says: $settings", ({ settings, held }) => {
+    const check = () => checkSettings(settings);
+    if (held === null) expect(check).not.toThrow();
+    // The setting is named by its path: `auth.pin`, `proxy[0]`.
+    else expect(check).toThrow(new RegExp(`"(.+\\.)?${held}(\\[\\d+\\])*(\\.\\w+)?"`));
   });
 
   it("are checked on an update too", async () => {
