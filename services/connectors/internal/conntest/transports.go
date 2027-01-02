@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
@@ -22,6 +23,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 )
 
 // tlsStep probes the certificate of target through a verified handshake.
@@ -29,6 +31,9 @@ func (r *run) tlsStep(target certcheck.Target, now time.Time) bool {
 	return r.step("tls", func(s *Step) string {
 		deadline, _ := r.ctx.Deadline()
 		f, err := certcheck.Probe(r.ctx, target, time.Until(deadline))
+		if errors.Is(err, replies.ErrTooLong) {
+			return replies.Code
+		}
 		if err != nil {
 			return timeoutOr(r.ctx, "TLS_FAILED")
 		}
@@ -141,24 +146,23 @@ func (t *Tester) sftp(r *run, req Request) error {
 	// Close the connection itself when done: a polite SFTP close could wait on a server
 	// that never answers, past the time the test has.
 	defer func() { _ = conn.Close() }()
-	session, err := remote.NewSFTPSession(client)
+	sc, err := sftp.NewClient(client)
 	if err != nil {
 		r.step("list", func(*Step) string { return "LIST_FAILED" })
 		return nil
 	}
-	defer func() { _, _ = conn.Close(), session.Close() }()
 	dir := s.Dir
 	if dir == "" {
 		dir = "."
 	}
 	if !r.step("list", func(st *Step) string {
-		entries, err := session.List(dir)
+		infos, err := sc.ReadDir(dir)
 		if err != nil {
 			return fsCode(err, "LIST_FAILED")
 		}
 		n := 0
-		for _, e := range entries {
-			if !e.Dir {
+		for _, fi := range infos {
+			if fi.Mode().IsRegular() {
 				n++
 			}
 		}
@@ -169,12 +173,12 @@ func (t *Tester) sftp(r *run, req Request) error {
 	}
 	r.step("write", func(*Step) string {
 		name := path.Join(dir, testName())
-		f, err := session.Create(name)
+		f, err := sc.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 		if err != nil {
 			return fsCode(err, "WRITE_FAILED")
 		}
 		_, werr := f.Write([]byte("libredi connection test\n"))
-		if err := errors.Join(werr, f.Close(), session.Remove(name)); err != nil {
+		if err := errors.Join(werr, f.Close(), sc.Remove(name)); err != nil {
 			return fsCode(err, "WRITE_FAILED")
 		}
 		return ""
@@ -359,6 +363,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		if err != nil {
 			return connectFailure(r.ctx, err)
 		}
+		raw = r.limit(raw, replies.Reply)
 		if d, ok := r.ctx.Deadline(); ok {
 			_ = raw.SetDeadline(d)
 		}

@@ -101,6 +101,17 @@ poll (at most 8 such cuts a poll). A message within the limit is held while it i
 an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
 reported once.
 
+What a server answers is limited too, apart from the content of files, because it is held in
+memory:
+
+- 1 MiB for the reply to a command or a greeting;
+- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
+  longer one fails the poll, or the connection test, and the folder needs sorting out at its
+  source: move the files already processed elsewhere (`poll.moveTo`).
+
+The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
+deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
 drop folder that finds a file under its name compares the sizes, then the SHA-256: the same
@@ -562,12 +573,8 @@ service restarted; this check then reads the key the server presents and alerts 
   again. No goroutine stays stuck on the dead connection.
 - **A poll is bounded three times:**
   - by `PollTimeout` (10 minutes);
-  - by the listing of the folder: 100,000 entries or 64 MiB at most, over SFTP and FTP. Beyond, the
-    poll fails with `LISTING_TOO_LARGE` and takes nothing: archive or remove the files that stay in
-    the folder, or poll another one. The listings of the polls that run at one moment share
-    64 MiB too, those under 1 MiB (some thousands of files) apart: a larger one that finds no room
-    fails with `LISTINGS_TOO_LARGE`, and is listed again at the next poll. An FTP server's answer to
-    one command is bounded too, 1 MiB;
+  - by what a server may answer: 4 MiB and 50,000 entries for the listing of the folder
+    (`ANSWER_TOO_LONG`, [above](#in-compose));
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
     file the one before took, so names that sort first do not keep the others waiting. The

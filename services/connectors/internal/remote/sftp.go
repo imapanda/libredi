@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -255,11 +256,9 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		if err != nil {
 			return nil, err
 		}
-		// ssh.ClientConfig.Timeout only covers the TCP connection: bound the handshake too,
-		// by the timeout and by ctx.
+		// ssh.ClientConfig.Timeout only covers the TCP connection: bound the handshakes of SSH and
+		// of SFTP too, by the timeout and by ctx, until the session is the caller's to close.
 		conn.until.Store(time.Now().Add(timeout).UnixNano())
-		// Until the SFTP session is open: a server whose sftp process hangs answers the handshake,
-		// then nothing more.
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stop()
 		sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshConfig)
@@ -268,13 +267,14 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			return nil, noPinnedType(addr, err)
 		}
 		client := ssh.NewClient(sshConn, chans, reqs)
-		s, err := newSFTPSession(client)
+		sc, err := sftp.NewClient(client)
 		if err != nil {
 			_ = conn.Close()
+			_ = client.Close()
 			return nil, err
 		}
-		s.conn = conn
 		conn.until.Store(0)
+		s := &sftpSession{c: sc, ssh: client, conn: conn, done: make(chan struct{})}
 		go s.keepAlive(timeout / 3)
 		return s, nil
 	}, nil
@@ -314,57 +314,11 @@ func knownHostKey(known ssh.HostKeyCallback) ssh.HostKeyCallback {
 }
 
 type sftpSession struct {
-	c     *sftp.Client
-	ssh   *ssh.Client
-	conn  net.Conn // under ssh; nil when the caller closes it
-	done  chan struct{}
-	once  sync.Once
-	bound listingBound
-}
-
-// NewSFTPSession opens an SFTP session on an SSH connection already authenticated, with the bounds
-// of a poll. The caller closes the connection.
-func NewSFTPSession(client *ssh.Client) (Session, error) {
-	s, err := newSFTPSession(client)
-	if err != nil {
-		return nil, err // not a nil *sftpSession in a Session
-	}
-	return s, nil
-}
-
-func newSFTPSession(client *ssh.Client) (*sftpSession, error) {
-	s := &sftpSession{ssh: client, done: make(chan struct{})}
-	var err error
-	if s.c, err = boundedClient(client, &s.bound); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-// boundedClient is sftp.NewClient over a stream that stops at the bounds of a listing.
-func boundedClient(client *ssh.Client, bound *listingBound) (*sftp.Client, error) {
-	session, err := client.NewSession()
-	if err != nil {
-		return nil, err
-	}
-	in, err := session.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	out, err := session.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	diagnostics, err := session.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := session.RequestSubsystem("sftp"); err != nil {
-		return nil, err
-	}
-	// Read and dropped, as sftp.NewClient does: left unread, it would fill the window of the channel.
-	go func() { _, _ = io.Copy(io.Discard, diagnostics) }()
-	return sftp.NewClientPipe(&listingPackets{Reader: out, bound: bound}, in)
+	c    *sftp.Client
+	ssh  *ssh.Client
+	conn *idleConn
+	done chan struct{}
+	once sync.Once
 }
 
 // keepAlive sends an SSH keepalive every interval. The answers keep an idle but healthy
@@ -386,14 +340,13 @@ func (s *sftpSession) keepAlive(interval time.Duration) {
 	}
 }
 
-// List lists a folder of at most MaxListedFiles entries (ErrListingTooLarge beyond,
-// ErrListingsTooLarge when other large ones are listed).
 func (s *sftpSession) List(dir string) ([]Entry, error) {
-	s.bound.start()
+	// ReadDir holds every entry the server sends.
+	s.conn.Allow(replies.Listing)
 	infos, err := s.c.ReadDir(dir)
-	if passed := s.bound.stop(); passed != nil {
-		_ = s.Close() // the stream ends where the bound was passed
-		return nil, passed
+	s.conn.Allow(replies.Unlimited)
+	if s.conn.Exceeded() || len(infos) > replies.Entries {
+		return nil, fmt.Errorf("listing: %w (%d MiB or %d entries)", replies.ErrTooLong, replies.Listing>>20, replies.Entries)
 	}
 	if err != nil {
 		return nil, err
@@ -445,19 +398,13 @@ func (s *sftpSession) Rename(from, to string) error { return s.c.Rename(from, to
 func (s *sftpSession) Remove(p string) error { return s.c.Remove(p) }
 
 func (s *sftpSession) Close() error {
-	s.bound.end()
 	var err error
 	s.once.Do(func() {
 		close(s.done)
-		if s.conn != nil {
-			// The connection first: closing the channel waits for the server to end it, which a
-			// server that hangs never does.
-			_ = s.conn.Close()
-			_ = s.c.Close() // which the closed connection makes fail
-			_ = s.ssh.Close()
-			return
-		}
-		err = errors.Join(s.c.Close(), s.ssh.Close())
+		// The connection first: the two others wait for the server to end its side, which it may
+		// never do. They then only release what they hold.
+		err = s.conn.Close()
+		_, _ = s.c.Close(), s.ssh.Close()
 	})
 	return err
 }
