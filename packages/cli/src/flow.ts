@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
+import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import type { EnvelopeSettings } from "@libredi/edifact";
 import {
   type CsvFormat,
@@ -20,7 +21,7 @@ import { contractProblem } from "./contract.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { reason } from "./plain.ts";
 import { InputError, type LoadedOverrides, readOverridesFiles } from "./registries.ts";
-import { missingIn, type Shape, shapeOfMapping, shapeOfSchema } from "./shape.ts";
+import { missingIn, type Schema, type Shape, shapeOfMapping, shapeOfSchema } from "./shape.ts";
 
 /*
  * A flow file (contracts/flow): which mappings and which ERP format a conversion chains, the
@@ -164,26 +165,11 @@ function checkChain(mappings: readonly MappingDocument[], files: readonly string
   return partner;
 }
 
-/** The file of each canonical document type in contracts/canonical/v1. */
-const CANONICAL_FILES: Readonly<Record<string, string>> = {
-  order: "order",
-  orderResponse: "order-response",
-  despatchAdvice: "despatch-advice",
-  invoice: "invoice",
-};
-
 /** What a canonical document of a type holds. */
-async function canonicalShape(documentType: string): Promise<Shape> {
-  const file = CANONICAL_FILES[documentType];
-  if (file === undefined) return undefined;
-  const read = async (name: string) =>
-    JSON.parse(
-      await readFile(
-        new URL(`../../../contracts/canonical/v1/${name}.schema.json`, import.meta.url),
-        "utf8",
-      ),
-    );
-  return shapeOfSchema(await read(file), await read("common"));
+function canonicalShape(documentType: string): Shape {
+  const { common, documents } = canonicalSchemas;
+  const schema = Object.hasOwn(documents, documentType) ? documents[documentType] : undefined;
+  return schema && shapeOfSchema(schema as Schema, common as Schema);
 }
 
 /**
@@ -227,19 +213,19 @@ function formatProperties(format: ErpFormat): Set<string> | null {
  * for each value further down that is not there: such a column is empty in every file, or what it
  * holds goes nowhere, and no conversion fails for it.
  */
-async function checkFormat(
+function checkFormat(
   format: ErpFormat,
   formatFile: string,
   mappings: readonly MappingDocument[],
   files: readonly string[],
   direction: "inbound" | "outbound",
-): Promise<string[]> {
+): string[] {
   const properties = formatProperties(format);
   const next = direction === "inbound" ? mappings.length - 1 : 0;
   const erp = mappings.length > 1 ? (mappings[next] as MappingDocument) : undefined;
   if (erp === undefined) {
     const documentType = (mappings[0] as MappingDocument).flow.canonical.documentType;
-    const shape = await canonicalShape(documentType);
+    const shape = canonicalShape(documentType);
     const canonical = shape !== undefined && "names" in shape ? shape.names : new Map();
     const unknown = [...(properties ?? [])].filter((name) => !canonical.has(name));
     if (unknown.length > 0) {
@@ -342,7 +328,7 @@ export async function loadFlow(path: string): Promise<Flow> {
   if (unreadable !== undefined) {
     throw new FlowError(`${flow.format}: an outbound flow reads ERP files, and ${unreadable}`);
   }
-  const warnings = await checkFormat(format, flow.format, mappings, flow.mappings, direction);
+  const warnings = checkFormat(format, flow.format, mappings, flow.mappings, direction);
 
   // What the schema cannot say: what depends on the direction, which the partner mapping gives.
   if (direction === "inbound" && flow.envelope !== undefined) {
