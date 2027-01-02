@@ -144,12 +144,17 @@ func TestConsumerGoesOnAfterAJobItCannotGiveUp(t *testing.T) {
 			q := &silent{Memory: &Memory{Now: clk.Now}, times: map[string]int{"dead letter": 1}}
 			send(t, q, `"first"`)
 			before(t, q, clk)
-			send(t, q, `"second"`)
 			ran := make(chan struct{})
 			c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { close(ran); return nil },
 				func(o *Options) { o.Concurrency, o.MaxAttempts, o.Heartbeat = 1, 2, -1 })
 			c.Start()
 			defer c.Stop(time.Second)
+			eventually(t, "the dead letter under way", func() bool {
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				return q.times["dead letter"] == 0
+			})
+			send(t, q, `"second"`) // not before: the queue could give it first
 			select {
 			case <-ran:
 			case <-time.After(30 * time.Second):
