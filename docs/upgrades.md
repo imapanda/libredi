@@ -113,6 +113,24 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
   After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
   counts the refused ones by reason, and the same page says what each reason asks for.
+- **Stored secrets** (migration 0022, #790): a password or key that an admin stored with 1.0.0-rc.1
+  does not open with the new version, and the connectors stop at their start when their
+  configuration names it. The `secrets` check
+  ([`scripts/upgrade-checks/secrets.sql`](../scripts/upgrade-checks/secrets.sql)) lists them, used or
+  not. Before the upgrade, for each one that the connectors use:
+  1. put its value in a file of `config/secrets/`, readable by its owner only;
+  2. in `config/connectors/connectors.json`, write `{"file": "/etc/libredi/secrets/<name>"}` in place
+     of `{"stored": "<field>"}`;
+  3. `docker compose restart connectors`. Not `up`: once `install.sh` has put the files of the new
+     version in place, `up` would start 1.0.0-rc.1 with the settings of the new version, without the
+     key that opens the other stored secrets.
+
+  Then remove every stored value, used or not (the console's *Endpoints* page). Libredi never shows
+  one: if nobody kept it, ask the partner for it again, or for a new one. Store them again, or any
+  other, only after the upgrade.
+- **The configuration of the connectors**: no check reads it before the upgrade. The new version
+  refuses `deliver.concurrency` over 16, which 1.0.0-rc.1 took, and stops at its start: lower it
+  first.
 - **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
   take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
   one folder: such a configuration started before, and each file went to whichever looked first.
@@ -128,8 +146,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   nothing: upgrade both together, or the jobs of the other environment go on failing after
   `deliver.foreignWait`.
 - **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
-  while the services are stopped, about a minute for two million messages, and then `migrate` asks
-  you to accept that time ([what the start does](#what-the-start-does)). It needs the
+  while the services are stopped, about a minute for two million messages; over five minutes,
+  `migrate` asks you to accept it first ([what the start does](#what-the-start-does)). It needs the
   extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
   that runs the migrations must be able to create it. A message that failed without a recorded error
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
@@ -225,8 +243,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409
   (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
 
-The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
-mailbox and does not run the recheck of the mappings.
+The [upgrade drill](#the-upgrade-drill) runs the checks and fixes the sender they list; it has no
+mailbox and no stored secret, and does not run the recheck of the mappings.
 
 ### An installation made by install.sh
 
@@ -251,6 +269,14 @@ hold the large tables, and stops there when that is over the limit
 (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it), stops the services that take files, backs
 up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
 install](install.md#upgrades)).
+
+While it is stopped before the backup, the folder has the files of the new version: restart a
+service with `docker compose restart`, not `up`. To give the upgrade up instead and put the files of
+your version back, run `install.sh --upgrade --allow-downgrade --accept-checks` with the version you
+have and the same backup options: nothing was migrated, so no restore is needed, and your version
+already runs on what its own checks may list. To have the answer before anything is replaced, unpack
+the release in a folder of its own and run its checks on your installation (they only read):
+`LIBREDI_STACK_DIR=~/libredi sh <folder of the release>/scripts/check-upgrade.sh`.
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -313,6 +339,14 @@ do not start. Then either:
 - fix the cause and start again. An error about a lock means that another session uses a table:
   `migrate` has already tried five times, so find that session (`pg_stat_activity`) and end it;
 - or start the version you came from again. Its database has not changed, so no restore is needed.
+  With `install.sh`, give the version you came from and the same backup options as before; do not
+  change `LIBREDI_VERSION` in `.env` by hand, or the next upgrade would count on the backup of this
+  one:
+
+  ```bash
+  sh install.sh --upgrade --allow-downgrade --version v<earlier version> --dir ~/libredi \
+    --backup-recipients /etc/libredi/backup-recipients.txt
+  ```
 
 Trust the error over this page: it says "Nothing was changed" only when that is so. After the
 migrations, `migrate` sets the environments and the login roles; if that fails, it says that the
@@ -320,12 +354,18 @@ migrations are applied, and the earlier version cannot go on with that database:
 
 **When it would take long**: an index or a check on a table that grows with the traffic reads it
 whole, and nothing can write to that table until the end of the upgrade. `migrate` estimates that
-time from the one its author measured and from the rows of your database. Over 60 seconds, it
-refuses to start, and says the time and what to set to accept it, in `.env` or for one start:
+time from the one its author measured and from the rows of your database: an index on 2 million
+messages takes from 1 to 13 seconds. Over 5 minutes, it refuses to start, and says the time and what
+to set to accept it, in `.env` or for one start:
 
 ```bash
-LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300 docker compose up --wait
+LIBREDI_MIGRATE_MAX_WAIT_SECONDS=900 docker compose up --wait
 ```
+
+`install.sh` gives the new version 10 minutes to start. When the migrations take longer, it says that
+the stack did not start, while `migrate` goes on: wait for its end
+(`docker compose logs --follow migrate`), then run the same command again, which goes on from there
+without a second backup.
 
 From a git checkout, you can know it before you stop anything, once the images of the new version are
 built (step 3) and while the old version runs. It only reads, and exits with 1 over the limit:
@@ -453,6 +493,7 @@ say to run the script.
 
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
+| `secrets` | Migration 0022 | Each secret of an endpoint stored in the format of 1.0.0-rc.1, which no service of the new version opens: its environment, its endpoint and its field, never its value. | If the connectors use it, give them its value in a file, as [above](#running-an-upgrade). Then remove the stored value, used or not. Store it again after the upgrade if you wish. |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
 | `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
 | `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |

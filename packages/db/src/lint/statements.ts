@@ -73,7 +73,6 @@ const SAME_FOR_EVERY_ROW: ReadonlySet<string> = new Set([
 const HARMLESS: ReadonlySet<string> = new Set([
   "CommentStmt",
   "CompositeTypeStmt",
-  "CreateDomainStmt",
   "CreateEnumStmt",
   "CreateSeqStmt",
   "CreateStatsStmt",
@@ -142,6 +141,8 @@ const OWNER_PRIVILEGES = new Set(["truncate", "references", "trigger", "maintain
 export interface Known {
   readonly tables: Set<string>;
   readonly functions: Set<string>;
+  /** The domains that check their values: a column of one is checked, and written, row by row. */
+  readonly checkedDomains: Set<string>;
 }
 
 /** One migration: what it has made so far, and what was there before it. */
@@ -343,12 +344,21 @@ export class Scope {
       const { selectStmt, withClause, onConflictClause, returningClause } = node.InsertStmt;
       return this.#reads([selectStmt, withClause, onConflictClause, returningClause]);
     }
-    if (
-      "SelectStmt" in node ||
-      "UpdateStmt" in node ||
-      "DeleteStmt" in node ||
-      "MergeStmt" in node
-    ) {
+    if ("CreateDomainStmt" in node) {
+      const { domainname, constraints } = node.CreateDomainStmt;
+      const name = (domainname ?? []).map(text).at(-1) ?? "";
+      if ((constraints ?? []).length > 0) this.#known.checkedDomains.add(name);
+      return [];
+    }
+    if ("DeleteStmt" in node) {
+      const { relation, whereClause } = node.DeleteStmt;
+      const table = tableName(relation);
+      const found = this.#reads(node);
+      // A large table is asked about already, for its time.
+      const isEmptied = whereClause === undefined && this.#existed(table) && !this.#large(table);
+      return isEmptied ? [...found, { rule: "contract-step", object: table }] : found;
+    }
+    if ("SelectStmt" in node || "UpdateStmt" in node || "MergeStmt" in node) {
       return this.#reads(node);
     }
     // A statement without a rule is not taken for a safe one.
@@ -411,12 +421,16 @@ export class Scope {
       }
       if (subtype === "AT_AddColumn" && existed && def !== undefined && "ColumnDef" in def) {
         const object = `${table}.${def.ColumnDef.colname}`;
-        for (const rule of addColumn(def.ColumnDef, large)) {
+        for (const rule of addColumn(def.ColumnDef, large, this.#known.checkedDomains)) {
           found.push({ rule, object, ...(large ? { table } : {}) });
         }
       }
       if (subtype === "AT_ChangeOwner" && SERVICES.has(newowner?.rolename ?? "")) {
         found.push({ rule: "excess-grant", object: `${table} to ${newowner?.rolename}` });
+      }
+      // Of a large table, it is asked about below, for its time.
+      if (subtype === "AT_AlterColumnType" && existed && !large) {
+        found.push({ rule: "contract-step", object: `${table}.${name}` });
       }
       if (!large) continue;
       if (!HARMLESS_CHANGES.has(subtype ?? "") && !REWRITES.has(subtype ?? "")) {
@@ -583,7 +597,11 @@ const REWRITES: ReadonlySet<string> = new Set([
 const SERIAL = /^(small|big)?serial[248]?$/;
 
 /** What adding a column does to the rows there already. */
-function addColumn(column: { typeName?: TypeName; constraints?: Node[] }, large: boolean): Rule[] {
+function addColumn(
+  column: { typeName?: TypeName; constraints?: Node[] },
+  large: boolean,
+  checkedDomains: ReadonlySet<string>,
+): Rule[] {
   const constraints = (column.constraints ?? []).flatMap((node) =>
     "Constraint" in node ? [node.Constraint] : [],
   );
@@ -599,7 +617,13 @@ function addColumn(column: { typeName?: TypeName; constraints?: Node[] }, large:
   }
   if (!large) return [...rules];
   const stored = generated !== undefined && generated.generated_kind !== "v";
-  if (serial || stored || find("CONSTR_IDENTITY") !== undefined || variesByRow(value?.raw_expr)) {
+  if (
+    serial ||
+    stored ||
+    find("CONSTR_IDENTITY") !== undefined ||
+    variesByRow(value?.raw_expr) ||
+    checkedDomains.has(typeName(column.typeName))
+  ) {
     rules.add("table-rewrite");
   }
   if (

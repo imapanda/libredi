@@ -40,7 +40,7 @@ export async function lintMigrations(
   allowed: readonly Allowance[] = ALLOWED,
 ): Promise<Finding[]> {
   await loadModule();
-  const known: Known = { tables: new Set(), functions: new Set() };
+  const known: Known = { tables: new Set(), functions: new Set(), checkedDomains: new Set() };
   const findings = migrations.flatMap((migration) => lintMigration(migration, known));
   const used = new Set<Allowance>();
   const judged = findings.map((finding) => {

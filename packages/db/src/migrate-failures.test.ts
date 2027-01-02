@@ -317,7 +317,7 @@ INSERT INTO worker.child VALUES (1);
       await add(
         LAST + 1,
         "reads_all",
-        `-- lint: allow unchecked-sql: 45 s on
+        `-- lint: allow unchecked-sql: 200 s on
 -- 1 rows of api.environments
 SELECT count(*) FROM api.environments;
 `,
@@ -326,10 +326,10 @@ SELECT count(*) FROM api.environments;
 
     it("is refused, with the time it takes and how to accept it", async () => {
       await expect(migrate(options())).rejects.toThrow(
-        /hold large tables for about 90 s, and 60 s are allowed: .* reads_all, 90 s on 2 rows of api\.environments\. Nothing was changed.*LIBREDI_MIGRATE_MAX_WAIT_SECONDS=90$/,
+        /hold large tables for about 400 s, and 300 s are allowed: .* reads_all, 400 s on 2 rows of api\.environments\. Nothing was changed.*LIBREDI_MIGRATE_MAX_WAIT_SECONDS=400$/,
       );
       expect(await state()).toEqual(before);
-      await migrate({ ...options(), maxWaitSeconds: 90 });
+      await migrate({ ...options(), maxWaitSeconds: 400 });
       expect((await state())?.versions).toContain(LAST + 1);
     });
 
@@ -348,7 +348,7 @@ SELECT count(*) FROM api.environments;
             name: "reads_all",
             table: "api.environments",
             rows: 2,
-            seconds: 90,
+            seconds: 400,
           },
         ]);
       });

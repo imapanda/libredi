@@ -40,10 +40,12 @@ const ATTEMPTS = 5;
 const LOCKED: ReadonlySet<string> = new Set(["55P03", "40P01"]);
 
 /**
- * How long an upgrade may hold the large tables, in seconds, before the runner asks first: what an
- * operator takes for a restart.
+ * How long an upgrade may hold the large tables, in seconds, before the runner asks first. The
+ * services are stopped meanwhile. An index on 2 million messages takes from 1 to 13 s (measured on
+ * 2027-01-01), so a release that adds a dozen of them goes through without a question, and
+ * scripts/install.sh gives the new version 10 minutes to start.
  */
-export const MAX_WAIT_SECONDS = 60;
+export const MAX_WAIT_SECONDS = 300;
 
 /**
  * The settings of the runner's session, which a migration may change for itself only. PostgreSQL
@@ -77,7 +79,7 @@ export interface MigrateOptions {
   readonly lockTimeoutMs?: number;
   /** How many times to try an upgrade that meets a lock, or a service that runs. Default 5. */
   readonly attempts?: number;
-  /** The time the missing migrations may hold large tables, in seconds. Default 60. */
+  /** The time the missing migrations may hold large tables, in seconds. Default 300. */
   readonly maxWaitSeconds?: number;
   /** Told of each migration as it starts, in a transaction that may still be undone. */
   readonly onStarted?: (migration: Migration) => void;
@@ -98,8 +100,6 @@ export interface MigrationPlan {
   /** The last version applied, 0 for an empty database. */
   readonly current: number;
   readonly missing: readonly Migration[];
-  /** Versions recorded in the database that this code does not have: a newer release ran. */
-  readonly unknown: readonly number[];
   /** What the missing migrations hold while they read or write it whole, and for how long. */
   readonly waits: readonly Wait[];
 }
@@ -171,7 +171,10 @@ export async function migrate(options: MigrateOptions): Promise<MigrateResult> {
   }
 }
 
-/** What `migrate` would do. It reads only, and does not wait for another runner. */
+/**
+ * What `migrate` would do, or the error of a database that it would refuse. It reads only, and does
+ * not wait for another runner.
+ */
 export async function planMigrations(options: MigrateOptions): Promise<MigrationPlan> {
   const migrations = await readMigrations(options.directory);
   return connected(options, async ({ client }) => {
@@ -258,8 +261,14 @@ async function plan(client: pg.Client, migrations: readonly Migration[]): Promis
       );
     }
   }
-  const known = new Set(migrations.map((m) => m.version));
   const current = rows.at(-1)?.version ?? 0;
+  const known = new Set(migrations.map((m) => m.version));
+  // What this version does not know may have changed what it relies on.
+  if (rows.some((row) => !known.has(row.version))) {
+    throw new MigrationError(
+      `a newer release has migrated this database (to ${current}, and this version knows up to ${migrations.at(-1)?.version ?? 0}): this version cannot run on it. Start that release again, or restore the backup taken before its upgrade`,
+    );
+  }
   const missing = migrations.filter((migration) => !done.has(migration.version));
   const late = missing.find((migration) => migration.version < current);
   if (late !== undefined) {
@@ -270,7 +279,6 @@ async function plan(client: pg.Client, migrations: readonly Migration[]): Promis
   return {
     current,
     missing,
-    unknown: rows.map((row) => row.version).filter((version) => !known.has(version)),
     waits: await estimateWait(client, missing),
   };
 }
@@ -281,17 +289,11 @@ async function upgrade(
   options: MigrateOptions,
 ): Promise<MigrateResult> {
   const { client } = session;
-  const { current, missing, unknown, waits } = await plan(client, migrations);
+  const { current, missing, waits } = await plan(client, migrations);
   const unchanged =
     current === 0
       ? "Nothing was changed: the database is still empty."
       : `Nothing was changed: the database is still at migration ${current}, and the version that ran on it can start again.`;
-  // What this version does not know may have changed what it relies on.
-  if (unknown.length > 0) {
-    throw new MigrationError(
-      `a newer release has migrated this database (to ${current}, and this version knows up to ${migrations.at(-1)?.version ?? 0}): this version cannot run on it. Start that release again, or restore the backup taken before its upgrade`,
-    );
-  }
   const services = missing.length === 0 || current === 0 ? [] : await connectedServices(client);
   if (services.length > 0) {
     const summary = `services of the version before are still connected (${services.join(", ")})`;

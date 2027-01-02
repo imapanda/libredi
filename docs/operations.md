@@ -1116,8 +1116,9 @@ docker compose ps
 
 A git checkout that builds its images upgrades by hand, with `scripts/check-upgrade.sh` before the
 backup ([a git checkout](upgrades.md#a-git-checkout)). The migrations run before the services take
-work, each in one transaction; if a step fails, stop the services, restore the backup and start the
-earlier version again ([rolling back](upgrades.md#rolling-back)).
+work, all in one transaction. If one fails, the database has not changed: start the earlier version
+again, without a restore ([what the start does](upgrades.md#what-the-start-does)). Once they have
+run, going back is a restore of the backup ([rolling back](upgrades.md#rolling-back)).
 
 ## A certificate or a host key
 
@@ -1234,8 +1235,10 @@ the command below prints it).
   again. The public key is not a secret.
 - **Values sealed before** the public sealing keys (`lsec1.`, under the former
   `LIBREDI_MASTER_KEYS`, which nothing reads any more) no longer open: the connectors stop at
-  start-up on one an endpoint names, saying to store it again. With the old master key and a
-  dump, though, they still open: after an upgrade from a version that had them,
+  start-up on one an endpoint names, saying to store it again. They are taken out of the way before
+  an upgrade, which the `secrets` check refuses while one is left
+  ([upgrades](upgrades.md#running-an-upgrade)). With the old master key and a dump, though, they
+  still open. On an installation upgraded without that check,
   1. list them, with the environment, id and name of each endpoint:
      `docker compose exec postgres psql -U libredi -d libredi -c "SELECT v.key, e.id, e.name,
      s.field FROM api.endpoint_secrets s JOIN api.endpoints e ON e.id = s.endpoint_id JOIN

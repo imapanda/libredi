@@ -219,10 +219,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     const migrations = await copy();
     await writeFile(join(migrations, file(LAST + 4, "newer")), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
-    await expect(migrate({ connection: database.url })).rejects.toThrow(
-      `a newer release has migrated this database (to ${LAST + 4}, and this version knows up to ${LAST})`,
-    );
-    expect((await planMigrations({ connection: database.url })).unknown).toEqual([LAST + 4]);
+    // The plan refuses it too: whoever asks it before an upgrade stops there.
+    for (const ask of [migrate, planMigrations]) {
+      await expect(ask({ connection: database.url })).rejects.toThrow(
+        `a newer release has migrated this database (to ${LAST + 4}, and this version knows up to ${LAST})`,
+      );
+    }
     expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
       applied: [],
     });

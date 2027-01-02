@@ -624,8 +624,10 @@ the newer database aside, then `--allow-downgrade`
 
 If the backup fails, the services that were stopped start again and nothing is migrated: fix the
 cause and run the same command again. A run stopped after the backup takes up where it was, without
-backing up twice. Keep the backup until the new version has run for a while: it is the way back to
-the earlier one ([rolling back](upgrades.md#rolling-back)).
+backing up twice. If a migration fails, the database has not changed, and the earlier version can run
+again as it was ([upgrades](upgrades.md#what-the-start-does)). Keep the backup until the new version
+has run for a while: once the migrations have run, it is the way back to the earlier one
+([rolling back](upgrades.md#rolling-back)).
 
 ## Everyday commands
 

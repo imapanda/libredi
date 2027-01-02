@@ -155,7 +155,7 @@ services:
       LIBREDI_API_DB_PASSWORD: ${LIBREDI_API_DB_PASSWORD:?LIBREDI_API_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_WORKER_DB_PASSWORD: ${LIBREDI_WORKER_DB_PASSWORD:?LIBREDI_WORKER_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_CONNECTORS_DB_PASSWORD: ${LIBREDI_CONNECTORS_DB_PASSWORD:?LIBREDI_CONNECTORS_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
-      # How long an upgrade may hold the large tables, 60 s unless set (docs/upgrades.md).
+      # How long an upgrade may hold the large tables, 300 s unless set (docs/upgrades.md).
       LIBREDI_MIGRATE_MAX_WAIT_SECONDS: ${LIBREDI_MIGRATE_MAX_WAIT_SECONDS:-}
     depends_on:
       postgres:

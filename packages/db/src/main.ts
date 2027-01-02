@@ -9,7 +9,7 @@
  *   LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
  *
  * With --plan, it changes nothing: it says what it would apply, and how long that would hold the
- * large tables. Over LIBREDI_MIGRATE_MAX_WAIT_SECONDS (60 by default), it refuses to start.
+ * large tables. Over LIBREDI_MIGRATE_MAX_WAIT_SECONDS (300 by default), it refuses to start.
  *
  * compose.yaml runs it as its `migrate` service, from the image of the api, before the services.
  * Exits with 1 when it cannot go on, 2 when its settings are wrong, 3 when the database failed.
@@ -44,10 +44,9 @@ function maxWaitFromEnv(): number {
 
 /** What the migrations would do, one line each. */
 async function printPlan(connection: string, maxWaitSeconds: number): Promise<void> {
-  const { current, missing, unknown, waits } = await planMigrations({ connection });
+  const { current, missing, waits } = await planMigrations({ connection });
   say(`the database is at migration ${current}, ${missing.length} to apply`);
   for (const migration of missing) say(`to apply: ${migration.version} ${migration.name}`);
-  if (unknown.length > 0) say(`the database also has ${unknown.join(", ")}, from a newer release`);
   for (const wait of waits) say(`holds a large table: ${describeWait(wait)}`);
   const seconds = Math.ceil(waits.reduce((sum, wait) => sum + wait.seconds, 0));
   if (seconds > maxWaitSeconds) {

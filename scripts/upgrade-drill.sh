@@ -257,21 +257,26 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/k
   --entrypoint age-keygen "$postgres_image" -y /keys/identity.txt >"$old/keys/recipients.txt"
 ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$old/keys/sign"
 # The services of the old version still run: the new version must refuse to migrate under them, and
-# change nothing (docs/upgrades.md, "Why the services stop").
+# change nothing (docs/upgrades.md, "Why the services stop"). Just after a release, it has nothing to
+# migrate, and nothing to refuse.
 count_applied="SELECT count(*) FROM libredi_migrations.applied"
 applied=$(query "$count_applied")
-if compose run --rm --no-deps migrate >"$old/early" 2>&1; then
-  cat "$old/early" >&2
-  echo "This version migrated the database while the services of $from were running" >&2
-  exit 1
+if [ "$(find packages/db/migrations -name '[0-9]*.sql' | wc -l | tr -d ' ')" -eq "$applied" ]; then
+  echo "No migration since $from: nothing to refuse while its services run."
+else
+  if compose run --rm --no-deps migrate >"$old/early" 2>&1; then
+    cat "$old/early" >&2
+    echo "This version migrated the database while the services of $from were running" >&2
+    exit 1
+  fi
+  if ! grep -q "services of the version before are still connected" "$old/early" ||
+    [ "$(query "$count_applied")" != "$applied" ]; then
+    cat "$old/early" >&2
+    echo "This version did not refuse, as it should, to migrate under the services of $from" >&2
+    exit 1
+  fi
+  echo "Migrating while the services of $from run is refused, and changes nothing."
 fi
-if ! grep -q "services of the version before are still connected" "$old/early" ||
-  [ "$(query "$count_applied")" != "$applied" ]; then
-  cat "$old/early" >&2
-  echo "This version did not refuse, as it should, to migrate under the services of $from" >&2
-  exit 1
-fi
-echo "Migrating while the services of $from run is refused, and changes nothing."
 # As the procedure does (docs/upgrades.md, "A git checkout", 4): the services that take files stop,
 # then the backup is the last state of the old version (its worker stopped already).
 compose stop api connectors sftp-gateway >/dev/null 2>&1 ||

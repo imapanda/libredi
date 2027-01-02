@@ -127,7 +127,7 @@ else
   # The master keys of an earlier version: nothing reads them, but with a dump they still open
   # the secrets sealed with them.
   if grep -q '^LIBREDI_MASTER_KEYS=..*' .env; then
-    echo "Warning: LIBREDI_MASTER_KEYS in .env is no longer read: the secrets of the endpoints are sealed to LIBREDI_SEAL_PUBLIC_KEY now. Store again each secret stored before, then remove that line and destroy every copy of the old key (docs/operations.md, the sealing keys)." >&2
+    echo "Warning: LIBREDI_MASTER_KEYS in .env is no longer read: the secrets of the endpoints are sealed to LIBREDI_SEAL_PUBLIC_KEY now. Before an upgrade from a version that read it, take the stored secrets out of the way (docs/upgrades.md, running an upgrade); after one, store again those still listed. Then remove that line and destroy every copy of the old key (docs/operations.md, the sealing keys)." >&2
   fi
   echo ".env already exists: kept, with the settings it had."
 fi
