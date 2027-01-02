@@ -76,6 +76,9 @@ function* open(schema: Schema, path: string): Generator<string> {
 const ANYTHING: Readonly<Record<string, string>> = {
   "create_endpoint.settings.*": "what each kind of endpoint needs is the connectors' to say",
   "update_endpoint.settings.*": "what each kind of endpoint needs is the connectors' to say",
+  "create_flow.settings.*": "a setting the contract has and this server does not know yet",
+  "create_flow.settings.acknowledgements.*": "the same",
+  "update_flow.settings.*": "create_flow says them: once is enough, and both check them",
   "run_mapping.input": "the message the mapping reads, of any shape",
   "create_mapping_version.document.fields.*.fields.*.*":
     "a field in a field: the schema is recursive, which some assistants do not take",
@@ -103,7 +106,11 @@ describe("the tools, as an assistant meets them", () => {
     ]);
     const texts = [
       ["the instructions", assistant.client.getInstructions() ?? ""],
-      ...tools.map((tool) => [tool.name, JSON.stringify(tool)]),
+      // The settings of a flow are in the words of their contracts.
+      ...tools.map((tool) => [
+        tool.name,
+        JSON.stringify(tool, (key, value: unknown) => (key === "settings" ? undefined : value)),
+      ]),
     ] as const;
     for (const [where, text] of texts) {
       for (const [word] of text.matchAll(/\b[a-z]+(?:_[a-z]+)+\b/g)) {
@@ -144,7 +151,10 @@ describe("the tools, as an assistant meets them", () => {
     for (const { name, inputSchema } of tools) {
       expect(inputSchema.additionalProperties, name).toBe(false);
     }
-    const anything = tools.flatMap(({ name, inputSchema }) => [...open(inputSchema, name)]);
+    const anything = tools
+      .flatMap(({ name, inputSchema }) => [...open(inputSchema, name)])
+      // What is made from a contract is as open as the contract is.
+      .filter((path) => !/^create_flow\.settings\.(format|envelope|parties)/.test(path));
     expect([...new Set(anything)].sort()).toEqual(Object.keys(ANYTHING).sort());
   });
 
@@ -158,7 +168,8 @@ describe("the tools, as an assistant meets them", () => {
 
   it("cost an assistant a bounded part of its context", () => {
     const size = JSON.stringify(tools).length;
-    expect(size).toBeLessThan(90_000);
+    // It grows with the contracts of the settings of a flow.
+    expect(size).toBeLessThan(100_000);
   });
 });
 

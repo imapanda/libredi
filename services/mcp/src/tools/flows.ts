@@ -26,7 +26,7 @@ import {
   type Toolbox,
   testEnvironment,
 } from "../tool.ts";
-import { FORMAT_EXAMPLE, flowSettings } from "./flow-settings.ts";
+import { FORMAT_EXAMPLE, flowSettings, sameSettings } from "./flow-settings.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
 type FlowPatch = Parameters<LibrediApi["updateFlow"]>[0]["body"];
@@ -222,7 +222,10 @@ export function registerFlowTools(tools: Toolbox): void {
       destinationEndpointId: fields.destinationEndpointId.optional(),
       validation: fields.validation.optional(),
       acknowledgement: fields.acknowledgement.optional(),
-      settings: fields.settings.optional(),
+      settings: sameSettings
+        .optional()
+        .describe("The settings whole, as create_flow takes them: read them with get_flow first.")
+        .meta({ examples: [{ format: FORMAT_EXAMPLE }] }),
       enabled: fields.enabled.optional(),
       mappings: chain.optional(),
     },
