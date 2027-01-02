@@ -27,13 +27,12 @@ export {
   PermanentError,
   type ProcessOptions,
   processJobs,
-  type RedriveOptions,
   type RetryPolicy,
-  redrive,
   retryDelaySeconds,
   type SendOptions,
   type SqlClient,
   sendJob,
   UnavailableError,
 } from "./queue.ts";
+export { type RedriveOptions, redrive } from "./redrive.ts";
 export { type QueueState, type QueueStateOptions, queueState } from "./state.ts";

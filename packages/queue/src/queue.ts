@@ -4,6 +4,7 @@ import {
   type ClaimedRow,
   Claims,
   GROUP_HEADER,
+  leasesOfARetry,
   queueIndexes,
   queueTable,
   TIMEOUTS_HEADER,
@@ -133,7 +134,8 @@ export const deadLetterQueue = (queue: string): string => `${queue}_dlq`;
 
 const QUEUE_NAME = /^[a-z][a-z0-9_]{0,40}$/;
 
-function checkName(queue: string): void {
+/** Refuses what is not the name of a queue: names go into the text of statements. */
+export function checkName(queue: string): void {
   if (!QUEUE_NAME.test(queue)) {
     throw new Error(
       `${JSON.stringify(queue)} is not a queue name: lower case letters, digits and _`,
@@ -337,7 +339,10 @@ export interface DeadLetter {
 }
 
 export interface ProcessOptions {
-  /** Seconds a job read stays hidden from other readers. Longer than a handler takes. Default 30. */
+  /**
+   * Seconds a job read stays hidden from other readers, its lease: longer than a handler takes.
+   * Default 30. A job read before is hidden for up to twice as long, at random.
+   */
   readonly visibilitySeconds?: number;
   /** Jobs read at once. Default 1. A job read before is read alone, whatever the batch. */
   readonly batch?: number;
@@ -358,7 +363,8 @@ export interface ProcessOptions {
   readonly signal?: AbortSignal;
   /**
    * Keeps the lease of the job in hand while its handler runs, by pushing its visibility back by
-   * `visibilitySeconds` every `visibilitySeconds / 3`. Needs a second connection: the first is in
+   * `visibilitySeconds` (up to twice as long, at random, for a job read before) every
+   * `visibilitySeconds / 3`. Needs a second connection: the first is in
    * the handler's transaction, where the change would not be seen until it ends. It also counts
    * the runs past `timeoutMs`, when the first connection cannot be used any more.
    */
@@ -915,7 +921,9 @@ function keepLease(
         failed();
         return;
       }
-      pushing = fencedDelay(heartbeat, queue, row, visibilitySeconds)
+      // As at the claim: for a job read before, a lease of random length.
+      const seconds = visibilitySeconds * (row.read_ct > 1 ? leasesOfARetry() : 1);
+      pushing = fencedDelay(heartbeat, queue, row, seconds)
         .then((held) => {
           failures = 0;
           if (held) return;
@@ -977,61 +985,4 @@ export async function consume(
       else await options.wait(idleMs, signal);
     }
   }
-}
-
-export interface RedriveOptions {
-  /** Most dead letters to send back. Default 100. */
-  readonly limit?: number;
-  /** Which ones: by default all. The others stay in the dead-letter queue. */
-  readonly select?: (letter: DeadLetter) => boolean;
-}
-
-/**
- * Sends dead letters back to their queue, as new jobs with their attempts counted from 1 again,
- * once the cause is fixed. Each is moved in a transaction: it is either back in the queue or still
- * a dead letter. Returns how many were sent back. It reads the dead-letter queue: run it with the
- * role of the queue's consumer or the owner, not one that only sends to the queue (#558).
- */
-export async function redrive(
-  client: SqlClient,
-  queue: string,
-  options: RedriveOptions = {},
-): Promise<number> {
-  checkName(queue);
-  const dead = deadLetterQueue(queue);
-  const limit = options.limit ?? 100;
-  let moved = 0;
-  const skipped: string[] = [];
-  while (moved < limit) {
-    const { rows } = await client.query<{
-      msg_id: string | number;
-      message: DeadLetter;
-      job_group: string;
-    }>(
-      `SELECT msg_id::text AS msg_id, message, coalesce(headers->>'${GROUP_HEADER}', '') AS job_group
-        FROM pgmq.read($1, 60, 1)`,
-      [dead],
-    );
-    const row = rows[0];
-    if (row === undefined) break;
-    const id = String(row.msg_id);
-    if (options.select !== undefined && !options.select(row.message)) {
-      skipped.push(id);
-      continue;
-    }
-    await inTransaction(client, async () => {
-      await client.query("SELECT pgmq.send($1, $2::jsonb, $3::jsonb)", [
-        queue,
-        JSON.stringify(row.message.message),
-        groupHeaders(row.job_group),
-      ]);
-      await client.query("SELECT pgmq.delete($1, $2::bigint)", [dead, id]);
-    });
-    moved++;
-  }
-  // The dead letters left aside are visible again at once, for the next look.
-  for (const id of skipped) {
-    await client.query("SELECT pgmq.set_vt($1, $2::bigint, clock_timestamp())", [dead, id]);
-  }
-  return moved;
 }
