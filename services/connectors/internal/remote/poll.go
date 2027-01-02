@@ -241,7 +241,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			p.next = e.Name
 		}
 		var r Received
-		err := guard.Run(func() (err error) { r, err = p.fetch(ctx, s, h, e); return err })
+		err := guard.Run(func() error { return p.fetch(ctx, s, h, e, &r) })
 		if r.Ref != "" {
 			received = append(received, r)
 			delete(p.seen, e.Name)
@@ -249,6 +249,16 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if err == nil {
 			p.Quarantine.Taken(ctx, key)
 			continue
+		}
+		if bug := (*guard.Panic)(nil); errors.As(err, &bug) {
+			// Nobody knows what the session was in the middle of: it ends here. The next poll tries
+			// this file after the others, and sets it aside if it goes on.
+			p.stopped[e.Name] = true
+			if r.Ref == "" {
+				err = p.failed(ctx, s, key, e, err)
+			}
+			errs = append(errs, err)
+			break
 		}
 		if errors.Is(err, errLonger) {
 			// Most likely still being written: not a failure of the file. Left until it changes.
@@ -325,11 +335,13 @@ const DefaultMaxFiles = 500
 // until the file changes.
 var errLonger = errors.New("the server sent more than the size it listed")
 
-func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (Received, error) {
+// fetch downloads a file, delivers it and removes or moves it. It says in taken that the file was
+// delivered as soon as it was, whatever comes after.
+func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry, taken *Received) error {
 	remotePath := path.Join(p.Dir, e.Name)
 	r, err := s.Open(remotePath)
 	if err != nil {
-		return Received{}, fmt.Errorf("open %s: %w", remotePath, err)
+		return fmt.Errorf("open %s: %w", remotePath, err)
 	}
 	// The size listed, or nothing stored: a cut transfer and a longer one leave no object.
 	ref, size, err := p.Archive.Put(ctx, archive.Exactly(r, e.Size))
@@ -338,27 +350,28 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 		err = fmt.Errorf("transfer not confirmed: %w", closeErr)
 	}
 	if errors.Is(err, archive.ErrTooLarge) {
-		return Received{}, fmt.Errorf("download %s: %w: %w", remotePath, errLonger, err)
+		return fmt.Errorf("download %s: %w: %w", remotePath, errLonger, err)
 	}
 	if err != nil {
-		return Received{}, fmt.Errorf("download %s: %w", remotePath, err)
+		return fmt.Errorf("download %s: %w", remotePath, err)
 	}
 	if size != e.Size {
-		return Received{}, fmt.Errorf("download %s: got %d bytes, listed %d: left for the next poll", remotePath, size, e.Size)
+		return fmt.Errorf("download %s: got %d bytes, listed %d: left for the next poll", remotePath, size, e.Size)
 	}
 	if err := checkUnchanged(s, remotePath, e); err != nil {
-		return Received{}, err
+		return err
 	}
 	got := Received{Endpoint: p.Endpoint, RemotePath: remotePath, Ref: ref, Size: size, ModTime: e.ModTime}
 	if err := p.Deliver(ctx, got); err != nil {
-		return Received{}, fmt.Errorf("deliver %s: %w", remotePath, err)
+		return fmt.Errorf("deliver %s: %w", remotePath, err)
 	}
+	*taken = got
 	// Irreversible step: check the file again, and that this replica still holds the lease.
 	if err := checkUnchanged(s, remotePath, e); err != nil {
-		return got, err
+		return err
 	}
 	if err := h.Confirm(ctx); err != nil {
-		return got, fmt.Errorf("%s left in place: %w", remotePath, err)
+		return fmt.Errorf("%s left in place: %w", remotePath, err)
 	}
 	if p.MoveTo != "" {
 		moved := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + string(ref[:12]) + "-" + e.Name
@@ -367,9 +380,9 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 		err = s.Remove(remotePath)
 	}
 	if err != nil {
-		return got, fmt.Errorf("clean up %s after delivery: %w", remotePath, err)
+		return fmt.Errorf("clean up %s after delivery: %w", remotePath, err)
 	}
-	return got, nil
+	return nil
 }
 
 // checkUnchanged fails when the remote file's size or modification time moved since the

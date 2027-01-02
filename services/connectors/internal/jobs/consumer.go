@@ -521,7 +521,13 @@ func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
 	if c.o.Result == nil {
 		return nil
 	}
-	return c.o.Result(job, err)
+	var out []Outgoing
+	// A job whose result meets a bug ends without one: left unfinished, it would come back for ever.
+	if bug := guard.Run(func() error { out = c.o.Result(job, err); return nil }); bug != nil {
+		obs.LogError(context.Background(), c.o.Logger, "the job ends without its result", bug, "queue", job.Queue, "jobId", job.ID)
+		return nil
+	}
+	return out
 }
 
 // ErrBusy is what a handler returns, wrapped, when it could not start the job yet (for instance

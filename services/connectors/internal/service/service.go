@@ -1092,8 +1092,8 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 	leaseKey := sweepLease(environment, sw)
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
+			h.Rest(interval) // whatever comes of it
 			report, err := sweeper.Sweep(ctx)
-			h.Rest(interval)
 			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
 				for range n {
 					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)

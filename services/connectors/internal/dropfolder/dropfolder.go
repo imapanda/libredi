@@ -402,10 +402,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue // set aside and left in place: until released, or until it changes
 		}
 		var r Received
-		err = guard.Run(func() (err error) {
-			r, err = w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
-			return err
-		})
+		err = guard.Run(func() error { return w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, &r) })
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -480,39 +477,41 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, got *Received) error {
 	c := w.Config
 	f, err := root.Open(name)
 	if err != nil {
-		return Received{}, err
+		return err
 	}
+	defer func() { _ = f.Close() }() // a bug in between; otherwise closed below, before the file moves
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
 		// failed sends a refusal that will not change (too large) to the error folder; a
 		// transient failure (disk full, backend unreachable) leaves it for the next scan.
-		return Received{}, fmt.Errorf("archive %s: %w", name, err)
+		return fmt.Errorf("archive %s: %w", name, err)
 	}
 	// The ERP may have rewritten the file while it was read: leave it for the next scan.
 	if size != listed.size || !unchanged(root, name, listed) {
-		return Received{}, nil
+		return nil
 	}
 	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
-		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
+		return fmt.Errorf("deliver %s: %w", name, err)
 	}
+	*got = r
 	if h != nil {
 		if err := h.Confirm(ctx); err != nil {
-			return r, fmt.Errorf("%s left in place: %w", name, err)
+			return fmt.Errorf("%s left in place: %w", name, err)
 		}
 	}
 	if err := moveAside(root, name, c.DoneDir); err != nil {
-		return r, err
+		return err
 	}
 	if c.Pickup == PickupMarker {
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
-	return r, nil
+	return nil
 }
 
 func unchanged(root *os.Root, name string, listed observation) bool {

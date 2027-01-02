@@ -161,6 +161,7 @@ func TestLongRunOfTheConsumerLeavesNothingBehind(t *testing.T) {
 	}
 	round()
 	goroutines, heap := round()
+	warm := sent
 	var endG int
 	var endH uint64
 	for range 3 * rounds(t) {
@@ -172,7 +173,7 @@ func TestLongRunOfTheConsumerLeavesNothingBehind(t *testing.T) {
 		t.Errorf("%d goroutines, %d at the start", endG, goroutines)
 	}
 	// The test itself remembers the jobs done, in 256 bytes each at most.
-	if more := int64(endH) - int64(heap); more > int64(256*sent)+1<<20 {
+	if more := int64(endH) - int64(heap); more > int64(256*(sent-warm))+1<<20 {
 		t.Errorf("%d KiB more on the heap", more>>10)
 	}
 }

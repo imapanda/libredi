@@ -472,8 +472,9 @@ func TestIMAPTakesTheOtherMailsWhenOneMeetsABug(t *testing.T) {
 	}
 	for poll := 1; poll <= 2; poll++ {
 		var bug *guard.Panic
-		if _, err := p.PollOnce(t.Context()); !errors.As(err, &bug) {
-			t.Fatalf("poll %d: %v, want the bug as an error", poll, err)
+		got, err := p.PollOnce(t.Context())
+		if !errors.As(err, &bug) || len(got) != 2-poll {
+			t.Fatalf("poll %d: %v, %v; want the bug as an error, and the other mail at once", poll, got, err)
 		}
 	}
 	if len(taken) != 1 || taken[0] != "4@partner.test" {

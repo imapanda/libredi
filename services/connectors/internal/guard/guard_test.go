@@ -3,7 +3,6 @@ package guard
 import (
 	"errors"
 	"io"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -34,11 +33,11 @@ func TestRunMakesAPanicTheErrorOfTheWork(t *testing.T) {
 	if !strings.Contains(p.Stack(), "guard.outOfRange") || p.Code() != "PANIC" {
 		t.Errorf("code %q, stack %s", p.Code(), p.Stack())
 	}
-	var bug runtime.Error
-	if !errors.As(err, &bug) {
-		t.Errorf("the error given to panic is lost: %v", err)
+	if err := Run(func() error { panic("a text") }); err == nil || err.Error() != "panic: a text" {
+		t.Errorf("%v", err)
 	}
-	if err := Run(func() error { panic("a text") }); err == nil || err.Error() != "panic: a text" || errors.Unwrap(err) != nil {
+	// A panic with an error is a bug all the same, not what the error means elsewhere.
+	if err := Run(func() error { panic(io.EOF) }); !errors.As(err, &p) || p.Value != io.EOF || errors.Is(err, io.EOF) {
 		t.Errorf("%v", err)
 	}
 }

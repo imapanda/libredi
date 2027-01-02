@@ -76,7 +76,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}
 
 	// What the libraries log by themselves goes with our lines, without what it quotes.
-	log.SetFlags(0)
+	log.SetFlags(log.Lshortfile)
 	log.SetOutput(obs.LibraryLog(logger))
 
 	if len(args) > 0 && args[0] == "rewrap-secrets" {

@@ -14,7 +14,9 @@ import (
 	"strings"
 )
 
-// Panic is the bug, as the error of the work it ended.
+// Panic is the bug, as the error of the work it ended. It does not unwrap the error that was given to
+// panic, if it was one: a bug is never what that error means to those who look for it (a refusal for
+// good, an outage, a wait).
 type Panic struct {
 	// Value is what was given to panic: its text may quote what a partner sent.
 	Value any
@@ -24,9 +26,6 @@ type Panic struct {
 
 // Error implements error.
 func (p *Panic) Error() string { return fmt.Sprintf("panic: %v", p.Value) }
-
-// Unwrap gives the error that was given to panic, such as a runtime.Error, or nil.
-func (p *Panic) Unwrap() error { err, _ := p.Value.(error); return err }
 
 // Code implements obs.Coder.
 func (p *Panic) Code() string { return "PANIC" }

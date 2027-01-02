@@ -82,17 +82,23 @@ func ErrorDetails(err error) []any {
 	return fields
 }
 
-// LibraryLog is where the standard library writes the lines it logs by itself (package log). Their
-// text is for a debug line only, like an error's: net/http writes there what a server sent that
-// nobody had asked for, 4 KiB of it.
+// LibraryLog is where the standard library writes the lines it logs by itself (package log, with
+// log.Lshortfile). A line of ours says which of its lines wrote one; the text is for a debug line
+// only, like an error's: net/http writes there what a server sent that nobody had asked for, 4 KiB of
+// it. The text of a listener that cannot accept is the system's, and is kept.
 func LibraryLog(log *slog.Logger) io.Writer { return libraryLog{log} }
 
 type libraryLog struct{ log *slog.Logger }
 
 // Write implements io.Writer: package log gives it one line at a time.
 func (l libraryLog) Write(line []byte) (int, error) {
-	l.log.Warn("a library logged a line of its own: its text is in the debug log")
-	l.log.Debug("a library logged a line of its own", "text", strings.TrimSpace(string(line)))
+	at, text, _ := strings.Cut(strings.TrimSpace(string(line)), ": ")
+	fields := []any{"at", at}
+	if strings.HasPrefix(text, "http: Accept error: ") {
+		fields = append(fields, "text", text)
+	}
+	l.log.Warn("a library logged a line of its own", fields...)
+	l.log.Debug("a library logged a line of its own", "at", at, "text", text)
 	return len(line), nil
 }
 

@@ -220,3 +220,19 @@ func TestAHandlerThatPanicsFailsItsJobAlone(t *testing.T) {
 		t.Errorf("the log quotes the panic: %s", buf.String())
 	}
 }
+
+// A job whose result meets a bug ends all the same, without one: it would come back for ever.
+func TestAJobEndsWhenItsResultMeetsABug(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	var ran atomic.Int32
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { ran.Add(1); return nil }, func(o *Options) {
+		o.Result = func(ClaimedJob, error) []Outgoing { panic("a bug") }
+	})
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the end of the job", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return ran.Load() == 1 && s.Depth == 0 && s.InFlight == 0
+	})
+}

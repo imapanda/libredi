@@ -110,10 +110,7 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 			_ = s.Remove(temp) // best effort: never leave a temporary file behind
 		}
 	}()
-	size, err := io.Copy(w, src)
-	if closeErr := w.Close(); err == nil {
-		err = closeErr
-	}
+	size, err := send(w, src)
 	if err != nil {
 		return 0, false, fmt.Errorf("write %s: %w", temp, err)
 	}
@@ -138,6 +135,17 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 		return size, false, retry.Permanent(fmt.Errorf("confirm %s: remote size %d, sent %d", target, e.Size, size))
 	}
 	return size, false, nil
+}
+
+// send copies src to w and closes it, also when a bug ends the copy: an upload left open would hold
+// its session, and the removal of the temporary file would be sent in the middle of it.
+func send(w io.WriteCloser, src io.Reader) (size int64, err error) {
+	defer func() {
+		if closeErr := w.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	return io.Copy(w, src)
 }
 
 // delivered reports whether target exists with the content ref, and fails with a

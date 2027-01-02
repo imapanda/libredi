@@ -119,6 +119,9 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			if !stop() { // ctx ended: the session is closed, or about to be, also after the login
 				session, err = nil, errors.Join(ctx.Err(), err)
 			}
+			if session == nil {
+				_ = s.Close() // refused, out of time, or stopped by a bug: nobody else has it
+			}
 		}()
 		loginBy := time.Now().Add(2 * timeout)
 		// Every connection, control and data, goes through dialIdle: reads and writes have
@@ -157,7 +160,6 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		}
 		conn, err := ftp.Dial(addr, options...)
 		if err != nil {
-			_ = s.Close()
 			return nil, err
 		}
 		s.c = conn

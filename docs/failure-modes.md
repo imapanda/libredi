@@ -97,7 +97,7 @@ the deliveries (`deliver.perEndpoint`), so that one that hangs holds none of the
 | --- | --- | --- | --- | --- |
 | A partner's SFTP or FTP server, a mail server, a webhook receiver, the api | Refuses, resets, closes at once, accepts and says nothing, answers something else, or sends a byte now and then for ever | The call ends in the times above, whatever the server sends, and is never taken for a refusal of the file | `poll failed` or `job will be tried again`, with the kind of error; `libredi_connector_poll_errors_total` | `services/connectors/internal/outages/outages_test.go` |
 | A partner's server | Cuts a file in the middle | Nothing is stored or delivered; an upload leaves no file under its final name | The same | `services/connectors/internal/remote/resilience_test.go` |
-| A partner's server, a file | Leads to a bug of the connectors: an answer or a file that the code or a library did not expect | That poll, file, mail, delivery or request fails, and everything else goes on. A file that meets it at every poll is set aside after `maxFailures`, like any other that keeps failing; a mail stays unread; a delivery fails after its five attempts with `WORKER_STOPPED` | `"errorCode":"PANIC"`, with the function and the line in `errorAt`: report it with the debug log, once you have read what it quotes | `services/connectors/internal/guard/guard_test.go`, `services/connectors/internal/remote/quarantine_test.go`, `services/connectors/internal/jobs/claim_test.go` |
+| A partner's server, a file | Leads to a bug of the connectors: an answer or a file that the code or a library did not expect | That poll, file, mail, delivery or request fails, and everything else goes on. A file that meets it at every poll is set aside after `maxFailures`, like any other that keeps failing; a mail stays unread, and is tried again after the others; a delivery fails after its five attempts with `WORKER_STOPPED` | `"errorCode":"PANIC"`, with the function and the line in `errorAt`: report it with the debug log, once you have read what it quotes | `services/connectors/internal/guard/guard_test.go`, `services/connectors/internal/remote/quarantine_test.go`, `services/connectors/internal/jobs/claim_test.go` |
 | The api | Is down, busy or slow when a file is handed over | The file stays at its source, and the poll stops there; the next one waits for as long as `Retry-After` asks. It does not count against the file | `poll failed` | `services/connectors/internal/remote/quarantine_test.go` |
 | The archive | Full disk, read only | The same: no file is set aside for it | `poll failed`, with the system's code; `LibrediStorageFilling` | `services/connectors/internal/remote/quarantine_test.go`, `services/connectors/internal/dropfolder/quarantine_test.go` |
 | PostgreSQL | Hangs, or the network drops what is sent | Each statement and each wait for a connection ends; a poll that cannot take its lease waits for the next one | `could not claim jobs`, `poll failed` | `services/connectors/internal/database/database_test.go`, `services/connectors/internal/jobs/claim_test.go` |
@@ -133,9 +133,10 @@ mode.
 - **A replica that dies with a job in hand** spends an attempt of that job: 16 such deaths give it
   up, so that a document that kills its worker does not do so for ever. A database that fails again
   and again counts the same.
-- **A bug in a part of a library that runs by itself**, such as the one that reads a mail server's
-  answers, still ends the connectors, which are started again. The deliveries in hand spend an
-  attempt.
+- **A bug outside a poll, a delivery or a request** still ends the connectors, which are started
+  again: in the loops that read the queue, renew the leases and count, which see nothing of what a
+  partner sends, or in a part of a library that runs by itself, such as the one that reads a mail
+  server's answers. The deliveries in hand spend an attempt.
 - **The answer of a COMMIT that is lost** leaves the api not knowing whether the change was made. The
   503 says so; the intake and the replays are safe to send again with the same `Idempotency-Key`,
   and the same file sent without one is recorded as a duplicate.

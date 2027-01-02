@@ -351,3 +351,26 @@ func TestPollOutlivesABugInTheSession(t *testing.T) {
 		t.Errorf("the next poll took %v, %v; want the file", got, err)
 	}
 }
+
+// buggySession is a server whose answer to a removal leads to a bug.
+type buggySession struct{ *stubServer }
+
+func (buggySession) Remove(string) error         { panic("a bug") }
+func (buggySession) Rename(string, string) error { panic("a bug") }
+
+// A bug that comes once the file is delivered is no failure of the file: it is not set aside, and the
+// intake knows it when it is offered again.
+func TestPollDoesNotSetAsideADeliveredFile(t *testing.T) {
+	s := newStub("a.edi")
+	p, set := quarantinePoller(s, func(Received) error { return nil })
+	p.Dial = func(context.Context) (Session, error) { return buggySession{s}, nil }
+	for poll := 1; poll <= 5; poll++ {
+		var bug *guard.Panic
+		if got, err := p.PollOnce(t.Context()); !errors.As(err, &bug) || len(got) != 1 {
+			t.Fatalf("poll %d: %v, %v; want the file delivered, and the bug", poll, got, err)
+		}
+	}
+	if len(*set) != 0 {
+		t.Errorf("set aside %v", *set)
+	}
+}

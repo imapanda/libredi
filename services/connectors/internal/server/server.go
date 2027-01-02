@@ -52,7 +52,8 @@ func Guarded(handler http.Handler, log *slog.Logger) http.Handler {
 		if err == nil {
 			return
 		}
-		if !errors.Is(err, http.ErrAbortHandler) {
+		var bug *guard.Panic
+		if !errors.As(err, &bug) || bug.Value != http.ErrAbortHandler {
 			obs.LogError(r.Context(), log, "a request met a bug", err)
 		}
 		panic(http.ErrAbortHandler) // net/http closes the connection, and logs nothing

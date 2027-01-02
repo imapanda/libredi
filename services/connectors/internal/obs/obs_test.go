@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http/httptest"
 	"strconv"
@@ -133,18 +134,21 @@ func TestEnvironmentSettings(t *testing.T) {
 // net/http logs by itself what a server sends that nobody asked for: a partner's data, which a line
 // at warn never quotes.
 func TestALineOfALibraryNeverQuotesAPartner(t *testing.T) {
-	var buf bytes.Buffer
-	w := LibraryLog(NewLogger("connectors", &buf, slog.LevelInfo))
-	line := "Unsolicited response received on idle HTTP channel starting with \"ORDER 4711\"; err=<nil>\n"
-	if n, err := w.Write([]byte(line)); n != len(line) || err != nil {
-		t.Fatalf("%d, %v", n, err)
+	logged := func(level slog.Level, format string, args ...any) string {
+		var buf bytes.Buffer
+		log.New(LibraryLog(NewLogger("connectors", &buf, level)), "", log.Lshortfile).Printf(format, args...)
+		return buf.String()
 	}
-	if got := buf.String(); !strings.Contains(got, `"level":"warn"`) || strings.Contains(got, "4711") || strings.Count(got, "\n") != 1 {
+	const unasked = "Unsolicited response received on idle HTTP channel starting with %q; err=%v"
+	got := logged(slog.LevelInfo, unasked, "ORDER 4711", nil)
+	if !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"at":"obs_test.go:`) || strings.Contains(got, "4711") || strings.Count(got, "\n") != 1 {
 		t.Errorf("logged %s", got)
 	}
-	buf.Reset()
-	_, _ = LibraryLog(NewLogger("connectors", &buf, slog.LevelDebug)).Write([]byte(line))
-	if !strings.Contains(buf.String(), "4711") {
-		t.Errorf("the debug log does not hold the text: %s", buf.String())
+	if got := logged(slog.LevelDebug, unasked, "ORDER 4711", nil); !strings.Contains(got, "4711") {
+		t.Errorf("the debug log does not hold the text: %s", got)
+	}
+	// What the system says of our own port is for the operator.
+	if got := logged(slog.LevelInfo, "http: Accept error: %v; retrying in %v", "accept4: too many open files", "5ms"); !strings.Contains(got, "too many open files") {
+		t.Errorf("logged %s", got)
 	}
 }
