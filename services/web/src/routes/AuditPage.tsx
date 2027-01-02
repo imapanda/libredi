@@ -37,6 +37,7 @@ const EVERY_ACTION: Readonly<Record<Action, true>> = {
   "sample.validate": true,
   "mcp.call": true,
   "message.replay": true,
+  "message.resend-acknowledgement": true,
   "message.receive": true,
   "message.bulk-replay": true,
   "alert.acknowledge": true,

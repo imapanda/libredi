@@ -31,6 +31,7 @@ const empty: History = {
   replays: [],
   processedWith: null,
   replayedWith: null,
+  acknowledgements: { requested: null, awaitedSince: null, count: 0, items: [] },
 };
 
 const move = (from: Message["state"], to: Message["state"], at: string) => ({

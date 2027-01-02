@@ -105,6 +105,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too | Yes |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too | No |
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path | In test |
+| `resendAcknowledgement` | `POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend` | operator; admin in production | The one of the path | No |
 | `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path | In test |
 | `listMessages` | `GET /messages` | viewer | The one of the query | Yes |
 | `receiveMessage` | `POST /messages` | operator; admin in production as a partner | The one of the query | In test |
@@ -254,6 +255,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `checkFlowPromotion` | `check_promotion` | - |
 | `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |
 | `replayMessage` | `replay_messages` | - |
+| `resendAcknowledgement` | None | What leaves for a partner again is a person's action, once its server or its endpoint is fixed; `get_message` says which acknowledgement did not arrive, and why. |
 | `replayMessages` | `replay_messages` | - |
 | `listMessages` | `list_messages` | - |
 | `receiveMessage` | `send_test_file` | - |
