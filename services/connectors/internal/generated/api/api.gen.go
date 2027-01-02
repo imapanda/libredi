@@ -1890,6 +1890,23 @@ type PartnerUpdate struct {
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
+	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
+	// person and may be reworded. Not every problem has one, and there may be new ones.
+	//
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
+	//   done: send the request again after `Retry-After`.
+	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+	// - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
+	//   done: check before sending it again, or send it again with its `Idempotency-Key`.
+	// - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+	//   after `Retry-After`.
+	// - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+	//   `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+	//   of the file may send.
+	//
+	//
+	// Examples: OVERLOADED
+	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
 	// Errors Each part of the request that does not match the schema (status 400).

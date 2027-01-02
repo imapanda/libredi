@@ -423,7 +423,9 @@ describe("requests at once", () => {
       await until(AT_ONCE);
       const more = await calling(base, tokenOf(99));
       expect(more.status).toBe(503);
-      expect(more.headers.get("retry-after")).toBe("1");
+      // As when it has no place of work left (flood.test.ts).
+      expect(Number(more.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      expect(await more.json()).toMatchObject({ status: 503, code: "OVERLOADED" });
       expect((await fetch(`${base}/healthz`)).status).toBe(200);
       for (const { release } of held) release();
       await Promise.all(running);
