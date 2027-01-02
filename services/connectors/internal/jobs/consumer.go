@@ -216,8 +216,9 @@ func (c *Consumer) takeJobs() {
 			if err != nil {
 				// What was claimed before it failed is held, and runs.
 				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs))
+			} else {
+				c.claimed.Store(time.Now().UnixNano())
 			}
-			c.claimed.Store(time.Now().UnixNano())
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
