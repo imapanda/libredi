@@ -380,7 +380,7 @@ BEGIN
   ON CONFLICT DO NOTHING;
 
   INSERT INTO api.messages (id, environment_id, direction, partner_id, flow_id, endpoint_id,
-    file_sha256, file_name, state, duplicate_of, replay_of, replay_mapping_version_ids, error,
+    file_sha256, file_name, state, duplicate_of, replay, replay_of, replay_mapping_version_ids, error,
     idempotency_key, received_at, recorded_at, updated_at)
   SELECT m.id, m.env, m.direction, m.partner_id, m.flow_id,
     CASE WHEN m.direction = 'inbound' THEN m.endpoint_in ELSE m.endpoint_erp END,
@@ -389,8 +389,7 @@ BEGIN
       || m.rank || '_' || to_char(m.at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '_' || m.n
       || CASE m.kind WHEN 'out' THEN '.csv' ELSE '.edi' END,
     m.state, CASE WHEN m.state = 'duplicate' THEN m.original_id END,
-    CASE WHEN m.replay THEN m.original_id END,
-    CASE WHEN m.replay AND m.original_id IS NOT NULL THEN m.versions END,
+    m.replay, CASE WHEN m.replay THEN m.original_id END, CASE WHEN m.replay THEN m.versions END,
     CASE WHEN m.state = 'failed' THEN seed.error(m.n, m.reached, run.seed) END,
     CASE WHEN m.original_id IS NULL AND m.file = m.n THEN 'connectors:seeded-'
       || CASE m.direction WHEN 'inbound' THEN 'in-' ELSE 'erp-' END || m.rank || ':'
@@ -425,7 +424,7 @@ BEGIN
   SELECT m.id, 1, m.env, m.direction,
     CASE m.kind WHEN 'in' THEN 'SEED-' || m.rank ELSE 'SEED-US' END, 'ZZ',
     CASE m.kind WHEN 'in' THEN 'SEED-US' ELSE 'SEED-' || m.rank END, 'ZZ',
-    (CASE m.kind WHEN 'in' THEN m.file ELSE m.n END)::text, m.kind = 'in' AND m.original_id IS NOT NULL
+    (CASE m.kind WHEN 'in' THEN m.file ELSE m.n END)::text, m.kind = 'in' AND m.replay
   FROM day_messages m
   WHERE m.reached >= CASE m.kind WHEN 'in' THEN 1 WHEN 'out' THEN 3 ELSE 9 END
   ORDER BY m.at, m.n;
