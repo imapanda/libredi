@@ -25,6 +25,7 @@ describe("the simulation", () => {
       "workers ended by a document",
       "messages lost",
       "files that arrived twice",
+      "messages mapped seconds after a promotion",
       "messages mapped a minute after a promotion",
       "files refused for their name",
       "files swept from in",
@@ -52,6 +53,26 @@ describe("the simulation", () => {
     // And from the faults that struck, rather than drawn again.
     const script = await simulate({ ...first.plan, faults: first.faults }, { tracing: true });
     expect(script.trace).toEqual(first.trace);
+  });
+
+  it("runs a promoted version at once, because the workers are told, when nothing fails", async () => {
+    // A worker that is never told reads its flows again a minute later: soon enough for most runs.
+    const deaf = ({ database }: World) => {
+      const usual = database.transact.bind(database);
+      database.transact = (who, work) =>
+        usual(who, async (tx) => {
+          await work(tx);
+          if (who === "promotion") tx.notifications.length = 0;
+        });
+    };
+    const late = new Set<number>();
+    for (let seed = 1; seed <= 100; seed++) {
+      const plan = { ...planOf(seed), workers: 1, faults: [] };
+      expect((await simulate(plan)).violation, `seed ${seed}`).toBeUndefined();
+      const { violation } = await simulate(plan, { plant: deaf });
+      if (violation?.invariant === "right-version") late.add(seed);
+    }
+    expect(late.size).toBeGreaterThan(0);
   });
 
   it("brings every file to a partner whose server was down for longer than the connectors try", async () => {

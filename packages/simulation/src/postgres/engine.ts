@@ -8,6 +8,9 @@ import { HarnessError, type Simulation } from "../core/simulation.ts";
  * - A row is locked by who writes it or reads it FOR UPDATE, until the transaction ends or is
  *   rolled back to a savepoint before the lock. Another that wants it waits, then sees the row as
  *   it is once the first has ended.
+ * - Who waits for a lock taken under a savepoint that was released since waits for the end of the
+ *   whole transaction, even when a rollback to an outer savepoint gives the lock back before: it
+ *   waits for the number of a transaction, and that of a released savepoint is its transaction's.
  * - Two transactions that insert the same key of a unique index wait for each other: one gets it.
  * - Transactions that wait for each other in a circle are found after a second, and one fails.
  * - A statement that fails aborts its transaction: its locks are given back, up to its last
@@ -71,6 +74,8 @@ interface Waiting {
   readonly fail: (error: Error) => void;
   /** Looks for a deadlock in a second, once: again when it waits for another transaction. */
   watch: () => void;
+  /** The transaction whose end it waits for, though the lock itself was given back. */
+  until?: Transaction | undefined;
 }
 
 interface Savepoint {
@@ -100,7 +105,7 @@ export class Transaction {
   writes = new Map<string, Map<string, unknown>>();
   savepoints: Savepoint[] = [];
   /** The locks it took, in order: a rollback to a savepoint gives back those after it. */
-  locks: { readonly key: string; readonly mode: LockMode }[] = [];
+  locks: { readonly key: string; readonly mode: LockMode; merged?: boolean }[] = [];
   /** The lock on its number, which it holds until it ends. */
   readonly ownLock: string;
   /** The lock it waits for, if it waits. */
@@ -404,6 +409,7 @@ export class Database {
       }
       if (verb === "RELEASE SAVEPOINT") {
         tx.savepoints.length = at;
+        for (const lock of tx.locks.slice(point.locks)) lock.merged = true;
         return NO_ROWS;
       }
       tx.savepoints.length = at + 1;
@@ -576,13 +582,15 @@ export class Database {
       const ahead = [
         ...(this.#held.get(key) ?? []).filter((held) => CONFLICTS[mode].includes(held.mode)),
         ...queue.slice(0, Math.max(0, own)),
-      ];
+      ].map((other) => other.tx);
+      const until = queue[own]?.until;
+      if (until !== undefined) ahead.push(until);
       for (const other of ahead) {
-        if (other.tx === tx) continue;
-        if (other.tx === start) return true;
-        if (!seen.has(other.tx)) {
-          seen.add(other.tx);
-          next.push(other.tx);
+        if (other === tx) continue;
+        if (other === start) return true;
+        if (!seen.has(other)) {
+          seen.add(other);
+          next.push(other);
         }
       }
     }
@@ -591,12 +599,23 @@ export class Database {
 
   /** Gives back the locks a transaction took after its first `keep`, and wakes who waits for them. */
   release(tx: Transaction, keep: number): void {
-    for (const { key, mode } of tx.locks.splice(keep)) {
+    for (const { key, mode, merged } of tx.locks.splice(keep)) {
       const held = this.#held.get(key) ?? [];
       const i = held.findIndex((lock) => lock.tx === tx && lock.mode === mode);
       if (i !== -1) held.splice(i, 1);
       if (held.length === 0) this.#held.delete(key);
+      if (merged === true && keep > 0) {
+        for (const waiting of this.#waiting.get(key) ?? []) {
+          if (CONFLICTS[waiting.mode].includes(mode)) waiting.until = tx;
+        }
+      }
       this.#wake(key);
+    }
+    if (keep > 0) return;
+    for (const [key, queue] of [...this.#waiting]) {
+      const own = queue.filter((waiting) => waiting.until === tx);
+      for (const waiting of own) waiting.until = undefined;
+      if (own.length > 0) this.#wake(key);
     }
   }
 
@@ -605,7 +624,7 @@ export class Database {
     let granted = false;
     while (queue !== undefined && queue.length > 0) {
       const first = queue[0] as Waiting;
-      if (!this.#free(first.tx, key, first.mode)) {
+      if (first.until !== undefined || !this.#free(first.tx, key, first.mode)) {
         // Those left wait for another transaction than before.
         if (granted) for (const waiting of queue) waiting.watch();
         return;

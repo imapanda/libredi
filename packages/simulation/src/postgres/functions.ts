@@ -532,7 +532,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     return { value: true };
   },
 
-  // 0036 to 0038
+  // 0037 and 0038
   async worker_sent_interchanges(tx, [environment, partnerId, references]) {
     const found = tx
       .all(messages)

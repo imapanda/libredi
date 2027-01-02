@@ -4,6 +4,7 @@ import { DELIVER_QUEUE, EVENTS_QUEUE, MESSAGES_QUEUE } from "@libredi/worker/pip
 import { EPOCH, type Simulation } from "./core/simulation.ts";
 import type { Change } from "./postgres/engine.ts";
 import {
+  acknowledgements,
   counters,
   documents,
   type JobRow,
@@ -14,7 +15,13 @@ import {
   type TransitionRow,
   transitions,
 } from "./postgres/schema.ts";
-import { type Business, PROMOTION_HEARD_MS, type Sent, type Workload } from "./workload.ts";
+import {
+  type Business,
+  PROMOTION_HEARD_MS,
+  PROMOTION_TOLD_MS,
+  type Sent,
+  type Workload,
+} from "./workload.ts";
 import {
   DAMAGE,
   ordersOfCsv,
@@ -456,7 +463,10 @@ export class Invariants {
     }
     if (stopped) this.#checkLetters(firsts);
     for (const message of originals) this.#checkDocuments(business, message, say);
-    if (business.kind === "contrl" || business.kind === "mixed") return;
+    if (business.kind === "contrl" || business.kind === "mixed") {
+      for (const message of originals) this.#checkAnswer(business, message, say);
+      return;
+    }
     if (business.kind === "confirmation") this.#checkConfirmation(business, originals, say);
     else this.#checkOrders(business, originals, all, say);
     this.#checkVersions(business, originals, say);
@@ -496,6 +506,21 @@ export class Invariants {
         return [taken ? "failed CONTRL_NOT_MATCHED" : "acknowledged"];
       }
     }
+  }
+
+  /** What is recorded of a CONTRL of a partner: what it says, and whether it was taken. */
+  #checkAnswer(business: Business, message: MessageRow, say: (text: string) => string): void {
+    const own = [...this.#world.database.committed(acknowledgements).values()]
+      .filter((row) => row.contrlMessageId === message.id)
+      .map((row) => {
+        const taken = row.applied === true ? "taken" : "not taken";
+        return `${row.outcome} ${this.#referenceOf(row.messageId)} ${taken}`;
+      });
+    const taken = message.state === "acknowledged" ? "taken" : "not taken";
+    const due =
+      business.kind === "mixed" ? "" : `${business.answer} ${business.numbers[0]} ${taken}`;
+    if (own.join("; ") === due) return;
+    this.#violate("processed-once", say(`its answer is recorded as ${own.join("; ") || "none"}`));
   }
 
   /** The CONTRLs of the run that answer an interchange, but those in a file refused whole. */
@@ -608,6 +633,19 @@ export class Invariants {
         ),
       );
     }
+    // The records say the same, and that each arrived: a replay has one if its original has none.
+    const ids = new Set([...all, ...originals].map((message) => message.id));
+    const records = [...this.#world.database.committed(acknowledgements).values()]
+      .filter((row) => row.role === "acknowledgement-sent" && ids.has(row.messageId))
+      .map(
+        (row) =>
+          `${row.outcome === "accepted" ? "accepted" : "rejected"}${row.delivered === true ? "" : ", not delivered"}`,
+      )
+      .sort();
+    if (records.join() !== due.join()) {
+      const text = say(`its CONTRLs are recorded as ${records.join("; ") || "none"}`);
+      this.#violate("acknowledgements", text);
+    }
   }
 
   /**
@@ -649,13 +687,24 @@ export class Invariants {
     if (promotedAt === undefined) return;
     // A fault may make a step long between the reading of its flow and its end, or move the clock
     // that says how old a flow is, or when the message was mapped.
-    const heard = this.#simulation.faults.struck
+    const { struck } = this.#simulation.faults;
+    const heard = struck
       .filter(({ at, kind }) => kind !== "clock" || at.startsWith("worker-"))
       .reduce((sum, { ms }) => sum + Math.abs(ms), PROMOTION_HEARD_MS);
-    if (mapped.at - EPOCH - promotedAt <= heard) return;
-    this.#simulation.count("messages mapped a minute after a promotion");
+    // When nothing happened to the workers nor to the database, the news is enough: it does not wait
+    // for the flows a worker keeps to expire.
+    const disturbed = struck.some(({ at }) => /^worker-| database /.test(at));
+    const within = disturbed ? heard : PROMOTION_TOLD_MS;
+    const after = mapped.at - EPOCH - promotedAt;
+    if (after <= within) return;
+    this.#simulation.count(
+      after <= PROMOTION_HEARD_MS
+        ? "messages mapped seconds after a promotion"
+        : "messages mapped a minute after a promotion",
+    );
     if (named !== secondOrdersVersion.id) {
-      this.#violate("right-version", say("an old version ran a minute after the promotion"));
+      const seconds = Math.round(after / 1000);
+      this.#violate("right-version", say(`an old version ran ${seconds} s after the promotion`));
     }
   }
 

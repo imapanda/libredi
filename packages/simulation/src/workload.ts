@@ -83,6 +83,8 @@ const GIVEN_UP_WITHIN_MS = 4_000_000;
 
 /** A worker keeps a flow for a minute at most, and a step of a message is short of ten seconds. */
 export const PROMOTION_HEARD_MS = 70_000;
+/** With no fault, each is told of a promotion at once, and a step of a message is over by then. */
+export const PROMOTION_TOLD_MS = 15_000;
 
 export class Workload {
   readonly businesses: Business[] = [];
@@ -114,9 +116,10 @@ export class Workload {
     for (const i of files) {
       const item = `file ${i}`;
       const partner = dice.pick(`${item} partner`, this.#world.partners);
-      // Some come once every worker must have heard of the promotion.
-      const late = promotion !== undefined && dice.chance(`${item} late`, 0.3);
-      const from = late ? promotion + PROMOTION_HEARD_MS : 0;
+      // Some come once every worker must have heard of the promotion, by the news or by itself.
+      const late = promotion !== undefined && dice.chance(`${item} late`, 0.5);
+      const after = dice.chance(`${item} very late`, 0.5) ? PROMOTION_HEARD_MS : PROMOTION_TOLD_MS;
+      const from = late ? promotion + after : 0;
       const at = from + dice.roll(`${item} at`) * withinMs;
       const business = this.#plan(i, partner);
       this.businesses.push(business);
@@ -373,9 +376,9 @@ export class Workload {
   }
 
   /**
-   * The partner answers an interchange, as soon as it has it or later: once, most often; or twice,
-   * in the same file, in another one, or to say the contrary; or first in a file that holds orders
-   * too, which Libredi refuses whole.
+   * The partner answers an interchange, as soon as it has it or later: once, or twice, in the same
+   * file, in another one, or to say the contrary; or also in a file that holds orders, which Libredi
+   * refuses whole, and which says the contrary so that it shows if its answer is taken.
    */
   #acknowledge(partner: Partner, reference: string, arrival: Arrival): void {
     const { dice } = this.#simulation;
@@ -403,7 +406,8 @@ export class Workload {
         this.#send(business, partner.gateway, name, bytes, at);
       }
     };
-    send(way > 0.9 ? "mixed" : "contrl", `C${reference}`, answer, way < 0.15 ? 2 : 1);
+    if (way > 0.9) send("mixed", `C${reference}`, contrary);
+    else send("contrl", `C${reference}`, answer, way < 0.15 ? 2 : 1);
     if (way > 0.9 || (way > 0.15 && way < 0.25)) send("contrl", `D${reference}`, answer);
     if (way > 0.25 && way < 0.35) send("contrl", `D${reference}`, contrary);
   }

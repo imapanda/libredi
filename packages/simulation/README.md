@@ -48,7 +48,7 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 | PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
 | The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, which puts off those of an endpoint that has all it may take, the push of a file to a server or into a folder, the leases that replicas share, the watcher of a drop folder, and the SFTP gateway: its rule on uploads (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
 | The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
-| The partners and the ERP | Two partners and one ERP, which send files, some damaged, some that the translator fails on each time or that end the worker each time, some under the name of another partner, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it, as soon as they have it or later: most often once, sometimes twice, to say the contrary, or in a file that holds orders too |
+| The partners and the ERP | Two partners and one ERP, which send files, some damaged, some that the translator fails on each time or that end the worker each time, some under the name of another partner, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it, as soon as they have it or later: once or twice, sometimes to say the contrary, or in a file that holds orders too |
 | The people | One who replays messages, sometimes too early or with two clicks, with the versions of today or the first ones, and who sends a delivery that was given up again (`redrive` of `@libredi/queue`); one who promotes a second version of a mapping |
 
 ### The faults
@@ -79,8 +79,8 @@ process still does.
 | `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
 | `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
 | `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected, and a replay of it sends no second one (#606) | end |
-| `processed-once`, for a CONTRL | The CONTRL of a partner is taken whenever it comes, before the delivery is known too (#607), and once; one that says the contrary of the first fails, and so does a file that holds a CONTRL and orders, whole (#651) | end |
-| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a minute after a promotion, and the time the faults of the run took, no message runs the version before it | end |
+| `processed-once`, for a CONTRL | The CONTRL of a partner is taken whenever it comes, before the delivery is known too (#607), and once; one that says the contrary of the first fails, and so does a file that holds a CONTRL and orders, whole (#651). What is recorded of each says the same | end |
+| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; seconds after a promotion when nothing happened to the workers nor the database, else a minute after it and the time the faults of the run took, no message runs the version before it | end |
 | `no-dead-letter` | No job is given up but for a server that is down, and a person sends that one again; or for a document that stops its step each time: its message fails after 16 attempts and says so, has one letter, and takes no other with it. Once mended, a replay of it goes to its end | end |
 | `no-unexplained-repeat` | The worker hands each file to the connectors once. A file is written a second time at its destination only once its receiver has taken the first, after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | each commit, end |
 
@@ -98,7 +98,8 @@ that name.
   models are. `scripts/chaos-queue.sh` and `e2e/chaos.sh` kill the real services on a real
   database.
 - **Not in the model yet:** a change of configuration other than the promotion of a mapping;
-  retention; alerts and scheduled jobs; production and its rules; the limits of a partner.
+  retention; alerts and scheduled jobs; production and its rules; the limits of a partner; a CONTRL
+  that is replayed, that answers several interchanges, or one that was never sent.
 - **One case passes that leaves no message for a file.** A partner uploads the same file twice under
   one name, the hook does not take the first, and SFTPGo stops before it calls the hook for the
   second: a sweep takes the message of the first for that of the second. Nothing is lost but the

@@ -268,6 +268,12 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
       }),
   },
   {
+    invariant: "processed-once",
+    bug: "the answer of a partner is taken, and not recorded",
+    plant: (world) =>
+      planted(world, /api\.worker_record_acknowledgements_received/, async () => nothing),
+  },
+  {
     invariant: "one-message-per-file",
     bug: "an upload whose hook call failed stays in the folder, where the next of its name replaces it",
     plant: (world) => {
