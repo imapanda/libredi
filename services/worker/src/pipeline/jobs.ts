@@ -44,6 +44,22 @@ export const pipelineJobs = new JobTypes([
     },
   },
   {
+    // The documents of a message that an earlier job left: a job maps for a few seconds, and sends
+    // the next with what was made of the first documents (`outputs`) by which mapping versions.
+    type: "message.map",
+    version: 2,
+    payloadSchema: {
+      type: "object",
+      required: ["documents", "outputs", "mappedWith"],
+      properties: {
+        documents: { type: "array", minItems: 1, items: sha256 },
+        outputs: { type: "array", items: sha256 },
+        mappedWith: { type: "array", maxItems: 16, items: { type: "string", maxLength: 300 } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     // A CONTRL received from a partner, to match with what was sent (#50).
     type: "contrl.receive",
     version: 1,

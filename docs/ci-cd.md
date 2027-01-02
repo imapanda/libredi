@@ -221,6 +221,13 @@ and waits for a tag it moved to point to the new index. Before it is signed, the
 must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
 checks all of it with a stand-in for `docker`.
 
+**What runs in those builds is pinned by digest**, like the base images: BuildKit (with the
+Dockerfile frontend it contains, so no Dockerfile has a `# syntax=` line, which would pull another
+one by tag) and the scanner that writes the SBOM. Their versions, and that of the cosign image of
+`install.sh`, are in [`.github/build-tools/Dockerfile`](../.github/build-tools/Dockerfile), a file that
+is never built: Dependabot updates it with the base images. `scripts/check-pins.sh` fails when a
+Dockerfile, `images.yml` or `install.sh` uses anything else.
+
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
 
@@ -324,9 +331,10 @@ signature and the checksums as `install.sh` does. Nothing is published by the wo
 runs in the environment `release`: with required reviewers set there, a maintainer approves each
 run before it may sign, so that a write token alone cannot have a version signed.
 
-`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
-is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
-To check them by hand:
+`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and `SHA256SUMS`
+against its signature, pinned to the identity of `bundle.yml` on `main`. It then checks the signature
+of each image, pinned to the identity of `images.yml` at the tag of the version, and runs the digests
+it checked ([install](install.md#signatures)). To check the files by hand:
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \

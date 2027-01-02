@@ -463,6 +463,56 @@ func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testin
 	}
 }
 
+// The worker is told whose failure it was: an archive that does not answer is not a partner that
+// cannot be reached.
+func TestAnArchiveThatDoesNotAnswerHasItsCode(t *testing.T) {
+	for err, want := range map[error]string{
+		archive.ErrUnavailable: "ARCHIVE_UNAVAILABLE",
+		archive.ErrCorrupted:   "FILE_UNAVAILABLE",
+		archive.ErrNotFound:    "FILE_UNAVAILABLE",
+	} {
+		if got := classify(fmt.Errorf("push /in/orders.edi: %w", err)).Code; got != want {
+			t.Errorf("classify(%v) = %s, want %s", err, got, want)
+		}
+	}
+}
+
+// Every kind of delivery reads the archive the same way: what reading again would not change is
+// permanent, an archive that does not answer is not.
+func TestDeliveriesTellAFileTheyCannotHaveFromAnArchiveThatFails(t *testing.T) {
+	folder := &archive.Filesystem{Root: t.TempDir()}
+	ref, _, err := folder.Put(t.Context(), strings.NewReader("UNB+UNOA:3+SENDER+RECIPIENT'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deliveries{folder}
+	if _, err := d.Get(t.Context(), archive.Ref(strings.Repeat("0", 64))); !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a missing file: %v", err)
+	}
+	stored := filepath.Join(folder.Root, "objects", string(ref[:2]), string(ref[2:4]), string(ref))
+	if err := os.Remove(stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, []byte("UNB+UNOA:3+SEN"), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.Get(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(r)
+	_ = r.Close()
+	if !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a damaged file: %v", err)
+	}
+	if err := os.Rename(folder.Root, folder.Root+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Get(t.Context(), ref); err == nil || retry.IsPermanent(err) || classify(err).Code != "ARCHIVE_UNAVAILABLE" {
+		t.Fatalf("an archive that is not there: %v", err)
+	}
+}
+
 func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
 	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {
