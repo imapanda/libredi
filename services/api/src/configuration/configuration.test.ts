@@ -771,6 +771,9 @@ describe("configuration over HTTP", () => {
       expect(refused.statusCode, defect).toBe(400);
       expect(refused.json().detail, defect).toMatch(reason);
     }
+    // A key is what it becomes in the value: the second of these would replace the first.
+    const lookup = await send(`${valid}lookups:\n  units:\n    1: a\n    "1": b\n`);
+    expect(lookup.json().detail).toMatch(/DUPLICATE_KEY\), at line \d+, column 5/);
     // As many aliases as allowed are read (here refused for the key the contract does not know).
     const allowed = await send(
       `${valid}anchor: &a [x]\nlots: [${Array.from({ length: 99 }, () => "*a").join(", ")}]\n`,
@@ -781,6 +784,65 @@ describe("configuration over HTTP", () => {
     // Only an administrator adds a version, whatever the body.
     expect((await send(stringify(mappingDocument()), viewer)).statusCode).toBe(403);
   });
+
+  it("bounds what checking a mapping costs, in JSON and in YAML alike", async () => {
+    const { app, call, admin } = await setup();
+    const mapping = (await call("POST", "/mappings", { name: "large" })).json();
+    const send = (type: string, body: string) =>
+      app.inject({
+        method: "POST",
+        url: `/mappings/${mapping.id}/versions`,
+        headers: { authorization: `Bearer ${admin}`, "content-type": type },
+        payload: body,
+      });
+    const both = async (document: unknown) => [
+      await send("application/json", JSON.stringify({ document })),
+      await send("application/yaml", JSON.stringify(document)),
+    ];
+    const many = (n: number, field: unknown) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}`, field]));
+    let nested: unknown = {};
+    for (let i = 0; i < 150; i++) nested = { a: nested };
+    const started = Date.now();
+    for (const [document, reason] of [
+      [{ ...mappingDocument(), fields: many(30_000, { expression: "1" }) }, /2000 fields/],
+      [
+        { ...mappingDocument(), fields: many(30_000, { wrong: 1 }) },
+        /contracts\/mapping: \/fields/,
+      ],
+      [
+        { ...mappingDocument(), fields: { a: { expression: `1${" + 1".repeat(10_000)}` } } },
+        /more than 1000 characters/,
+      ],
+    ] as const) {
+      for (const response of await both(document)) {
+        expect(response.statusCode).toBe(400);
+        expect(response.json().detail).toMatch(reason);
+      }
+    }
+    const fixture = { name: "deep", input: { a: nested, b: [[nested]] }, expected: {} };
+    for (const response of await both({ ...mappingDocument(), fixtures: [fixture] })) {
+      expect(response.statusCode).toBe(201);
+    }
+    const levels = 100_000;
+    const deep = `{"document":{"a":${"[".repeat(levels)}${"]".repeat(levels)}}}`;
+    const refused = await send("application/json", deep);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().detail).toMatch(/nests more than 200/);
+    // A lookup table of 60,000 keys: comparing each with the others took a quarter of a minute.
+    const table = Array.from({ length: 60_000 }, (_, i) => `    k${i}: v`).join("\n");
+    const large = await send(
+      "application/yaml",
+      `${stringify(mappingDocument())}lookups:\n  codes:\n${table}\n`,
+    );
+    expect(large.statusCode).toBe(201);
+    expect(Date.now() - started).toBeLessThan(40_000);
+    // A file in YAML is a megabyte at most.
+    const file = `${stringify(mappingDocument())}# ${"x".repeat(1024 * 1024)}\n`;
+    const tooLarge = await send("application/yaml", file);
+    expect(tooLarge.statusCode).toBe(413);
+    expect(tooLarge.json().detail).toMatch(/at most 1 MiB/);
+  }, 90_000);
 
   it("answers 404 for an unknown environment or partner, and 409 for flows in production", async () => {
     const { call } = await setup();
@@ -830,6 +892,34 @@ describe("fixtures that would harm the api", () => {
     const refusal = (await promotion) as PromotionRefused;
     expect(refusal).toBeInstanceOf(PromotionRefused);
     expect(refusal.report.mappings[0]?.fixtures[0]?.error).toMatch(/^TIMEOUT/);
+  }, 15_000);
+
+  it("end their own process when they fill its memory (OUT_OF_MEMORY), never that of the api", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 20_000, memoryMb: 24 });
+    onTestFinished(() => fixtures.close());
+    const document = mappingDocument();
+    document.fields.number.expression = "$count($keys($merge([1..999999].{$string($): 1})))";
+    expect((await fixtures.run(document))[0]?.error).toMatch(/^OUT_OF_MEMORY/);
+    expect((await fixtures.run(mappingDocument()))[0]?.passed).toBe(true);
+  }, 60_000);
+
+  it("stop after their time together: those left are failures, never passes", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 200, budgetMs: 100 });
+    onTestFinished(() => fixtures.close());
+    const document = runaway();
+    const [slow] = document.fixtures;
+    const [quick] = mappingDocument().fixtures;
+    const results = await fixtures.run({
+      ...document,
+      fixtures: [slow, { ...quick, name: "left" }],
+    });
+    expect(results[0]?.error).toMatch(/^TIMEOUT/);
+    expect(results[1]).toEqual({
+      name: "left",
+      passed: false,
+      differences: [],
+      error: "Not run: the fixtures before it took more than 0.1 seconds.",
+    });
   }, 15_000);
 
   it("refuse more promotions than the runner takes at once with 503", async () => {
