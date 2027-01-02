@@ -45,13 +45,9 @@ type IMAPConfig struct {
 	RequireAuthentication string `json:"requireAuthentication,omitempty"`
 	// AuthServID is the authserv-id the receiving mail server writes at the start of its
 	// Authentication-Results headers (often its host name); required unless
-	// RequireAuthentication is "none". Only the topmost
-	// Authentication-Results headers count, one or one per check, and only with this id: a
-	// sender can add its
-	// own, even with this id, below them. The receiving server must also remove the
-	// Authentication-Results headers that arrive from outside with its id (RFC 8601,
-	// section 5): turn it on in the mail server, for example the option of OpenDMARC or
-	// of the milter that writes the header that drops foreign ones.
+	// RequireAuthentication is "none". Only its own headers at the top of the mail count
+	// (Authenticated says which): the receiving server must report the check for every mail,
+	// and remove the headers that arrive from outside with its id (RFC 8601, section 5).
 	AuthServID string `json:"authServId,omitempty"`
 	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
 	MoveTo string `json:"moveTo,omitempty"`
@@ -100,7 +96,15 @@ func (c IMAPConfig) Authentication() string {
 	return c.RequireAuthentication
 }
 
-// Why a mail is refused, as Poller.Rejected is told: codes for the logs, never the mail itself.
+// Refusal is a mail refused for its sender, as Poller.Rejected is told. Code and Reason are from
+// bounded sets, for the logs and a metric; From and MessageID are what the mail says.
+type Refusal struct {
+	Code            string // RefusedSender or RefusedAuthentication
+	Reason          string // with RefusedAuthentication, why: ReasonNoVerdict and the others
+	From, MessageID string
+}
+
+// The codes of a Refusal.
 const (
 	RefusedSender         = "SENDER_NOT_ALLOWED"       // From is not in allowedSenders
 	RefusedAuthentication = "SENDER_NOT_AUTHENTICATED" // no DMARC or DKIM pass of the receiving server
@@ -135,11 +139,10 @@ type Poller struct {
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
 	Deliver func(ctx context.Context, r Received) error
-	// Rejected, when set, is told about the mails refused, with the reason (RefusedSender or
-	// RefusedAuthentication). A mail from a sender not allowed is marked as done; one whose
-	// sender is not authenticated goes to the error mailbox, where a person can tell a partner
-	// whose signatures broke from someone else.
-	Rejected func(reason, from, messageID string)
+	// Rejected, when set, is told about the mails refused. A mail from a sender not allowed is
+	// marked as done; one whose sender is not authenticated goes to the error mailbox, where a
+	// person can tell a partner whose signatures broke from someone else.
+	Rejected func(Refusal)
 	// TooLarge, when set, is told of a message or an attachment over its limit: the message
 	// goes to the error mailbox, where a person sees it, instead of being tried again.
 	TooLarge func(what string, size int64)
@@ -153,6 +156,8 @@ type Poller struct {
 	cut      []imap.UID
 	validity uint32
 	stopped  map[imap.UID]bool // the messages earlier polls stopped at: they go last
+	// The logins refused in a row, for other reasons than their credentials.
+	failedLogins int
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -170,18 +175,47 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 // PollOnce processes the unseen messages under the mailbox lease. It returns
 // lease.ErrHeld when another replica holds it.
 func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
-	var got []Received
+	got, _, err := p.pollOnce(ctx, 0)
+	return got, err
+}
+
+func (p *Poller) leaseKey() string { return "imap:" + p.Endpoint }
+
+// pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
+// leaves the mailbox alone until then.
+func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Received, wait time.Duration, err error) {
+	wait = interval
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
-		return nil, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
+		return nil, wait, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
 	}
-	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
 		defer cancel()
 		var err error
 		got, err = p.poll(ctx, h)
+		if interval > 0 {
+			wait = p.waitAfter(err, interval)
+			h.Rest(wait)
+		}
 		return err
 	})
-	return got, err
+	return got, wait, err
+}
+
+// waitAfter is the wait after a poll: the interval, or the wait the intake asked for
+// (Retry-After), whichever is longer; longer each time after login failures in a row.
+func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
+	var failed loginFailed
+	if errors.As(err, &failed) {
+		p.failedLogins++
+	} else {
+		p.failedLogins = 0
+	}
+	wait := retry.Wait(err, interval)
+	if p.failedLogins > 1 {
+		wait = max(wait, loginBackoff(interval, p.failedLogins))
+	}
+	return wait
 }
 
 // dial connects to the server. It returns the TCP connection under the client too: closing it
@@ -354,9 +388,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	}
 	switch {
 	case from == "" || !Allowed(from, p.Config.AllowedSenders):
-		if p.Rejected != nil {
-			p.Rejected(RefusedSender, from, env.MessageID)
-		}
+		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: env.MessageID})
 		return nil, p.done(client, uids)
 	case head[0].RFC822Size > limit:
 		p.tooLarge("message", head[0].RFC822Size)
@@ -390,11 +422,8 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
-	if mode := p.Config.Authentication(); mode != AuthNone && (!singleFrom(reader.Header, from) ||
-		!Authenticated(fieldsOf(reader.Header), domainOf(from), p.Config.AuthServID, mode)) {
-		if p.Rejected != nil {
-			p.Rejected(RefusedAuthentication, from, env.MessageID)
-		}
+	if ok, why := p.authenticated(reader.Header, from); !ok {
+		p.rejected(Refusal{Code: RefusedAuthentication, Reason: why, From: from, MessageID: env.MessageID})
 		return nil, p.failed(client, uids)
 	}
 	messageID := env.MessageID
@@ -511,6 +540,24 @@ func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 	return nil, errors.New("no body")
 }
 
+// authenticated reports whether the sender of a mail is checked, and why not.
+func (p *Poller) authenticated(h mail.Header, from string) (bool, string) {
+	mode := p.Config.Authentication()
+	switch {
+	case mode == AuthNone:
+		return true, ""
+	case !singleFrom(h, from):
+		return false, ReasonSeveralSenders
+	}
+	return Authenticated(fieldsOf(h), domainOf(from), p.Config.AuthServID, mode)
+}
+
+func (p *Poller) rejected(r Refusal) {
+	if p.Rejected != nil {
+		p.Rejected(r)
+	}
+}
+
 func (p *Poller) tooLarge(what string, size int64) {
 	if p.TooLarge != nil {
 		p.TooLarge(what, size)
@@ -521,8 +568,44 @@ func (p *Poller) tooLarge(what string, size int64) {
 // many small parts would otherwise make as many messages.
 const maxFilesPerMail = 100
 
+// maxNesting bounds the multiparts inside multiparts of a mail. Each one is read through all those
+// around it, so that the time to read a mail grows with the square of their number, and a mail that
+// people or programs write has a few: an answer with files, forwarded, signed.
+const maxNesting = 20
+
+var errNesting error = nestedTooDeep{}
+
+type nestedTooDeep struct{}
+
+func (nestedTooDeep) Error() string { return fmt.Sprintf("parts nested more than %d deep", maxNesting) }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (nestedTooDeep) Code() string { return "MAIL_NESTED_TOO_DEEP" }
+
+// checkNesting fails with errNesting when a mail nests its parts too deep, before any of them is
+// read. What else is wrong with the mail is countFiles's to say.
+func checkNesting(raw []byte) error {
+	entity, err := gomessage.Read(bytes.NewReader(raw))
+	if entity == nil {
+		return err
+	}
+	err = entity.Walk(func(path []int, _ *gomessage.Entity, _ error) error {
+		if len(path) > maxNesting {
+			return errNesting
+		}
+		return nil
+	})
+	if errors.Is(err, errNesting) {
+		return err
+	}
+	return nil
+}
+
 // countFiles reads a whole mail and counts its files, or says why it does not parse.
 func countFiles(raw []byte) (int, error) {
+	if err := checkNesting(raw); err != nil {
+		return 0, err
+	}
 	reader, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return 0, err
@@ -673,44 +756,19 @@ func safeName(name string) string {
 	return name
 }
 
-// Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A login refused for its
+// Run polls every interval until ctx is done: one poll an interval for all the replicas of a
+// database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
+// other errors go to onError, which may be nil. A login refused for its
 // credentials stops Run after reporting it; after other login failures in a row, Run waits
 // longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	failedLogins := 0
-	for {
-		_, err := p.PollOnce(ctx)
-		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			if onError != nil {
-				onError(err)
-			}
-			if retry.IsPermanent(err) {
-				return err
-			}
+	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
+		_, wait, err := p.pollOnce(ctx, interval)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
+			onError(err)
 		}
-		var failed loginFailed
-		if errors.As(err, &failed) {
-			failedLogins++
-		} else if !errors.Is(err, lease.ErrHeld) {
-			failedLogins = 0
-		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
-		timer := time.NewTimer(retry.Wait(err, interval))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-		if failedLogins > 1 {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(loginBackoff(interval, failedLogins) - interval):
-			}
-		}
-	}
+		return wait, err
+	})
 }
 
 // errConnectionCut ends a session whose connection was closed in the middle of a message.
