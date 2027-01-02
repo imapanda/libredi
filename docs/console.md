@@ -127,10 +127,10 @@ Every file Libredi received, newest first: when, the file, the partner, the stat
 Everyone sees it.
 
 - **Filters**: the environment (test or production), the state, the partner by its name (among
-  those of the environment chosen), a period, or a file name or message id; *Show* applies them,
-  and *Show more* loads the next page. The days of the period are those of your browser's time
-  zone: *Received from* starts at your midnight, and *Received before* stops at the midnight that
-  starts its day.
+  those of the environment chosen), a period, or a part of a file name or the start of a message
+  id; *Show* applies them, and *Show more* loads the next page. The days of the period are those of
+  your browser's time zone: *Received from* starts at your midnight, and *Received before* stops at
+  the midnight that starts its day.
 - **The address holds the filters** (`/messages?environment=production&state=failed`): reload it,
   keep it, send it to a colleague, and find the same list on the way back from a message. *Show*
   with the same filters reads the list again, for what came since.
@@ -394,7 +394,9 @@ the address holds (`/alerts?environment=production`).
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. It uses the thresholds saved through the API, or else
+and says when there are more than it shows. A message sent before the upgrade that records whether an
+interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
+or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
 from those of the worker's file.
 
