@@ -680,6 +680,10 @@ export const Problem = z.looseObject({
   detail: z.string().optional(),
   instance: z.string().optional(),
   requestId: z.string().optional(),
+  code: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]*$/)
+    .optional(),
   errors: z.array(ValidationIssue).optional(),
   promotion: PromotionReport.optional(),
 });

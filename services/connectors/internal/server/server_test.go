@@ -232,8 +232,8 @@ func TestServeGivesUpAfterTheShutdownTimeout(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "graceful shutdown") {
-			t.Fatalf("Serve() = %v, want a wrapped context.DeadlineExceeded", err)
+		if !errors.Is(err, ErrCut) || !strings.Contains(err.Error(), "graceful shutdown") {
+			t.Fatalf("Serve() = %v, want a wrapped ErrCut", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve() did not give up after the shutdown timeout")

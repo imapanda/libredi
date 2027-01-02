@@ -65,7 +65,7 @@ const VersionParams = z.strictObject({
 });
 
 /** A mapping version, with its fixtures, can be larger than an ordinary request. */
-const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
+export const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
 /** The same as a file in YAML, which takes much more memory to read than JSON. */
 const MAPPING_FILE_BYTES = 1024 * 1024;
 

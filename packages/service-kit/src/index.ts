@@ -1,4 +1,15 @@
 export {
+  type Admission,
+  type AdmissionOptions,
+  holdPlace,
+  limitRequests,
+  pathOf,
+  type RequestClass,
+  refusalOf,
+  retakePlace,
+  yieldPlace,
+} from "./admission.ts";
+export {
   Circuit,
   CircuitOpenError,
   type CircuitOptions,
@@ -6,7 +17,7 @@ export {
   FORGOTTEN_AFTER_MS,
   type Verdict,
 } from "./circuit.ts";
-export { DEFAULT_PORT, readPort } from "./config.ts";
+export { DEFAULT_PORT, readPort, readWholeNumber } from "./config.ts";
 export {
   currentContext,
   formatTraceparent,
@@ -66,13 +77,24 @@ export {
   tracerFromEnv,
 } from "./observe.ts";
 export { createOtlpHttpExporter, type OtlpExporterOptions, otlpTracesBody } from "./otlp.ts";
+export { type PlaceLimits, Places, type Refusal } from "./places.ts";
+export {
+  type CheckResults,
+  type ReadinessCheck,
+  type ServicePhase,
+  sharedChecks,
+} from "./readiness.ts";
 export {
   checkHealth,
+  MAX_CONNECTIONS,
   type RunningService,
   runService,
   type ServiceOptions,
+  SHUTDOWN_MS,
+  type StopReport,
   startService,
 } from "./run.ts";
+export { type WaitForOptions, waitFor } from "./startup.ts";
 export {
   type AttributeValue,
   getTracer,

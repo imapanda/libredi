@@ -124,6 +124,17 @@ export function databaseFault(error: unknown): DatabaseFault | undefined {
   return typeof message === "string" ? DRIVER.find(([text]) => text.test(message))?.[1] : undefined;
 }
 
+/** What a database that answers says of a login that will never work: a setting to correct. */
+const REFUSED_LOGIN = new Set(["28P01", "28000"]);
+
+/**
+ * Whether a service that starts can wait for a database that gave this error: one that does not
+ * answer yet, or not any more. Not one that refuses the login, which no wait makes right.
+ */
+export const databaseMayPass = (error: unknown): boolean =>
+  databaseFault(error) !== undefined &&
+  !REFUSED_LOGIN.has(String((error as { code?: unknown }).code));
+
 /**
  * Whether the connection an error came from can still be used. A statement that PostgreSQL itself
  * refused or cancelled leaves it usable; one the client gave up on does not: the answer may still

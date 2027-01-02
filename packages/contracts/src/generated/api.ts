@@ -1721,6 +1721,27 @@ export interface Problem {
    * Identifier of the request, as in the X-Request-Id header.
    */
   requestId?: string;
+  /**
+   * The reason, for a program: it never changes once it is published, while `detail` is for a
+   * person and may be reworded. Not every problem has one, and there may be new ones.
+   *
+   * - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
+   *   done: send the request again after `Retry-After`.
+   * - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+   * - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+   *   before its end. What it changes may be done: check before sending it again, or send it
+   *   again with its `Idempotency-Key`.
+   * - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+   *   used now. With the first, a change may have been recorded when only its answer was
+   *   lost; with the second, nothing was.
+   * - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+   *   after `Retry-After`.
+   * - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+   *   `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+   *   of the file may send.
+   *
+   */
+  code?: string;
   promotion?: PromotionReport1;
   /**
    * Each part of the request that does not match the schema (status 400).

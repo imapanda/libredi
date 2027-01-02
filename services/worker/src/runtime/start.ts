@@ -1,7 +1,19 @@
 import { FilesystemArchive } from "@libredi/archive";
-import { connectionConfig, databaseFault, PgMessageStore, PgReferences } from "@libredi/db";
+import {
+  connectionConfig,
+  databaseFault,
+  databaseMayPass,
+  PgMessageStore,
+  PgReferences,
+} from "@libredi/db";
 import type { Outcome, RetryPolicy, SqlClient } from "@libredi/queue";
-import { errorDetails, errorFields, readMetricsPort } from "@libredi/service-kit";
+import {
+  errorDetails,
+  errorFields,
+  readMetricsPort,
+  SHUTDOWN_MS,
+  waitFor as waitForDependency,
+} from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
 import {
@@ -44,10 +56,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
 export type Log = (entry: Record<string, unknown>) => void;
 
 export interface RunningWorker {
-  /** Stops taking jobs: each consumer finishes the job in hand and hands the others back. */
-  stop(): void;
+  /**
+   * Stops taking jobs: each consumer finishes the job in hand and hands the others back. A job that
+   * is not over after `drainMs` is told to stop and handed back too, as if it had not been read.
+   */
+  stop(drainMs?: number): void;
   /** Resolves once the consumers have stopped and the connections are closed. */
   closed(): Promise<void>;
+  /** Rejects when the worker cannot use its database now (/readyz). */
+  ready(): Promise<void>;
 }
 
 /**
@@ -96,6 +113,8 @@ export async function startWorker(
   options: {
     /** What a consumer that fails does. By default the process exits, and is started again. */
     readonly failed?: () => void;
+    /** Ends the wait for the database: the service is told to stop. */
+    readonly signal?: AbortSignal;
     readonly statementMs?: typeof STATEMENT_MS;
   } = {},
 ): Promise<RunningWorker> {
@@ -106,7 +125,7 @@ export async function startWorker(
       level: "warn",
       msg: "no LIBREDI_DATABASE_URL: the worker takes no job (its queues are in PostgreSQL); it only answers its health check",
     });
-    return { stop() {}, closed: async () => {} };
+    return { stop() {}, closed: async () => {}, ready: async () => {} };
   }
   for (const name of config.ignored) {
     log({
@@ -205,6 +224,9 @@ export async function startWorker(
   cleaning.unref();
 
   const stop = new AbortController();
+  // The end of the time the jobs in hand have once the worker stops.
+  const handBack = new AbortController();
+  let handingBack: ReturnType<typeof setTimeout> | undefined;
   const store: MessageStore = new PgMessageStore();
   const references: References = new PgReferences();
   const databaseUrl = config.databaseUrl;
@@ -218,6 +240,18 @@ export async function startWorker(
     await client.connect();
     return client;
   };
+  // A database that is not there yet, or not any more: waited for here, rather than by stopping and
+  // being started again until it is.
+  await waitForDependency(async () => (await connect()).end(), {
+    what: "database",
+    mayPass: databaseMayPass,
+    signal: options.signal,
+    logger: {
+      debug: (msg, fields) => log({ level: "debug", msg, ...fields }),
+      info: (msg, fields) => log({ level: "info", msg, ...fields }),
+      warn: (msg, fields) => log({ level: "warn", msg, ...fields }),
+    },
+  });
   const clients: pg.Client[] = [];
   const run = async (
     name: string,
@@ -290,12 +324,13 @@ export async function startWorker(
     archive: files,
     log,
   });
-  const running = Promise.all([
+  const consumers = [
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
       run(MESSAGES_QUEUE, (client) =>
         consumeCounted(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
           signal: stop.signal,
+          handBack: handBack.signal,
           batch: config.batch,
           visibilitySeconds: 60,
           heartbeat,
@@ -311,6 +346,7 @@ export async function startWorker(
     run(EVENTS_QUEUE, (client) =>
       consumeCounted(client, eventJobs, EVENTS_QUEUE, events, {
         signal: stop.signal,
+        handBack: handBack.signal,
         batch: config.batch,
         heartbeat,
         ...waitFor(EVENTS_QUEUE),
@@ -323,6 +359,7 @@ export async function startWorker(
       (client) =>
         consumeCounted(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
           signal: stop.signal,
+          handBack: handBack.signal,
           batch: 1,
           heartbeat,
           idleMs: 2000,
@@ -337,6 +374,7 @@ export async function startWorker(
       (client) =>
         consumeCounted(client, retentionJobs, RETENTION_QUEUE, retention, {
           signal: stop.signal,
+          handBack: handBack.signal,
           batch: 1,
           heartbeat,
           idleMs: 5000,
@@ -344,7 +382,8 @@ export async function startWorker(
         }),
       limits.sweep,
     ),
-  ]);
+  ];
+  const running = Promise.all(consumers);
   const scheduler = runScheduler({
     database: shared,
     log,
@@ -364,6 +403,13 @@ export async function startWorker(
         });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
+    if (stop.signal.aborted) {
+      // Stopping already: a job that did not stop in time, or a database that went meanwhile. Its
+      // job comes back to another worker, at once or when its lease ends.
+      log({ level: "warn", msg: "a job was left to its lease", ...errorFields(error) });
+      log({ level: "debug", msg: "a job was left to its lease", ...errorDetails(error) });
+      return;
+    }
     // The kind of error at error level; its text, which a handler's error could take from a
     // document, at debug only (#400).
     const fault = databaseFault(error);
@@ -380,14 +426,20 @@ export async function startWorker(
     failed();
   });
   return {
-    stop: () => {
+    stop: (drainMs = SHUTDOWN_MS.drain) => {
       stop.abort();
+      handingBack = setTimeout(() => {
+        log({ level: "warn", msg: "the jobs in hand take too long: handed back", drainMs });
+        handBack.abort();
+      }, drainMs);
       clearInterval(cleaning);
       for (const wakeup of wakeups.values()) void wakeup.close();
       void configuration.close();
     },
     closed: async () => {
-      await running.catch(() => undefined);
+      // Each of them: one that failed must not hide a job another still works on.
+      await Promise.allSettled(consumers);
+      clearTimeout(handingBack);
       await scheduler;
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
@@ -395,6 +447,9 @@ export async function startWorker(
       await local?.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
       await shared.end().catch(() => undefined);
+    },
+    ready: async () => {
+      await shared.query("SELECT 1");
     },
   };
 }

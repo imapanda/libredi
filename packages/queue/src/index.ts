@@ -16,6 +16,7 @@ export {
   type Delivery,
   deadLetterQueue,
   deferralSeconds,
+  HAND_BACK_GRACE_MS,
   JobTimeoutError,
   JobTooLongError,
   LONGEST_DEFERRAL_SECONDS,

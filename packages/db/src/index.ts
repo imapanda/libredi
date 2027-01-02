@@ -5,6 +5,7 @@ export {
   connectionConfig,
   type DatabaseFault,
   databaseFault,
+  databaseMayPass,
   inTransaction,
 } from "./connection.ts";
 export {

@@ -172,7 +172,14 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
 | `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
+| `LIBREDI_API_DOWNLOAD_TIMEOUT_MS` | `180000` | Sending a file (a download): the connection is cut beyond. Raise with the proxy's write timeout |
 | `LIBREDI_API_DATABASE_CONNECTIONS` | `10` | PostgreSQL connections of each api replica, at most ([connections](#connections)) |
+| `LIBREDI_API_INTAKE_AT_ONCE` | `6` | Files that come in, recorded at once by an api replica; 503 beyond ([overload](#when-more-comes-than-a-replica-can-handle)). When empty, six tenths of its PostgreSQL connections; always less than them |
+| `LIBREDI_API_FILES_AT_ONCE` | `16` | Files sent at once by an api replica (downloads), 8 of them for one token |
+| `LIBREDI_API_REQUESTS_AT_ONCE` | `32` | Other requests handled at once by an api replica: the console, the ERP, the MCP server |
+| `LIBREDI_API_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
+| `LIBREDI_MCP_REQUESTS_AT_ONCE` | `16` | Requests handled at once by a replica of the MCP server |
+| `LIBREDI_MCP_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
@@ -269,6 +276,75 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   archive is read. Limits of one partner other than the default wait for a column of their own,
   and an alert when a limit is reached for a kind of its own.
 
+## When more comes than a replica can handle
+
+On `main` since #888. A replica past its capacity goes on doing as much as it can, and refuses
+the rest at once rather than start everything and finish nothing. In the api, each kind of request
+has places of its own, so that a flood of one does not stop the others:
+
+| Requests | At once | Wait for a place | Why this many |
+| --- | --- | --- | --- |
+| Files that come in, once received (`POST /messages`, and the connectors' `POST /messages/archived`) | 6 | 24, for 2 s at most | Each takes a PostgreSQL connection: 6 of the 10 leave 4 to the console while partners flood |
+| Files sent (a message's file or its outputs) | 16 | 64, for 2 s | Each keeps its place until its client has read it: a few parts of 1 MiB in memory, and a file of the archive open |
+| Everything else | 32 | 128, for 2 s | More than the connections, since many of them wait for something else (a connection test, a promotion) |
+| `healthz`, `readyz` | No limit | | They must answer when nothing else does |
+
+The MCP server handles 16 requests at once (64 wait, 2 s), half of what the api gives the console
+and it together. The translator has its own limit (`TRANSLATOR_MAX_IN_FLIGHT`, 8 documents for each
+worker of its pool). The connectors run 4 connection tests at once, and receive 8 files at once
+from the SFTP gateway.
+
+- **What a refused client gets**: 503, `Retry-After` from 1 to 5 seconds (at random, so that the
+  clients refused together do not come back together), and a problem document with the code
+  `OVERLOADED`. Nothing was done: the same request can be sent again as it is. Other codes of a 503:
+  `SHUTTING_DOWN` (the replica is stopping; another one answers), `PARTNER_BUSY` (the files of one
+  partner wait for each other) and `ROUTE_TIMEOUT` (the operation took too long and **may still
+  complete**: check before sending it again).
+- **No file is lost.** The connectors keep a file the api refused, where they found it, and send it
+  again at the next poll or after `Retry-After`.
+- **A place stands for work, not for a client.** While a client sends its body, or reads an answer
+  that is ready, its request has no place: clients on a slow line, or that are slow on purpose, do
+  not stop the others. The files of `POST /messages` go to the archive as they come, never whole in
+  memory, and have a limit of their own: 4 received at once by a replica, 2 from a token. And a place
+  is held until the work ends, not until the client leaves: clients that give up and try again do not
+  pile up queries in PostgreSQL.
+- **Who is cut off**: past 64 clients that send or read without a place, the slowest one, by what
+  its connection carries, if it has taken more than a second; the slowest of those that have been
+  reading a file for more than 30 seconds, when another request is refused for its place; any answer
+  that is not over 5 min 30 s after its request had a place; a client still sending a body a second
+  after its request was answered (a file refused, a token unknown); one that sends a request before
+  the last one is answered (HTTP/1.1 pipelining, which no proxy does); and a new connection past the
+  4,000 a service may have.
+- **How to see it**: `libredi_http_requests_refused_total`, `libredi_http_places_taken` against
+  `libredi_http_places`, `libredi_http_place_wait_seconds` and `libredi_http_clients_cut_total`
+  ([metrics](observability.md#metrics)). Refusals count as 503 in `libredi_http_requests_total`.
+- **What to do.** A short burst needs nothing: the clients come back. When it lasts, find which kind
+  is refused (`class`): `intake` with PostgreSQL busy is the disk or the processor of the machine;
+  with PostgreSQL idle, give the api more connections (`LIBREDI_API_DATABASE_CONNECTIONS`, within
+  [their budget](#connections)), and the intake follows, or add a replica. More places than the
+  machine can serve make every request slower, and none more served.
+- **What it does not do**: share the places of a kind between tokens. A token that asks for a lot of
+  slow work at once takes the places of the others, within its requests a minute: revoke it
+  ([API tokens](#api-tokens)).
+
+### Limits and several replicas
+
+Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are
+counted by each replica, in its memory. The proxy gives each replica its turn, so with `R` replicas
+a client gets `R` times those, and never less than one of them:
+
+| Limit | Counted by | In all, with `R` replicas of the api |
+| --- | --- | --- |
+| What a partner may send: files a minute, files and bytes a day | PostgreSQL | The setting |
+| Requests per client address at the proxy | The proxy, which is one | The setting |
+| Requests a minute per client address and per token, uploads, bulk replays and mapping runs a minute per token | Each replica | `R` times the setting; the first 429 comes between the setting and that |
+| Requests and files handled at once | Each replica | `R` times the setting, which is what a replica is for |
+
+To keep the total when you add replicas, divide the settings of the third line by `R`. Each replica
+counts at most 5,000 addresses, and as many tokens, for each limit: past them it forgets the one it
+has not seen for the longest, so a flood of addresses costs no more memory than that. A replica that
+restarts counts from zero.
+
 ## Health of the services and their logs
 
 On `main`.
@@ -281,10 +357,12 @@ docker compose logs --since 1h api                  # the last hour of one servi
 docker compose logs -f worker connectors            # follow several
 ```
 
-- **`healthz`** says the process answers; **`readyz`** says it can work (its database ran a
-  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the
-  other services are checked by Compose itself, which runs each one's health check
-  (`docker compose ps`).
+- **`healthz`** says the process answers; **`readyz`** says it can work: it has started, it is not
+  stopping, and what it needs answers (the api, the worker and the connectors: a statement on their
+  own connections to the database; the translator: its archive folder and its workers). Every
+  service has both, and the health check of its container asks the second: a service that
+  `docker compose ps` calls healthy can do its work. The proxy routes only `/api`, `/mcp` and the
+  console: the others are seen through `docker compose ps`.
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 
@@ -304,6 +382,45 @@ docker compose logs -f worker connectors            # follow several
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
+
+## Stopping and starting
+
+On `main` since #895. Restarting a service, or the whole stack, loses nothing, and does nothing
+twice but for one case, which its receiver can tell (below). `docker compose restart worker`,
+`docker compose up -d` after a change, `docker compose stop` and a reboot all send `SIGTERM`, and
+each service then:
+
+1. says it is not ready, accepts no connection and takes no more work;
+2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
+   receiving, the jobs it has begun. The jobs it had read and not begun go back to their queue;
+3. hands back what is not over: a job is undone and goes back at once, for another replica or for
+   the next start, without counting as an attempt; a request gets a 503 with the code `INTERRUPTED`.
+   **A delivery whose file has left** (the request of a webhook, the end of a mail, the rename on a
+   server) has 4 seconds more to hear from its destination;
+4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
+   (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
+
+**When the destination has not answered by then**, nobody knows whether it has the file, and what
+follows depends on whether it can tell a file it had already:
+
+- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than
+  a few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
+- **a file on a server** is looked for under its name, and not sent again when it is there;
+- **a mail** is not sent again: its message fails with the code `UNCONFIRMED`, for a person to ask the
+  recipient ([mails](connectors.md#files-out)).
+
+An exit code other than 0 is a failure, never a slow stop: `docker compose ps -a` shows it, and the
+last lines of the log say why.
+
+**Starting**, the api, the worker and the connectors wait for their database rather than being
+restarted in a loop: `waiting for the database to start` in the log, every 30 seconds, for 5 minutes.
+A wrong password is said at once. The order in which the containers start does not matter.
+
+**Without an interruption**: with two replicas of a service
+(`docker compose up -d --scale api=2 --scale worker=2`), restart them one at a time
+(`docker restart -t 20 libredi-api-1`, wait until `docker compose ps` says it is healthy, then the
+second): the proxy sends the requests to the one that answers. With one replica, requests wait or
+fail for the few seconds of its restart; files wait where they are, and are taken after it.
 
 ## Dashboards and alerts
 

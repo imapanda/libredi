@@ -496,8 +496,9 @@ mail, and no answer came. The connectors:
   a mail without its end is no mail;
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
   and after a 4xx answer to the end itself: the server said it did not take the mail;
-- do **not** try again when no answer came, or when the connectors were stopped during that wait: the
-  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+- do **not** try again when no answer came, or when the connectors were stopped during that wait and
+  none came in the 4 seconds that a stop leaves it: the message fails with the code `UNCONFIRMED`.
+  Ask the recipient whether the mail came; if it did not,
   [send the delivery again](operations.md#the-dead-letter-queue).
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
@@ -784,9 +785,10 @@ step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_SEAL_P
 
 ## Stopping
 
-On `SIGTERM` the service stops polling, lets running jobs finish for 8 seconds, gives the
-others back to the queue for another replica, then stops its HTTP server: within the
-20 seconds `compose.yaml` allows.
+On `SIGTERM` the service stops polling, lets running jobs finish for 10 seconds, gives the others
+back to the queue for another replica, and ends: within 18 seconds, where `compose.yaml` allows 20.
+A delivery whose file has left has 4 seconds more to hear from its destination
+([what happens then](operations.md#stopping-and-starting)).
 
 ## Not there yet
 

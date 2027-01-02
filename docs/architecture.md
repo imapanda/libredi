@@ -213,8 +213,9 @@ sequenceDiagram
    fenced by their attempt. What a replica still keeps in memory, and what that means for a limit,
    is listed in [Scaling](scaling.md#what-each-replica-keeps).
 3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263).
-4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
-   then exits (#284, in `@libredi/queue`); an abandoned lease expires.
+4. **Graceful shutdown.** On `SIGTERM` a replica is no longer ready, takes no more work, finishes
+   its requests and its jobs or hands them back, then exits
+   ([stopping and starting](operations.md#stopping-and-starting)); an abandoned lease expires.
 5. **Health and readiness endpoints** on every service.
 6. **Configuration by environment variables**, the same image for test and production.
 

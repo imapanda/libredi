@@ -81,11 +81,14 @@ var messages = map[string]string{
 // ErrBadRequest means the request does not describe a testable endpoint (a 400).
 var ErrBadRequest = errors.New("conntest: invalid endpoint test")
 
+// DefaultTimeout is the longest a test takes, so that its answer leaves within the 10 s of the
+// contract and of the server's write timeout (server.DefaultTimeouts).
+const DefaultTimeout = 9 * time.Second
+
 // Tester runs endpoint tests.
 type Tester struct {
 	Getenv func(string) string
-	// Timeout bounds the whole test; 9 s when zero, so that the answer leaves within the
-	// 10 s of the contract and of the server's write timeout.
+	// Timeout bounds the whole test; DefaultTimeout when zero.
 	Timeout time.Duration
 	// AllowedDirs are the folders a test may read files from (secrets, CA bundles, known
 	// hosts) and test as drop folders, symbolic links resolved; DefaultAllowedDirs when nil.
@@ -158,7 +161,7 @@ func (r *run) result() Result {
 func (t *Tester) Run(ctx context.Context, req Request) (Result, error) {
 	timeout := t.Timeout
 	if timeout <= 0 {
-		timeout = 9 * time.Second
+		timeout = DefaultTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
