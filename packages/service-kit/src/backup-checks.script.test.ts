@@ -40,7 +40,7 @@ case "$*" in
   "run --detach "*) ;;
   "rm "*) ;;
   *" pg_isready "*) [ -z "\${STUB_MEANWHILE:-}" ] || sh -c "$STUB_MEANWHILE" ;;
-  "compose exec -T postgres pg_dump "*) echo "a dump of $*" ;;
+  "compose exec -T postgres pg_dump "*) echo "PGDMP a dump of $*" ;;
   *" pg_restore --list"*) cat >/dev/null ;;
   *" pg_restore "*) cat >>"${world}/restored" ;;
   *" postgres --version") echo "postgres (PostgreSQL) 18.1" ;;

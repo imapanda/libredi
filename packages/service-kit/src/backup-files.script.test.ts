@@ -385,12 +385,22 @@ exit 0
     }
     const from = backup();
     const args = [from, "--signer", `${key}.pub`, "--no-advance", "--yes"];
-    const result = spawnSync("sh", [join(stacked, "scripts/restore.sh"), ...args], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}`, DOCKER_LOG: "/dev/null" },
-    });
+    const run = () =>
+      spawnSync("sh", [join(stacked, "scripts/restore.sh"), ...args], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+          DOCKER_LOG: "/dev/null",
+        },
+      });
+    const result = run();
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("run scripts/rotate.sh database-passwords again first");
+    // It cannot end without its database: the message gives the way out, which works.
+    expect(result.stderr).toContain("move .rotation/database-passwords to a place");
+    rmSync(join(stacked, ".rotation/database-passwords"));
+    expect(run().stderr).not.toContain("rotation");
   });
 
   it("names what gives access again and was revoked or changed since the backup", () => {
