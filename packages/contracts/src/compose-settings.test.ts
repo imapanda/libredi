@@ -15,19 +15,16 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 const names = (text: string, pattern: RegExp): Set<string> =>
   new Set([...text.matchAll(pattern)].map(([, name = ""]) => name));
 
-/** The variables that the Compose files take from .env. */
-const passed = names(
-  ["compose.yaml", "compose.images.yaml", "compose.monitoring.yaml"].map(read).join("\n"),
-  /\$\{([A-Z][A-Z0-9_]*)/g,
-);
+const tracked = (...patterns: string[]): string[] =>
+  execFileSync("git", ["ls-files", "-z", ...patterns], { cwd: root, encoding: "utf8" })
+    .split("\0")
+    .filter((path) => path !== "");
+
+/** The variables that the Compose files take from .env, those of the overlays included. */
+const passed = names(tracked("compose*.yaml").map(read).join("\n"), /\$\{([A-Z][A-Z0-9_]*)/g);
 /** Those that the code of the services reads. */
-const sources = execFileSync(
-  "git",
-  ["ls-files", "-z", "services/*.ts", "services/*.go", "packages/service-kit/src/*.ts"],
-  { cwd: root, encoding: "utf8" },
-)
-  .split("\0")
-  .filter((path) => path !== "" && !/(\.test\.ts|_test\.go)$/.test(path))
+const sources = tracked("services/*.ts", "services/*.go", "packages/service-kit/src/*.ts")
+  .filter((path) => !/(\.test\.ts|_test\.go)$/.test(path))
   .map(read)
   .join("\n");
 const readByServices = names(sources, /"([A-Z][A-Z0-9_]{3,})"/g);
