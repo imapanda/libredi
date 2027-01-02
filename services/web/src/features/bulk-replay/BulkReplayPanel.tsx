@@ -7,7 +7,7 @@ import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { randomId } from "../../random-id.ts";
 import { isUnknownOutcome } from "../../retry.ts";
-import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
+import { VersionChoice, type VersionMode, WOULD_DELIVER_AGAIN } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
 import { SLOW_CALL } from "../../slow-calls.ts";
 import { FileProblem } from "../message-detail/FileProblem.tsx";
@@ -30,6 +30,8 @@ interface Review {
     | { readonly id: string; readonly name: string; readonly version: number }
     | undefined;
   readonly reason: string;
+  /** Asked for in so many words. Otherwise the api refuses those delivered already, one by one. */
+  readonly deliverAgain: boolean;
   readonly messages: readonly { readonly id: string; readonly name: string }[];
 }
 
@@ -76,7 +78,15 @@ export function BulkReplayPanel({
   const [review, setReview] = useState<Review | undefined>();
   /** The last action reviewed, until the api says what became of it. */
   const unsettled = useRef<{ readonly order: string; readonly key: string } | undefined>(undefined);
-  const redelivers = selected.some((message) => message.state !== "failed");
+  // Delivered already, by the message or by the one that replayed it. The api knows more, such as a
+  // replay made since: the messages it refused for that are asked about when selected again.
+  const [refused, setRefused] = useState<ReadonlySet<string>>(new Set());
+  const redelivers = selected.some(
+    (message) =>
+      refused.has(message.id) ||
+      message.state !== "failed" ||
+      (message.replay != null && message.replay.state !== "failed"),
+  );
   const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   const nameOfEnvironment = (key: string) =>
     key === "test" || key === "production" ? t(`environment.${key}`) : key;
@@ -94,12 +104,15 @@ export function BulkReplayPanel({
               ? {}
               : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
             ...(order.reason === "" ? {} : { reason: order.reason }),
+            ...(order.deliverAgain ? { deliverAgain: true } : {}),
           },
         },
         SLOW_CALL,
       ),
-    // Not waited for: the outcome is known, and is shown before a slow list is read again.
-    onSuccess: () => {
+    onSuccess: (result) => {
+      const again = result.items.filter((item) => item.code === WOULD_DELIVER_AGAIN);
+      setRefused((before) => new Set([...before, ...again.map((item) => item.messageId)]));
+      // Not waited for: the outcome is known, and is shown before a slow list is read again.
       void queryClient.invalidateQueries({ queryKey: ["messages"] });
     },
   });
@@ -159,6 +172,7 @@ export function BulkReplayPanel({
                   ? undefined
                   : { id: mappingId, name: chosen?.name ?? mappingId, version: Number(version) },
               reason: reason.trim(),
+              deliverAgain: redelivers && confirmed,
               messages: selected.map((message) => ({
                 id: message.id,
                 name: message.fileName ?? message.id,
@@ -197,7 +211,6 @@ export function BulkReplayPanel({
               <input
                 id={`${id}-redeliver`}
                 type="checkbox"
-                required
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />{" "}
@@ -209,9 +222,7 @@ export function BulkReplayPanel({
               ref={reviewButton}
               type="submit"
               disabled={
-                selected.length === 0 ||
-                (mode === "chosen" && (mappingId === "" || version === "")) ||
-                (redelivers && !confirmed)
+                selected.length === 0 || (mode === "chosen" && (mappingId === "" || version === ""))
               }
             >
               {bt("bulk.review", { count: selected.length })}
@@ -227,6 +238,7 @@ export function BulkReplayPanel({
             {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
           </h3>
           <p>{bt("bulk.confirmCount", { count: review.messages.length })}</p>
+          <p>{bt(review.deliverAgain ? "bulk.confirmAgain" : "bulk.confirmOnce")}</p>
           <p>
             {review.mapping === undefined
               ? bt("bulk.confirmFlow")

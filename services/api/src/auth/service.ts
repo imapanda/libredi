@@ -212,7 +212,10 @@ export class TokenService {
    * Revokes a token, unless it is the last active admin token (LastAdminToken). The PostgreSQL
    * repository must make the check and the revocation one transaction.
    */
-  async revoke(id: string, by?: StoredToken): Promise<StoredToken | undefined> {
+  async revoke(
+    id: string,
+    by?: StoredToken,
+  ): Promise<{ readonly token: StoredToken; readonly changed: boolean } | undefined> {
     const now = this.#now();
     // A token of an environment the caller does not have is not there for it (#274): an admin of
     // test cannot revoke production's tokens. A token's environments never change, so reading them
@@ -224,7 +227,9 @@ export class TokenService {
     // Checked by the repository in the same step as the revocation: two admins revoking each other
     // at the same moment cannot both pass.
     const at = new Date(now.getTime() - REVOCATION_MARGIN_MS);
-    return this.#repository.revoke(id, at, (target, admins) => {
+    let before: Date | null = null;
+    const token = await this.#repository.revoke(id, at, (target, admins) => {
+      before = target.revokedAt;
       if (target.role !== "admin" || !isActive(target, now.getTime())) return;
       // A replaced admin token, which retires soon, does not count: revoking its successor would
       // leave nobody once it retires.
@@ -239,6 +244,9 @@ export class TokenService {
         }
       }
     });
+    if (token === undefined) return undefined;
+    const earlier = before as Date | null;
+    return { token, changed: token.revokedAt?.getTime() !== earlier?.getTime() };
   }
 
   /**

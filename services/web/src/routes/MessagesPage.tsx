@@ -119,7 +119,9 @@ export function MessagesPage() {
   const replays = mayReplay(me, filters.environment);
   const replayable = items.filter(replaysInBulk);
   const selected = replayable.filter((message) => selection.has(message.id));
-  const most = Math.min(replayable.length, BULK_LIMIT);
+  // "All" leaves out those whose replay went through, or is on its way: one may still be ticked.
+  const wanted = replayable.filter(({ replay }) => replay == null || replay.state === "failed");
+  const most = Math.min(wanted.length, BULK_LIMIT);
   const all = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (all.current !== null) {
@@ -139,8 +141,8 @@ export function MessagesPage() {
   };
   const toggleAll = () => {
     const none = selected.length === most;
-    setSelection(new Set(none ? [] : replayable.slice(0, BULK_LIMIT).map((message) => message.id)));
-    setCapped(!none && replayable.length > BULK_LIMIT);
+    setSelection(new Set(none ? [] : wanted.slice(0, BULK_LIMIT).map((message) => message.id)));
+    setCapped(!none && wanted.length > BULK_LIMIT);
   };
   const clear = () => {
     setSelection(new Set());
@@ -236,7 +238,7 @@ export function MessagesPage() {
                       ref={all}
                       type="checkbox"
                       aria-label={bt("bulk.selectAll")}
-                      disabled={replayable.length === 0}
+                      disabled={wanted.length === 0}
                       checked={most > 0 && selected.length === most}
                       onChange={toggleAll}
                     />
@@ -282,6 +284,13 @@ export function MessagesPage() {
                   <td>
                     {t(`state.${message.state}`)}
                     {message.error !== null && <Why error={message.error} />}
+                    {message.replay != null && (
+                      <p className="hint">
+                        <Link to="/messages/$id" params={{ id: message.replay.id }}>
+                          {t("messages.replayed", { state: t(`state.${message.replay.state}`) })}
+                        </Link>
+                      </p>
+                    )}
                   </td>
                   <td>{sizes.format(message.size)}</td>
                   <td>

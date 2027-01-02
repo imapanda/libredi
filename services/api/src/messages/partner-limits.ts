@@ -1,3 +1,5 @@
+import { defaultRegistry, type Registry } from "@libredi/service-kit";
+
 /**
  * What one partner may send (#398): the size of a file, files per minute, and files and bytes per
  * day. Container limits protect the host, not the other partners: these keep one partner from
@@ -56,11 +58,34 @@ export function endpointMaxFileBytes(
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-export type PartnerLimitCode =
-  | "FILE_TOO_LARGE"
-  | "PARTNER_RATE_REACHED"
-  | "PARTNER_DAILY_FILES_REACHED"
-  | "PARTNER_DAILY_BYTES_REACHED";
+export const PARTNER_LIMIT_CODES = [
+  "FILE_TOO_LARGE",
+  "PARTNER_RATE_REACHED",
+  "PARTNER_DAILY_FILES_REACHED",
+  "PARTNER_DAILY_BYTES_REACHED",
+] as const;
+export type PartnerLimitCode = (typeof PARTNER_LIMIT_CODES)[number];
+
+/**
+ * Every refusal of a file by what its partner may send, by environment and reason (#398): what an
+ * alert reads, since the log and the audit log note the first of a minute only. Each series is
+ * there from the start, at 0, so that the first refusal is an increase. A file that the connectors
+ * try again counts again. Never the partner: the audit log names it (`message.refused`).
+ */
+export function refusalCounter(
+  environments: readonly string[],
+  registry: Registry = defaultRegistry,
+): (environment: string, code: PartnerLimitCode) => void {
+  const refused = registry.counter(
+    "libredi_partner_files_refused_total",
+    "Files the intake refused because of what their partner may send (size, rate, daily quotas), by environment and reason; a file tried again counts again.",
+    ["environment", "code"],
+  );
+  for (const environment of environments) {
+    for (const code of PARTNER_LIMIT_CODES) refused.inc({ environment, code }, 0);
+  }
+  return (environment, code) => refused.inc({ environment, code });
+}
 
 /**
  * A file refused because of what its partner may send. Too large: 413, it will never pass. A rate
