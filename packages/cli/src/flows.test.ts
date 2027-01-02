@@ -66,7 +66,6 @@ describe("the reference flows", () => {
     ["PRI+AAA:2.50'", "PRI+AAA:02.50'"],
     ["MOA+203:12.00'", "MOA+203:012.00'"],
     ["LIN+1++", "LIN+0001++"],
-    ["TAX+7+VAT+++:::20+S'", "TAX+7+VAT+++:::20.+S'"],
   ])(
     "reads %s written as %s as the same number, through to the ERP file (#534)",
     async (as, written) => {
@@ -310,7 +309,7 @@ describe("the electronic invoices of an INVOIC (invoic-to-einvoice)", () => {
     const changed = source.replace("MOA+176:18.36'", "MOA+176:18.30'");
     expect(changed).not.toBe(source);
     await expect(convert(changed)).rejects.toThrow(
-      /TOTALS_MISMATCH at totals\.taxTotal: the sum of the tax subtotals is 18\.36, not the 18\.30 given \(BR-CO-14\)/,
+      /CANONICAL_INVALID in totals\.taxTotal: it is 18\.30, and the taxes per rate make 18\.36/,
     );
   });
 

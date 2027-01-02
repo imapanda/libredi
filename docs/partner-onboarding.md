@@ -281,8 +281,8 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 ## Next
 
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
-  the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
-  milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
+  the connectors, and the console tests the connection to an endpoint (#349, #357);
+  [AS2](as2-gateway.md#adding-a-partner) has a page of its own.
 - **The same on a running instance**: an assistant connected to the
   [remote MCP server](mcp-remote.md#from-a-specification-to-a-flow) goes from the specification to a
   flow that runs in test, without files or a command line; a person promotes it.

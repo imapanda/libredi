@@ -18,6 +18,36 @@ type OutputFile = History["outputs"][number]["files"][number];
 /** Characters of a file shown at most: a larger one is downloaded. */
 const MOST_TEXT = 100_000;
 
+/** What the partner answered: the proof to show when it says it has nothing. */
+function Receipt({ receipt }: { receipt: NonNullable<OutputFile["receipt"]> }) {
+  const { language } = useI18n();
+  const dt = useDetailText();
+  const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
+  return (
+    <details>
+      <summary>{dt("detail.receipt")}</summary>
+      <dl className="details">
+        <dt>{dt("detail.receipt.at")}</dt>
+        <dd>
+          <time dateTime={receipt.at}>{dates.format(new Date(receipt.at))}</time>
+        </dd>
+        <dt>{dt("detail.receipt.disposition")}</dt>
+        <dd>
+          <code className="wrap">{receipt.disposition}</code>
+        </dd>
+        <dt>{dt("detail.receipt.mic")}</dt>
+        <dd>
+          <code className="wrap">{receipt.mic}</code>
+        </dd>
+        <dt>{dt("detail.receipt.messageId")}</dt>
+        <dd>
+          <code className="wrap">{receipt.messageId}</code>
+        </dd>
+      </dl>
+    </details>
+  );
+}
+
 function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
   const { language } = useI18n();
   const dt = useDetailText();
@@ -55,6 +85,7 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
           ) : (
             <time dateTime={file.deliveredAt}>{dates.format(new Date(file.deliveredAt))}</time>
           )}
+          {file.receipt && <Receipt receipt={file.receipt} />}
         </td>
         <td className="actions">
           <button
