@@ -140,6 +140,10 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
     ORDER BY 1, 2, 4;"
   ```
 
+- **Two deployments of the connectors on one database** (#872), one per environment: each tells the
+  others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
+  nothing: upgrade both together, or the jobs of the other environment go on failing after
+  `deliver.foreignWait`.
 - **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
   while the services are stopped, about a minute for two million messages, and then `migrate` asks
   you to accept that time ([what the start does](#what-the-start-does)). It needs the
