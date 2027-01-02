@@ -193,7 +193,8 @@ describe("the senders of a CONTRL", () => {
     const many = await receive(await file(qualifiers(MOST_SENDERS_PER_FILE + 1), CONTRL));
     expect([many.to, many.error?.code]).toEqual(["failed", "TOO_MANY_SENDERS"]);
     const long = await receive(await file([`${GLN}:${"1".repeat(36)}`], CONTRL));
-    expect([long.to, long.error?.code]).toEqual(["failed", "CONTRL_SENDER_NOT_PARTNER"]);
+    // The qualifier of a sender has four characters at most.
+    expect([long.to, long.error?.code]).toEqual(["failed", "VALUE_TOO_LONG"]);
     // Not even a CONTRL that can be read (#651).
     const control = await receive(await file([`${GLN}:\u00001`], CONTRL));
     expect([control.to, control.error?.code]).toEqual(["failed", "INVALID_CHARACTER"]);
