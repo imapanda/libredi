@@ -511,6 +511,17 @@ def nothing_lost(bench):
                  f"{sum(said)} of {len(said)} taken during {changes} changes" if not all(said) else f"all taken during {changes} changes",
                  all(said) and len(said) > 20 and changes == 2)
 
+    # An installation where nobody has added a partner yet.
+    os.makedirs(os.path.join(config, "6"))
+    with open(os.path.join(config, "6", "partnerships.xml"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n<partnerships></partnerships>\n')
+    say_current(config, "6")
+    taken = wait_for(lambda: "configuration 6 handed over" in bench.log(), 40, 1)
+    bench.record(group, "openssl", "a configuration without any partner", "taken: the first partner comes later",
+                 "taken" if taken else "refused", taken)
+    say_current(config, "3")
+    wait_for(lambda: bench.log().count("configuration 3 handed over") > 1, 40, 1)
+
     # A version of the configuration that names a certificate it does not hold.
     shutil.copytree(os.path.join(config, "1"), os.path.join(config, "2"), dirs_exist_ok=True)
     os.remove(os.path.join(config, "2", "certificates", "expired.pem"))

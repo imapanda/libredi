@@ -41,12 +41,8 @@ public final class Configuration {
         }
     }
 
-    private static int write(Path version, Path target) throws Exception {
-        char[] password = System.getenv("AS2_KEYSTORE_PASSWORD").toCharArray();
-        KeyStore store = KeyStore.getInstance("PKCS12");
-        store.load(null, null);
+    private static void read(Path folder, KeyStore store, char[] password) throws Exception {
         CertificateFactory x509 = CertificateFactory.getInstance("X.509");
-        Path folder = version.resolve("certificates");
         try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, "*.pem")) {
             for (Path file : files) {
                 String alias = file.getFileName().toString().replaceFirst("\\.pem$", "");
@@ -66,6 +62,16 @@ public final class Configuration {
                     store.setCertificateEntry(alias, certificate);
                 }
             }
+        }
+    }
+
+    private static int write(Path version, Path target) throws Exception {
+        char[] password = System.getenv("AS2_KEYSTORE_PASSWORD").toCharArray();
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        store.load(null, null);
+        Path folder = version.resolve("certificates");
+        if (Files.isDirectory(folder)) { // none before the first partner: the gateway starts, and waits for it
+            read(folder, store, password);
         }
         checkAliases(version.resolve("partnerships.xml"), store);
         Path temporary = target.resolveSibling(".keystore");
