@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # PostgreSQL with the pgmq job queue (https://github.com/pgmq/pgmq, PostgreSQL licence),
 # installed from its SQL file so that it works on any PostgreSQL, with no extension to
 # compile. The file runs once, when the data directory is first created.

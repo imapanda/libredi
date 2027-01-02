@@ -9,6 +9,13 @@
 	servers {
 		# Protocols, timeouts, header size: shared with Caddyfile.tls.
 		import server.caddy
+		# The connections open at once (connlimit), which take memory before any request: all of them
+		# together, since a front opens those of every client from its own address.
+		listener_wrappers {
+			connection_limit {
+				total {$LIBREDI_PROXY_CONNECTIONS:2000}
+			}
+		}
 		# Behind this proxy's 127.0.0.1 port there is the operator's own front (a tunnel, a reverse
 		# proxy) or a local client. The address of a client, which the rate limit counts by, is the
 		# last one in X-Forwarded-For that is not one of these proxies, read from the right: a

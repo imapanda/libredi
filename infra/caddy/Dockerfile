@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The reverse proxy: Caddy, built from its sources with the libraries at the versions of go.mod.
 # Build from its own directory:
 #   docker build --tag libredi/proxy infra/caddy
@@ -16,6 +14,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY main.go ./
+COPY connlimit ./connlimit
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/caddy .
 # The licences of the modules linked into it, which they ask to go with every copy.

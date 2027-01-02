@@ -8,9 +8,12 @@ import (
 	"io/fs"
 	"net"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -286,6 +289,63 @@ func TestSFTPAuthenticationFailureIsPermanent(t *testing.T) {
 	res, err := (&Pusher{Dial: d, Dir: "/", Archive: a, Retry: fastRetry}).Push(t.Context(), "x.edi", put(t, a, "x"))
 	if err == nil || res.Attempts != 1 || !retry.IsPermanent(err) {
 		t.Fatalf("got %+v, %v; want one permanent failure", res, err)
+	}
+}
+
+// failingArchive gives err the first times it is asked for a file, then the file.
+type failingArchive struct {
+	archive.Memory
+	err    error
+	times  int
+	midway bool // the error comes after the first bytes
+}
+
+func (a *failingArchive) Get(ctx context.Context, ref archive.Ref) (io.ReadCloser, error) {
+	if a.times--; a.times >= 0 {
+		if a.midway {
+			return io.NopCloser(io.MultiReader(strings.NewReader("con"), iotest.ErrReader(a.err))), nil
+		}
+		return nil, a.err
+	}
+	return a.Memory.Get(ctx, ref)
+}
+
+// An archive that does not answer may come back: the push is tried again. A file it does not have,
+// or a damaged one, will not change: one attempt, and nothing is left at the partner's.
+func TestPushTriesAgainWhenTheArchiveDoesNotAnswerOnly(t *testing.T) {
+	a := &failingArchive{err: fmt.Errorf("%w: volume not mounted", archive.ErrUnavailable), times: 2}
+	ref := put(t, a, "content")
+	f := newFake(nil)
+	p := &Pusher{Dial: f.dial, Dir: "/in", Archive: a, Retry: fastRetry}
+	if d, err := p.Push(t.Context(), "orders.edi", ref); err != nil || d.Attempts != 3 || !f.has("/in/orders.edi") {
+		t.Fatalf("an archive back at the third attempt: %+v, %v", d, err)
+	}
+
+	a.times, a.midway = 1, true
+	if d, err := p.Push(t.Context(), "midway.edi", ref); err != nil || d.Attempts != 2 || f.files["/in/midway.edi"] != "content" {
+		t.Fatalf("an archive that failed in the middle of the file: %+v, %v", d, err)
+	}
+
+	a.err, a.times, a.midway = fmt.Errorf("%w: %s", archive.ErrNotFound, ref), 9, false
+	if d, err := p.Push(t.Context(), "missing.edi", ref); !retry.IsPermanent(err) || d.Attempts != 1 {
+		t.Fatalf("a missing file: %+v, %v, want one permanent failure", d, err)
+	}
+
+	folder := &archive.Filesystem{Root: t.TempDir()}
+	ref = put(t, folder, "UNB+UNOA:3+SENDER+RECIPIENT'")
+	stored := filepath.Join(folder.Root, "objects", string(ref[:2]), string(ref[2:4]), string(ref))
+	if err := os.Chmod(stored, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, []byte("UNB+UNOA:3+SENDER+RECIPI"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.Archive = folder
+	if d, err := p.Push(t.Context(), "damaged.edi", ref); !retry.IsPermanent(err) || !errors.Is(err, archive.ErrCorrupted) || d.Attempts != 1 {
+		t.Fatalf("a damaged file: %+v, %v, want one permanent failure", d, err)
+	}
+	if f.has("/in/missing.edi") || f.has("/in/damaged.edi") {
+		t.Fatal("a file the archive could not give whole is at the partner's")
 	}
 }
 

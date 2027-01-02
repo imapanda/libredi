@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # api service. Build from the repository root, because the workspace packages are shared:
 #   docker build --file services/api/Dockerfile --tag libredi/api .
 
