@@ -1,0 +1,22 @@
+{
+  "sample": "unexpected-end-of-file.x12",
+  "kind": "invalid",
+  "description": "The file is cut inside the SE segment.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": false,
+  "expectedErrors": [
+    {
+      "code": "UNEXPECTED_END_OF_FILE",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 9,
+        "tag": "SE",
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}
