@@ -142,7 +142,7 @@ function checkValidation(validation: Flow["validation"] | undefined): void {
   if (validation !== "lenient") return;
   throw new ConfigurationError(
     400,
-    "A flow is validated strictly: lenient was never applied, and is no longer taken. Say what the partner may bend, rule by rule, in settings.overrides (contracts/overrides).",
+    "A flow is validated strictly: lenient was never applied, and is no longer taken. Send strict, or leave validation out. Say what the partner may bend, rule by rule, in settings.overrides (contracts/overrides).",
   );
 }
 
