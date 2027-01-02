@@ -19,6 +19,9 @@ type Schemas = Components["schemas"];
 /** What names the promotion there is to review, until `config.reviewed` names another. */
 export const DIGEST = "d".repeat(64);
 
+/** When the first alert settings of an environment are saved. */
+const SAVED_AT = Date.parse("2030-10-15T09:00:00.000Z");
+
 /**
  * A fake api for the tests: the routes the console calls, with tokens checked like the real
  * service does (401 unknown or revoked, 403 below the role). It answers through `fetch`.
@@ -124,6 +127,8 @@ export function fakeApi() {
   // Every route but the token's own answers this error: a page whose data cannot be loaded.
   let failing: number | undefined;
   let counter = 0;
+  /** When the last change was made: each is a second after the one before. */
+  let clock = Date.parse("2026-11-02T09:30:00.000Z");
 
   const add = (
     name: string,
@@ -415,6 +420,24 @@ export function fakeApi() {
     }
     const body = () => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     const environment = /^\/environments\/(\w+)\//.exec(path)?.[1];
+    const changedSince = () =>
+      json(409, {
+        type: "about:blank",
+        title: "Conflict",
+        status: 409,
+        code: "CHANGED_SINCE_READ",
+        detail: "It was changed after you read it: read it again, then make your change.",
+      });
+    /** Changes a record, unless it was changed since the state the caller read (#687). */
+    const change = (record: { updatedAt: string }) => {
+      const { expectedUpdatedAt, ...changes } = body();
+      if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== record.updatedAt) {
+        return changedSince();
+      }
+      clock += 1_000;
+      Object.assign(record, changes, { updatedAt: new Date(clock).toISOString() });
+      return json(200, record);
+    };
     if (method === "GET") {
       const numbered = /^\/environments\/\w+\/partners\/(\w+)\/numbering$/.exec(path)?.[1];
       if (numbered !== undefined) return json(200, numbering(numbered));
@@ -551,12 +574,14 @@ export function fakeApi() {
       return json(200, { items: page, nextCursor: next });
     }
     if (path.endsWith("/alert-settings") && method === "PUT") {
-      const update = body() as unknown as Schemas["AlertSettingsUpdate"];
+      const { expectedSavedAt, ...update } = body() as unknown as Schemas["AlertSettingsUpdate"];
+      const savedAt = config.alertSettings.get(environment ?? "")?.savedAt ?? null;
+      if (expectedSavedAt !== undefined && expectedSavedAt !== savedAt) return changedSince();
       config.alertUpdates.push(update);
       const saved: Schemas["AlertSettingsView"] = {
         ...update,
         environment: environment as "test" | "production",
-        savedAt: "2030-10-15T09:00:00.000Z",
+        savedAt: new Date(savedAt === null ? SAVED_AT : Date.parse(savedAt) + 1_000).toISOString(),
       };
       config.alertSettings.set(environment ?? "", saved);
       return json(200, saved);
@@ -670,9 +695,8 @@ export function fakeApi() {
     }
     const partnerUpdate = /^\/environments\/\w+\/partners\/(\w+)$/.exec(path);
     if (partnerUpdate !== null && method === "PATCH") {
-      const index = config.partners.findIndex((p) => p.id === partnerUpdate[1]);
-      config.partners[index] = { ...(config.partners[index] as Schemas["Partner"]), ...body() };
-      return json(200, config.partners[index]);
+      const partner = config.partners.find((p) => p.id === partnerUpdate[1]);
+      return partner === undefined ? problem(404, "Not Found") : change(partner);
     }
     if (path.endsWith("/endpoints") && method === "POST") {
       const endpoint = {
@@ -692,9 +716,7 @@ export function fakeApi() {
       const endpoint = config.endpoints.find(
         (e) => e.environment === endpointUpdate[1] && e.id === endpointUpdate[2],
       );
-      if (endpoint === undefined) return problem(404, "Not Found");
-      Object.assign(endpoint, body());
-      return json(200, endpoint);
+      return endpoint === undefined ? problem(404, "Not Found") : change(endpoint);
     }
     if (path.endsWith("/flows") && method === "POST") {
       const flow = {
@@ -714,9 +736,7 @@ export function fakeApi() {
       const flow = config.flows.find(
         (f) => f.environment === flowUpdate[1] && f.id === flowUpdate[2],
       );
-      if (flow === undefined) return problem(404, "Not Found");
-      Object.assign(flow, body());
-      return json(200, flow);
+      return flow === undefined ? problem(404, "Not Found") : change(flow);
     }
     if (path.endsWith("/promotion") && method === "POST") {
       if (body()["reviewed"] !== config.reviewed) return problem(409, "Conflict");

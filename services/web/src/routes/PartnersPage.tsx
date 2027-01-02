@@ -1,6 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { ChangedSinceNotice, useRecord } from "../changed-since.tsx";
 import { changesOf } from "../changes.ts";
 import {
   type EnvironmentKey,
@@ -177,6 +178,12 @@ export function PartnersPage() {
   );
 }
 
+const LABELS = {
+  name: "partners.column.name",
+  active: "partners.column.status",
+  identifiers: "partners.column.identifiers",
+} as const;
+
 function PartnerForm({
   environment,
   partner,
@@ -202,19 +209,42 @@ function PartnerForm({
 
   const held = { name, active, identifiers };
   const keep = useFormGuard(held);
+  const { record, changed, onRefused } = useRecord(partner, {
+    heldOf: (of): typeof held => ({
+      name: of?.name ?? "",
+      active: of?.active ?? true,
+      identifiers: of?.identifiers ?? [],
+    }),
+    read: async () => {
+      const { items } = await queryClient.fetchQuery({
+        queryKey: ["partners", environment],
+        queryFn: () => api.listPartners({ params: { environment } }),
+      });
+      return items.find(({ id: of }) => of === partner?.id);
+    },
+    take: (next) => {
+      setName(next.name);
+      setActive(next.active);
+      setIdentifiers(next.identifiers);
+    },
+  });
 
   const save = useMutation({
     mutationFn: async () => {
-      if (partner === undefined) {
+      if (record === undefined) {
         return api.createPartner({
           params: { environment },
           body: { name: name.trim(), identifiers },
         });
       }
-      const body = changesOf(partner, { name: name.trim(), active, identifiers });
-      if (body === undefined) return partner;
-      return api.updatePartner({ params: { environment, id: partner.id }, body });
+      const changes = changesOf(record, { name: name.trim(), active, identifiers });
+      if (changes === undefined) return record;
+      return api.updatePartner({
+        params: { environment, id: record.id },
+        body: { ...changes, expectedUpdatedAt: record.updatedAt },
+      });
     },
+    onError: (error) => onRefused(error, held),
     onSuccess: () => {
       keep(held);
       return queryClient.invalidateQueries({ queryKey: ["partners"] });
@@ -317,7 +347,22 @@ function PartnerForm({
         </button>
       </fieldset>
       {invalid !== undefined && <p role="alert">{t(invalid)}</p>}
-      {save.isError && <ProblemMessage error={save.error} message="partners.saveError" />}
+      {save.isError &&
+        (changed === undefined ? (
+          <ProblemMessage error={save.error} message="partners.saveError" />
+        ) : (
+          <ChangedSinceNotice
+            changed={changed}
+            labelOf={(field) => t(LABELS[field])}
+            textOf={(field, now) =>
+              field === "name"
+                ? now.name
+                : field === "active"
+                  ? t(now.active ? "partners.active" : "partners.inactive")
+                  : now.identifiers.map(({ value }) => value).join(", ") || t("changed.none")
+            }
+          />
+        ))}
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
           {t(save.isPending ? "form.saving" : "form.save")}

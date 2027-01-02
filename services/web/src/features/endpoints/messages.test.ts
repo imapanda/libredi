@@ -29,7 +29,7 @@ describe("the texts of the form of an endpoint", () => {
         `endpointForm.secret.name.${source}`,
         `endpointForm.secret.format.${source}`,
       ]),
-      ...["secret", "secretName", "number", "json", "twice", "noName"].map(
+      ...["secret", "address", "secretName", "number", "json", "twice", "noName"].map(
         (reason) => `endpointForm.problem.${reason}`,
       ),
     ];
