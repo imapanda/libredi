@@ -153,6 +153,17 @@ func (m *Memory) Extend(_ context.Context, c Claim, lease time.Duration) (bool, 
 	return true, nil
 }
 
+// Commit implements Queue.
+func (m *Memory) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	kept, err := m.Extend(ctx, c, lease)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, e := m.held(c); e != nil && kept {
+		e.committed = true
+	}
+	return kept, err
+}
+
 // Complete implements Queue.
 func (m *Memory) Complete(_ context.Context, c Claim, then ...Outgoing) (bool, error) {
 	m.mu.Lock()
@@ -184,7 +195,7 @@ func (m *Memory) Release(_ context.Context, c Claim, delay time.Duration) (bool,
 	if e == nil {
 		return false, nil
 	}
-	e.visibleAt = m.now().Add(delay)
+	e.visibleAt, e.committed = m.now().Add(delay), false
 	return true, nil
 }
 
@@ -197,7 +208,7 @@ func (m *Memory) Defer(_ context.Context, c Claim, delay time.Duration) (bool, e
 		return false, nil
 	}
 	e.attempts--
-	e.visibleAt = m.now().Add(delay)
+	e.visibleAt, e.committed = m.now().Add(delay), false
 	return true, nil
 }
 
