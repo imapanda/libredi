@@ -125,7 +125,7 @@ func TestACallIsMadeOnceWhenAgainCannotHelp(t *testing.T) {
 	} {
 		_, err, waits, bodies := record(t, a)
 		var refused *StatusError
-		if !errors.As(err, &refused) || refused.StatusCode != a.status || refused.Reason != a.code ||
+		if !errors.As(err, &refused) || refused.StatusCode != a.status || refused.Problem != a.code ||
 			refused.RetryAfter != time.Duration(a.retryAfter)*time.Second {
 			t.Errorf("%s: got %+v", name, err)
 		}
@@ -174,7 +174,7 @@ func TestTheTimeOfACallIsForAllItsTimes(t *testing.T) {
 		o.Sleep = func(context.Context, time.Duration) error { slept = true; return nil }
 	}).Record(t.Context(), File{Ref: ref, Size: 1})
 	var refused *StatusError
-	if !errors.As(err, &refused) || refused.Reason != "OVERLOADED" || refused.RetryAfter != 2*time.Second {
+	if !errors.As(err, &refused) || refused.Problem != "OVERLOADED" || refused.RetryAfter != 2*time.Second {
 		t.Errorf("got %v", err)
 	}
 	if len(fake.got()) != 1 || slept {

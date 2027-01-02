@@ -15,6 +15,7 @@ import {
   type IntakeArchive,
   MemoryIntakeArchive,
   MemoryProcessingQueue,
+  processingGroup,
   sha256Of,
 } from "./ports.ts";
 import {
@@ -44,7 +45,7 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 /** A directory of the partners p1 and p2, in every environment, and of no endpoint. */
 const PARTNERS: EndpointDirectory = {
   endpoint: async () => undefined,
-  partner: async (_environment, id) => id === "p1" || id === "p2",
+  partner: async (_environment, id) => (id === "p1" || id === "p2" ? { active: true } : undefined),
 };
 
 function service() {
@@ -590,11 +591,11 @@ describe("POST /messages/archived", () => {
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7" || idOrName === "retailer sftp"
-          ? { id: "7", partnerId: "p1" }
+          ? { id: "7", partnerId: "p1", enabled: true }
           : idOrName === "8" || idOrName === "erp out"
-            ? { id: "8", partnerId: null }
+            ? { id: "8", partnerId: null, enabled: true }
             : idOrName === "9" || idOrName === "erp-sftp"
-              ? { id: "9", partnerId: null, kind: "sftp-folder" }
+              ? { id: "9", partnerId: null, kind: "sftp-folder", enabled: true }
               : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
@@ -820,6 +821,18 @@ describe("the processing job", () => {
       payload: { fileSha256: message.fileSha256 },
     });
     expect(validEnvelope(job), JSON.stringify(validEnvelope.errors)).toBe(true);
+  });
+
+  it("names whose job it is, so that one partner's files take turns with the others' (#811)", async () => {
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ queue });
+    await intake.receive({ environment: "production", partnerId: "p1", bytes: FILE });
+    expect(queue.groups).toEqual(["production/p1"]);
+    // A file of the ERP: its partner is known once it is read.
+    const file = { environment: "test", partnerId: null, endpointId: "7" };
+    expect(processingGroup(file)).toBe("test/endpoint/7");
+    expect(processingGroup({ ...file, partnerId: "p1" })).toBe("test/p1");
+    expect(processingGroup({ ...file, endpointId: null })).toBe("test/");
   });
 
   it("sends nothing for a duplicate, a retry, or an environment that jobs do not know", async () => {

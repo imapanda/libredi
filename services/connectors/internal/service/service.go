@@ -405,7 +405,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.outages.most = max(cmp.Or(cfg.Deliver.Concurrency, jobs.DefaultConcurrency)/2, 1)
 		s.retryFor = cmp.Or(time.Duration(cfg.Deliver.RetryFor), DefaultRetryFor)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm}, RetryFor: s.retryFor, Timeout: deliveryTimeout,
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics,
+			Busy: s.busyGroups})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -493,13 +494,13 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			"remoteName", remotePath)
 	}
 	onError := func(err error) {
-		counted.failed()
 		if retry.IsPermanent(err) {
+			counted.failed()
 			counted.off()
 			obs.LogError(context.Background(), s.log, "polling paused: the endpoint refuses the connectors; fix its configuration and restart, or wait for the next try",
 				err, "endpoint", e.Name, "environment", env, "pauseSeconds", int(refusedPause.Seconds()))
 		} else {
-			obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+			counted.stopped(context.Background(), "poll failed", err)
 		}
 		s.refused(env, e.Name, err)
 	}
@@ -545,7 +546,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
-				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), e.Name, counted.failed, w.Scan)
+				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), func(ctx context.Context, err error) {
+					counted.stopped(ctx, "scan failed", err)
+				}, w.Scan)
 			})
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
@@ -638,7 +641,12 @@ func (s *Service) intakeAnswered(f intake.File, err error) {
 		return
 	}
 	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.RefusesTheCaller() {
+	switch {
+	case !errors.As(err, &refused):
+	case refused.TurnedOff():
+		// As an administrator wants: counted apart, without an alert.
+		s.metrics.intakeTurnedOff.Inc(f.EndpointID, f.Environment)
+	case refused.RefusesTheCaller():
 		s.metrics.intakeRefusals.Inc(f.EndpointID, f.Environment)
 	}
 }
@@ -652,6 +660,7 @@ func (s *Service) startRefusals(cfg *Config) {
 	for _, e := range cfg.Endpoints {
 		if e.Poll != nil {
 			s.metrics.intakeRefusals.Add(0, e.Name, cfg.EndpointEnvironment(e))
+			s.metrics.intakeTurnedOff.Add(0, e.Name, cfg.EndpointEnvironment(e))
 		}
 	}
 	if g := cfg.SFTPGateway; g != nil {
@@ -669,11 +678,25 @@ func (s *Service) startRefusals(cfg *Config) {
 // accounts down), and too seldom to lock an account.
 const refusedPause = time.Hour
 
+// turnedOff reports whether all that err holds is the api's refusal of what an administrator turned
+// off: the poll that ends with it went as it should, for as long as they want.
+func turnedOff(err error) bool {
+	switch e := err.(type) { // each branch of a joined error is looked at: errors.As stops at the first
+	case *intake.StatusError:
+		return e.TurnedOff()
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(one error) bool { return !turnedOff(one) })
+	case interface{ Unwrap() error }:
+		return turnedOff(e.Unwrap())
+	}
+	return false
+}
+
 // every runs scan, which takes the lease key and rests, every interval until ctx is done: once an
 // interval for all the replicas (lease.Every). A turn that is another replica's is silent, and no
-// error stops it, nor a panic: it is logged under name and counted by failed.
-func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration, name string,
-	failed func(), scan func(context.Context) ([]dropfolder.Received, error)) {
+// error stops it, nor a panic: stopped logs and counts it.
+func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration,
+	stopped func(context.Context, error), scan func(context.Context) ([]dropfolder.Received, error)) {
 	_ = lease.Every(ctx, leases, key, owner, interval, func(ctx context.Context) (time.Duration, error) {
 		err := func() (err error) {
 			defer obs.Recovered(&err)
@@ -681,8 +704,7 @@ func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner str
 			return err
 		}()
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			failed()
-			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
+			stopped(ctx, err)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		return retry.Wait(err, interval), retry.NotPermanent(err)
@@ -1038,6 +1060,36 @@ func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, 
 	}, 0, true
 }
 
+// busyGroups are the endpoints whose deliveries stay in the queue for now: those with as many
+// running as they may have at once (the worker names the group of a delivery as senderKey does).
+// One that has freed no slot for MaxBusyWait is stuck: its deliveries are taken again, to fail as
+// any other, so that a person sees it. A job still counts as running for a moment after it freed
+// its slot: the time an endpoint has been full is counted by its slots only.
+func (s *Service) busyGroups(running map[string]int) []string {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	var busy []string
+	for group, n := range running {
+		most := cmp.Or(s.perEndpoint, DefaultPerEndpoint)
+		if _, endpoint := s.senders[group]; !endpoint || n < most {
+			continue
+		}
+		if s.busy[group] < most {
+			busy = append(busy, group)
+			continue
+		}
+		now := s.clock()
+		since, full := s.fullSince[group]
+		if !full {
+			s.fullSince[group], since = now, now
+		}
+		if now.Sub(since) <= MaxBusyWait {
+			busy = append(busy, group)
+		}
+	}
+	return busy
+}
+
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
 // stops taking jobs, gives the running ones up to grace to finish, gives the others back,
 // and waits for the pollers to return.
@@ -1082,7 +1134,7 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
 		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
-			"completing", report.Completing)
+			"completing", report.Completing, "left", report.Left)
 	}
 	wg.Wait()
 	s.endChecks()
@@ -1094,7 +1146,10 @@ func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		if st, err := s.queue.Stats(ctx, s.queueNm); err == nil {
+		statsCtx, cancel := context.WithTimeout(ctx, every) // a database that stops answering
+		st, err := s.queue.Stats(statsCtx, s.queueNm)
+		cancel()
+		if err == nil {
 			s.metrics.depth.Set(float64(st.Depth), s.queueNm)
 			s.metrics.oldest.Set(float64(st.OldestAgeSeconds), s.queueNm)
 		} else if ctx.Err() == nil {
@@ -1188,7 +1243,14 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", s.metrics.sweepFailed, sweep)
+		s.every(ctx, leaser, leaseKey, owner, interval, func(ctx context.Context, err error) {
+			log := obs.LogWarn
+			if !turnedOff(err) {
+				s.metrics.sweepFailed()
+				log = obs.LogError
+			}
+			log(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+		}, sweep)
 	})
 	return nil
 }

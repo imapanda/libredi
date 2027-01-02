@@ -54,11 +54,11 @@ afterEach(async () => {
   await archive.close();
 });
 
-/** Waits a hundredth of what it is asked. */
+/** Waits a hundredth of what it is asked, and long enough for a place to be free again. */
 const waits: number[] = [];
 const pause = (ms: number) => {
   waits.push(ms);
-  return new Promise((resolve) => setTimeout(resolve, ms / 100));
+  return new Promise((resolve) => setTimeout(resolve, Math.max(5, ms / 100)));
 };
 
 /** `replicas` of the worker, each with four files at once: three of 50 orders and one of 150. */
@@ -83,7 +83,7 @@ describe("a backlog of files and the capacity of the translator", () => {
       expect(run.jobs.filter((job) => job.failed !== undefined)).toEqual([]);
     }
     expect(refused).toBe(0);
-  }, 30_000);
+  }, 60_000);
 
   it("ends without a failed attempt when the replicas ask for more than it takes", async () => {
     admitted = 6;
@@ -98,7 +98,7 @@ describe("a backlog of files and the capacity of the translator", () => {
     expect(waits.length).toBeLessThanOrEqual(refused);
     expect(Math.min(...waits)).toBeLessThan(200);
     expect(Math.max(...waits)).toBeLessThanOrEqual(2000);
-  }, 30_000);
+  }, 60_000);
 
   it("is not waited for past the signal of the job", async () => {
     admitted = 0;

@@ -255,6 +255,18 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL, at volume", () => {
     expect(((await pages()) - before) / 2000).toBeLessThan(400);
   }, 60_000);
 
+  it("passes 500 partners that have nothing ready in a page or two each", async () => {
+    await owner.query(`TRUNCATE ${table}`);
+    await fill(100_000, 500, 1); // an outage: each has 100 new jobs and 100 retries that wait
+    await owner.query(
+      `INSERT INTO ${table} (vt, headers, message) VALUES (now(), '{"x-pgmq-group": "q"}', $1)`,
+      [JSON.stringify(job)],
+    );
+    const client = owner as unknown as SqlClient;
+    expect(await buffersOfClaim(client, queue)).toBeLessThan(4000);
+    expect((await new Claims().take(client, queue, 60, 1))[0]?.group).toBe("q");
+  }, 60_000);
+
   it("keeps the claims short while an old transaction keeps the rows of the jobs done since", async () => {
     await owner.query(`TRUNCATE ${table}`);
     await fill(10, 10, 0);

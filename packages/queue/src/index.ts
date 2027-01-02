@@ -36,3 +36,4 @@ export {
   sendJob,
   UnavailableError,
 } from "./queue.ts";
+export { type QueueState, type QueueStateOptions, queueState } from "./state.ts";

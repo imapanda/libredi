@@ -53,7 +53,9 @@ import {
   DELIVER_QUEUE,
   deliverJobs,
   deliveryNameProblem,
+  endpointGroup,
   MESSAGES_QUEUE,
+  partnerGroup,
   perMessage,
   pipelineJobs,
 } from "./jobs.ts";
@@ -610,13 +612,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     job: Job,
     attempt: number,
-    fileSha256: string,
+    message: StoredMessage,
   ): Promise<boolean> => {
-    if (await room.take((await archive.size?.(fileSha256)) ?? 0)) return true;
+    if (await room.take((await archive.size?.(message.fileSha256)) ?? 0)) return true;
     if (attempt > 1) throw new Error("no room for the file yet: others of its size are in hand");
     const again = jobAfter(job, job.type, job.payload, job.version);
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, again, {
       delaySeconds: WITHOUT_ROOM_SECONDS,
+      group: partnerGroup(message),
     });
     return false;
   };
@@ -628,10 +631,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * the step before keeps what it did (its transitions, the CONTRL it sent). A crash retries the
    * whole job: nothing of it was committed, and each step starts from the state it finds. A message
    * of many `documents` is never run here (see {@link MOST_DOCUMENTS_CHAINED}).
+   *
+   * The savepoint is released once rolled back to. The savepoints of two steps, one in the other,
+   * have the same name, and PostgreSQL goes back to the latest: left there, that of the inner step
+   * would be the one the outer goes back to when sending the inner step's job fails too. What the
+   * outer step did would then commit, with a job for that same step, which finds it done: the
+   * message would stay where it is, with no job to move it on.
    */
   const next = async (
     client: SqlClient,
     from: Job,
+    message: StoredMessage,
     type: string,
     payload: Record<string, unknown>,
     documents: number,
@@ -654,7 +664,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         if (job !== undefined) job.signal = undefined;
       }
     }
-    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group: partnerGroup(message) });
   };
 
   async function messageOf(client: SqlClient, job: Job): Promise<StoredMessage> {
@@ -769,7 +779,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "canonical", records);
     await moved(client, message.id, "parsed", "validated", { component });
     const archived = records.map((record) => record.sha256);
-    await next(client, job, "message.map", { documents: archived }, archived.length);
+    await next(client, job, message, "message.map", { documents: archived }, archived.length);
   }
 
   const mostMessages = dependencies.mostMessagesPerFile ?? MOST_MESSAGES_PER_FILE;
@@ -788,7 +798,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
-    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
+    if (!(await hasRoomFor(client, job, attempt, message))) return;
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
@@ -1216,7 +1226,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "failed";
     }
     await moved(client, message.id, "parsed", "validated", { component });
-    await next(client, job, "message.map", { documents }, documents.length);
+    await next(client, job, message, "message.map", { documents }, documents.length);
     return "validated";
   }
 
@@ -1321,7 +1331,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         pipelineJobs,
         MESSAGES_QUEUE,
         jobAfter(job, "message.map", { documents, outputs, mappedWith: versions }, 2),
-        failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS },
+        {
+          group: partnerGroup(message),
+          ...(failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS }),
+        },
       );
       return;
     }
@@ -1365,7 +1378,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       outputs: records.map((record) => record.sha256),
       ...(versions.every((id) => VERSION_ID.test(id)) ? { mappingVersionIds: versions } : {}),
     };
-    await next(client, job, "message.render", payload, outputs.length);
+    await next(client, job, message, "message.render", payload, outputs.length);
   }
 
   /**
@@ -1384,7 +1397,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // rolls back, so none of the files of a set is sent.
     const problem = deliveryNameProblem(output.name);
     if (problem !== undefined) throw new PermanentError(problem);
-    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
+    const delivery: Job = {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -1398,7 +1411,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         archiveSha256: output.sha256,
         ...(contentType === undefined ? {} : { contentType }),
       },
-    });
+    };
+    const group = endpointGroup(job.environment, endpoint);
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, delivery, { group });
   };
 
   /**
@@ -1538,7 +1553,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (message.state !== "mapped" || message.outputs !== undefined) return;
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
-    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
+    if (!(await hasRoomFor(client, job, attempt, message))) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
     // Each file is archived as soon as it is written, and nothing is sent before the last one is.
     const outputs: OutputFile[] = [];

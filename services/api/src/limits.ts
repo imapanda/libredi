@@ -1,4 +1,4 @@
-// The type of `createRateLimit`, for whoever compiles this file without app.ts.
+// What the plugin adds to Fastify (createRateLimit), for who reads this file without app.ts.
 import type {} from "@fastify/rate-limit";
 import { holdPlace, type Refusal, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -88,8 +88,8 @@ export const SLOW_ROUTE_TIMEOUT_MS = 120_000;
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
- * How long a transaction of the api may stay idle in PostgreSQL: twice the longest route, since a
- * promotion keeps its transaction open while its fixtures run in the translator.
+ * How long a transaction of the api may stay idle in PostgreSQL: twice the longest route, so that
+ * only one left open by a fault is ended.
  */
 export function idleInTransactionTimeoutMs(limits: ApiLimits): number {
   return Math.min(MAX_TIMEOUT_MS, 2 * Math.max(limits.routeTimeoutMs, SLOW_ROUTE_TIMEOUT_MS));

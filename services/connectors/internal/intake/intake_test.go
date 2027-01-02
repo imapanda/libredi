@@ -185,6 +185,27 @@ func TestRecordClassifiesTheAnswers(t *testing.T) {
 	}
 }
 
+// What an administrator turned off in the api is no fault of the connectors: the file waits, and no
+// refusal of the caller is counted, whose alert would hide a real one.
+func TestRecordTellsWhatIsTurnedOff(t *testing.T) {
+	for code, off := range map[string]bool{"ENDPOINT_DISABLED": true, "PARTNER_INACTIVE": true, "IDEMPOTENCY_KEY_REUSED": false, "": false} {
+		srv := httptest.NewServer(&capture{status: http.StatusConflict, body: `{"type":"about:blank","title":"Conflict","status":409,"code":"` + code + `"}`})
+		_, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1})
+		srv.Close()
+		var refused *StatusError
+		if !errors.As(err, &refused) {
+			t.Fatalf("%q: got %v", code, err)
+		}
+		if refused.TurnedOff() != off || refused.RefusesTheCaller() == off || (refused.Code() == "INTAKE_TURNED_OFF") != off {
+			t.Errorf("%q: turned off %v, the caller's %v, %s", code, refused.TurnedOff(), refused.RefusesTheCaller(), refused.Code())
+		}
+		classified := Classify(err)
+		if _, later := retry.AfterOf(classified); !later || retry.IsPermanent(classified) {
+			t.Errorf("%q: the file does not wait: %v", code, classified)
+		}
+	}
+}
+
 // A file the contract has no place for never reaches the api, whose 400 would be taken for a
 // refusal of the caller and hold back every other file.
 func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {

@@ -3,6 +3,7 @@ export {
   CONNECT_TIMEOUT_MS,
   type ConnectionLimits,
   connectionConfig,
+  connectionStillWorks,
   type DatabaseFault,
   databaseFault,
   databaseMayPass,
