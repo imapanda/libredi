@@ -82,7 +82,7 @@ const runOf = ({ base }: Focus["environment"]): Run => {
 const scaleOf = (focus: Focus): Scale => runOf(focus.environment).scale;
 
 /** Stops a document whose time is over: the error says the time this one had. */
-export function checkClock({ time }: Run, limits: Limits): void {
+function checkClock({ time }: Run, limits: Limits): void {
   if (time.isOver()) throw overLimit("timeoutMs", { ...limits, timeoutMs: time.ms });
 }
 
@@ -474,7 +474,7 @@ export function compileExpression(
     async evaluate(context, bindings, run) {
       run.last = undefined;
       try {
-        if (run.time.isOver()) throw overLimit("timeoutMs", limits);
+        checkClock(run, limits);
         return (await expression.evaluate(context, { ...bindings, [RUN]: run })) ?? undefined;
       } catch (thrown) {
         // JSONata evaluates the members of an object side by side: when one fails, the others
