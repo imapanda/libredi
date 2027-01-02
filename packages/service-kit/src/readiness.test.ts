@@ -32,4 +32,46 @@ describe("the checks of /readyz", () => {
     // Said once, not once for each caller.
     expect(failures).toEqual(["database"]);
   });
+
+  it("waits for a check that hangs, and never runs it twice at once", async () => {
+    let now = 0;
+    let runs = 0;
+    let answer = () => {};
+    const check = sharedChecks(
+      {
+        database: () => {
+          runs += 1;
+          return new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        },
+      },
+      () => {},
+      () => now,
+      10,
+    );
+    for (let probe = 0; probe < 5; probe++) {
+      expect(await check()).toEqual({ database: "failed" });
+      now += 1_000;
+    }
+    expect(runs).toBe(1);
+    // It answers at last: what was asked is over, and the next probe asks again.
+    answer();
+    const next = check();
+    await expect.poll(() => runs).toBe(2);
+    answer();
+    expect(await next).toEqual({ database: "ok" });
+  });
+
+  it("fail when a check throws before it asks anything", async () => {
+    const check = sharedChecks(
+      {
+        archive: () => {
+          throw new Error("no folder");
+        },
+      },
+      () => {},
+    );
+    expect(await check()).toEqual({ archive: "failed" });
+  });
 });

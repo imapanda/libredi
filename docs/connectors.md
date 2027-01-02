@@ -493,7 +493,8 @@ mail, and no answer came. The connectors:
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
   and after a 4xx answer to the end itself: the server said it did not take the mail;
 - do **not** try again when no answer came, or when the connectors were stopped during that wait and
-  none came in the 4 seconds that a stop leaves it: the message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+  none came in the 4 seconds that a stop leaves it: the message fails with the code `UNCONFIRMED`.
+  Ask the recipient whether the mail came; if it did not,
   [send the delivery again](operations.md#the-dead-letter-queue).
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.

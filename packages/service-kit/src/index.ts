@@ -81,7 +81,6 @@ export { type PlaceLimits, Places, type Refusal } from "./places.ts";
 export {
   type CheckResults,
   type ReadinessCheck,
-  runChecks,
   type ServicePhase,
   sharedChecks,
 } from "./readiness.ts";

@@ -390,8 +390,8 @@ each service then:
 **When the destination has not answered by then**, nobody knows whether it has the file, and what
 follows depends on whether it can tell a file it had already:
 
-- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than a
-  few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
+- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than
+  a few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
 - **a file on a server** is looked for under its name, and not sent again when it is there;
 - **a mail** is not sent again: its message fails with the code `UNCONFIRMED`, for a person to ask the
   recipient ([mails](connectors.md#files-out)).
