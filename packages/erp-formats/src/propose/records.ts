@@ -10,6 +10,8 @@ export interface RecordRole {
   readonly placement?: "file-start" | "document-end" | "file-end";
   /** Whether it repeats in a document, and so gives a list. */
   readonly repeats: boolean;
+  /** The code of the record that it belongs to, when that is another one than the document. */
+  readonly parent?: string;
 }
 
 /** More codes than this, and the first column is a value like any other. */
@@ -38,6 +40,50 @@ export function recordCodes(
   const own = [...shapeOf.values()];
   if (own.some((known) => known.size > 1)) return undefined;
   return new Set(own.map((known) => [...known][0])).size > 1 ? codes : undefined;
+}
+
+/** The codes that come just before a record of a kind, and after which its run starts. */
+const before = (sequence: readonly string[], code: string): string[] => [
+  ...new Set(sequence.filter((other, index) => other !== code && sequence[index + 1] === code)),
+];
+
+/**
+ * The record that each kind belongs to: a line to the pallet before it, when another pallet comes
+ * after the line in the same document. A kind that only comes after all of another may belong to
+ * the document as well as to the last of them: the sample does not say.
+ */
+function parentsOf(
+  sequence: readonly string[],
+  inside: readonly string[],
+  opening: string,
+): Map<string, string> {
+  const parents = new Map<string, string>();
+  const chain = (code: string): string[] => {
+    const parent = parents.get(code);
+    return parent === undefined ? [code] : [code, ...chain(parent)];
+  };
+  const comesAgain = (parent: string, code: string): boolean => {
+    let seen = false;
+    return sequence.some((other) => {
+      if (other === opening) seen = false;
+      else if (other === code) seen = true;
+      return seen && other === parent;
+    });
+  };
+  for (const [index, code] of inside.entries()) {
+    // A kind that first comes after this one may belong to it, and is no parent of it.
+    const earlier = before(sequence, code).filter((other) => !inside.includes(other, index));
+    const [first = [], ...others] = earlier.map(chain);
+    const parent = first.find(
+      (candidate) =>
+        inside.includes(candidate) &&
+        candidate !== code &&
+        others.every((other) => other.includes(candidate)) &&
+        comesAgain(candidate, code),
+    );
+    if (parent !== undefined) parents.set(code, parent);
+  }
+  return parents;
 }
 
 /** What each kind of record is. Codes are in the order they come in the file. */
@@ -71,11 +117,13 @@ export function recordRoles(
     });
   const inside = codes.filter((code) => code !== fileStart && code !== opening && code !== fileEnd);
   const documentEnd = inside.length > 1 ? inside.find(ends) : undefined;
+  const repeating = inside.filter((code) => code !== documentEnd);
+  const parents = parentsOf(sequence, repeating, opening);
 
   const ordered = [
     ...(fileStart === undefined ? [] : [fileStart]),
     opening,
-    ...inside.filter((code) => code !== documentEnd),
+    ...repeating,
     ...(documentEnd === undefined ? [] : [documentEnd]),
     ...(fileEnd === undefined ? [] : [fileEnd]),
   ];
@@ -126,6 +174,29 @@ export function recordRoles(
           : "placement: file-end, if it is about the whole file",
       );
       return { code, placement: "document-end", repeats: false };
+    }
+    const parent = parents.get(code);
+    if (parent !== undefined) {
+      choices.add(
+        "likely",
+        `${at(index)}/parent`,
+        `each ${name} belongs to the ${quoted(parent)} before it`,
+        `another ${quoted(parent)} comes after it in the same document`,
+        "a list of the document: leave the parent out",
+      );
+      return { code, repeats: true, parent };
+    }
+    const after = before(sequence, code).filter((other) => repeating.includes(other));
+    if (after.length > 0) {
+      const last = quoted(after[0] as string);
+      choices.add(
+        "guess",
+        at(index),
+        `${name} repeats in a document`,
+        `it comes after every ${last}, and the sample does not say whether it belongs to the last one`,
+        `parent: the record type of ${last}, if each belongs to the one before it`,
+      );
+      return { code, repeats: true };
     }
     choices.add(
       count(code) > documents ? "sure" : "likely",

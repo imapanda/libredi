@@ -50,6 +50,8 @@ export type Placement = "file-start" | "document-end" | "file-end";
 export interface RecordType<C extends Column = Column> {
   name: string;
   source?: string;
+  /** The record type whose items hold the source: the pallet of a line, the line of a batch. */
+  parent?: string;
   placement?: Placement;
   columns: C[];
 }
@@ -82,6 +84,24 @@ export type ColumnConfig = Pick<Column, "name"> &
 /** The record type that starts each document: the one without source nor placement. */
 export const documentRecord = <C extends Column>(file: RecordFile<C>): RecordType<C> | undefined =>
   file.records.find((record) => record.source === undefined && record.placement === undefined);
+
+/** The record types whose records belong to those of `record`, in their order. */
+export const childrenOf = <C extends Column>(
+  file: RecordFile<C>,
+  record: RecordType<C>,
+): RecordType<C>[] => file.records.filter(({ parent }) => parent === record.name);
+
+/** The sources that lead from the document to the items of a record type: none without a source. */
+export function sourcesOf(file: RecordFile, record: RecordType): string[] {
+  const sources: string[] = [];
+  // A parent comes before its children (see parentProblem), so that this ends.
+  for (let of: RecordType | undefined = record; of?.source !== undefined; ) {
+    sources.unshift(of.source);
+    const parent: string | undefined = of.parent;
+    of = parent === undefined ? undefined : file.records.find(({ name }) => name === parent);
+  }
+  return sources;
+}
 
 /** Whether a record type is written once per file, and not for a document. */
 export const isFileRecord = (record: RecordType): boolean =>
@@ -316,6 +336,17 @@ function placementProblems(file: RecordFile): [number, string][] {
   return problems;
 }
 
+/** Why the parent that a record type names cannot hold its records, if it cannot. */
+function parentProblem(file: RecordFile, record: RecordType, index: number): string | undefined {
+  if (record.parent === undefined) return undefined;
+  if (record.source === undefined) return "is for a record type with a source";
+  const parent = file.records.slice(0, index).find(({ name }) => name === record.parent);
+  if (parent?.source === undefined) {
+    return `${record.parent} must be an earlier record type of the same file, with a source`;
+  }
+  return undefined;
+}
+
 /** Why a record type cannot count what one of its columns asks, if it cannot. */
 function countProblem(
   file: RecordFile,
@@ -349,7 +380,13 @@ export function checkRecordFiles<C extends Column>(
   for (const name of duplicates(files.map((file) => file.name))) {
     problem("/files", `has two files named ${name}`);
   }
-  const sources = new Map<string, string>();
+  /** The sources in the document, and in the items of each parent, by what holds them. */
+  const sources = new Map<string, Map<string, string>>();
+  const sourcesIn = (holder: string) => {
+    const known = sources.get(holder) ?? new Map<string, string>();
+    sources.set(holder, known);
+    return known;
+  };
   const allDocumentPaths = new Set<string>();
   const perFile: Set<string>[] = [];
 
@@ -398,12 +435,15 @@ export function checkRecordFiles<C extends Column>(
     const fileDocumentPaths = new Set<string>();
     file.records.forEach((record, r) => {
       const recordAt = `${at}/records/${r}`;
+      const parent = parentProblem(file, record, r);
+      if (parent !== undefined) problem(`${recordAt}/parent`, parent);
       if (record.source !== undefined) {
-        const earlier = sources.get(record.source);
+        const known = sourcesIn(record.parent === undefined ? "" : `${f}/${record.parent}`);
+        const earlier = known.get(record.source);
         if (earlier !== undefined) {
           problem(`${recordAt}/source`, `${record.source} is already the source of ${earlier}`);
         }
-        sources.set(record.source, `record type ${record.name}`);
+        known.set(record.source, `record type ${record.name}`);
       }
       for (const name of duplicates(record.columns.map((column) => column.name))) {
         problem(`${recordAt}/columns`, `has two columns named ${name}`);
@@ -421,6 +461,11 @@ export function checkRecordFiles<C extends Column>(
         }
         if (column.groupBy && (record.source === undefined || column.field === undefined)) {
           problem(`${columnAt}/groupBy`, "applies to the field of a record with a source only");
+        } else if (column.groupBy && record.parent !== undefined) {
+          problem(
+            `${columnAt}/groupBy`,
+            "tells documents apart, and a record with a parent starts none",
+          );
         }
         if (record.source === undefined && column.documentField !== undefined) {
           problem(
@@ -438,6 +483,17 @@ export function checkRecordFiles<C extends Column>(
           if (overlaps(a, b)) problem(`${recordAt}/columns`, `${a} and ${b} overlap`);
         }
       }
+      for (const child of childrenOf(file, record)) {
+        for (const path of itemPaths) {
+          const source = child.source ?? "";
+          if (path === source || overlaps(path, source)) {
+            problem(
+              `${recordAt}/columns`,
+              `${path} overlaps the source ${source} of ${child.name}`,
+            );
+          }
+        }
+      }
       for (const path of duplicates(documentPaths(record))) {
         problem(`${recordAt}/columns`, `has two columns for the document field ${path}`);
       }
@@ -449,10 +505,12 @@ export function checkRecordFiles<C extends Column>(
     perFile.push(fileDocumentPaths);
   });
 
-  const sourceList = [...sources.keys()];
-  for (const [i, a] of sourceList.entries()) {
-    for (const b of sourceList.slice(i + 1)) {
-      if (overlaps(a, b)) problem("/files", `sources ${a} and ${b} overlap`);
+  for (const known of sources.values()) {
+    const list = [...known.keys()];
+    for (const [i, a] of list.entries()) {
+      for (const b of list.slice(i + 1)) {
+        if (overlaps(a, b)) problem("/files", `sources ${a} and ${b} overlap`);
+      }
     }
   }
   const documentList = [...allDocumentPaths];
@@ -460,7 +518,7 @@ export function checkRecordFiles<C extends Column>(
     for (const b of documentList.slice(i + 1)) {
       if (overlaps(a, b)) problem("/files", `document fields ${a} and ${b} overlap`);
     }
-    for (const source of sources.keys()) {
+    for (const source of sourcesIn("").keys()) {
       if (a === source || overlaps(a, source)) {
         problem("/files", `document field ${a} overlaps the source ${source}`);
       }

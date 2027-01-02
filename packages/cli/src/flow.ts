@@ -206,7 +206,9 @@ function formatProperties(format: ErpFormat): Set<string> | null {
   }
   for (const file of format.files) {
     for (const record of file.records) {
-      if (record.source !== undefined) names.add(first(record.source));
+      // One with a parent is in the items of that one, and not in the document.
+      if (record.source !== undefined && record.parent === undefined)
+        names.add(first(record.source));
       for (const column of record.columns) {
         if (record.source === undefined && column.field !== undefined)
           names.add(first(column.field));

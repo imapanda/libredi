@@ -39,6 +39,9 @@ without the column that it leaves out).
      spaces before a number to the number, and puts those before digits in a column that must stay
      empty (`GAP_2`), so that a value longer than those of the sample is refused and not cut in two.
      Put the widths of the guide instead;
+   - a record that depends on the one above it, such as the contents of a pallet or the batch of a
+     line, needs its `parent` ([records inside records](../contracts/erp-formats/README.md#records-inside-records)):
+     the draft finds it when another pallet follows in the same document, and asks otherwise;
    - when the numbers show two decimal marks (`12,50` here and `1.1` there), `1.500` is a guess.
 4. **Name the fields** as your mapping should read them: `quantity`, not `column_7`. Mark `required`
    the values without which a document makes no sense.

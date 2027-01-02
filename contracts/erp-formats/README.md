@@ -236,6 +236,47 @@ different value, so that a reader can tell which record a line is: `H` and `L` i
 for instance. A record type without source must come first, after the one of `file-start` if any:
 it opens each document. A header line (`header: true`) is only for a file with one record type.
 
+### Records inside records
+
+A record type with a `parent` belongs to the record of that type before it, and not to the document:
+the lines of a pallet, the batches of a line. Its `source` is a list in the item of the parent.
+
+```yaml
+records:
+  - name: header
+    columns:
+      - { name: RECORD, value: H }
+      - { name: DESPATCH_NO, field: number, required: true }
+  - name: pallet
+    source: pallets
+    columns:
+      - { name: RECORD, value: P }
+      - { name: SSCC, field: sscc }
+  - name: content
+    parent: pallet
+    source: contents
+    columns:
+      - { name: RECORD, value: C }
+      - { name: LINE, field: line, type: integer }
+      - { name: QUANTITY, field: quantity, type: decimal }
+```
+
+```csv
+H;DES-0001
+P;395200000000000012
+C;1;40
+C;2;24
+P;395200000000000029
+C;1;8
+```
+
+The format writes each pallet with what it holds, then the next one, and a reader gives each content
+to the pallet above it: `pallets[0].contents` has two items here, and `pallets[1].contents` one. A
+parent is an earlier record type of the same file, with a source, and may have a parent itself. A
+record that comes before any it can belong to is an error. Without a `parent`, the contents would be
+one list of the document, and nothing would say which pallet each was on: give one to every record
+that depends on the line above it.
+
 ### Several documents in one file
 
 A reader returns every document a file holds, one at a time, as a mapping expects them:
@@ -261,8 +302,10 @@ Examples: [`order-lines.csv.yaml`](v1/examples/order-lines.csv.yaml) (the rows o
 [`order-header-lines.csv.yaml`](v1/examples/order-header-lines.csv.yaml) (a canonical order
 as `H` and `L` records, UTF-8 with a byte order mark),
 [`order-two-files.csv.yaml`](v1/examples/order-two-files.csv.yaml) (a header file and a lines
-file) and [`orders-control.csv.yaml`](v1/examples/orders-control.csv.yaml) (control records, dates,
-thousands separators and signs at the end).
+file), [`orders-control.csv.yaml`](v1/examples/orders-control.csv.yaml) (control records, dates,
+thousands separators and signs at the end) and
+[`despatch-packages.csv.yaml`](v1/examples/despatch-packages.csv.yaml) (pallets, their cartons and
+what is in each).
 
 ## Fixed width
 

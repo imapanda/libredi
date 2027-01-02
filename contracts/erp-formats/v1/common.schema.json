@@ -175,8 +175,12 @@
       "properties": {
         "name": { "$ref": "#/$defs/name" },
         "source": {
-          "description": "Path of the array whose items give one record each, such as lines.",
+          "description": "Path of the array whose items give one record each, such as lines: in the document, or in the item of the parent.",
           "$ref": "#/$defs/path"
+        },
+        "parent": {
+          "description": "The record type that these records belong to: each is an item of its source in the item of the record of that type before it, such as the lines of a pallet or the batches of a line. An earlier record type of the same file, with a source.",
+          "$ref": "#/$defs/name"
         },
         "placement": {
           "description": "For a record type without source that does not start each document: file-start, once at the start of the file; document-end, once after the other records of each document; file-end, once at the end of the file. The fields of a record of the file are the same in every document it holds.",

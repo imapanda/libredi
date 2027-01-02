@@ -497,11 +497,22 @@ function severalKinds(
       return {
         name,
         ...(role.repeats ? { source: `${name}_list` } : {}),
+        ...parentOf(role, roles, named),
         ...(role.placement === undefined ? {} : { placement: role.placement }),
         columns,
       };
     }),
   };
+}
+
+/** The name of the record type that a kind belongs to, for its description. */
+export function parentOf(
+  role: RecordRole,
+  roles: readonly RecordRole[],
+  named: readonly string[],
+): { parent?: string } {
+  const parent = named[roles.findIndex(({ code }) => code === role.parent)];
+  return role.parent === undefined || parent === undefined ? {} : { parent };
 }
 
 /** What a column of a record at the end counts, when its value is a number of records. */

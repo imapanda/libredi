@@ -1,6 +1,6 @@
 import { isBlank } from "../values.ts";
 import { type Choices, largest, quoted } from "./choices.ts";
-import { addSigns, countOf } from "./csv.ts";
+import { addSigns, countOf, parentOf } from "./csv.ts";
 import { fieldName, UniqueNames } from "./names.ts";
 import { recordCodes, recordRoles } from "./records.ts";
 import type { SampleText } from "./text.ts";
@@ -231,6 +231,7 @@ export function proposeFixedWidth(
     return {
       name,
       ...(role.repeats ? { source: role.code === "" ? "rows" : `${name}_list` } : {}),
+      ...parentOf(role, roles, named),
       ...("placement" in role && role.placement !== undefined ? { placement: role.placement } : {}),
       columns: [...code, ...columns],
     };

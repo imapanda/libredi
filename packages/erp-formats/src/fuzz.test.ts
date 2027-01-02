@@ -23,9 +23,12 @@ const subjects = formatExamples.flatMap((name): Subject[] => {
       { order_number: "PO-1", line: "2", quantity: "3.5" },
     ],
   };
+  const despatch = canonicalExample("despatch-advice");
   const documents = name.includes("order-lines")
     ? [rows]
-    : [order, { ...order, documentNumber: "PO-2" }];
+    : name.includes("despatch")
+      ? [despatch, { ...despatch, documentNumber: "DES-2" }]
+      : [order, { ...order, documentNumber: "PO-2" }];
   if (config.format === "csv") {
     const format = loadCsvFormat(config);
     return [

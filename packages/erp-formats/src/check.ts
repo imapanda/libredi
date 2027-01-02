@@ -1,5 +1,5 @@
 import type { ErpFormat } from "./formats.ts";
-import type { RecordFile } from "./layout.ts";
+import { type RecordFile, sourcesOf } from "./layout.ts";
 import type { TreeField, TreeLayout } from "./tree.ts";
 import { getPath, type JsonObject } from "./values.ts";
 
@@ -46,7 +46,7 @@ export function valuesOf(format: ErpFormat): readonly FormatValue[] | undefined 
 
 function addColumns(file: RecordFile, several: boolean, add: (value: FormatValue) => void): void {
   for (const record of file.records) {
-    const sources = record.source === undefined ? [] : [record.source];
+    const sources = sourcesOf(file, record);
     for (const { name, field, documentField, required } of record.columns) {
       const column = file.records.length > 1 ? `${record.name}.${name}` : name;
       const place = several ? `${file.name}, ${column}` : column;

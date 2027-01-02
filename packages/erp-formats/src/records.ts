@@ -4,6 +4,7 @@ import { formatDate, parseDate } from "./dates.ts";
 import { FormatError, type Position, shown, TooLargeError } from "./errors.ts";
 import {
   type Column,
+  childrenOf,
   documentPaths,
   documentRecord,
   groupKeys,
@@ -106,13 +107,22 @@ function formatValue(column: Column, value: unknown, where: Position): string {
   return value;
 }
 
-/** The items a record type with a source writes for a document, with their paths. */
-export function itemsOf(document: JsonObject, source: string, at: Position): [unknown, string][] {
-  const list = getPath(document, source, { ...at, path: source });
+/**
+ * The items a record type with a source writes for a document, with their paths. `holder` is where
+ * the source is: the document, or an item of the parent, which is at `prefix` in the document.
+ */
+export function itemsOf(
+  holder: unknown,
+  source: string,
+  at: Position,
+  prefix = "",
+): [unknown, string][] {
+  const path = prefix === "" ? source : `${prefix}.${source}`;
+  const list = getPath(holder, source, { ...at, path });
   if (list !== undefined && !Array.isArray(list)) {
-    throw new FormatError(`is ${kind(list)}, not an array`, { ...at, path: source });
+    throw new FormatError(`is ${kind(list)}, not an array`, { ...at, path });
   }
-  return (list ?? []).map((item, i): [unknown, string] => [item, `${source}[${i}]`]);
+  return (list ?? []).map((item, i): [unknown, string] => [item, `${path}[${i}]`]);
 }
 
 /** A document, which a renderer takes from its list each time: the list may read it then. */
@@ -136,10 +146,16 @@ function countDocument(
   at: Position,
   counts: Map<string, number>,
 ): void {
-  for (const record of file.records) {
-    if (isFileRecord(record)) continue;
-    const records = record.source === undefined ? 1 : itemsOf(document, record.source, at).length;
+  const count = (record: RecordType, holder: unknown, prefix: string) => {
+    const items = record.source === undefined ? 1 : itemsOf(holder, record.source, at, prefix);
+    const records = items === 1 ? 1 : items.length;
     counts.set(record.name, (counts.get(record.name) ?? 0) + records);
+    const children = childrenOf(file, record);
+    if (items === 1 || children.length === 0) return;
+    for (const [item, path] of items) for (const child of children) count(child, item, path);
+  };
+  for (const record of file.records) {
+    if (!isFileRecord(record) && record.parent === undefined) count(record, document, "");
   }
 }
 
@@ -182,7 +198,8 @@ export function sharedValue(
 
 /**
  * Every record that `documents` give in `file`, in order: the one that starts the file, then per
- * document, per record type, and the one that ends the file. The documents are gone through one
+ * document, per record type, each record followed by those that belong to it, and the one that ends
+ * the file. The documents are gone through one
  * at a time, more than once when a record of the file speaks of them all, and none is kept: a list
  * that reads each one when it is asked for never holds them together.
  */
@@ -208,10 +225,16 @@ export function* renderRecords<C extends Column>(
     const document = documentAt(documents, d, file.name);
     const counts = new Map<string, number>();
     if (counted) countDocument(file, document, at, counts);
-    for (const record of file.records) {
-      if (isFileRecord(record)) continue;
+    const withChildren = function* (
+      record: RecordType<C>,
+      holder: unknown,
+      holderAt: string,
+    ): Generator<RenderedRecord<C>> {
       const items: [unknown, string][] =
-        record.source === undefined ? [[document, ""]] : itemsOf(document, record.source, at);
+        record.source === undefined
+          ? [[document, ""]]
+          : itemsOf(holder, record.source, at, holderAt);
+      const children = childrenOf(file, record);
       for (const [item, prefix] of items) {
         yield cellsOf(record, { ...at, record: record.name }, (column, where) => {
           if (column.count !== undefined) return [sumOf(counts, column.count), where];
@@ -221,6 +244,12 @@ export function* renderRecords<C extends Column>(
           const cellAt = { ...where, path: full };
           return [getPath(fromDocument ? document : item, path, cellAt), cellAt];
         });
+        for (const child of children) yield* withChildren(child, item, prefix);
+      }
+    };
+    for (const record of file.records) {
+      if (!isFileRecord(record) && record.parent === undefined) {
+        yield* withChildren(record, document, "");
       }
     }
   }
@@ -377,6 +406,10 @@ export class FileAssembler<C extends Column> {
   readonly #fileClaims: Claim[] = [];
   /** Whether the format counts the records of each document. */
   readonly #countsDocuments: boolean;
+  /** The last item of each record type in the document being read: what the next ones belong to. */
+  readonly #open = new Map<string, JsonObject>();
+  /** The record types that belong to those of a type, at any depth. */
+  readonly #under: ReadonlyMap<string, readonly string[]>;
   readonly #maxRecords: number;
   readonly #maxDocuments: number;
   readonly #maxValues: number;
@@ -398,6 +431,9 @@ export class FileAssembler<C extends Column> {
       (record) => !isFileRecord(record) && record.columns.some((column) => column.count),
     );
     this.#file = file;
+    const under = (record: RecordType<C>): string[] =>
+      childrenOf(file, record).flatMap((child) => [child.name, ...under(child)]);
+    this.#under = new Map(file.records.map((record) => [record.name, under(record)]));
     this.#documentRecord = documentRecord(file);
     this.#documentEnd = file.records.find((record) => record.placement === "document-end");
   }
@@ -471,9 +507,22 @@ export class FileAssembler<C extends Column> {
     part.claims?.push(...claims);
     if (record.placement === "document-end") part.ended = true;
     if (record.source !== undefined) {
-      const list = this.#list(part.document, record.source);
-      list.push(item);
+      this.#list(this.#holderOf(record, part, read), record.source).push(item);
+      this.#open.set(record.name, item);
+      // What comes next belongs to this one, and not to what the one before it had.
+      for (const name of this.#under.get(record.name) ?? []) this.#open.delete(name);
     }
+  }
+
+  /** What holds the list of a record: the document, or the last record that it may belong to. */
+  #holderOf(record: RecordType<C>, part: Part, read: ReadRecord<C>): JsonObject {
+    if (record.parent === undefined) return part.document;
+    const holder = this.#open.get(record.parent);
+    if (holder !== undefined) return holder;
+    throw new FormatError(
+      `has no ${record.parent} record before it in its document, which it belongs to`,
+      read.where,
+    );
   }
 
   /**
@@ -549,6 +598,7 @@ export class FileAssembler<C extends Column> {
     where: Position,
   ): Part {
     this.#endPart();
+    this.#open.clear();
     if (this.parts.length >= this.#maxDocuments) {
       throw new TooLargeError("maxDocuments", this.#maxDocuments, where);
     }
@@ -681,7 +731,7 @@ function joinFiles<C extends Column>(assemblers: FileAssembler<C>[]): JsonObject
         setPath(document, path, value);
       }
       for (const record of assembler.file.records) {
-        if (record.source === undefined) continue;
+        if (record.source === undefined || record.parent !== undefined) continue;
         const list = getPath(other.document, record.source, {});
         if (list !== undefined) setPath(document, record.source, list as JsonValue);
       }
