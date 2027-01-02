@@ -15,7 +15,12 @@ export {
   type DeadLetter,
   type Delivery,
   deadLetterQueue,
+  deferralSeconds,
+  JobTimeoutError,
+  JobTooLongError,
+  LONGEST_DEFERRAL_SECONDS,
   MAX_TIMEOUTS,
+  Outage,
   type Outcome,
   type OutcomeError,
   PermanentError,
@@ -26,6 +31,7 @@ export {
   type SendOptions,
   type SqlClient,
   sendJob,
+  UnavailableError,
 } from "./queue.ts";
 export { type RedriveOptions, redrive } from "./redrive.ts";
 export { type QueueState, type QueueStateOptions, queueState } from "./state.ts";

@@ -558,7 +558,237 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(history?.replays).toEqual([
         { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
       ]);
+      expect(history?.acknowledgements).toEqual({
+        requested: null,
+        awaitedSince: null,
+        count: 0,
+        items: [],
+      });
       expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
+    });
+
+    it("reads the acknowledgements of a message, both ways, and what became of ours (#684)", async () => {
+      const messages = new PgMessageRepository(api);
+      const order = message();
+      const answer = message();
+      const despatch = message({ direction: "outbound" });
+      for (const value of [order, answer, despatch]) await messages.insert(value);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const at = new Date("2030-10-15T08:00:00Z");
+      const ours = { sha256: hex("our contrl"), at };
+      try {
+        await store.recordAcknowledgementsSent(worker, order.id, [
+          {
+            sha256: ours.sha256,
+            size: 210,
+            name: "12.contrl.edi",
+            position: 1,
+            interchange: "IC000112",
+            outcome: "accepted",
+            reference: "12",
+          },
+        ]);
+        const sent = {
+          direction: "sent",
+          position: 1,
+          interchange: "IC000112",
+          outcome: "accepted",
+          at: expect.any(Date),
+          file: { fileName: "12.contrl.edi", sha256: ours.sha256, size: 210 },
+          reference: "12",
+          deliveredAt: null,
+          failedAt: null,
+          error: null,
+          messageId: null,
+          applied: null,
+        };
+        const read = async (id: string) => (await messages.history(id))?.acknowledgements;
+        expect(await read(order.id)).toEqual({
+          requested: null,
+          awaitedSince: null,
+          count: 1,
+          items: [sent],
+        });
+        const error = { code: "REFUSED", message: "The server refused the password." };
+        await store.acknowledgementResult(worker, order.id, { ...ours, error });
+        expect((await read(order.id))?.items).toEqual([{ ...sent, failedAt: at, error }]);
+        await store.acknowledgementResult(worker, order.id, ours);
+        expect((await read(order.id))?.items).toEqual([{ ...sent, deliveredAt: at }]);
+
+        const parties = { sender: "9520000000035", recipient: "9520000000011" };
+        await store.setSent(worker, despatch.id, { reference: "IC000684", ...parties }, true);
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+          ["mapped", "delivered"],
+        ] as const) {
+          await store.record(worker, despatch.id, { from, to, at, component: "worker" });
+        }
+        expect(await read(despatch.id)).toEqual({
+          requested: true,
+          awaitedSince: expect.any(Date),
+          count: 0,
+          items: [],
+        });
+        await store.record(worker, despatch.id, {
+          from: "delivered",
+          to: "acknowledged",
+          at,
+          component: "worker",
+        });
+        await store.recordAcknowledgementsReceived(worker, answer.id, [
+          { messageId: despatch.id, outcome: "accepted", applied: true },
+        ]);
+        expect(await read(despatch.id)).toEqual({
+          requested: true,
+          awaitedSince: null,
+          count: 1,
+          items: [
+            {
+              ...sent,
+              direction: "received",
+              interchange: "IC000684",
+              file: { fileName: answer.fileName, sha256: answer.fileSha256, size: answer.size },
+              reference: null,
+              messageId: answer.id,
+              applied: true,
+            },
+          ],
+        });
+        // One CONTRL may answer several messages: each shows its own answer, with the same file.
+        const other = message({ direction: "outbound" });
+        await messages.insert(other);
+        await store.setSent(worker, other.id, { reference: "IC000685", ...parties }, true);
+        const second = message();
+        await messages.insert(second);
+        await store.recordAcknowledgementsReceived(worker, second.id, [
+          { messageId: despatch.id, outcome: "rejected", applied: false },
+          { messageId: other.id, outcome: "received", applied: true },
+        ]);
+        const both = await read(despatch.id);
+        expect(both?.count).toBe(2);
+        expect(both?.items.map((item) => [item.interchange, item.outcome, item.applied])).toEqual([
+          ["IC000684", "accepted", true],
+          ["IC000684", "rejected", false],
+        ]);
+        expect((await read(other.id))?.items).toMatchObject([
+          { interchange: "IC000685", outcome: "received", messageId: second.id },
+        ]);
+      } finally {
+        await worker.end();
+      }
+    });
+
+    it("sends again a CONTRL whose delivery was given up: the same job, once (#684)", async () => {
+      const messages = new PgMessageRepository(api);
+      const order = message();
+      await messages.insert(order);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const sha256 = hex("a contrl to send again");
+      const job = {
+        type: "transport.deliver",
+        version: 1,
+        messageId: order.id,
+        environment: "test",
+        enqueuedAt: "2030-10-15T08:00:00.000Z",
+        payload: { endpoint: "partner-in", fileName: "13.contrl.edi", archiveSha256: sha256 },
+      };
+      const resend = (environment = "test") =>
+        messages.resendAcknowledgement(environment, order.id, sha256);
+      /** The jobs and the dead letters of the message, as the connectors see them. */
+      const queued = async (queue: string, path: string) =>
+        (
+          await owner.query(
+            `SELECT message FROM pgmq.q_${queue} WHERE message #>> $1 = $2 ORDER BY msg_id`,
+            [path, order.id],
+          )
+        ).rows.map((row) => row.message);
+      const jobs = () => queued("connectors_deliver", "{messageId}");
+      const letters = () => queued("connectors_deliver_dlq", "{message,messageId}");
+      const given = { sha256, at: new Date("2030-10-15T08:05:00Z") };
+      const error = { code: "REFUSED", message: "The server refused the password." };
+      try {
+        expect(await resend()).toBe("unknown");
+        await store.recordAcknowledgementsSent(worker, order.id, [
+          {
+            sha256,
+            size: 210,
+            name: "13.contrl.edi",
+            position: 1,
+            interchange: "IC000113",
+            outcome: "accepted",
+            reference: "13",
+          },
+        ]);
+        expect(await resend()).toBe("not-failed");
+        await store.acknowledgementResult(worker, order.id, { ...given, error });
+        // Its letter was sent again by hand, or removed.
+        expect(await resend()).toBe("no-job");
+        // The letter of the CONTRL, and that of another file of the message, which stays.
+        const other = { ...job, payload: { ...job.payload, archiveSha256: hex("orders.csv") } };
+        for (const message of [other, job]) {
+          await owner.query("SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb)", [
+            JSON.stringify({ id: "7", message, reason: "REFUSED", attempts: 5 }),
+          ]);
+        }
+        expect(await resend("production")).toBe("unknown");
+        // An operator is moving the letter in SQL (docs/operations.md), not committed yet: the call
+        // waits, and finds nothing left to send.
+        const hand = await owner.connect();
+        try {
+          await hand.query("BEGIN");
+          await hand.query(
+            "DELETE FROM pgmq.q_connectors_deliver_dlq WHERE message #>> '{message,payload,archiveSha256}' = $1",
+            [sha256],
+          );
+          const meanwhile = resend();
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await hand.query("COMMIT");
+          expect(await meanwhile).toBe("no-job");
+        } finally {
+          hand.release();
+        }
+        expect(await jobs()).toEqual([]);
+        await owner.query(
+          "SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb, '{\"x-group\": \"partner-in\"}'::jsonb)",
+          [JSON.stringify({ id: "7", message: job, reason: "REFUSED", attempts: 5 })],
+        );
+        // Two people at the same moment: it leaves once.
+        expect((await Promise.all([resend(), resend()])).sort()).toEqual(["not-failed", "sent"]);
+        const { rows: headers } = await owner.query(
+          "SELECT headers FROM pgmq.q_connectors_deliver WHERE message ->> 'messageId' = $1",
+          [order.id],
+        );
+        expect(headers).toEqual([{ headers: { "x-group": "partner-in" } }]);
+        expect(await jobs()).toEqual([job]);
+        expect((await letters()).map((letter) => letter.message)).toEqual([other]);
+        const read = async () => (await messages.history(order.id))?.acknowledgements.items[0];
+        expect(await read()).toMatchObject({ failedAt: null, error: null, deliveredAt: null });
+        // It fails again: the same way once more, or arrives.
+        await store.acknowledgementResult(worker, order.id, { ...given, error });
+        expect(await read()).toMatchObject({ failedAt: given.at, error });
+        await store.acknowledgementResult(worker, order.id, given);
+        expect(await resend()).toBe("not-failed");
+      } finally {
+        await worker.end();
+      }
+      // The worker has no right to it: sending again is a person's decision, audited by the api.
+      await expect(
+        owner.query(
+          "SET LOCAL ROLE libredi_worker; SELECT api.resend_acknowledgement('test', gen_random_uuid(), '')",
+        ),
+      ).rejects.toThrow(/permission denied/);
     });
 
     it("names the flow and the mapping versions that mapped a message, made its output, and a replay was given (#452)", async () => {
@@ -1576,6 +1806,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         createdAt: new Date("2026-01-01T00:00:00Z"),
         expiresAt: null,
         revokedAt: null,
+        assistant: false,
         bootstrap: false,
       });
       const first = new PgTokens(api);
@@ -1612,6 +1843,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       const active = (await first.list()).filter((token) => token.revokedAt === null);
       expect(active).toHaveLength(1);
       await secondPool.end();
+    });
+
+    it("does not take an assistant's token for one: nobody could manage the tokens", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const admin = { role: "admin", environments: ["test", "production"] } as const;
+      const person = (await service.create({ name: "person", ...admin })).token;
+      const robot = (await service.create({ name: "robot", ...admin, assistant: true })).token;
+      expect(await service.list()).toContainEqual(expect.objectContaining({ assistant: true }));
+      await expect(service.revoke(person.id)).rejects.toMatchObject({ statusCode: 409 });
+      expect((await service.revoke(robot.id))?.token.revokedAt).not.toBeNull();
+      await expect(service.revoke(person.id)).rejects.toMatchObject({ statusCode: 409 });
     });
   });
 
@@ -1729,6 +1972,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       createdAt: new Date("2026-01-01T00:00:00Z"),
       expiresAt: null,
       revokedAt: null,
+      assistant: false,
       bootstrap: false,
     };
     await tokens.insert({ ...base, environments: ["test", "production"] } as never);
