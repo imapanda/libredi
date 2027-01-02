@@ -6005,6 +6005,14 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "string",
             "description": "Identifier of the request, as in the X-Request-Id header."
           },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$",
+            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was\n  done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be\n  done: check before sending it again, or send it again with its `Idempotency-Key`.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n",
+            "examples": [
+              "OVERLOADED"
+            ]
+          },
           "promotion": {
             "$ref": "#/components/schemas/PromotionReport",
             "description": "Why a promotion was refused (status 422)."
