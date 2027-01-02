@@ -106,7 +106,8 @@ back, and try another day. The order of these steps matters: a number or an orde
 otherwise.
 
 1. **Hold the ERP's exports** for this partner, and **close its endpoints** in Libredi, which then
-   leaves their files where they are, and says so with an alert:
+   leaves their files where they are. The answer says `"enabled":false`; do not wait for an alert to
+   know it:
 
    ```bash
    curl -sSf -X PATCH -H @.auth -H 'content-type: application/json' -d '{"enabled": false}' \
