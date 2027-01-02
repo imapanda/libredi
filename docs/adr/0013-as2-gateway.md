@@ -157,7 +157,7 @@ about 50, so the times are upper bounds. The heap is 768 MiB, in a container of 
 | 200 connections that stay open and send nothing | the other messages are taken |
 | The disk full for 25 s under 20 deliveries | they wait, and all are delivered once there is room again |
 
-The disk was filled outside Docker. Of the 2,000 deliveries, 232 went through at a second try: the
+The disk was filled outside Docker. About 230 of the 2,000 deliveries needed another try: the
 partner of that test is one small process, which resets connections when 500 come at once.
 
 Without the turns, ten files of 50 MB at once were more than the gateway could hold, and it stopped.
