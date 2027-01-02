@@ -17,6 +17,7 @@ import { EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { run } from "./run.ts";
 import { cli, must } from "./testing.ts";
+import { takeName } from "./x12.ts";
 
 const at = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 const SCHEMA = at("contracts/x12-schema/examples/fictitious-orders.x12-schema.yaml");
@@ -241,6 +242,24 @@ describe("x12 read", () => {
     );
     // Nothing of a file that was being written stays behind.
     expect((await readdir(scratch)).filter((name) => name.startsWith(".libredi"))).toEqual([]);
+  });
+
+  it("never takes the place of a file, on a file system without links either", async () => {
+    const at = (name: string): string => join(scratch, name);
+    await writeFile(at("from"), "new");
+    await writeFile(at("there"), "old");
+    const noLinks = () => Promise.reject(Object.assign(new Error("no links"), { code: "EPERM" }));
+    for (const name of [undefined, noLinks]) {
+      await expect(takeName(at("from"), at("there"), name)).rejects.toMatchObject({
+        code: "EEXIST",
+      });
+      expect(await readFile(at("there"), "utf8")).toBe("old");
+      await takeName(at("from"), at("free"), name);
+      expect(await readFile(at("free"), "utf8")).toBe("new");
+      await rm(at("free"));
+    }
+    const full = () => Promise.reject(Object.assign(new Error("full"), { code: "ENOSPC" }));
+    await expect(takeName(at("from"), at("free"), full)).rejects.toMatchObject({ code: "ENOSPC" });
   });
 
   it("fails when the result does not arrive, and does not say that it was written", async () => {

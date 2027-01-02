@@ -227,6 +227,28 @@ describe("a transaction set read as a document", () => {
     expect(document).toMatchObject({ QHD: { e1: " PO 1 " }, buyer: { QPT: { e2: "\u00a0" } } });
   });
 
+  it("leaves a number that is none as it is, since the validator has refused it", () => {
+    const body = ORDER.map((segment) => segment.replace("*1250", "*1.5"));
+    expect(documentOf(body)["line"]).toMatchObject([{ QLN: { e5: "1.5" } }, {}]);
+  });
+
+  it("leaves out a composite and a list that hold nothing", () => {
+    const schema = schemaOf({
+      composites: { pair: { components: [{ element: "any" }, { element: "any" }] } },
+      segments: {
+        QA: {
+          elements: [{ element: "any" }, { composite: "pair" }, { element: "any", maxRepeat: 3 }],
+        },
+      },
+    });
+    expect(documentOf(["QA*1*:*^"], schema)).toEqual({ QA: { e1: "1" } });
+  });
+
+  it("has the last segment of a transaction set that has no SE", () => {
+    const text = interchange([GS, "ST*Q50*0001", ...ORDER, "GE*1*1"]);
+    expect(readDocument(setOf(text), [fictitious])["QTL"]).toEqual({ e1: "2" });
+  });
+
   it("leaves out a repetition that is empty, as EDIFACT messages do", () => {
     const body = ORDER.map((segment) => segment.replace("CARE^CALL", "CARE^^ ^CALL"));
     expect(documentOf(body)["QTX"]).toEqual([{ e1: ["HANDLE WITH CARE", "CALL FIRST"] }]);
@@ -267,7 +289,10 @@ describe("a document written as an interchange", () => {
   });
 
   it("takes one object where there can be several, whole numbers, and leaves out what is empty", () => {
-    const line = { QLN: { e1: 1, e4: { c1: "ITEM", c2: "" }, e5: "12.5" }, QTX: { e1: "GIFT" } };
+    const line = {
+      QLN: { e1: 1, e2: "", e4: { c1: "ITEM", c2: "" }, e5: "12.5" },
+      QTX: { e1: ["", "GIFT", "", "CALL"] },
+    };
     const document = {
       QHD: { e1: "PO", e2: "20301015", e3: undefined },
       QTX: undefined,
@@ -279,7 +304,7 @@ describe("a document written as an interchange", () => {
       "QHD*PO*20301015",
       "QPT*BUYER*A",
       "QLN*1***ITEM*1250",
-      "QTX*GIFT",
+      "QTX*GIFT^CALL",
       "QTL*1",
     ]);
   });

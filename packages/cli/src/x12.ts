@@ -1,5 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { link, lstat, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  constants,
+  copyFile,
+  link,
+  lstat,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -416,12 +426,33 @@ async function writeOutput(
   const temporary = join(dirname(path), `.libredi-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, bytes, { flag: "wx" });
-    // Unlike a move, a link never takes the place of a file.
-    await link(temporary, path);
+    await takeName(temporary, path);
   } catch (error) {
     throw new OutputError(`cannot write ${output}: ${reason(error).replaceAll(temporary, output)}`);
   } finally {
     await rm(temporary, { force: true });
+  }
+}
+
+/** What a file system that has no links answers: exFAT, and some of those of a network. */
+const NO_LINKS: ReadonlySet<string> = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+
+/**
+ * Gives a file that is whole its name, unless another one has it: a move would take its place, a link does not.
+ * Where there are no links it is copied, which does not replace a file either.
+ */
+export async function takeName(
+  from: string,
+  to: string,
+  name: (from: string, to: string) => Promise<void> = link,
+): Promise<void> {
+  try {
+    await name(from, to);
+  } catch (error) {
+    if (!NO_LINKS.has((error as NodeJS.ErrnoException).code ?? "")) {
+      throw error;
+    }
+    await copyFile(from, to, constants.COPYFILE_EXCL);
   }
 }
 

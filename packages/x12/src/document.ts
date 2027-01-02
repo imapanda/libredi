@@ -24,7 +24,7 @@ import {
 } from "./schema.ts";
 import type { Component, Segment } from "./segments.ts";
 import { type ElementData, type SegmentData, serializeData } from "./serialize.ts";
-import { StructureChecker } from "./structure.ts";
+import { type Placed, StructureChecker } from "./structure.ts";
 import type { TransactionSet } from "./transaction-sets.ts";
 
 /*
@@ -329,11 +329,8 @@ export function readDocument(
         );
       }
     });
-    const place = checker.last;
-    if (place === null) {
-      continue; // reported above
-    }
-    const { depth, node } = place;
+    // The segment has a place, or the checker has reported it.
+    const { depth, node } = checker.last as Placed;
     objects.length = depth + 1;
     const values = readElements(segment, node.segment, counter);
     if (node.loop === null) {
@@ -456,7 +453,7 @@ function writeSegment(definition: SegmentDef, value: unknown, path: string): Seg
     const repetitions = one
       .map((item, i) => writeRepetition(item, position, `${at}[${i}]`))
       .filter((components) => components.length > 0);
-    elements[e] = repetitions.length > 1 ? { repetitions } : (repetitions[0] ?? []);
+    elements[e] = repetitions.length > 0 ? { repetitions } : [];
   }
   let length = elements.length;
   while (length > 0 && (elements[length - 1] as { length?: number }).length === 0) {
