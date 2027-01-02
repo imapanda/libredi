@@ -726,6 +726,27 @@ tests:
               description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediinterchangesreceivedagain"
 
+  - name: an api token that ends in 15 days, and is then rotated
+    interval: 1m
+    input_series:
+      - series: 'libredi_stack_token_end_timestamp_seconds{instance="host:9100"}'
+        values: '1296000x1800 _x120'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: LibrediApiTokenEnding
+        exp_alerts: []
+      - eval_time: 27h
+        alertname: LibrediApiTokenEnding
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediapitokenending"
+              summary: "An api token ends within 14 days, or has ended"
+              description: "What uses it (the ERP, a program, a person) is refused with 401 from then on: scripts/check-stack.sh names it. See docs/operations.md#api-tokens."
+      - eval_time: 31h
+        alertname: LibrediApiTokenEnding
+        exp_alerts: []
+
   - name: a stopped SFTP gateway, a restart of the proxy, and a check that stops
     interval: 1m
     input_series:

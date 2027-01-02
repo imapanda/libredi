@@ -2,7 +2,8 @@
 # Says whether a Libredi installation is healthy, in one command: the containers of the stack and
 # their health, PostgreSQL and the migrations, the queues (a job that waits, dead letters), the
 # messages that need a person (failed, or stuck in a step for an hour), the scheduler of the alert
-# sweeps, the alerts that fire (with compose.monitoring.yaml), and the last backup and its check.
+# sweeps, the api tokens that end soon, the alerts that fire (with compose.monitoring.yaml), and the
+# last backup and its check.
 # Run it from anywhere; it works on the stack of the folder it belongs to, with that folder's .env
 # (its COMPOSE_FILE included). See docs/operations.md#is-my-install-healthy.
 #
@@ -19,10 +20,10 @@
 #            profiles included). For a stack that runs only some of them on purpose.
 # --write-metrics  a folder read by the textfile collector of node_exporter: whether each service
 #            runs is written there, for the alerts on those that Prometheus does not ask itself (the
-#            SFTP gateway, the proxy, the console).
+#            SFTP gateway, the proxy, the console), and when the next api token ends.
 #
 # Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing else, and
-# prints counts, states and names of queues: never a document value.
+# prints counts, states, and names of queues and of api tokens: never a secret or a document value.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -128,6 +129,8 @@ $service"
     note "$service has a container and is not in the stack of .env any more: docker compose up --detach --remove-orphans removes it"
   fi
 done
+# When the next api token ends, `none` when none does soon; empty when it could not be read.
+next_end=""
 checked=$services
 [ -z "$only" ] || checked=$only
 # `service 1` when all its containers run and are healthy, `service 0` otherwise.
@@ -260,9 +263,57 @@ EOF
   else
     problem "cannot read the schedules (worker.schedules), or no answer within ${limit} s"
   fi
+
+  # 6. The api tokens that end soon, or ended in the last week: from then on, the program that uses one is
+  # refused. Only those made to last, for 30 days or more, and that none of the same name and rights
+  # outlives; a token that a rotation replaced ends on purpose.
+  section "API tokens"
+  if tokens=$(psql "WITH kept AS (
+      SELECT id, name, role, environments, created_at, expires_at FROM api.tokens WHERE NOT bootstrap AND revoked_at IS NULL
+    ), ending AS (
+      SELECT extract(epoch FROM expires_at - now())::bigint AS seconds, role, name FROM kept k
+      WHERE expires_at - created_at >= interval '30 days'
+        AND expires_at BETWEEN now() - interval '7 days' AND now() + interval '30 days'
+        AND NOT EXISTS (SELECT FROM kept o WHERE o.name = k.name AND o.role = k.role AND o.environments @> k.environments
+          AND (o.expires_at IS NULL OR (o.expires_at > k.expires_at AND o.expires_at > now())))
+      ORDER BY expires_at LIMIT 20)
+    SELECT 'admins ' || count(*) FILTER (WHERE role = 'admin' AND (expires_at IS NULL OR expires_at > now())) || ' ' || count(*) FROM kept
+    UNION ALL
+    SELECT 'token ' || seconds || ' ' || role || ' '
+      || regexp_replace(name, '[\u0001-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]', '', 'g') FROM ending"); then
+    next_end=none
+    told=""
+    while read -r kind figure role name; do
+      case "$kind" in
+        admins)
+          # Here, the third field is how many tokens there are: none yet on a new installation.
+          if [ "$figure" -eq 0 ] && [ "$role" -gt 0 ]; then
+            problem "no admin token is left: nobody can make a token, nor rotate one. scripts/new-admin-token.sh is the way back (docs/operations.md#api-tokens)"
+            told=1
+          fi
+          ;;
+        token)
+          told=1
+          [ "$next_end" != none ] || next_end=$((now + figure))
+          if [ "$figure" -le 0 ]; then
+            problem "the $role token \"$name\" ended $(duration $((-figure))) ago: what uses it is refused. Make another, or revoke it if nothing does (docs/operations.md#api-tokens)"
+          elif [ "$figure" -lt $((7 * 86400)) ]; then
+            problem "the $role token \"$name\" ends in $(duration "$figure"): rotate it before, or revoke it if nothing uses it (docs/operations.md#api-tokens)"
+          else
+            note "the $role token \"$name\" ends in $(duration "$figure"): rotate it before (docs/operations.md#api-tokens)"
+          fi
+          ;;
+      esac
+    done <<EOF
+$tokens
+EOF
+    [ -n "$told" ] || ok "no api token ends within 30 days"
+  else
+    problem "cannot read the api tokens (api.tokens), or no answer within ${limit} s"
+  fi
 fi
 
-# 6. The alerts that fire, when the stack runs compose.monitoring.yaml.
+# 7. The alerts that fire, when the stack runs compose.monitoring.yaml.
 section "Alerts"
 if printf '%s\n' "$services" | grep -qx alertmanager; then
   # A configuration still as shipped starts green and sends to nobody (docs/monitoring.md).
@@ -303,7 +354,7 @@ else
   note "no compose.monitoring.yaml: nothing tells you of an outage (docs/monitoring.md)"
 fi
 
-# 7. The backups: the time the scripts wrote with --metrics, and the newest folder of --backups.
+# 8. The backups: the time the scripts wrote with --metrics, and the newest folder of --backups.
 section "Backups"
 if [ -z "$metrics" ]; then
   metrics=${LIBREDI_METRICS_PATH:-$(setting LIBREDI_METRICS_PATH)}
@@ -357,6 +408,11 @@ if [ -n "$write" ] && [ -n "$states_of_services" ]; then
     echo "# HELP libredi_stack_check_timestamp_seconds When scripts/check-stack.sh last looked at the services."
     echo "# TYPE libredi_stack_check_timestamp_seconds gauge"
     echo "libredi_stack_check_timestamp_seconds $now"
+    if [ -n "$next_end" ] && [ "$next_end" != none ]; then
+      echo "# HELP libredi_stack_token_end_timestamp_seconds When the first api token ends, of those that end within 30 days or ended in the last week."
+      echo "# TYPE libredi_stack_token_end_timestamp_seconds gauge"
+      echo "libredi_stack_token_end_timestamp_seconds $next_end"
+    fi
   } >"$temporary"
   chmod 0644 "$temporary"
   mv "$temporary" "$write/libredi_stack.prom"

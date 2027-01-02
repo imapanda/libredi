@@ -57,8 +57,8 @@ cannot open what it stores (#509).
 | The sweeper's API key | At once when someone who could read `config/secrets/` leaves, or it may have leaked: it reads the files of every partner's `in/` | `scripts/sftp-gateway.sh sweeper --new-key`, then `docker compose restart connectors`: every earlier key of the account is deleted |
 | Gateway host keys | Only when they may be compromised | `scripts/rotate.sh sftp-host-keys`, the new fingerprints to every partner first ([below](#new-host-keys-for-the-sftp-gateway)) |
 
-Every week, list the tokens that expire within 30 days ([API tokens](operations.md#api-tokens) has
-the command) and rotate them.
+`scripts/check-stack.sh`, which cron runs, names the tokens that end soon
+([API tokens](operations.md#api-tokens)): rotate them before, or revoke those that nothing uses.
 
 ## Rotations
 

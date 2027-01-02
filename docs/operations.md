@@ -91,6 +91,7 @@ One command, which changes nothing, for what needs a person now. For each part, 
 | Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
 | Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |
 | Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
+| API tokens | A token made for 30 days or more ends within a week, or ended in the last one, and none of the same name and rights outlives it (within 30 days: a note); or no admin token is left |
 | Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
 | Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
 
@@ -108,8 +109,8 @@ MAILTO=ops@example.org
 That needs a mail transfer agent on the machine, and tells you nothing when the machine itself is
 down: the monitoring overlay (`compose.monitoring.yaml`, `docs/monitoring.md`) does both, with a
 heartbeat seen from outside. It works on the stack of its own folder,
-with its `.env` (`COMPOSE_FILE` included), and prints counts and names of queues, never a document
-value.
+with its `.env` (`COMPOSE_FILE` included), and prints counts, and names of queues and tokens, never
+a secret or a document value.
 
 ## Diagnose an installation
 
@@ -142,7 +143,7 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `settings`, `restarts` | Warnings: `.env` or the Compose files changed since a container started; a container stopped by itself three times or more, or for lack of memory |
 | `rotation` | A warning: a rotation of `scripts/rotate.sh` was stopped before its end. Running it again finishes it |
 | `networks` | A container is not on a network it needs (on one it should not be on: a warning). The networks keep the services apart: the translator must not reach PostgreSQL |
-| `services`, `database`, `queues`, `messages`, `scheduler`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
+| `services`, `database`, `queues`, `messages`, `scheduler`, `tokens`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
 | `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
 | `recovery` | Only where point-in-time recovery is on: the log of the database is not archived, or has a hole, or has no recent base backup (warnings): `scripts/pitr-check.sh` says the same |
 | `migrations` | A migration of this version is not applied, was applied with another text, or the database has one of a newer version |
@@ -1060,6 +1061,10 @@ Roles: viewer, operator, admin (#264). A token expires after 90 days unless aske
 to 3,650), and acts on `test` only unless it is given `production` too (#274); the console's *API
 tokens* page says when it expires. Tokens are kept in PostgreSQL: a restart keeps them, and every
 api replica serves them.
+
+`scripts/check-stack.sh` names those that end soon: as a note for a month, then as a problem in the
+last week, which the mail of cron tells, and with the monitoring an alert comes two weeks before. A
+token made for less than 30 days is taken to end on purpose.
 
 **Rotate a token** before it expires, or when its secret may have leaked, with one call (#149):
 a new token with the same name, role and environments, whose secret is in this answer only, and

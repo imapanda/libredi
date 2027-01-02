@@ -374,6 +374,17 @@ needs someone now, even at night; `warning` the same day.
 - **Do**: its cron line ([monitoring](monitoring.md#turning-it-on)); run it by hand.
 - **Resolved when**: it writes its figures again.
 
+### LibrediApiTokenEnding
+
+- **Means**: an api token that was made to last ends within 14 days, or ended in the last week, and
+  none of the same name took its place. What uses it, the ERP for example, is refused with 401 from
+  its end on.
+- **Confirm**: `scripts/check-stack.sh`, in its part *API tokens*, names it, with its role.
+- **Do**: [rotate it](operations.md#api-tokens), and give the new secret to what uses it: the old one
+  works for a day more. The connectors' own: `scripts/rotate.sh connectors-token`. Nothing uses it:
+  revoke it.
+- **Resolved when**: the next look finds none.
+
 ### LibrediHostDiskFilling
 
 - **Means**: a disk of the machine is more than 85 % full (Docker's own files count too).

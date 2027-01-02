@@ -514,3 +514,14 @@ groups:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistacknotchecked"
           summary: "scripts/check-stack.sh has not looked at the services for more than 30 minutes"
           description: "Its cron job stopped, Docker does not answer it, or it cannot write in the folder of the textfile collector: the SFTP gateway and the proxy are not watched."
+
+      # A token made to last (90 days by default) that nothing replaced; it fires until a week after the end.
+      - alert: LibrediApiTokenEnding
+        expr: min(libredi_stack_token_end_timestamp_seconds) - time() < 14 * 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediapitokenending"
+          summary: "An api token ends within 14 days, or has ended"
+          description: "What uses it (the ERP, a program, a person) is refused with 401 from then on: scripts/check-stack.sh names it. See docs/operations.md#api-tokens."

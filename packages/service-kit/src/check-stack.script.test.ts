@@ -30,6 +30,7 @@ case "$*" in
   *"libredi_migrations.applied"*) echo "\${STUB_MIGRATION:-0017}" ;;
   *"api.environments"*) printf '%s\\n' "$STUB_MESSAGES" ;;
   *"worker.schedules"*) printf '%s' "\${STUB_LATE:-}" ;;
+  *"api.tokens"*) [ -z "\${STUB_NO_TOKENS:-}" ] || exit 1; printf '%s\\n' "\${STUB_TOKENS:-admins 1 3}" ;;
   # The queues: the query comes on the input (\\gexec), not as --command.
   *"psql"*) grep -q 'pgmq.meta' && printf '%s\\n' "$STUB_QUEUES" ;;
   *"amtool alert query"*) printf '%s\\n' "Alertname Starts At Summary" "\${STUB_FIRING:-}" ;;
@@ -80,6 +81,7 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("ok       migrate: the migrations ran");
     expect(run.out).toContain("ok       every queue is drained");
     expect(run.out).toContain("note     no compose.monitoring.yaml");
+    expect(run.out).toContain("ok       no api token ends within 30 days");
     expect(run.out).toContain("ok       the last backup is 1 h 0 min old");
     expect(run.out).toMatch(/OK: nothing needs a person\n$/);
     expect(run.status).toBe(0);
@@ -117,6 +119,36 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
       "  PROBLEM  the last backup is 3 d 0 h old (docs/backup.md)",
       "9 problems need a person",
     ]);
+  });
+
+  it("names the api tokens that end soon, and tells Prometheus when the first one does", () => {
+    const write = join(folder, "written");
+    mkdirSync(write);
+    const figures = () => readFileSync(join(write, "libredi_stack.prom"), "utf8");
+    const args = ["--write-metrics", write];
+    const ending = check(args, {
+      STUB_TOKENS:
+        "admins 2 5\ntoken -172800 operator ERP of the warehouse\ntoken 300000 admin first admin (install.sh)\ntoken 1900800 viewer dashboard",
+    });
+    expect(ending.out).toContain(
+      '  PROBLEM  the operator token "ERP of the warehouse" ended 2 d 0 h ago: what uses it is refused. Make another, or revoke it if nothing does (docs/operations.md#api-tokens)\n' +
+        '  PROBLEM  the admin token "first admin (install.sh)" ends in 3 d 11 h: rotate it before, or revoke it if nothing uses it (docs/operations.md#api-tokens)\n' +
+        '  note     the viewer token "dashboard" ends in 22 d 0 h: rotate it before (docs/operations.md#api-tokens)\n',
+    );
+    expect(ending.out).toContain("2 problems need a person");
+    const end = /^libredi_stack_token_end_timestamp_seconds (\d+)$/m.exec(figures())?.[1];
+    expect(Math.abs(Number(end) - (Date.now() / 1000 - 172_800))).toBeLessThan(60);
+
+    // None: no figure either, and a new installation, which has no token yet, is fine.
+    expect(check(args).status).toBe(0);
+    expect(figures()).not.toContain("libredi_stack_token_end_timestamp_seconds");
+    expect(check(["--quiet"], { STUB_TOKENS: "admins 0 0" })).toMatchObject({ status: 0, out: "" });
+    expect(check(["--quiet"], { STUB_TOKENS: "admins 0 2" }).out).toContain(
+      "PROBLEM  no admin token is left: nobody can make a token, nor rotate one",
+    );
+    expect(check(["--quiet"], { STUB_NO_TOKENS: "1" }).out).toContain(
+      "PROBLEM  cannot read the api tokens",
+    );
   });
 
   it("says when a service is not started, and when PostgreSQL does not answer", () => {
