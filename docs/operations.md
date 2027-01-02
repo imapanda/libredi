@@ -273,8 +273,46 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   While it waits it holds a connection to the database: a replica receives 4 files at once through
   `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
   file already in the archive is checked against its size and its partner's limits before the
-  archive is read. Limits of one partner other than the default wait for a column of their own,
-  and an alert when a limit is reached for a kind of its own.
+  archive is read. Limits of one partner other than the default wait for a column of their own.
+- **To be told when a limit is reached**: with `METRICS_PORT` on the api, the counter
+  `libredi_partner_files_refused_total` (labels `environment` and `code`) counts every refusal, a
+  file that the connectors try again each time: a Prometheus rule on its increase says so. The audit
+  log says which partner.
+
+## What is turned off takes no file
+
+An administrator turns a partner off in the console, or with
+`PATCH /api/environments/<env>/partners/<id>` and `{"active": false}`, and an endpoint with
+`.../endpoints/<id>` and `{"enabled": false}`. From then on the api's intake refuses its files with
+409 (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and records nothing of them: a file that came through
+the endpoint, a file through any endpoint of the partner, and a file sent with `POST /messages` as
+that partner, or by the ERP for it when the request names the partner. The connectors leave such a
+file where it is, on the partner's server, in the mailbox or in the gateway's `in/` folder, and try
+again at a later poll, so that it comes in once the endpoint or the partner is turned on again. The
+refusal is noted once an hour in the audit log (`message.refused`, with its code) and in the api's
+log.
+
+**A partner that sends every file under the same name** (`orders.edi`) replaces the one that waits:
+only the last comes in. Before you turn such a partner or its endpoint off for more than one of its
+sendings, ask it to hold its files, or to name each one differently.
+
+A promotion says what is turned off in production (`warnings` of its report), and does not copy
+there a partner that is turned off in test.
+
+**The partner of an endpoint** says whose files come through it. It can be corrected
+(`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`) until the first file,
+and again once retention has removed every message of the endpoint.
+
+What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
+disable its flows (`PATCH /api/environments/<env>/flows/<id>` with `{"enabled": false}`, in
+production too: each message then fails with the reason until it is replayed) or remove its outbound
+endpoints from the connectors
+([a compromised partner account](security-operations.md#a-compromised-partner-account)).
+
+A flow that shares the ERP's endpoint with another enabled one, as an earlier version let it, is not
+stopped alone (409, `SOURCE_TAKEN`): the other would take its files, and send them to the other
+partner. Disable the other first when it never ran, or turn the endpoint off: nothing comes in
+through it until each flow has an endpoint of its own.
 
 ## When more comes than a replica can handle
 
@@ -464,6 +502,12 @@ tells no one; without a file it says so at start (`no alert settings` in
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does
   not use its entry.
+
+`consoleUrl` is where the links of the alerts go: `https`, or `http` to the machine itself
+(`localhost`, `127.0.0.1`, `[::1]`), without credentials, as for webhooks. Their readers sign in
+there. Saving anything else is refused (400), also when only another setting changes. In the file,
+or saved before this rule (#634), it is still used, since a link is worth less than the alert; the
+worker says so at start for the file (`consoleUrl must use https` in `docker compose logs worker`).
 
 ```bash
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -717,9 +761,21 @@ segment and what to do (#335); the codes and what to do are in
    mapping version (#271; from the console, #370; many at once from *Messages*, #124). A replay
    is a **new message**, linked to the original, which keeps its state and history;
    it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
-   delivered or acknowledged message can be replayed, not one still in progress. In production,
+   delivered or acknowledged message can be replayed, and a duplicate with other bytes than its
+   original, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **No file is delivered twice by mistake.** A replay that would deliver again what was delivered,
+   or is on its way, is refused with 409 (`WOULD_DELIVER_AGAIN`) unless the request asks for it
+   (`"deliverAgain": true`; the console asks): the message was delivered or acknowledged, or its
+   partner refused it after the delivery (`CONTRL_REJECTED`), a part of its files arrived before
+   another failed it, a replay of it went through or is still running, or some of its interchanges
+   were received already in another message
+   ([`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already)). A replayed
+   message stays `failed`: the list and the api (`replay`) show which message took it over, and its
+   state. So *Messages*, state `failed`, select all, *Replay* may be done again the next day: "all"
+   leaves out what was replayed, and the api refuses the rest one by one.
 
    **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
    when its file is first read. Only a file refused before it was answered (an unknown sender, a
@@ -736,7 +792,10 @@ segment and what to do (#335); the codes and what to do are in
 A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+the job would find the same flow. A message that had no flow, because its file came before the flow
+or while it was disabled, is replayed with the one that handles it now. When several could (two on
+the endpoint, or the partner's when none takes the files of the endpoint), the replay asks which
+one.
 
 ## Interchanges received again
 
@@ -753,8 +812,11 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
+  compare each with its original; replay those that are new, one by one, from the page of each: it
+  asks you to say that you looked at its orders (`newOrders` in the api, which refuses one whose
+  bytes are those of its original). Tell the partner that they are processed, since its CONTRL said
+  duplicate (26) and a replay does not answer again, and ask it to number its interchanges on from
+  where it was. A replay claims nothing: replay each such message once.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange. A replay of a duplicate claims nothing

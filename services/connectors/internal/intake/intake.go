@@ -64,6 +64,8 @@ var ErrNoMessageID = errors.New("intake: answer without a message id")
 type StatusError struct {
 	StatusCode int
 	RetryAfter time.Duration
+	// Problem is the code of the problem document, for programs ("" when it has none).
+	Problem string
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("intake answered %d", e.StatusCode) }
@@ -72,19 +74,27 @@ func (e *StatusError) Error() string { return fmt.Sprintf("intake answered %d", 
 // help: 413, over what its partner may send.
 func (e *StatusError) RefusesTheFile() bool { return e.StatusCode == http.StatusRequestEntityTooLarge }
 
+// TurnedOff reports whether an administrator turned off the endpoint or the partner of the file in
+// the api: the file waits at its source until it is turned on again, as the administrator wants.
+func (e *StatusError) TurnedOff() bool {
+	return e.Problem == "ENDPOINT_DISABLED" || e.Problem == "PARTNER_INACTIVE"
+}
+
 // RefusesTheCaller reports whether the api refuses what the connectors or the configuration say
 // rather than the file: their token expired or revoked, its role or its environments (401, 403),
 // an endpoint or a partner the api does not have, an archive that is not the api's (422), a route
 // or a field one of the two versions does not know (404, 400). Every file gets the same answer
-// until a person fixes it (#648).
+// until a person fixes it (#648). What an administrator turned off needs no fixing.
 func (e *StatusError) RefusesTheCaller() bool {
 	c := e.StatusCode
-	return c >= 400 && c < 500 && !e.RefusesTheFile() && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
+	return !e.TurnedOff() && c >= 400 && c < 500 && !e.RefusesTheFile() && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
 }
 
 // Code is the errorCode of the logs (obs.Coder).
 func (e *StatusError) Code() string {
 	switch {
+	case e.TurnedOff():
+		return "INTAKE_TURNED_OFF"
 	case e.StatusCode == http.StatusUnauthorized, e.StatusCode == http.StatusForbidden:
 		return "INTAKE_TOKEN_REFUSED"
 	case e.RefusesTheCaller():
@@ -214,7 +224,9 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return Recorded{}, &StatusError{StatusCode: resp.StatusCode, RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
+		var problem struct{ Code string }
+		_ = json.Unmarshal(answer, &problem) // an answer that is no problem document has no code
+		return Recorded{}, &StatusError{StatusCode: resp.StatusCode, Problem: problem.Code, RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
 	}
 	var m api.Message
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {

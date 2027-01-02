@@ -44,7 +44,7 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 /** A directory of the partners p1 and p2, in every environment, and of no endpoint. */
 const PARTNERS: EndpointDirectory = {
   endpoint: async () => undefined,
-  partner: async (_environment, id) => id === "p1" || id === "p2",
+  partner: async (_environment, id) => (id === "p1" || id === "p2" ? { active: true } : undefined),
 };
 
 function service() {
@@ -590,11 +590,11 @@ describe("POST /messages/archived", () => {
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7" || idOrName === "retailer sftp"
-          ? { id: "7", partnerId: "p1" }
+          ? { id: "7", partnerId: "p1", enabled: true }
           : idOrName === "8" || idOrName === "erp out"
-            ? { id: "8", partnerId: null }
+            ? { id: "8", partnerId: null, enabled: true }
             : idOrName === "9" || idOrName === "erp-sftp"
-              ? { id: "9", partnerId: null, kind: "sftp-folder" }
+              ? { id: "9", partnerId: null, kind: "sftp-folder", enabled: true }
               : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });

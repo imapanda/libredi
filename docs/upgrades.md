@@ -163,6 +163,67 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
+  and a partner with `active: false` still let files in. From this version on, the api takes none
+  ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
+  until they are turned on again, and a file sent under the name of one that waits replaces it.
+  Before you upgrade, list those that received a message in the last 90 days, and turn on again
+  those you still use: a partner in the console, an endpoint with
+  `PATCH /api/environments/<env>/endpoints/<id>` and `{"enabled": true}`:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, 'endpoint' AS what, n.id, n.name, max(m.received_at) AS last_file
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      JOIN api.messages m ON m.endpoint_id = n.id AND m.environment_id = n.environment_id
+      WHERE NOT n.enabled AND m.received_at > now() - interval '90 days' AND m.replay_of IS NULL
+      GROUP BY e.key, n.id, n.name
+    UNION ALL
+    SELECT e.key, 'partner', p.id, p.name, max(m.received_at)
+      FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+      JOIN api.messages m ON m.partner_id = p.id AND m.environment_id = p.environment_id
+      WHERE NOT p.active AND m.direction = 'inbound' AND m.received_at > now() - interval '90 days'
+        AND m.replay_of IS NULL
+      GROUP BY e.key, p.id, p.name
+    ORDER BY 1, 2, 4;"
+  ```
+
+- **Settings of the endpoints** (#469): more names hold a secret, and are refused with a value when
+  an endpoint is saved (`bearer`, `auth`, `hmac`, `pw`, `apikeys`, `privateKeyPem`, an address with
+  a password). What was saved before keeps working, and only administrators read it. This query
+  lists what to look at, by the name of the setting, and it may list one that holds no secret. Put
+  each secret in a [stored secret](connectors.md#stored-secrets), name it by reference, and change
+  the secret itself if others may have read it:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, n.id, n.name, x.setting
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      CROSS JOIN LATERAL (
+        SELECT s->>'key' AS setting
+          FROM jsonb_path_query(n.settings, '$.** ? (@.type() == \"object\").keyvalue()') s
+          WHERE s->>'key' ~* '((password|secret|token|credential|api[ _-]?key)s?|pass(wd|phrase)?|pwd?|key|auth(orization)?|bearer|hmac)[ _-]?(pem|base64|hex|value|text)?$'
+            AND NOT s->>'key' ~* '(public|host)[ _-]?key$'
+            AND jsonb_typeof(s->'value') NOT IN ('null', 'boolean')
+            AND NOT (jsonb_typeof(s->'value') = 'object' AND s->'value' ?| ARRAY['stored', 'env', 'file'])
+        UNION
+        SELECT 'an address with a password' FROM jsonb_path_query(n.settings, '$.**') v
+          WHERE jsonb_typeof(v) = 'string'
+            AND v #>> '{}' ~* '^ *(https?:/*[^/@]+@|[a-z][a-z0-9+.-]*:/*[^/@:]*:[^/@]+@)'
+      ) x
+      ORDER BY 1, 2, 4;"
+  ```
+
+- **The console that alerts link to** (#634): saving the alert settings refuses a `consoleUrl` over
+  `http://`, except on the machine itself (`http://localhost:8080`). Settings saved before, and those
+  of the worker's file, keep alerting, and the worker says at start what to correct.
+- **Promotions through the api** (#687): a program that promotes flows sends the report it read,
+  `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
+  without it the answer is 400. The console of the same version does it.
+- **Replays through the api** (#665, #686): a program that replays a message whose file was delivered,
+  by it or by another replay, says so with `"deliverAgain": true`, and in a replay of several with the
+  list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409
+  (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -393,6 +454,8 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
+| `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
 
 ## Rules for changes
