@@ -294,6 +294,19 @@ describe("the time of a document", () => {
     expect(text(await some.runJson(source, bytes("{}")))).toBe('{"a":1}');
   });
 
+  it.runIf(linux)(
+    "is not over because the machine stopped for a second, however short it is",
+    async () => {
+      const short = pool({ size: 1, limits: { timeoutMs: 20 } });
+      await short.run(one("1"), {});
+      process.kill(started[0] as number, "SIGSTOP");
+      const document = short.run(one("2"), {});
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      process.kill(started[0] as number, "SIGCONT");
+      expect(await document).toEqual({ a: 2 });
+    },
+  );
+
   it.runIf(linux)("does not last for ever by the clock: the document is given back", async () => {
     const stopped = pool({ size: 1, limits: { timeoutMs: 50 }, longestMs: 300 });
     await stopped.run(one("1"), {});

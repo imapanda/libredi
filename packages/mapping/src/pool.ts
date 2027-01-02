@@ -44,7 +44,7 @@ export interface PoolOptions {
    * Longest a document may be in a worker by the clock, in milliseconds. `timeoutMs` counts the time
    * the processor gives to a document, where the system says it (a process, on Linux), so that a
    * machine with too much to do does not fail the documents it is slow on. Past ten times its
-   * `timeoutMs`, or this if it is less, the document fails with `WORKER_FAILED`, to be sent again
+   * `timeoutMs` (5 s at least), or this if it is less, the document fails with `WORKER_FAILED`, to be sent again
    * when the machine is free. Default: no more than the ten times.
    */
   readonly longestMs?: number;
@@ -105,6 +105,12 @@ const SEMI_SPACE_MB = 16;
 
 /** The most a worker process of a pool takes, in MiB, for a heap of `memoryMb`: to size a service. */
 export const processMemoryMb = (memoryMb: number): number => memoryMb + OUTSIDE_THE_HEAP_MB;
+
+/**
+ * The least the clock gives a document, whatever its time: a machine may stop for a second, and a
+ * document that was given 50 ms is not to be blamed for it, nor given back.
+ */
+const LEAST_PATIENCE_MS = 5_000;
 
 /** A document this quick is not worth a look at its memory: most end within a few milliseconds. */
 const WATCH_EVERY_MS = 25;
@@ -615,7 +621,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     const timeoutMs = slot.current?.job.timeoutMs ?? limits.timeoutMs;
     const since = performance.now();
     const longestMs = Math.min(
-      timeoutMs * 10,
+      Math.max(timeoutMs * 10, LEAST_PATIENCE_MS),
       options.longestMs ?? Number.POSITIVE_INFINITY,
       Math.max(0, (slot.current?.until ?? Number.POSITIVE_INFINITY) - since),
     );
