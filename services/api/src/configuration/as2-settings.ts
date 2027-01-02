@@ -10,18 +10,10 @@ import { z } from "zod";
  * An AS2 identifier (RFC 4130, section 6.2): printable ASCII, without quotes or backslashes, nor `$` and
  * `%`, which the format of the gateway's configuration gives a meaning.
  */
-export const As2Id = z
-  .string()
-  .min(1)
-  .max(128)
-  .refine(
-    (id) =>
-      id === id.trim() &&
-      [...id].every(
-        (character) => character >= " " && character <= "~" && !'"\\$%'.includes(character),
-      ),
+export const As2Id = z.string().regex(/^[!#&-[\]-~]([ !#&-[\]-~]{0,126}[!#&-[\]-~])?$/, {
+  message:
     "An AS2 identifier is 1 to 128 printable characters, without quotes, backslashes, $, % or a space at either end.",
-  );
+});
 
 const Address = z
   .string()
