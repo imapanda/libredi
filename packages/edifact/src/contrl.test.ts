@@ -807,7 +807,12 @@ describe("what the review of the CONTRL found", () => {
     const cut = readContrl(
       bytesOf("UNB+UNOA:3+B:1+A:1+301015:0830+C1'UNH+1+CONTRL:D:3:UN'UCI+R1+A:1+B:1+7"),
     );
-    expect(cut).toEqual({ acknowledgements: [], complete: false });
+    expect(cut).toMatchObject({
+      acknowledgements: [],
+      complete: false,
+      stopped: { code: "UNEXPECTED_END_OF_FILE", segment: 3, tag: "UCI" },
+    });
+    expect(readContrl(bytesOf(grouped))).toMatchObject({ complete: true, stopped: null });
     const twoThenDamage = `${grouped}UNH+2+CONTRL:D:3:UN'UCI+R9`;
     const partial = readContrl(bytesOf(twoThenDamage));
     expect(partial.complete).toBe(false);
