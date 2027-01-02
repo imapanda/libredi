@@ -20,7 +20,7 @@ const SCRAPED = ["job", "instance"];
 export const series = new Map<string, readonly string[]>();
 for (const { name, labels: of } of external) series.set(name, [...of, ...SCRAPED]);
 for (const { name, type, labels: of, from } of metrics) {
-  const service = from.some((path) => !path.startsWith("scripts/"));
+  const service = from.some((path) => !path.includes("/"));
   const all = [...of, ...SCRAPED, ...(service ? ["service"] : [])];
   if (type !== "histogram") series.set(name, all);
   else {

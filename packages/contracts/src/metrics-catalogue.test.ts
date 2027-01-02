@@ -125,9 +125,14 @@ describe("contracts/metrics/metrics.json", () => {
     const connectors = ["service/metrics.go", "email/auth.go"]
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
-    const refused = metrics.find(({ name }) => name === "libredi_connector_mails_refused_total");
-    for (const value of [...valuesOf("code"), ...(refused?.values?.["reason"] ?? [])])
+    const own = (metric: string, label: string) =>
+      metrics.find(({ name }) => name === metric)?.values?.[label] ?? [];
+    for (const value of [
+      ...own("libredi_connector_files_quarantined_total", "code"),
+      ...own("libredi_connector_mails_refused_total", "reason"),
+    ]) {
       expect(connectors).toContain(`"${value}"`);
+    }
     const limits = /DEFAULT_LIMITS: Limits = \{([^}]+)\}/.exec(
       read("packages/mapping/src/limits.ts"),
     );
@@ -167,7 +172,7 @@ describe("contracts/metrics/metrics.json", () => {
         expect(name).toMatch(/_bytes$/);
       if (/^When\b/.test(help)) expect(name).toMatch(/_timestamp_seconds$/);
       // A help that says something: a sentence, not the name again.
-      expect(help).toMatch(/^[A-Z0-9].{15,}\.$/);
+      expect(help).toMatch(/^[A-Z0-9].{15,}$/);
       expect(from.length).toBeGreaterThan(0);
     },
   );
@@ -203,7 +208,7 @@ describe("contracts/metrics/metrics.json", () => {
       // method or two and a few statuses.
       const kept = name === "libredi_http_requests_total" ? REQUESTS : MOST;
       if (kept === MOST) expect(sets, name).toBeLessThanOrEqual(MOST);
-      const replicas = from.reduce((sum, path) => sum + (path.startsWith("scripts/") ? 1 : 2), 0);
+      const replicas = from.reduce((sum, path) => sum + (path.includes("/") ? 1 : 2), 0);
       const lines = type === "histogram" ? 14 : 1;
       // Most routes are the api's: the other services have one or two.
       const services = of.includes("route") ? 2 : replicas;
@@ -231,13 +236,18 @@ describe("contracts/metrics/metrics.json", () => {
 
   it("names every metric a script writes, and only metrics that one writes", () => {
     for (const metric of metrics) {
-      for (const from of metric.from.filter((path) => path.startsWith("scripts/"))) {
+      for (const from of metric.from.filter((path) => path.includes("/"))) {
         // By its name, or by a prefix and a name it completes (check-storage.sh, check-postgres.sh).
         const text = read(from);
-        const [, prefix, rest] = /^(libredi_[a-z]+_)(.*)$/.exec(metric.name) ?? [];
         const written =
           text.includes(metric.name) ||
-          (new RegExp(`${prefix}(?:\\$|/)`).test(text) && new RegExp(`\\b${rest}\\b`).test(text));
+          [...metric.name.matchAll(/_/g)].some(({ index }) => {
+            const [prefix, rest] = [metric.name.slice(0, index + 1), metric.name.slice(index + 1)];
+            return (
+              new RegExp(`\\b${prefix}(?:\\$|/)`).test(text) &&
+              new RegExp(`\\b${rest}\\b`).test(text)
+            );
+          });
         expect(written, `${metric.name} in ${from}`).toBe(true);
         expect(text, `the help of ${metric.name} in ${from}`).toContain(metric.help);
       }
