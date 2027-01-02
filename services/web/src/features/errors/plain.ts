@@ -46,6 +46,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     ARCHIVE_FILE_DAMAGED: "A file of the message is damaged in the archive: restore it",
     TOO_MANY_DOCUMENTS: "The ERP file holds too many documents: write them in several files",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
+    TEST_IN_PRODUCTION: "A test interchange, sent to production",
     MESSAGE_NOT_READ: "The message has what its directory gives no place to",
     CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
     CONTRL_MIXED: "The file mixes acknowledgements (CONTRL) and other messages",
