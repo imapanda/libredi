@@ -11,6 +11,9 @@
 # <folder>       where the rows travel, on the volume of the database.
 # <report>       the file to write what was carried over, and what was rolled back.
 #
+# LIBREDI_PITR_TOKENS, in its environment: the ids of the api tokens that the files of this
+# installation hold, with a comma between them.
+#
 # A recovery undoes what people did to Libredi, not what Libredi did with its partners: a file that
 # was received, a reference that was given, an interchange that was sent are facts, and forgetting
 # them sends an invoice twice, or loses an order. So every message that moved after that time is
@@ -26,12 +29,14 @@
 set -euo pipefail
 export LC_ALL=C
 port=$1 since=$2 folder=$3 report=$4
+held=${LIBREDI_PITR_TOKENS:-}
 trap 'rm -rf "$folder"' EXIT
 # Transactions that were running at that time have an earlier id and end after it. Rows that did not
 # change are copied for nothing, and change nothing.
 margin=200000
 
 fail() { echo "pitr-restore: $*" >&2; exit 1; }
+[[ $held =~ ^[0-9a-f,]*$ ]] || fail "LIBREDI_PITR_TOKENS holds ids of tokens"
 later() {
   psql --username=libredi --dbname=libredi --port="$port" --quiet --tuples-only --no-align \
     --set=ON_ERROR_STOP=1 "$@"
@@ -163,6 +168,27 @@ INSERT INTO api.deliveries AS d SELECT l.* FROM deliveries_later l
     SET attempts = greatest(d.attempts, excluded.attempts), delivered_at = coalesce(d.delivered_at, excluded.delivered_at);
 INSERT INTO api.transitions OVERRIDING SYSTEM VALUE SELECT l.* FROM transitions_later l
   WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id) ON CONFLICT DO NOTHING;
+SQL
+  if has api.acknowledgements; then cat <<'SQL'; fi
+-- A CONTRL is a message of its own, which may be left out, or be gone since.
+UPDATE acknowledgements_later l SET contrl_message_id = NULL
+  WHERE contrl_message_id IS NOT NULL AND NOT EXISTS (SELECT FROM api.messages m WHERE m.id = l.contrl_message_id);
+INSERT INTO api.acknowledgements OVERRIDING SYSTEM VALUE SELECT l.* FROM acknowledgements_later l
+  WHERE EXISTS (SELECT FROM api.message_files f WHERE f.message_id = l.message_id AND f.role = l.role AND f.sha256 = l.sha256)
+  ON CONFLICT (id) DO UPDATE SET delivered_at = excluded.delivered_at, failed_at = excluded.failed_at, error = excluded.error;
+-- What an interchange that went on waits for (its trigger is not running).
+UPDATE api.interchanges i SET acknowledgement_awaited_since = l.acknowledgement_awaited_since
+  FROM interchanges_later l WHERE l.id = i.id AND i.message_id IN (SELECT id FROM moved);
+SQL
+  if has api.messages_in_progress; then cat <<'SQL'; fi
+-- Which messages a step is working on: of those that came, and no more of those that went on.
+INSERT INTO api.messages_in_progress (message_id)
+  SELECT m.id FROM api.messages m JOIN fresh USING (id) WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
+  ON CONFLICT DO NOTHING;
+DELETE FROM api.messages_in_progress p USING api.messages m
+  WHERE m.id = p.message_id AND m.state NOT IN ('received', 'parsed', 'validated', 'mapped');
+SQL
+  cat <<'SQL'
 
 ALTER TABLE api.messages ENABLE TRIGGER USER;
 ALTER TABLE api.interchanges ENABLE TRIGGER USER;
@@ -175,10 +201,11 @@ INSERT INTO api.reference_counters AS c SELECT l.* FROM reference_counters_later
   ON CONFLICT (environment_id, partner_id, kind) DO UPDATE
     SET next_value = greatest(c.next_value, excluded.next_value), updated_at = now();
 
--- What someone refused since stays refused.
+-- A revocation made since always wins: the earlier of the two dates, as the api has it. One that was
+-- to come at the time recovered may have been made at once since.
 CREATE TEMPORARY TABLE revoked ON COMMIT DROP AS
   SELECT l.id, l.name, l.revoked_at FROM tokens_later l JOIN api.tokens t USING (id)
-  WHERE l.revoked_at IS NOT NULL AND t.revoked_at IS NULL;
+  WHERE l.revoked_at < coalesce(t.revoked_at, 'infinity');
 UPDATE api.tokens t SET revoked_at = r.revoked_at FROM revoked r WHERE r.id = t.id;
 
 INSERT INTO api.alert_acknowledgements SELECT * FROM alert_acknowledgements_later ON CONFLICT DO NOTHING;
@@ -196,14 +223,23 @@ CREATE TEMPORARY TABLE since ON COMMIT DROP AS
   SELECT l.* FROM audit_log_later l WHERE NOT EXISTS (SELECT FROM api.audit_log a WHERE a.id = l.id);
 INSERT INTO api.audit_log OVERRIDING SYSTEM VALUE SELECT * FROM since;
 -- A token that took the place of another (a rotation) is the same access with a new secret, which the
--- client uses by now: it is kept with the end of the old one.
+-- client uses by now: it is kept with the end of the old one. So is one that a file of this
+-- installation holds: the connectors', without which nothing they receive is taken in.
 CREATE TEMPORARY TABLE replaced (id text) ON COMMIT DROP;
 WITH RECURSIVE heirs AS (
   SELECT s.details ->> 'replacedBy' AS id FROM since s JOIN api.tokens t ON t.id = s.entity_id WHERE s.action = 'token.rotate'
+  UNION SELECT h.id FROM held h
   UNION SELECT s.details ->> 'replacedBy' FROM since s JOIN heirs h ON h.id = s.entity_id WHERE s.action = 'token.rotate'
 ), new AS (
   INSERT INTO api.tokens SELECT l.* FROM tokens_later l JOIN heirs h ON h.id = l.id ON CONFLICT DO NOTHING RETURNING id)
 INSERT INTO replaced SELECT id FROM new;
+
+-- What people did to Libredi since, and that is undone. Not what they did with messages, files and
+-- alerts, which is kept: told to do it again, someone would send twice. Nor what changed nothing.
+CREATE TEMPORARY TABLE undone ON COMMIT DROP AS
+  SELECT * FROM since s WHERE s.actor_kind <> 'service' AND s.action !~ '^(message|alert|mcp|sample)[.]'
+    AND s.action NOT IN ('token.revoke', 'token.rotate', 'endpoint.test', 'alert-settings.test', 'mapping.run', 'specification.read')
+    AND NOT (s.action = 'token.create' AND s.entity_id IN (SELECT id FROM replaced));
 
 -- No id that was given since is given again, to another partner or flow.
 SELECT setval(format('%I.%I', l.schema, l.name)::regclass, greatest(l.value, coalesce(s.last_value, 1)))
@@ -222,20 +258,27 @@ SELECT '  messages received since: ' || (SELECT count(*) FROM fresh f WHERE NOT 
 SELECT '  messages of before that went on: ' || count(*) FROM moved;
 SELECT '  interchanges, with their references: ' || count(*) FROM added;
 SELECT '  tokens revoked since, which stay so: ' || count(*) || coalesce(': ' || string_agg(name, ', ' ORDER BY name), '') FROM revoked;
-SELECT '  tokens that took their place: ' || count(*) FROM replaced HAVING count(*) > 0;
+SELECT '  tokens made since that took the place of one, or that this installation uses: ' || count(*) FROM replaced HAVING count(*) > 0;
 SELECT '  entries of the audit log: ' || count(*) FROM since;
 
 SELECT 'What was rolled back (the configuration is what it was; do again what you want to keep):'
-  WHERE EXISTS (SELECT FROM since WHERE entity_type <> 'message' AND actor_kind <> 'service' AND action NOT IN ('token.revoke', 'token.rotate'));
+  WHERE EXISTS (SELECT FROM undone);
 SELECT format('  %s  %s %s: %s %s %s', to_char(s.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), s.actor_kind, s.actor,
     s.action, s.entity_type, s.entity_id)
-  FROM since s WHERE s.entity_type <> 'message' AND s.actor_kind <> 'service' AND s.action NOT IN ('token.revoke', 'token.rotate') ORDER BY s.id LIMIT 500;
-SELECT '  and ' || count(*) - 500 || ' more (audit log)' FROM since WHERE entity_type <> 'message' AND actor_kind <> 'service' AND action NOT IN ('token.revoke', 'token.rotate') HAVING count(*) > 500;
+  FROM undone s ORDER BY s.id LIMIT 500;
+SELECT '  and ' || count(*) - 500 || ' more (audit log)' FROM undone HAVING count(*) > 500;
 
 CREATE TEMPORARY TABLE person (n bigint GENERATED ALWAYS AS IDENTITY, line text NOT NULL) ON COMMIT DROP;
+INSERT INTO person (line) SELECT format('the user %s of the SFTP gateway %s', username, CASE
+    WHEN t.fingerprint IS NULL THEN 'was made since, and is gone'
+    WHEN n.fingerprint IS NULL THEN 'was removed since, and is back: remove it again'
+    ELSE 'was changed since (turned off, a key, a password, a right...), and is what it was: change it again' END)
+  FROM gateway_then t FULL JOIN gateway_now n USING (username) WHERE t.fingerprint IS DISTINCT FROM n.fingerprint ORDER BY username;
 INSERT INTO person (line) SELECT format('message %s (%s): its %s was made after the time recovered, and is gone', w.id, m.state, string_agg(w.what, ' and its ' ORDER BY w.what))
   FROM without w JOIN api.messages m ON m.id = w.id GROUP BY w.id, m.state ORDER BY w.id;
 INSERT INTO person (line) SELECT format('message %s had been deleted since, and is back, failed (RECOVERED): what was done of it is not known', id) FROM stopped ORDER BY id;
+INSERT INTO person (line) SELECT format('message %s is under legal hold again: it was lifted since', m.id)
+  FROM carried c JOIN api.messages m USING (id) WHERE m.legal_hold AND NOT c.legal_hold ORDER BY m.id;
 INSERT INTO person (line) SELECT format('message %s is not carried over: %s', id, reason) FROM left_out ORDER BY id;
 INSERT INTO person (line) SELECT format('message %s repeats one that is not carried over, and is as it was at the time recovered', c.id)
   FROM carried c JOIN moved USING (id) JOIN left_out o ON o.id = c.duplicate_of WHERE o.instead IS NULL OR o.instead = c.id ORDER BY c.id;
@@ -261,27 +304,35 @@ SQL
 
 # The tables, the referenced before those that refer to them.
 tables=(api.archive_objects api.messages api.interchanges api.documents api.message_files
-  api.outputs api.output_files api.deliveries api.transitions api.audit_log api.reference_counters
-  api.tokens api.alert_acknowledgements worker.alert_sends connectors.file_failures)
+  api.acknowledgements api.outputs api.output_files api.deliveries api.transitions api.audit_log
+  api.reference_counters api.tokens api.alert_acknowledgements worker.alert_sends
+  connectors.file_failures)
 queues=(messages messages_dlq worker_events worker_events_dlq connectors_deliver connectors_deliver_dlq)
+# Made again from the others, above.
+made=(api.messages_in_progress)
 # The others stay as they were at the time recovered: the configuration, which is what a recovery
 # undoes; constants; what the services make again by themselves. A table or a queue that a migration
-# adds belongs to one list or the other (packages/service-kit/src/pitr-carry.script.test.ts).
+# adds belongs to one of these lists (packages/service-kit/src/pitr-carry.script.test.ts).
 # shellcheck disable=SC2034 # for the reader, and that test
 stay=(api.environments api.partners api.partner_identifiers api.endpoints api.endpoint_secrets
   api.mappings api.mapping_versions api.flows api.flow_mappings api.specifications
   api.alert_settings api.alert_tests api.retention_floors
   api.message_states api.state_moves api.enqueuing_moves
-  worker.schedules worker.archive_removals
+  worker.schedules worker.archive_removals worker.retention_progress worker.archive_watch
+  worker.archive_blind_times connectors.turns
   queue:worker_schedules queue:worker_schedules_dlq queue:worker_retention queue:worker_retention_dlq)
+# Of all these, the tables that came after this script: the database recovered may not have them.
+recent=(api.acknowledgements api.messages_in_progress worker.retention_progress worker.archive_watch
+  worker.archive_blind_times connectors.turns)
 
 # Libredi may have been upgraded since: the columns are compared, not a version.
 columns="SELECT coalesce(string_agg(format('%s.%s %s %s', c.table_schema, c.table_name, c.column_name, c.udt_name), ',' ORDER BY c.table_schema, c.table_name, c.ordinal_position), '')
-  FROM information_schema.columns c WHERE c.table_schema || '.' || c.table_name IN ($(printf "'%s', " "${tables[@]}")$(printf "'pgmq.q_%s', " "${queues[@]}")'')"
+  FROM information_schema.columns c WHERE c.table_schema || '.' || c.table_name IN ($(printf "'%s', " "${tables[@]}" "${made[@]}")$(printf "'pgmq.q_%s', " "${queues[@]}")'')"
 then=$(recovered --command="$columns")
 now=$(later --command="$columns")
+has() { [[ ,$then == *",$1 "* ]]; }
 for table in "${tables[@]}" "${queues[@]/#/pgmq.q_}"; do
-  [[ ,$then == *",$table "* ]] || fail "the recovered database has no table $table: what came after cannot be carried over. Give --forget, with --advance-numbering"
+  has "$table" || [[ " ${recent[*]} " == *" $table "* ]] || fail "the recovered database has no table $table: what came after cannot be carried over. Give --forget, with --advance-numbering"
 done
 # The migrations too, where they are recorded: one can change rows, such as the moves allowed.
 applied() {
@@ -292,6 +343,16 @@ then+=" $(applied recovered)"
 now+=" $(applied later)"
 [[ $then == "$now" ]] ||
   fail "Libredi was upgraded after that time, and its tables are not the same: what came after cannot be carried over. Give a time after the upgrade, or --forget, with --advance-numbering"
+
+# Nor is it the same database once a backup was restored in it: its tables are made again, and the ids
+# of the rows start again from those of the backup.
+same="SELECT string_agg(name || ' ' || coalesce(to_regclass(name)::oid::text, '-'), ',' ORDER BY name) FROM unnest(ARRAY[$(printf "'%s', " "${tables[@]}")'pgmq.meta']) AS name"
+[[ $(recovered --command="$same") == "$(later --command="$same")" ]] ||
+  fail "the tables of Libredi were made again after that time (a backup was restored): what came after cannot be told from what the backup brought back. Give a time after the backup was restored, or --forget, with --advance-numbering"
+
+present=()
+for table in "${tables[@]}"; do if has "$table"; then present+=("$table"); fi; done
+tables=("${present[@]}")
 
 now=$(later --command="SELECT pg_snapshot_xmax(pg_current_snapshot())")
 age=$((now - since + margin))
@@ -307,6 +368,13 @@ for queue in "${queues[@]}"; do
 done
 later --command="COPY (SELECT schemaname, sequencename, last_value FROM pg_sequences WHERE last_value IS NOT NULL AND schemaname IN ('api', 'worker', 'connectors', 'pgmq')) TO STDOUT" >"$folder/sequences"
 later --command="COPY (SELECT c.environment_id, c.partner_id, c.kind, c.next_value, c.prefix, c.width, p.name FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id) TO STDOUT" >"$folder/counters"
+# The users of the SFTP gateway, in a database of its own which goes back whole: what someone closed
+# there is open again. Without what their use changes. Nothing when the gateway never ran.
+gateway="COPY (SELECT username, md5((to_jsonb(u) - ARRAY['updated_at', 'last_login', 'last_quota_update', 'used_quota_size',
+  'used_quota_files', 'used_upload_data_transfer', 'used_download_data_transfer', 'first_download', 'first_upload'])::text) FROM users u WHERE coalesce((to_jsonb(u) ->> 'deleted_at')::bigint, 0) = 0) TO STDOUT"
+for when in "recovered then" "later now"; do
+  ${when% *} --dbname=sftpgo --command="$gateway" >"$folder/gateway_${when#* }" 2>/dev/null || : >"$folder/gateway_${when#* }"
+done
 # The messages that jobs of the recovered database are about, and that the later one no longer has.
 recovered --command="SELECT DISTINCT message ->> 'messageId' FROM (
     $(for queue in "${queues[@]}"; do printf 'SELECT message FROM pgmq.q_%s UNION ALL ' "$queue"; done) SELECT NULL
@@ -336,6 +404,11 @@ SQL
   echo "\\copy sequences_later FROM '$folder/sequences'"
   echo "\\copy gone FROM '$folder/gone'"
   echo "\\copy counters_named FROM '$folder/counters'"
+  for when in "then" now; do
+    echo "CREATE TEMPORARY TABLE gateway_$when (username text, fingerprint text) ON COMMIT DROP;"
+    echo "\\copy gateway_$when FROM '$folder/gateway_$when'"
+  done
+  echo "CREATE TEMPORARY TABLE held ON COMMIT DROP AS SELECT unnest(string_to_array('$held', ',')) AS id;"
   facts
   # The queues are what they are now. A job of a message that was deleted since, and that is back,
   # goes on when it still waits; when it is gone, what was done of it is not known: it is not done

@@ -609,11 +609,27 @@ BEGIN
     api.apply_transition(m.id, 'validated', 'mapped', 'worker');
   PERFORM api.worker_record_output(m.id, '{}', file);
   reference := api.allocate_reference(m.environment_id, m.partner_id, 'interchange');
-  PERFORM api.worker_record_sent(m.id, 'SELLER', '14', 'BUYER', '14', reference);
+  -- It asks for an acknowledgement, where Libredi knows of that.
+  IF to_regclass('api.acknowledgements') IS NULL THEN
+    PERFORM api.worker_record_sent(m.id, 'SELLER', '14', 'BUYER', '14', reference);
+  ELSE
+    EXECUTE 'SELECT api.worker_record_sent(\$1, ''SELLER'', ''14'', ''BUYER'', ''14'', \$2, true)' USING m.id, reference;
+  END IF;
   PERFORM api.worker_mark_delivered(m.id, file -> 0 ->> 'sha256', now());
   PERFORM api.apply_transition(m.id, 'mapped', 'delivered', 'worker');
   RETURN reference;
+END \$\$;
+-- The sender of a message gets its CONTRL.
+CREATE FUNCTION public.is_answered(p_name text) RETURNS void LANGUAGE plpgsql AS \$\$
+DECLARE message uuid; hash text := encode(sha256(convert_to('answer to ' || p_name, 'UTF8')), 'hex');
+BEGIN
+  SELECT id INTO message FROM api.messages WHERE file_name = p_name;
+  PERFORM api.worker_record_acknowledgements_sent(message, jsonb_build_array(jsonb_build_object('sha256', hash, 'size', 1,
+    'fileName', p_name || '.contrl', 'position', 1, 'interchangeReference', 'THEIRS1', 'outcome', 'accepted', 'controlReference', 'OURS1')));
+  PERFORM api.worker_acknowledgement_result(message, hash, true, now());
 END \$\$;"
+# The tables of a later version of Libredi than the first that could be recovered.
+there() { [ "$(sql "SELECT to_regclass('$1') IS NOT NULL")" = t ]; }
 receive() { sql "SELECT public.arrives('$1', '${2:-Sample Retail}', '${3:-outbound}', '${4:-file $1}')" >/dev/null; }
 send() { sql "SELECT public.is_sent('$1')"; }
 # Everything Libredi knows of messages, with the ids: one line each.
@@ -625,6 +641,13 @@ known() {
     || '|' || coalesce((SELECT string_agg(j.msg_id || ':' || (j.message ->> 'type'), ',' ORDER BY j.msg_id) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text), 'no job')
     || '|' || coalesce((SELECT string_agg(d.id || encode(d.edifact_sha256, 'hex') || encode(d.canonical_sha256, 'hex'), ',' ORDER BY d.id) FROM api.documents d WHERE d.message_id = m.id), 'no document')
     FROM api.messages m WHERE m.file_name = ANY ('{$1}') ORDER BY m.file_name"
+  if there api.messages_in_progress; then
+    sql "SELECT 'in progress: ' || m.file_name FROM api.messages_in_progress p JOIN api.messages m ON m.id = p.message_id WHERE m.file_name = ANY ('{$1}') ORDER BY 1"
+  fi
+  if there api.acknowledgements; then
+    sql "SELECT 'awaits an answer: ' || m.file_name || ' ' || i.acknowledgement_awaited_since FROM api.interchanges i JOIN api.messages m ON m.id = i.message_id WHERE i.acknowledgement_awaited_since IS NOT NULL AND m.file_name = ANY ('{$1}') ORDER BY 1"
+    sql "SELECT 'answer to ' || m.file_name || ' ' || to_jsonb(a) FROM api.acknowledgements a JOIN api.messages m ON m.id = a.message_id WHERE m.file_name = ANY ('{$1}') ORDER BY 1"
+  fi
 }
 audit() { sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id) VALUES ('user', 'sample-operator', '$1', '$2', '$3')"; }
 
@@ -636,8 +659,20 @@ documents() {
   sql "SELECT api.worker_record_documents(m.id, '$1', jsonb_build_array(jsonb_build_object('sha256', encode(sha256('$2'), 'hex'), 'size', 1, 'messageType', 'DESADV'))) FROM api.messages m WHERE file_name = 'on-its-way'" >/dev/null
 }
 documents edifact read
+receive answered-since "Sample Retail" inbound
 receive deleted-and-sent-again "Sample Retail" inbound
 receive deleted-after-its-step
+# A file kept as evidence; and a token that ends tomorrow, as another took its place.
+hold() { sql "SELECT api.set_legal_hold('sample', id, $2, 'user', 'sample-operator') FROM api.messages WHERE file_name = '$1'" >/dev/null; }
+hold sent-before true
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, revoked_at) VALUES ('t4', 'sample-retiring', 'operator', repeat('4', 64), now(), now() + interval '1 day')"
+# The database of the SFTP gateway, with three partners in it.
+[ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'sftpgo'")" = 1 ] || sql "CREATE DATABASE sftpgo"
+gateway() {
+  in_dir docker compose exec -T postgres psql --username=libredi --dbname=sftpgo --quiet --set ON_ERROR_STOP=1 --command "$1" </dev/null
+}
+gateway "CREATE TABLE users (username text, status integer, public_keys text, last_login bigint)"
+gateway "INSERT INTO users VALUES ('sample-open', 1, 'k1', 0), ('sample-closed', 1, 'k2', 0), ('sample-removed', 1, 'k3', 0)"
 sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now()), ('t0', 'sample-rotated', 'operator', repeat('0', 64), now())"
 partners=$(sql "SELECT count(*) FROM api.partners")
 sleep 1
@@ -650,6 +685,7 @@ went_on=$(send on-its-way)
 receive arrived-since
 receive arrived-and-sent
 arrived_and_sent=$(send arrived-and-sent)
+if there api.acknowledgements; then sql "SELECT public.is_answered('answered-since')" >/dev/null; fi
 sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Tomorrow' FROM api.environments WHERE key = 'sample'"
 tomorrow=$(sql "SELECT id FROM api.partners WHERE name = 'Sample Tomorrow'")
 audit partner.create partner "$tomorrow"
@@ -659,7 +695,20 @@ audit token.create token t2
 # The ERP's token was rotated: the old one ends tomorrow, and the ERP uses the new one.
 sql "UPDATE api.tokens SET revoked_at = now() + interval '1 day' WHERE id = 't0'"
 sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id, details) VALUES ('user', 'sample-operator', 'token.rotate', 'token', 't0', '{\"replacedBy\": \"t3\"}')"
-sql "UPDATE api.tokens SET revoked_at = now() WHERE id = 't1'"
+sql "UPDATE api.tokens SET revoked_at = now() WHERE id IN ('t1', 't4')"
+# The connectors got a token of their own, which their file holds.
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('a1b2c3d4e5f60718', 'sample-connectors', 'operator', repeat('d', 64), now())"
+audit token.create token a1b2c3d4e5f60718
+printf 'libredi_%s_%s' a1b2c3d4e5f60718 a-fictitious-secret >"$dir/config/secrets/intake-token"
+# What people did with messages and alerts, or only looked at.
+hold sent-before false
+audit message.bulk-replay messages m1
+audit alert.acknowledge alert a1
+audit mcp.call mcp search
+gateway "UPDATE users SET status = 0 WHERE username = 'sample-closed'"
+gateway "UPDATE users SET last_login = 1 WHERE username = 'sample-open'"
+gateway "DELETE FROM users WHERE username = 'sample-removed'"
+gateway "INSERT INTO users VALUES ('sample-made', 1, 'k4', 0)"
 # The password of the database was changed, here and in .env.
 sql "ALTER ROLE libredi PASSWORD 'a-new-fictitious-password'"
 sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=a-new-fictitious-password/' "$dir/.env"
@@ -671,14 +720,21 @@ sql "DELETE FROM api.messages WHERE file_name = 'deleted-after-its-step'"
 sql "UPDATE api.messages SET state = 'failed', error = '{\"code\": \"BY_HAND\"}' WHERE file_name = 'sent-before'"
 sql "SELECT pgmq.send('connectors_deliver', '{\"type\": \"transport.deliver\", \"payload\": {\"endpoint\": \"partner-in\", \"fileName\": \"under-way.edi\"}}')" >/dev/null
 sql "SELECT * FROM pgmq.read('connectors_deliver', 30, 1)" >/dev/null
-after_moment=$(known on-its-way,arrived-since,arrived-and-sent)
-[ "$(echo "$after_moment" | grep -c 'no document$')" = 2 ] || die "the document of the test"
+since=answered-since,arrived-and-sent,arrived-since,on-its-way
+after_moment=$(known "$since")
+[ "$(echo "$after_moment" | grep -c 'no document$')" = 3 ] || die "the document of the test"
+if there api.acknowledgements; then
+  [ "$(echo "$after_moment" | grep -c '^awaits an answer: \|^answer to ')" = 3 ] || die "the acknowledgements of the test: $after_moment"
+fi
+if there api.messages_in_progress; then
+  [ "$(echo "$after_moment" | grep -c '^in progress: ')" = 2 ] || die "the messages in progress of the test: $after_moment"
+fi
 next=$(counter)
 close_log
 # shellcheck disable=SC2086
 must scripts/pitr-restore.sh --to "$moment" $signer $sign $identity --yes
 cp "$work/out" "$work/report"
-[ "$(known on-its-way,arrived-since,arrived-and-sent)" = "$after_moment" ] || { known on-its-way,arrived-since,arrived-and-sent >&2; die "what the gateway did since is not what it was"; }
+[ "$(known "$since")" = "$after_moment" ] || { known "$since" >&2; die "what the gateway did since is not what it was"; }
 ok "the messages received or sent since ($went_on, $arrived_and_sent) are as they were, with their references, outputs and jobs: nothing is sent twice, nothing is lost"
 [ "$(known sent-before)" = "$before_moment" ] || die "a state written by hand since is carried over"
 ok "a message that was changed by hand is as it was before"
@@ -693,6 +749,13 @@ grep -q "its partner was made after the time recovered, and is gone" "$work/repo
 ok "the configuration is what it was, and the report lists what was undone"
 [ "$(sql "SELECT (revoked_at IS NOT NULL)::text FROM api.tokens WHERE id = 't1'")$(sql "SELECT count(*) FROM api.tokens WHERE id = 't2'")" = true0 ] || die "a token revoked since is valid again"
 [ "$(sql "SELECT count(*) FROM api.tokens WHERE (id = 't0' AND revoked_at > now()) OR (id = 't3' AND revoked_at IS NULL)")" = 2 ] || die "a client whose token was rotated since is locked out"
+[ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 't4' AND revoked_at <= now()")" = 1 ] || die "a token revoked at once since works until the day planned before"
+[ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 'a1b2c3d4e5f60718'")" = 1 ] || die "the connectors hold a token that the api does not know"
+! grep -q "message[.]bulk-replay\|alert[.]acknowledge\|mcp[.]call\|a1b2c3d4e5f60718\|a-fictitious-secret" "$work/report" || { cat "$work/report" >&2; die "the report says to do again what is kept"; }
+grep -q "is under legal hold again" "$work/report" || { cat "$work/report" >&2; die "the report does not say that a hold is back"; }
+[ "$(grep "of the SFTP gateway" "$work/report" | sed 's/^ *the user //; s/ of the SFTP gateway was / /; s/ since.*//' | tr '\n' ',')" = "sample-closed changed,sample-made made,sample-removed removed," ] ||
+  { cat "$work/report" >&2; die "the report does not name the users of the SFTP gateway that were changed"; }
+ok "the report names what was closed on the SFTP gateway and is open again, and nothing that is kept"
 ! grep -q "token.rotate" "$work/report" || die "the report lists as undone a rotation that is kept"
 ok "a token revoked since stays revoked, and one that replaced another is kept"
 grep -q "the delivery of under-way.edi to partner-in was tried (1)" "$work/report" || die "the report does not name the delivery that was under way"
@@ -763,5 +826,16 @@ must scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $id
 [ "$(known arrived-since,arrived-last,after-both)" = "$after_moment" ] || { known arrived-since,arrived-last,after-both >&2; die "what was done after the last recovery is not carried over"; }
 [ "$(counter)" = "$next" ] || die "the counter is at $(counter), not $next, after $went_on"
 ok "what was done since an earlier recovery is carried over by the next one to the same time"
+
+# A backup that is restored makes the tables again, and gives ids again that were given since.
+moment=$(clock)
+sleep 1
+sql "CREATE TABLE api.again (LIKE api.alert_acknowledgements INCLUDING ALL)"
+sql "DROP TABLE api.alert_acknowledgements"
+sql "ALTER TABLE api.again RENAME TO alert_acknowledgements"
+close_log
+# shellcheck disable=SC2086
+refused "were made again after that time" scripts/pitr-restore.sh --to "$moment" $signer $sign $identity --yes
+ok "across a backup that was restored since, what came after is not guessed"
 
 echo "OK: point-in-time recovery"

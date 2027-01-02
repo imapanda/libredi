@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
  * After a point-in-time recovery, scripts/pitr-carry.sh carries over what the gateway did with its
  * partners since, table by table, and leaves the configuration as it was. A table that a migration
  * adds, and that the script does not know, would be forgotten in silence on the day of a recovery: it
- * must be in one of the two lists of the script. What is carried is tested on a real PostgreSQL by
+ * must be in one of the lists of the script. What is carried is tested on a real PostgreSQL by
  * scripts/test-pitr.sh.
  */
 
@@ -39,6 +39,7 @@ const queues = [...migrations.matchAll(/pgmq\.create\w*\(([^)]*)\)([^;]*);/g)].f
 
 describe("scripts/pitr-carry.sh", () => {
   const known = [...list("tables"), ...list("queues").map((name) => `queue:${name}`)];
+  const made = list("made");
   const stay = list("stay");
 
   it("finds the tables and the queues of the migrations", () => {
@@ -50,18 +51,20 @@ describe("scripts/pitr-carry.sh", () => {
   it.each([...new Set([...tables, ...queues.map((name) => `queue:${name}`)])].sort())(
     "says whether %s is carried over, or stays as it was",
     (name) => {
-      expect([...known, ...stay].filter((other) => other === name)).toEqual([name]);
+      expect([...known, ...made, ...stay].filter((other) => other === name)).toEqual([name]);
     },
   );
 
-  it.each(list("tables"))("writes what it copies of %s", (name) => {
+  it.each([...list("tables"), ...made])("writes what it copies, or makes again, of %s", (name) => {
     expect(script).toMatch(
       new RegExp(`^ *(?:INSERT INTO|UPDATE) ${name.replace(".", "\\.")} `, "m"),
     );
   });
 
-  it("names nothing that the migrations do not make", () => {
-    const made = new Set([...tables, ...queues.map((name) => `queue:${name}`)]);
-    expect([...known, ...stay].filter((name) => !made.has(name))).toEqual([]);
+  // A table of `recent` may be that of a migration on its way, which merges before or after: a
+  // database without it is recovered as well, so nothing else depends on the order.
+  it("names nothing else than what the migrations make, or are about to", () => {
+    const there = new Set([...tables, ...queues.map((name) => `queue:${name}`), ...list("recent")]);
+    expect([...known, ...made, ...stay].filter((name) => !there.has(name))).toEqual([]);
   });
 });
