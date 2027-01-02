@@ -171,11 +171,20 @@ function numberHint(value: unknown, reads: string): string {
   if (value.trim() === "") {
     return `Leave the field out when there is no value: ${reads} != "" ? $number(${reads}).`;
   }
-  if (/^-?[\d\s.']*\d,\d+$/.test(value)) {
+  // Each advice gives a number when it is followed. `\s` has the no-break spaces of a spreadsheet.
+  const text = value.trim();
+  if (/^-?\d+,\d+$/.test(value)) {
     return `Turn the decimal comma into a point: $number($replace(${reads}, ",", ".")).`;
   }
-  if (/^-?\d[\d\s,.']*$/.test(value)) {
-    return `Take out what separates the thousands: $number($replace(${reads}, /[ ,']/, "")).`;
+  const thousands = "Take out what separates the thousands";
+  if (/^-?\d[\d\s.']*,\d+$/.test(text)) {
+    return `${thousands}, then turn the decimal comma into a point: $number($replace($replace(${reads}, /[\\s.']/, ""), ",", ".")).`;
+  }
+  if (/^-?\d[\d\s,']*(\.\d+)?$/.test(text)) {
+    return `${thousands}: $number($replace(${reads}, /[\\s,']/, "")).`;
+  }
+  if (/^-?\d[\d\s.']*$/.test(text)) {
+    return `${thousands}: $number($replace(${reads}, /[\\s.']/, "")).`;
   }
   return "Read another element, or guard the field for the messages that have no number there.";
 }

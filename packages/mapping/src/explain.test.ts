@@ -88,7 +88,13 @@ const READ: [expression: string, reason: string, message: string, at: string][] 
   [
     "$number(amounts.us)",
     "NOT_A_NUMBER",
-    '$number() cannot read a number: amounts.us gives "1,234.50". Take out what separates the thousands: $number($replace(amounts.us, /[ ,\']/, "")).',
+    '$number() cannot read a number: amounts.us gives "1,234.50". Take out what separates the thousands: $number($replace(amounts.us, /[\\s,\']/, "")).',
+    "$number(",
+  ],
+  [
+    "$number(amounts.fr)",
+    "NOT_A_NUMBER",
+    '$number() cannot read a number: amounts.fr gives "1 234,50". Take out what separates the thousands, then turn the decimal comma into a point: $number($replace($replace(amounts.fr, /[\\s.\']/, ""), ",", ".")).',
     "$number(",
   ],
   [
@@ -268,7 +274,7 @@ describe("an error of a mapping says what was read, what it gave and what to cha
   it("follows its own advice: what it says to write works", async () => {
     for (const [expression, advice, value] of [
       ["$number(QTY[0].e1.c2)", '$number($replace(QTY[0].e1.c2, ",", "."))', 12.5],
-      ["$number(amounts.us)", '$number($replace(amounts.us, /[ ,\']/, ""))', 1234.5],
+      ["$number(amounts.us)", '$number($replace(amounts.us, /[\\s,\']/, ""))', 1234.5],
       ["LIN.e2 * 2", "$number(LIN.e2)", 7],
       ["$sum(QTY[1].e1.c2)", "QTY[1].e1.c2.$number($)", 7],
       ["$uppercase(5)", "$string(5)", "5"],
@@ -452,6 +458,48 @@ describe("the parts of an explanation", () => {
         if (sides !== undefined) expect(source).toContain(sides.left);
       }),
       { numRuns: 2_000 },
+    );
+  });
+});
+
+describe("what it says to do about a number", () => {
+  it("gives the number when it is followed, however the number is written", async () => {
+    const written = fc.record({
+      sign: fc.constantFrom("", "-"),
+      groups: fc.tuple(
+        fc.integer({ min: 1, max: 999 }).map(String),
+        fc.array(
+          fc.integer({ min: 0, max: 999 }).map((group) => String(group).padStart(3, "0")),
+          { maxLength: 3 },
+        ),
+      ),
+      separator: fc.constantFrom("", ".", ",", " ", "'", "\u00a0", "\u202f"),
+      mark: fc.constantFrom(".", ","),
+      decimals: fc.constantFrom("", "5", "50", "125"),
+      around: fc.constantFrom("", " ", "\n"),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        written,
+        async ({ sign, groups: [first, others], separator, mark, decimals, around }) => {
+          // `1,234` and `1.234` can be two numbers: an author knows which, and the advice cannot.
+          fc.pre(separator !== mark && !(decimals === "" && others.length === 1));
+          const end = decimals === "" ? "" : mark + decimals;
+          const q = `${around}${sign}${[first, ...others].join(separator)}${end}${around}`;
+          let expression = "$number(q)";
+          try {
+            await compileMapping({ fields: { f: { expression } } }).run({ q });
+          } catch {
+            expression =
+              /: (\$number\(.*\))\.$/.exec((await failure(expression, { q })).message)?.[1] ?? "";
+            expect(expression, q).not.toBe("");
+          }
+          const number = Number(`${sign}${first}${others.join("")}${decimals && `.${decimals}`}`);
+          const { f } = await compileMapping({ fields: { f: { expression } } }).run({ q });
+          expect(f, `${JSON.stringify(q)}: ${expression}`).toBe(number);
+        },
+      ),
+      { numRuns: 500 },
     );
   });
 });
