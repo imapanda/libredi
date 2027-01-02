@@ -129,6 +129,37 @@ export const fr: Messages = {
   "partners.scheme.edifact": "Identifiant EDIFACT",
   "partners.scheme.x12": "Identifiant X12",
   "partners.scheme.other": "Autre",
+
+  "numbering.title": "Numéros des interchanges vers «\u00A0{name}\u00A0»",
+  "numbering.hint":
+    "Chaque interchange vers ce partenaire, accusés de réception compris, porte le numéro qui suit le précédent. Si un autre prestataire EDI lui en a déjà envoyé, reprenez la suite de ses numéros, écrits de la même façon\u00A0: un partenaire refuse un numéro déjà reçu, ou prend l’interchange pour un doublon et l’écarte. Ces numéros s’enregistrent à part du reste du partenaire.",
+  "numbering.loading": "Chargement des numéros…",
+  "numbering.error": "Les numéros n’ont pas pu être chargés.",
+  "numbering.state.unset":
+    "Personne n’a réglé ces numéros et aucun interchange n’est parti\u00A0: le premier portera le numéro 1.",
+  "numbering.state.set":
+    "Un administrateur a réglé ces numéros et aucun interchange n’est parti depuis\u00A0: ils peuvent encore changer.",
+  "numbering.state.used":
+    "Des interchanges sont partis\u00A0: le prochain numéro ne peut qu’avancer.",
+  "numbering.next": "Prochain numéro",
+  "numbering.nextHint":
+    "Le dernier numéro reçu par le partenaire, plus 1. 1 s’il n’en a jamais reçu.",
+  "numbering.prefix": "Préfixe",
+  "numbering.prefixHint": "Majuscules et chiffres placés avant le numéro, comme IC.",
+  "numbering.width": "Chiffres",
+  "numbering.widthHint":
+    "Des zéros complètent le numéro jusqu’à ce nombre de chiffres\u00A0; 0 n’en ajoute aucun.",
+  "numbering.preview": "Le prochain interchange portera la référence",
+  "numbering.problem.prefix":
+    "Le préfixe ne contient que des majuscules et des chiffres, 8 au plus.",
+  "numbering.problem.number": "Donnez le prochain numéro, 1 ou plus.",
+  "numbering.problem.digits":
+    "Le prochain numéro compte plus de chiffres que cela, et aucun interchange ne pourrait partir\u00A0: donnez plus de chiffres.",
+  "numbering.problem.length":
+    "Une référence compte 14 caractères au plus, préfixe compris\u00A0: raccourcissez le préfixe ou donnez moins de chiffres.",
+  "numbering.save": "Enregistrer les numéros",
+  "numbering.saved": "Les numéros sont enregistrés.",
+  "numbering.saveError": "Les numéros n’ont pas pu être enregistrés.",
   "endpoints.title": "Points d’échange",
   "endpoints.new": "Nouveau point d’échange",
   "endpoints.loading": "Chargement des points d’échange…",
@@ -249,6 +280,10 @@ export const fr: Messages = {
     "Ce flux n’est pas encore en production\u00A0: la promotion le crée.",
   "promotion.partnerCopied":
     "La production n’a pas encore de partenaire nommé «\u00A0{name}\u00A0»\u00A0: la promotion l’y copie, avec ses identifiants.",
+  "promotion.numbersUnset":
+    "En production, les interchanges vers «\u00A0{name}\u00A0» commencent au numéro 1, accusés de réception compris. Si un autre prestataire EDI lui en a déjà envoyé, réglez d’abord le prochain numéro, sur la page Partenaires de la production (si le partenaire n’y est pas, créez-le avec le même nom et les mêmes identifiants)\u00A0: un flux promu tourne aussitôt.",
+  "promotion.numbersError":
+    "Les numéros des interchanges vers le partenaire en production n’ont pas pu être lus\u00A0: voyez la page Partenaires de la production avant de promouvoir.",
   "promotion.noChange": "La production a déjà ce flux tel qu’il est en test.",
   "promotion.changes": "{count} différences avec la production.",
   "promotion.diffCaption": "Différences entre le test et la production",
@@ -464,6 +499,7 @@ export const fr: Messages = {
   "audit.action.token.rotate": "Jeton d’API remplacé",
   "audit.action.partner.create": "Création de partenaire",
   "audit.action.partner.update": "Modification de partenaire",
+  "audit.action.partner.numbering": "Numérotation des interchanges d’un partenaire",
   "audit.action.endpoint.create": "Création de point d’échange",
   "audit.action.endpoint.update": "Modification de point d’échange",
   "audit.action.endpoint.test": "Test de connexion d’un point d’échange",

@@ -12,7 +12,7 @@ reference flows of [`examples/flows`](../../examples/README.md) are its examples
 | `formatVersion` | Always `1` for now. |
 | `name`, `description` | What the flow is for. |
 | `mappings` | The mapping files, in the order they run (below). |
-| `format` | The ERP format file: CSV or fixed width both ways, JSON and XML written only. |
+| `format` | The ERP format file: CSV or fixed width both ways, JSON, XML and [e-invoice](../erp-formats/README.md#e-invoice) written only. |
 | `message` | `agency` (default `UN`) and `associationCode` of UNH; the type and version are those of the partner mapping. |
 | `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. `test` is for `libredi convert`: on the platform, the environment marks the tests (below). |
 | `overrides` | Optional: what the partner changes in the directory, a list of [`contracts/overrides`](../overrides/README.md) files applied in order, such as the partner's rules, then those of this flow. |
@@ -39,6 +39,8 @@ anything:
   the other way, and all are about the same canonical document type;
 - the ERP mapping next to the format is about the syntax of the format (`csv`, `fixed-width`...),
   and, inbound, gives every top-level property the format writes;
+- an e-invoice format writes the canonical invoice itself: the partner mapping gives one, and there
+  is no ERP mapping;
 - with no ERP mapping, the format reads or writes the canonical document itself: every top-level
   property it names is one of that document;
 - an inbound flow has no envelope, and an outbound one has one; the fixtures give the files the
