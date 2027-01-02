@@ -99,7 +99,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
   beforeAll(async () => {
     database = await freshDatabase();
     await migrate({ connection: database.url });
-    pool = new pg.Pool({ connectionString: database.url, max: 2 });
+    pool = new pg.Pool({ connectionString: database.url, max: 4 });
     ids["test"] = (await one(
       "INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id::text AS id",
       [],
