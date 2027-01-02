@@ -424,7 +424,7 @@ cosign() {
 }
 # Checks that the images to run were signed by the workflow that builds them, for this version (or on
 # main, for the images of a tag of main), and writes their digests to $work/digests, one setting of
-# .env for each: compose.images.yaml runs that very digest, so that a tag that moves after the check,
+# .env for each, and LIBREDI_DIGESTS_OF, the version they are those of: compose.images.yaml runs that very digest, so that a tag that moves after the check,
 # or later, changes nothing. With --skip-signatures, the settings are empty: the images run by tag.
 check_images() {
   : >"$work/digests"
@@ -435,14 +435,16 @@ check_images() {
   fi
   # A release that this installation already runs by digests: they were checked, and the tag of a
   # release is signed once. So adding an option, or rebuilding a lost machine from its .env, does not
-  # need Sigstore, and --skip-signatures does not undo a check.
-  if [ -z "$images" ] && [ "$(env_get LIBREDI_VERSION)" = "$image_tag" ]; then
+  # need Sigstore, and --skip-signatures does not undo a check. LIBREDI_VERSION does not say whose
+  # they are: a person, or an install.sh from before the digests, can have changed it alone.
+  if [ -z "$images" ] && [ "$(env_get LIBREDI_DIGESTS_OF)" = "$image_tag" ]; then
     for image in $release_images; do
       setting=LIBREDI_DIGEST_$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')
       env_get "$setting" | grep -qE '^@sha256:[0-9a-f]{64}$' || break
       printf '%s=%s\n' "$setting" "$(env_get "$setting")" >>"$work/digests"
     done
     if [ "$(grep -c . "$work/digests")" -eq "$(printf '%s' "$release_images" | wc -w)" ]; then
+      printf 'LIBREDI_DIGESTS_OF=%s\n' "$image_tag" >>"$work/digests"
       echo "    the images $image_tag were checked before: they run by the digests of .env"
       return
     fi
@@ -473,8 +475,10 @@ check_images() {
     printf 'LIBREDI_DIGEST_%s=%s\n' "$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')" "$digest" >>"$work/digests"
   done
   if [ -n "$skip_signatures" ]; then
+    echo "LIBREDI_DIGESTS_OF=" >>"$work/digests"
     echo "    the signatures of the images were NOT checked (--skip-signatures)"
   else
+    printf 'LIBREDI_DIGESTS_OF=%s\n' "$image_tag" >>"$work/digests"
     echo "    the images $image_tag are signed by $repository's images workflow: $they_run"
   fi
 }
@@ -690,7 +694,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     check_images
     step "Pulling the images $image_tag, while Libredi $previous runs"
     # The new version for this command only: .env keeps the old one until the backup is taken. The
-    # file holds the settings that check_images wrote, names and digests only.
+    # file holds the settings that check_images wrote: names, digests, and the version.
     # shellcheck source=/dev/null
     (export LIBREDI_VERSION="$image_tag" && set -a && . "$work/digests" && set +a && compose pull --quiet) ||
       fail "cannot pull the images $image_tag: Libredi $previous still runs"

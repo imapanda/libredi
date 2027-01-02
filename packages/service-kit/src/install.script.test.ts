@@ -926,10 +926,37 @@ describe("scripts/install.sh", () => {
       expect(env(dir)[setting("web")]).toBe(digest("web"));
     });
 
+    it("checks the images again when the digests of .env are those of another version", () => {
+      const dir = join(folder, "by-hand");
+      const args = ["--source", source, "--dir", dir];
+      install([...args, "--version", "v1.2.3"]);
+      expect(env(dir)).toMatchObject({ LIBREDI_VERSION: "1.2.3", LIBREDI_DIGESTS_OF: "1.2.3" });
+      // The version changed by hand, or by an install.sh that knows no digests: then the command
+      // that puts it right, which must not take the digests of 1.2.3 for those of 1.2.4.
+      const text = readFileSync(join(dir, ".env"), "utf8");
+      writeFileSync(
+        join(dir, ".env"),
+        text
+          .replace("LIBREDI_VERSION=1.2.3", "LIBREDI_VERSION=1.2.4")
+          .replaceAll(/^(LIBREDI_DIGEST_\w+=@sha256:).*$/gm, `$1${"1".repeat(64)}`),
+      );
+      const upgrade = [...args, "--version", "v1.2.4", "--upgrade", "--backup-plaintext"];
+      const refused = install(upgrade, { STUB_UNSIGNED: "api" });
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).not.toContain("were checked before");
+      const upgraded = install(upgrade);
+      expect(upgraded.calls.filter((call) => call.includes(" verify "))).toHaveLength(8);
+      expect(env(dir)).toMatchObject({
+        LIBREDI_VERSION: "1.2.4",
+        LIBREDI_DIGESTS_OF: "1.2.4",
+        LIBREDI_DIGEST_API: digest("api"),
+      });
+    });
+
     it("gives cosign the proxy of the shell, and says when a release runs by tag", () => {
       const old = join(folder, "old-source");
       cpSync(source, old, { recursive: true });
-      const overlay = "services: { api: { image: libredi-api:${LIBREDI_VERSION} } }\n";
+      const overlay = `services: { api: { image: libredi-api:\${LIBREDI_VERSION} } }\n`;
       writeFileSync(join(old, "compose.images.yaml"), overlay);
       const result = install([
         "--source",

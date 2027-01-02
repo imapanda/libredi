@@ -196,8 +196,10 @@ then publish what they have just tested to GitHub Container Registry, with the `
 run and no other secret. A **preflight** job runs first: it refuses a tag that is not a semantic
 version, and a tag whose commit is not on `main`, before anything is built. The images of a tag then
 wait for a maintainer in the environment `release`, as the [files of the
-release](#the-files-of-a-release) do: with required reviewers set there, a write token alone cannot
-have a version signed. Without them, the job passes at once. Those of `main` do not wait.
+release](#the-files-of-a-release) do. Two settings go together there: required reviewers for that
+environment, without whom the job passes at once, and a limit on who creates a tag `v*`, since a tag
+runs the workflow of its own commit ([repository protection](#repository-protection)). The images of
+`main` do not wait.
 
 | Image                                  | From                                 |
 | -------------------------------------- | ------------------------------------ |
@@ -483,8 +485,9 @@ Ruleset **Protect main** (default branch):
 - required CodeQL results: no new alert of high or critical severity;
 - signed commits, linear history, no force push, no deletion; nobody can bypass these rules.
 
-Ruleset **Protect release tags** (`v*`): tags cannot be moved or deleted. Releases are also
-immutable once published.
+Ruleset **Protect release tags** (`v*`): tags cannot be moved or deleted, and creating one is to be
+restricted too, before the next release ([checklist](release-checklist.md)). Releases are also immutable
+once published.
 
 Repository settings: secret scanning with push protection, Dependabot alerts and security
 updates, private vulnerability reporting, read-only `GITHUB_TOKEN` by default, SHA pinning

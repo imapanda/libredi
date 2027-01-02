@@ -21,7 +21,9 @@ cannot be moved or deleted, and a published release cannot be changed, so the ch
       following the upgrade policy
       (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
-      contract, no long lock.
+      contract, no long lock. And no number is free below the highest one, nor taken by a pull request
+      that is still open: once the release is out, an installation refuses a migration older than
+      the last one it applied.
 - [ ] **The mapping engine**: when the release changes `jsonata` in the catalog of
       `pnpm-workspace.yaml`, a promoted mapping version (frozen) may give another output on the
       new engine. Run `libredi recheck --api <url>` from the release candidate against an instance
@@ -107,9 +109,10 @@ whose files or images are missing:
    done
    ```
 
-   If the run fails for a passing reason, run its failed jobs again. If it cannot pass, do not
-   publish: the tag stays, unused. Do step 6, and the fix is the next version, to prepare at once: until
-   it is out, the guides on `main` name one that nobody can install.
+   If the run fails for a passing reason, run its failed jobs again. When you approve more than 7 days
+   after the build, run all the jobs again: the digests it passes on are kept that long. If it cannot
+   pass, do not publish: the tag stays, unused. Do step 6, and the fix is the next version, to prepare
+   at once: until it is out, the guides on `main` name one that nobody can install.
 5. **Publish**, with the notes of the changelog. `--prerelease` is for `-rc.N` only: without it, a
    candidate becomes the latest release, the one that `install.sh` takes without `--version`.
 

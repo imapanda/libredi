@@ -77,9 +77,10 @@ cosign is installed, and never that of an image, so check those by hand
 - `SHA256SUMS`, signed by the workflow that builds the releases of this repository (`bundle.yml`);
 - each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
   version. The tag of an image can move; its digest cannot: the script writes the digests it checked
-  to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
-  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first. Running
-  the script again for the same release keeps the digests it checked.
+  to `.env` (`LIBREDI_DIGEST_API` and the others, and the version they are those of,
+  `LIBREDI_DIGESTS_OF`), and every `docker compose` in the folder runs them. So never change
+  `LIBREDI_VERSION` by hand: it changes the name and not the images. `--upgrade` checks the new images
+  first. Running the script again for the same release keeps the digests it checked.
 
 It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
 pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
