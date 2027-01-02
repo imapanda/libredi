@@ -517,7 +517,8 @@ what became of its message. `api.dead_letters` counts them by fate, group and ki
 `api.redrive_letters` sends back those that wait, and `api.purge_letters` removes the old ones that
 nobody needs. Each call is one transaction of 10,000 letters at most, and says where the next one
 goes on. None sends back the job of a message delivered or replayed since, nor a mail that may have
-arrived unless it is asked to, nor removes the letter of a job still to be done.
+arrived unless it is asked to, nor removes the letter of a job still to be done. A CONTRL is one,
+whatever became of the message it answers: a file of no output of the message, as for the worker.
 
 ## What the load test of PR #201 changed
 

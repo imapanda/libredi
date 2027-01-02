@@ -517,7 +517,7 @@ scripts/dead-letters.sh list connectors_deliver
 
 | `fate` | The letter | What to do |
 | --- | --- | --- |
-| `waits` | Its job was not done | Fix the cause, then `send` |
+| `waits` | Its job was not done. A CONTRL for a partner waits whatever became of the message it answers | Fix the cause, then `send` |
 | `alert` | An alert that was not sent | The same; or leave it, if it is old news |
 | `unsure` | A mail whose server did not say whether it took it (`UNCONFIRMED`) | Ask its recipient. If it did not come, send that letter: `send connectors_deliver --letter <msg_id> --yes` |
 | `replay` | A step of the worker whose message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |

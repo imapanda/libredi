@@ -186,6 +186,40 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     expect(sent.rows).toEqual([{ headers: { "x-pgmq-group": "test/erp" }, read_ct: 0 }]);
   });
 
+  it("keeps the CONTRL that a partner still waits for, whatever became of its message", async () => {
+    const file = "a1".repeat(32);
+    const answer = "b2".repeat(32);
+    const of = async (id: string, sha256: string, reason: string | null = null) =>
+      (
+        await owner.query<{ fate: string }>("SELECT api.letter_fate($1, $2, $3) AS fate", [
+          DELIVER,
+          { messageId: id, payload: { archiveSha256: sha256 } },
+          reason,
+        ])
+      ).rows[0]?.fate;
+    await owner.query(
+      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
+      [file],
+    );
+    const delivered = await message("delivered");
+    const replayed = await message("failed");
+    await message("received", replayed);
+    for (const id of [delivered, replayed]) {
+      await owner.query("SELECT * FROM api.record_output($1, '{}', $2)", [
+        id,
+        JSON.stringify([{ sha256: file, fileName: "orders.csv" }]),
+      ]);
+    }
+    // The ERP has its file, or gets it from the replay; neither answers the partner.
+    expect(await of(delivered, file)).toBe("done");
+    expect(await of(delivered, answer)).toBe("waits");
+    expect(await of(replayed, file)).toBe("replayed");
+    expect(await of(replayed, answer)).toBe("waits");
+    const unsure = "the mail server did not say whether it took the mail: EOF";
+    expect(await of(delivered, answer, unsure)).toBe("unsure");
+    expect(await of(delivered, file, unsure)).toBe("done");
+  });
+
   // The worker has not recorded yet what the connectors reported: the reason of the letter tells.
   it.each([
     "the mail server did not say whether it took the mail: read tcp: i/o timeout",
