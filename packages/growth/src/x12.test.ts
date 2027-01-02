@@ -1,6 +1,7 @@
 import {
   readInterchanges,
   readSegments,
+  readTransactionSets,
   serializeData,
   validate,
   X12ReadError,
@@ -77,6 +78,11 @@ const FUNCTIONS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
     let segments = 0;
     for (const _segment of readSegments(bytes)) segments++;
     return segments;
+  },
+  readTransactionSets: (bytes) => {
+    let sets = 0;
+    for (const _set of readTransactionSets(bytes)) sets++;
+    return sets;
   },
   validate: (bytes) => validate(bytes, { maxIssues: 100_000 }),
   write: (bytes) => {

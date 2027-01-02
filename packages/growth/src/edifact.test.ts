@@ -1,6 +1,8 @@
 import {
   acknowledge,
   checkParties,
+  correlate,
+  DocumentError,
   interchangeData,
   ParseError,
   parseInterchanges,
@@ -11,10 +13,11 @@ import {
   splitMessages,
   TokenizeError,
   validate,
+  writeInterchange,
 } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { describe, expect, it } from "vitest";
-import { filesOf, reading, repeat, tooFast } from "./growth.ts";
+import { filesOf, reading, repeat, tooFast, type Work } from "./growth.ts";
 
 /*
  * Every function of the engine that reads a file, over the shapes that a partner's file can take:
@@ -34,7 +37,7 @@ const UCM = "UCM+1+ORDERS:D:96A:UN+4'";
 
 /** The segments of a line of an order, with the groups it may hold. */
 const groupedLine = (i: number) =>
-  `LIN+${i}++9520000010010:EN'QTY+21:${i}:PCE'PRI+AAA:1.50'LOC+7+1::9'QTY+11:1:PCE'LOC+7+2::9'QTY+11:2:PCE'`;
+  `LIN+${i}++9520000010010:EN'PIA+1+A${i}:SA'IMD+F++:::TEST'QTY+21:${i}:PCE'QTY+11:1:PCE'PRI+AAA:1.50'PRI+AAB:2.50'`;
 
 const SHAPES: Readonly<Record<string, (size: number) => string>> = {
   "many messages": (n) => `${UNB}${repeat(n, (i) => message(i, ORDER, 3))}UNZ+${n}+R1'`,
@@ -46,7 +49,7 @@ const SHAPES: Readonly<Record<string, (size: number) => string>> = {
   "many lines, each with groups of its own": (n) =>
     inOne(`BGM+220+PO+9'DTM+137:20301015:102'${repeat(n, groupedLine)}UNS+S'`, 3 + 7 * n),
   "many lines in UTF-8": (n) =>
-    `UNB+UNOW:4+A:14+B:14+20301015:0830+R1'${message(1, `BGM+220+PO+9'DTM+137:20301015:102'${repeat(n, (i) => `LIN+${i}'FTX+AAI+++é€${i}'`)}UNS+S'`, 3 + 2 * n)}UNZ+1+R1'`,
+    `UNB+UNOW:4+A:14+B:14+20301015:0830+R1'${message(1, `BGM+220+PO+9'DTM+137:20301015:102'${repeat(n, (i) => `LIN+${i}'IMD+F++:::é€${i}'`)}UNS+S'`, 3 + 2 * n)}UNZ+1+R1'`,
   "messages of as many types": (n) =>
     `${UNB}${repeat(n, (i) => `UNH+${i}+T${i}:D:96A:UN'BGM+220'UNT+3+${i}'`)}UNZ+${n}+R1'`,
   "counts and references that are wrong": (n) =>
@@ -114,6 +117,21 @@ const refused =
 
 const registries = [...corpusRegistries];
 
+/** The shapes of which `readMessage` refuses a message: it has no place for a part of it. */
+const NOT_A_TREE: ReadonlySet<string> = new Set([
+  "messages of as many types",
+  "empty segments",
+  "unknown segments",
+  "segments out of order",
+  "many elements in a segment",
+  "many components in an element",
+  "many repetitions of an element",
+  "a CONTRL of many interchanges",
+  "a CONTRL of many messages",
+  "a CONTRL of many segments",
+  "a CONTRL of many elements",
+]);
+
 const FUNCTIONS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
   splitMessages: (bytes) => [...splitMessages(bytes)].length,
   parseInterchanges,
@@ -127,14 +145,16 @@ const FUNCTIONS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
       serializeData(interchangeData(interchange), { checkCharacters: false }),
     ),
   readMessage: (bytes) => {
+    let refusal: unknown;
     for (const unit of parseMessages(bytes)) {
       try {
         readMessage(unit, registries);
       } catch (error) {
-        // A message that does not fit its structure.
-        if (!(error instanceof Error) || error.name !== "DocumentError") throw error;
+        if (!(error instanceof DocumentError)) throw error;
+        refusal = error;
       }
     }
+    return refusal;
   },
   checkParties: (bytes) =>
     checkParties(parseMessages(bytes), [{ function: "BY", identifiers: ["2"] }]),
@@ -145,10 +165,13 @@ describe("the EDIFACT engine takes a time in proportion to the file, with", () =
 
   it.each(Object.entries(SHAPES))(
     "%s",
-    async (_shape, text) => {
+    async (shape, text) => {
       // The file is what its name says, read to its end, and not refused at its first segment.
       const file = filesOf(text);
       expect(validate(file(250)).complete).toBe(true);
+      expect(FUNCTIONS["readMessage"]?.(file(250)) instanceof DocumentError).toBe(
+        NOT_A_TREE.has(shape),
+      );
       const works = Object.fromEntries(
         Object.entries(FUNCTIONS).map(([name, read]) => [name, reading(file, refused(read))]),
       );
@@ -160,4 +183,63 @@ describe("the EDIFACT engine takes a time in proportion to the file, with", () =
   it("and each of its functions cost enough to be measured", () => {
     expect([...measured].toSorted()).toEqual(Object.keys(FUNCTIONS).toSorted());
   });
+});
+
+describe("what the engine does with what it read takes a time in proportion to it:", () => {
+  it("the interchange built from the documents of many messages, or of one of many lines", async () => {
+    const envelope = {
+      syntax: { identifier: "UNOC", version: 3 },
+      sender: { id: "9520000000011", qualifier: "14" },
+      recipient: { id: "9520000000035", qualifier: "14" },
+      reference: "R1",
+      preparedAt: "2030-10-15T08:30",
+    } as const;
+    const building =
+      (shape: string): Work =>
+      (size) => {
+        const file = new TextEncoder().encode(SHAPES[shape]?.(size));
+        const messages = [...parseMessages(file)].map((unit, i) => ({
+          reference: String(i + 1),
+          type: "ORDERS",
+          version: "D",
+          release: "96A",
+          agency: "UN",
+          document: readMessage(unit, registries),
+        }));
+        return () => writeInterchange(envelope, messages, registries);
+      };
+    const works = {
+      messages: building("many messages"),
+      lines: building("many lines, each with groups of its own"),
+    };
+    const measured = new Set<string>();
+    expect(await tooFast(works, { most: 16_000, measured })).toEqual([]);
+    expect([...measured]).toEqual(Object.keys(works));
+  }, 180_000);
+
+  it("the acknowledgements matched with the interchanges that were sent", async () => {
+    const matching =
+      (reference: (i: number) => string): Work =>
+      (size) => {
+        const sent = Array.from({ length: size }, (_, i) => ({
+          reference: reference(i),
+          sender: "A",
+          recipient: "B",
+        }));
+        const acknowledgements = readContrl(
+          new TextEncoder().encode(
+            contrl(
+              repeat(size, (i) => `UCI+${reference(i - 1)}+A:14+B:14+8'`),
+              size,
+            ),
+          ),
+        ).acknowledgements;
+        expect(acknowledgements).toHaveLength(size);
+        return () => correlate(acknowledgements, sent);
+      };
+    const works = { different: matching((i) => `R${i}`), same: matching(() => "R") };
+    const measured = new Set<string>();
+    expect(await tooFast(works, { measured })).toEqual([]);
+    expect([...measured]).toEqual(Object.keys(works));
+  }, 180_000);
 });

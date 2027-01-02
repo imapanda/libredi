@@ -137,6 +137,8 @@ const DOCUMENTS: Readonly<Record<string, (size: number) => Order[]>> = {
 };
 
 describe("writing an ERP file takes a time in proportion to it, with", () => {
+  const measured = new Set<string>();
+
   it.each(Object.entries(DOCUMENTS))(
     "%s",
     async (shape, make) => {
@@ -155,10 +157,14 @@ describe("writing an ERP file takes a time in proportion to it, with", () => {
           ? {}
           : { fixed: writing((documents) => renderFixedWidth(fixed, documents)) }),
       };
-      expect(await tooFast(works)).toEqual([]);
+      expect(await tooFast(works, { most: 256_000, measured })).toEqual([]);
     },
     180_000,
   );
+
+  it("and each writer cost enough to be measured", () => {
+    expect([...measured].toSorted()).toEqual(["csv", "fixed", "json", "xml"]);
+  });
 });
 
 describe("comparing two files takes a time in proportion to them, when", () => {
@@ -180,6 +186,8 @@ describe("comparing two files takes a time in proportion to them, when", () => {
         sortKeys: { line: ["ITEM"] },
       }),
     };
-    expect(await tooFast(works)).toEqual([]);
+    const measured = new Set<string>();
+    expect(await tooFast(works, { measured })).toEqual([]);
+    expect([...measured]).toEqual(Object.keys(works));
   }, 180_000);
 });

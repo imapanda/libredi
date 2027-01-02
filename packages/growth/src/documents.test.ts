@@ -101,7 +101,9 @@ describe("one document takes a time in proportion to its lines", () => {
       const input = { orders: Array.from({ length: size }, () => order(3)) };
       return () => nested.run(input);
     };
-    expect(await tooFast({ map }, { from: 50, most: 4_000 })).toEqual([]);
+    const measured = new Set<string>();
+    expect(await tooFast({ map }, { from: 50, most: 4_000, measured })).toEqual([]);
+    expect([...measured]).toEqual(["map"]);
   }, 180_000);
 
   it("when an invoice is checked and written", async () => {
@@ -118,7 +120,10 @@ describe("one document takes a time in proportion to its lines", () => {
       toUbl: working((document) => toUbl(document)),
       toCii: working((document) => toCii(document)),
     };
-    expect(await tooFast(works, { most: 16_000 })).toEqual([]);
+    const measured = new Set<string>();
+    expect(await tooFast(works, { most: 16_000, measured })).toEqual([]);
+    // The check alone is too cheap to measure; the writers begin with it.
+    expect([...measured]).toEqual(expect.arrayContaining(["toUbl", "toCii"]));
   }, 180_000);
 
   it("when two documents are compared", async () => {
@@ -128,6 +133,8 @@ describe("one document takes a time in proportion to its lines", () => {
       for (const line of actual.lines) line.item += "x";
       return () => diffJson(expected, actual);
     };
-    expect(await tooFast({ diff })).toEqual([]);
+    const measured = new Set<string>();
+    expect(await tooFast({ diff }, { most: 256_000, measured })).toEqual([]);
+    expect([...measured]).toEqual(["diff"]);
   }, 180_000);
 });

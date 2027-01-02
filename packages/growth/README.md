@@ -6,25 +6,32 @@ file that has many of one thing: a list copied for each item added to it, a posi
 from the beginning of the file, a search in a list for each of its lines. Such a file is seldom one
 of the samples, and one is enough to hold up a worker.
 
-Each test gives the functions that read a kind of file, or write it, one shape of it, at a size and
-at four times that size. In proportion, the second costs 4 times the first, and the square 16; past
-6 times, it is done once more on four times as much again, and the test fails when it is past 6 times
-again. `src/growth.ts` says how it measures: the processor time of the thread and not the clock, and
-sizes that are enlarged until there is enough to measure. What is uncertain is taken in favour of the
-function, so that a loaded machine does not fail a test.
+Each test gives the functions that read a kind of file, or write it, one shape of it, made four times
+larger until there is enough to measure. In proportion, the last size costs 4 times the one before,
+and the square 16. A cost of more than 6 times gets a second look: on four times as much again, or,
+past 12 times, on the same sizes. The test fails when it is more than 6 times both times.
+`src/growth.ts` says how it measures: the processor time of the thread and not the clock. What is
+uncertain is taken in favour of the function, so that a loaded machine does not fail a test.
 
-Work that costs less than 20 ms at the largest size has no growth to measure, and passes: the square
-of that size would take far longer. So that a file refused by mistake at its first line does not pass
-for that reason, the tests check that each shape is read to its end, or refused as it should be, and
-that each function was measured on some of them.
+What this does not see:
+
+- **A square that is less than about a sixth of the cost** at the largest size measured (64,000 of a
+  thing, for most tests). One that matters at a million only needs a test of its own.
+- **Work that costs less than 20 ms at the largest size**: there is no growth to measure. The square of
+  that size would cost far more.
+- **What a function refuses.** Past a limit of its own, it gives its input back at once: the largest
+  inputs it takes are measured.
+
+So that a shape does not pass because it is refused by mistake, the tests check that each one is read
+to its end, or refused as it should be, and that each function was measured on some of them.
 
 | File | What it holds to this |
 | --- | --- |
-| `src/edifact.test.ts` | The functions of `@libredi/edifact` that read a file, over some thirty shapes: many messages, groups, segments, elements, components or errors, interchanges that do not end, long values, the parts of a CONTRL |
+| `src/edifact.test.ts` | The functions of `@libredi/edifact` that read a file, over some thirty shapes: many messages, groups, segments, elements, components or errors, interchanges that do not end, long values, the parts of a CONTRL; then the interchange built from documents, and the acknowledgements matched with what was sent |
 | `src/erp-formats.test.ts` | The readers, the writers and the comparison of `@libredi/erp-formats` |
 | `src/x12.test.ts` | The functions of `@libredi/x12` that read or write a file, over shapes of the same kind |
 | `src/documents.test.ts` | The mapping of a document of many lines (`@libredi/mapping`), an invoice of many lines (`@libredi/einvoice`) |
-| `src/growth.test.ts` | The measure: it sees a square, and not work that is in proportion |
+| `src/growth.test.ts` | The measure: it sees a square, also behind other work or under a limit, and neither work in proportion nor a step |
 
 ## When you add to it
 
