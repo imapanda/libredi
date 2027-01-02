@@ -122,7 +122,7 @@ export const fr: Messages = {
   "changed.since":
     "Pas encore enregistré\u00A0: quelqu’un d’autre a fait des changements pendant que le formulaire était ouvert ({fields}). Ce que vous avez saisi est toujours là, et le reste est maintenant comme cette personne l’a laissé. Vérifiez, puis enregistrez à nouveau.",
   "changed.elsewhere":
-    "Pas encore enregistré\u00A0: quelqu’un d’autre a fait un changement pendant que le formulaire était ouvert, dans ce qu’il ne montre pas, et qui reste. Ce que vous avez saisi est toujours là\u00A0: enregistrez à nouveau.",
+    "Pas encore enregistré\u00A0: quelqu’un d’autre a enregistré pendant que le formulaire était ouvert. Rien de ce qu’il montre n’est différent, et ce que vous avez saisi est toujours là\u00A0: enregistrez à nouveau.",
   "changed.both":
     "Vous avez tous deux changé ce qui suit\u00A0: enregistrer met ce que vous avez saisi à la place de ce qu’il y a maintenant.",
   "changed.now": "{field}, maintenant\u00A0:",

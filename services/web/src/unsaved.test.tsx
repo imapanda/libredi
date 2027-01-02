@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
-import { changesOf } from "./changes.ts";
+import { changesOf, rebased } from "./changes.ts";
 import { fakeApi } from "./test-api.ts";
 
 type Schemas = Components["schemas"];
@@ -75,6 +75,23 @@ describe("what a form saves", () => {
       enabled: false,
     });
     expect(changesOf({ to: null }, { to: "3" })).toEqual({ to: "3" });
+  });
+
+  it("is put on the record as it is now: what was typed stays, and the rest follows", () => {
+    const opened = { name: "a", host: "h", port: 22, list: ["x"], gone: 1 };
+    const now = { name: "a", host: "b", port: 2222, list: ["x", "y"], added: 2 };
+    expect(rebased({ ...opened, name: "mine", port: 2200 }, opened, now as never)).toEqual({
+      held: { name: "mine", host: "b", port: 2200, list: ["x", "y"], added: 2 },
+      theirs: ["host", "port", "list", "added", "gone"],
+      both: ["port"],
+    });
+    // The same change made by both is no conflict; what one removed and the other changed is.
+    expect(rebased({ ...opened, host: "b" }, opened, { ...opened, host: "b" }).both).toEqual([]);
+    const { host: _removed, ...without } = opened;
+    expect(rebased(without as typeof opened, opened, { ...opened, host: "b" })).toMatchObject({
+      held: without,
+      both: ["host"],
+    });
   });
 });
 
@@ -187,6 +204,40 @@ describe("a record that someone else changes while its form is open (#687)", () 
         stuckAfterMinutes: 30,
       }),
     );
+  }, 20_000);
+
+  it("keeps what is typed while the record is read again, and says a second change too", async () => {
+    let answer: (() => void) | undefined;
+    const { api, user } = await open("/partners", (api) => {
+      const { fetch } = api;
+      // The list read after the refusal takes its time.
+      api.fetch = (async (input: string, init?: RequestInit) => {
+        const refused = api.calls.some((call) => call.startsWith("PATCH"));
+        if (refused && answer === undefined && String(input).endsWith("/partners")) {
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        }
+        return fetch(input, init);
+      }) as typeof api.fetch;
+    });
+    await user.click(await screen.findByRole("button", { name: "Change the partner “Retailer”" }));
+    theyChange(api.config.partners[0], { active: false });
+    await user.type(screen.getByLabelText("Name"), " East");
+    await user.click(save());
+    await waitFor(() => expect(answer).toBeDefined());
+    await user.type(screen.getByLabelText("Name"), " 2");
+    answer?.();
+    expect(await screen.findByText(/^Not saved yet.*\(Status\)/)).toBeTruthy();
+    expect(shownIn("Name")).toBe("Retailer East 2");
+
+    // Saved once more by the other person, without a difference that this form shows.
+    Object.assign(api.config.partners[0] ?? {}, { updatedAt: "2026-11-02T08:30:00.000Z" });
+    await user.click(save());
+    expect(await screen.findByText(/^Not saved yet.*Nothing that this form shows/)).toBeTruthy();
+    await user.click(save());
+    expect(await screen.findByText("“Retailer East 2” is saved.")).toBeTruthy();
+    expect(api.config.partners[0]).toMatchObject({ name: "Retailer East 2", active: false });
   }, 20_000);
 
   it("leaves another refusal as it is", async () => {

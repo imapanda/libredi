@@ -201,6 +201,7 @@ function PartnerForm({
   const held = { name, active, identifiers };
   const keep = useFormGuard(held);
   const { record, changed, onRefused } = useRecord(partner, {
+    held,
     heldOf: (of): typeof held => ({
       name: of?.name ?? "",
       active: of?.active ?? true,
@@ -235,7 +236,7 @@ function PartnerForm({
         body: { ...changes, expectedUpdatedAt: record.updatedAt },
       });
     },
-    onError: (error) => onRefused(error, held),
+    onError: (error) => onRefused(error),
     onSuccess: () => {
       keep(held);
       return queryClient.invalidateQueries({ queryKey: ["partners"] });

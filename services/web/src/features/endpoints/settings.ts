@@ -245,6 +245,10 @@ function withoutSecrets(value: unknown, login = false): unknown {
   );
 }
 
+/** The value of a row where it is only read: a secret by its place, an address without its secret. */
+export const shownValue = ({ type, value, source }: Row): string =>
+  type === "secret" ? `{"${source}": "${value}"}` : holdsCredentials(value) ? "…" : value;
+
 export const emptyRow = (name = "", type: RowType = "text"): Row => ({
   name,
   type,

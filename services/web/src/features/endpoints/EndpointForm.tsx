@@ -28,6 +28,7 @@ import {
   type SettingsDraft,
   type SettingsProblem,
   settingsOf,
+  shownValue,
   storedSecrets,
 } from "./settings.ts";
 
@@ -378,6 +379,7 @@ export function EndpointForm({
   const held = { name, kind, partnerId, enabled, draft };
   const keep = useFormGuard(held);
   const { record, changed, onRefused } = useRecord(endpoint, {
+    held: formFields(name, enabled, draft),
     heldOf: (of) =>
       formFields(of?.name ?? "", of?.enabled ?? true, draftOf(kind, of?.settings ?? {})),
     read: async () => {
@@ -431,7 +433,7 @@ export function EndpointForm({
         body: { ...changes, expectedUpdatedAt: record.updatedAt },
       });
     },
-    onError: (error) => onRefused(error, formFields(name, enabled, draft)),
+    onError: (error) => onRefused(error),
     onSuccess: () => {
       keep(held);
       return queryClient.invalidateQueries({ queryKey: ["endpoints", environment] });
@@ -608,7 +610,7 @@ export function EndpointForm({
               const rows = field === "others" ? now.others : [now[field]];
               return (
                 rows
-                  .flatMap((row) => (row === undefined ? [] : [`${row.name}: ${row.value}`]))
+                  .flatMap((row) => (row === undefined ? [] : [`${row.name}: ${shownValue(row)}`]))
                   .join(", ") || t("changed.none")
               );
             }}
