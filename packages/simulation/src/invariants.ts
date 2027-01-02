@@ -58,7 +58,7 @@ const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transactio
 /** A connection ends by a fault only: every statement after it says so. */
 const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
-const OF_LEASES = /^(JobTimeoutError|LeaseLostError)\b/;
+const OF_LEASES = /^(JobTimeoutError|JobTooLongError|LeaseLostError)\b/;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);

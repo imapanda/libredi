@@ -119,7 +119,19 @@ export async function delay(
   return true;
 }
 
-const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
+const READ = /^SELECT (.*) FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
+/** What a reading may ask of a job, as it is asked. */
+const COLUMNS: Readonly<Record<string, (job: JobRow, now: number) => Record<string, unknown>>> = {
+  "msg_id::text AS msg_id": (job) => ({ msg_id: String(job.id) }),
+  read_ct: (job) => ({ read_ct: job.readCount }),
+  message: (job) => ({ message: structuredClone(job.message) }),
+  "extract(epoch FROM clock_timestamp() - enqueued_at)::float8 AS age": (job, now) => ({
+    age: (now - job.enqueuedAt) / 1000,
+  }),
+  "coalesce(headers->>'x-pgmq-group', '') AS job_group": (job) => ({
+    job_group: job.headers?.["x-pgmq-group"] ?? "",
+  }),
+};
 const SEND =
   /^SELECT pgmq\.send\(\$1, \$2::jsonb(, \$3::jsonb)?(?:, \$[34]::integer)?\)(?:::text AS (\w+))?$/;
 const FENCED_DELETE =
@@ -140,17 +152,15 @@ export async function pgmqStatement(
   const text = statement.trim().replaceAll(/\s+/g, " ");
   const reading = READ.exec(text);
   if (reading !== null) {
+    // The commas between the columns, not those of a function's arguments.
+    const asked = (reading[1] as string).split(/, (?![^(]*\))/).map((column) => COLUMNS[column]);
+    if (asked.includes(undefined)) return undefined;
     const given = (word: string | undefined, value: unknown) =>
       Number(word?.startsWith("$") ? value : word);
-    const seconds = given(reading[1], values[1]);
-    const jobs = read(tx, String(values[0]), seconds, given(reading[2], values[2]));
-    return rows(
-      jobs.map((job) => ({
-        msg_id: String(job.id),
-        read_ct: job.readCount,
-        message: structuredClone(job.message),
-      })),
-    );
+    const seconds = given(reading[2], values[1]);
+    const jobs = read(tx, String(values[0]), seconds, given(reading[3], values[2]));
+    const now = tx.database.clock();
+    return rows(jobs.map((job) => Object.assign({}, ...asked.map((column) => column?.(job, now)))));
   }
   const sending = SEND.exec(text);
   if (sending !== null) {

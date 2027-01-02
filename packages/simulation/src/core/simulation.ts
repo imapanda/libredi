@@ -424,6 +424,7 @@ export class Simulation {
   }): Promise<Ending> {
     const remove = installGlobals({
       now: () => this.clockOf(this.#context.getStore()?.name ?? "database"),
+      elapsed: () => this.now,
       random: () => this.#random(),
       setTimer: (callback, delay, repeat) => this.#timer(callback, delay, repeat),
       clearTimer: (timer) => {
