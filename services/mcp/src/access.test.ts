@@ -142,6 +142,7 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   update_partner: (of, n) => ({ id: of.partnerId, name: `Sample Retail ${n}` }),
   list_endpoints: () => ({}),
   get_endpoint: (of) => ({ id: of.endpointId }),
+  list_as2_certificates: () => ({}),
   create_endpoint: (of, n) => ({
     name: `endpoint-${n}`,
     kind: "sftp-remote",

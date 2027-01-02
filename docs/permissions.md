@@ -164,6 +164,7 @@ calls, and the api records each call in its audit log under that token.
 | `update_partner` | `listPartners`, `updatePartner` | admin | The one the call names | Changes a partner, in a test environment only |
 | `list_endpoints` | `listEndpoints` | viewer | The one the call names | No |
 | `get_endpoint` | `listEndpoints`, `listEndpointSecrets` | viewer | The one the call names | No |
+| `list_as2_certificates` | `listAs2Certificates` | viewer | The one the call names | No |
 | `create_endpoint` | `listEndpoints`, `listPartners`, `createEndpoint` | admin | The one the call names | Creates an endpoint, in a test environment only |
 | `update_endpoint` | `listEndpoints`, `updateEndpoint` | admin | The one the call names | Changes an endpoint, in a test environment only |
 | `test_endpoint` | `listEndpoints`, `testEndpoint` | operator | The one the call names | Connects to an endpoint, in a test environment only; `write` adds a file there and removes it |
@@ -210,6 +211,11 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `listEndpointSecrets` | `get_endpoint` | - |
 | `setEndpointSecret` | None | A secret would pass through the assistant and its model: a person enters it in the console (ADR 8: what an assistant reads goes to the model of its user). |
 | `deleteEndpointSecret` | None | No tool can store a secret, so none removes one that only a person can put back. |
+| `listAs2Certificates` | `list_as2_certificates` | - |
+| `addAs2Certificate` | None | It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md). |
+| `getAs2Certificate` | None | `list_as2_certificates` gives what there is to read of a certificate; its text is for the software of a partner. |
+| `deleteAs2Certificate` | None | It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md). |
+| `promoteAs2Certificate` | None | It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md). |
 | `testEndpoint` | `test_endpoint` | - |
 | `getSampleLibrary` | `validate_sample` | - |
 | `validateSample` | `validate_sample` | - |

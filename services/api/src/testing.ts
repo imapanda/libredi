@@ -21,6 +21,7 @@ import {
   type StoredMessage,
 } from "./messages/repository.ts";
 
+export { testCertificate } from "./configuration/test-certificate.ts";
 export { TEST_TIMEOUT_MS } from "./connectors/endpoint-test.ts";
 export { DEFAULT_LIMITS, SLOW_ROUTE_TIMEOUT_MS } from "./limits.ts";
 
