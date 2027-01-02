@@ -319,6 +319,14 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
   An outbound replay numbers its interchanges anew and stays under that key.
 
+### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
+
+Two rules that only the code of the api held (#804). Triggers refuse, whoever asks:
+
+- to undo the revocation of a token, or to put it off (`api.tokens.revoked_at` only moves earlier);
+- to take the status of a mapping version backwards, or from draft to retired at once, and to change
+  the date of its promotion.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
