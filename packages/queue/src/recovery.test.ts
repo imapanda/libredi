@@ -4,18 +4,17 @@ import { type Job, JobTypes } from "./jobs.ts";
 import {
   consume,
   createQueue,
-  deadLetterQueue,
   HEARTBEAT_TRIES,
   type Outcome,
   PermanentError,
   processJobs,
-  redrive,
   type SqlClient,
   sendJob,
 } from "./queue.ts";
 import { databaseWithPgmq } from "./testing.ts";
 
-/* What a queue promises when a statement fails in the middle, or now and then (#786). */
+/* What a queue promises when its statements fail now and then, and of a job given up (#786). The dead
+ * letters sent back are in redrive.test.ts. */
 
 const types = new JobTypes([
   { type: "message.parse", version: 1, payloadSchema: { type: "object" } },
@@ -43,23 +42,6 @@ describe("a queue whose statements fail", () => {
   afterEach(async () => {
     vi.useRealTimers();
     await db.close();
-  });
-  const count = async (queue: string) =>
-    Number((await db.query<{ n: string }>(`SELECT count(*) AS n FROM pgmq.q_${queue}`)).rows[0]?.n);
-
-  it("sends a dead letter back whole or not at all", async () => {
-    await processJobs(db, types, QUEUE, refuse);
-    expect([await count(QUEUE), await count(deadLetterQueue(QUEUE))]).toEqual([0, 1]);
-    // The process stops after the job is sent back, before its letter is removed.
-    const interrupted: SqlClient = {
-      query: async (text, values) => {
-        if (text.includes("pgmq.delete")) throw new Error("connection terminated");
-        return (await db.query(text, values as unknown[])) as never;
-      },
-    };
-    await expect(redrive(interrupted, QUEUE)).rejects.toThrow("connection terminated");
-    // In both, the message would be processed again by each: sent twice to the partner.
-    expect([await count(QUEUE), await count(deadLetterQueue(QUEUE))]).toEqual([0, 1]);
   });
 
   it("tells of a job given up, which the logs and the metrics count", async () => {

@@ -2,10 +2,14 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
-import { randomId } from "../../random-id.ts";
+import { ProblemMessage } from "../../ProblemMessage.tsx";
+import { keyOf, settled } from "../../replay-keys.ts";
+import { isUnknownOutcome } from "../../retry.ts";
 import { VersionChoice, type VersionMode, WOULD_DELIVER_AGAIN } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
+import { SLOW_CALL } from "../../slow-calls.ts";
 import { FileProblem } from "../message-detail/FileProblem.tsx";
 import { useBulkText } from "./messages.ts";
 
@@ -14,12 +18,16 @@ type Message = Components["schemas"]["Message"];
 /** Messages one replay takes at most, as the api has it (BULK_REPLAY_LIMIT). */
 export const BULK_LIMIT = 100;
 
+/** The names of the files to confirm are folded beyond this many. */
+const NAMES_SHOWN = 10;
+
 /**
  * A replay being confirmed, frozen when it was reviewed: what the confirmation shows is what is
  * sent, whatever changes on the page meanwhile.
  */
 interface Review {
-  readonly key: string;
+  /** What is asked, whose key stays while its outcome is not known. */
+  readonly order: string;
   readonly environment: string;
   /** Undefined: each message runs the versions its flow runs now (#439). */
   readonly mapping:
@@ -93,29 +101,39 @@ export function BulkReplayPanel({
 
   const replay = useMutation({
     mutationFn: (order: Review) =>
-      api.replayMessages({
-        params: { environment: order.environment },
-        headers: { "Idempotency-Key": order.key },
-        body: {
-          // Never empty: a review needs a selection.
-          messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
-          ...(order.mapping === undefined
-            ? {}
-            : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
-          ...(order.reason === "" ? {} : { reason: order.reason }),
-          ...(order.deliverAgain.length === 0 ? {} : { deliverAgain: [...order.deliverAgain] }),
+      api.replayMessages(
+        {
+          params: { environment: order.environment },
+          headers: { "Idempotency-Key": keyOf(order.order) },
+          body: {
+            // Never empty: a review needs a selection.
+            messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
+            ...(order.mapping === undefined
+              ? {}
+              : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
+            ...(order.reason === "" ? {} : { reason: order.reason }),
+            ...(order.deliverAgain.length === 0 ? {} : { deliverAgain: [...order.deliverAgain] }),
+          },
         },
-      }),
-    onSuccess: async (result, order) => {
+        SLOW_CALL,
+      ),
+    onSuccess: (result, order) => {
+      // Here and not in the call below, which a panel that is gone no longer hears.
+      settled(order.order);
       const again = result.items.filter((item) => item.code === WOULD_DELIVER_AGAIN);
       setRefused((before) => new Set([...before, ...again.map((item) => item.messageId)]));
-      setReview(undefined);
-      setConfirmed(false);
-      setFocus("outcome");
-      onReplayed(order.messages.map((message) => message.id));
-      await queryClient.invalidateQueries({ queryKey: ["messages"] });
+      // Not waited for: the outcome is known, and is shown before a slow list is read again.
+      void queryClient.invalidateQueries({ queryKey: ["messages"] });
     },
   });
+
+  // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
+  const done = (_result: unknown, order: Review) => {
+    setReview(undefined);
+    setConfirmed(false);
+    setFocus("outcome");
+    onReplayed(order.messages.map((message) => message.id));
+  };
 
   // Where the focus goes once rendered: the confirmation when it opens, the outcome when the
   // action is done, and the review button again when the confirmation is cancelled.
@@ -137,16 +155,23 @@ export function BulkReplayPanel({
       <h2 id={`${id}-title`}>{bt("bulk.title")}</h2>
       <p className="hint">{bt("bulk.intro")}</p>
       <p role="status">
-        {bt("bulk.selected", { count: String(selected.length), limit: String(BULK_LIMIT) })}
-        {capped && ` ${bt("bulk.limit", { limit: String(BULK_LIMIT) })}`}
+        {bt("bulk.selected", { count: selected.length, limit: BULK_LIMIT })}
+        {capped && ` ${bt("bulk.limit", { limit: BULK_LIMIT })}`}
       </p>
       {review === undefined ? (
         <form
           onSubmit={(event) => {
             event.preventDefault();
             replay.reset();
+            // The key of the action stays while its outcome is not known and the order is the same:
+            // the messages it replayed already are then not replayed a second time (#686).
+            const order = JSON.stringify([
+              environment,
+              mode === "flow" ? null : [mappingId, Number(version)],
+              selected.map((message) => message.id).sort(),
+            ]);
             setReview({
-              key: `bulk-${randomId()}`,
+              order,
               environment,
               mapping:
                 mode === "flow"
@@ -175,6 +200,9 @@ export function BulkReplayPanel({
             version={version}
             onVersion={setVersion}
           />
+          {mappings.isError && (
+            <ProblemMessage error={mappings.error} message="replay.mappingsError" />
+          )}
           <p>
             <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
             <input
@@ -203,11 +231,11 @@ export function BulkReplayPanel({
                 selected.length === 0 || (mode === "chosen" && (mappingId === "" || version === ""))
               }
             >
-              {bt("bulk.review", { count: String(selected.length) })}
+              {bt("bulk.review", { count: selected.length })}
             </button>{" "}
-            <button type="button" disabled={selected.length === 0} onClick={onClear}>
+            <BusyButton className="secondary" busy={selected.length === 0} onClick={onClear}>
               {bt("bulk.clear")}
-            </button>
+            </BusyButton>
           </p>
         </form>
       ) : (
@@ -215,7 +243,15 @@ export function BulkReplayPanel({
           <h3 ref={confirmTitle} tabIndex={-1}>
             {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
           </h3>
-          <p>{bt("bulk.confirmCount", { count: String(review.messages.length) })}</p>
+          <p>{bt("bulk.confirmCount", { count: review.messages.length })}</p>
+          <details open={review.messages.length <= NAMES_SHOWN}>
+            <summary>{bt("bulk.confirmNames")}</summary>
+            <ul className="plain">
+              {review.messages.map(({ id: of, name }) => (
+                <li key={of}>{name}</li>
+              ))}
+            </ul>
+          </details>
           <p>{bt(review.deliverAgain.length > 0 ? "bulk.confirmAgain" : "bulk.confirmOnce")}</p>
           <p>
             {review.mapping === undefined
@@ -226,9 +262,12 @@ export function BulkReplayPanel({
                 })}
           </p>
           <p className="actions">
-            <button type="button" disabled={replay.isPending} onClick={() => replay.mutate(review)}>
-              {bt("bulk.confirm", { count: String(review.messages.length) })}
-            </button>{" "}
+            <BusyButton
+              busy={replay.isPending}
+              onClick={() => replay.mutate(review, { onSuccess: done })}
+            >
+              {bt("bulk.confirm", { count: review.messages.length })}
+            </BusyButton>{" "}
             <button
               type="button"
               disabled={replay.isPending}
@@ -242,14 +281,19 @@ export function BulkReplayPanel({
           </p>
         </div>
       )}
-      {replay.isError && <FileProblem error={replay.error} text={bt("bulk.error")} />}
+      {replay.isError && (
+        <FileProblem
+          error={replay.error}
+          text={bt(isUnknownOutcome(replay.error) ? "bulk.unknown" : "bulk.error")}
+        />
+      )}
       {replay.isSuccess && (
         <div className="bulk-result" ref={outcome} tabIndex={-1}>
           <p>
             {bt("bulk.result", {
-              replayed: String(replay.data.replayed),
-              already: String(replay.data.alreadyReplayed),
-              refused: String(replay.data.refused),
+              replayed: replay.data.replayed,
+              already: replay.data.alreadyReplayed,
+              refused: replay.data.refused,
             })}
           </p>
           <ul>

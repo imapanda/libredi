@@ -315,9 +315,22 @@ func (c *Consumer) wake() {
 	}
 }
 
+// maxClaimBackoff is the longest wait between two claims while the queue cannot be read.
+const maxClaimBackoff = 10 * time.Second
+
+// claimBackoff is how long to wait after claims have failed `failures` times in a row: twice as
+// long each time from poll, 10 s at most, and half as much again at random, so that the replicas
+// do not come back together to a database that has just started.
+func claimBackoff(poll time.Duration, failures int) time.Duration {
+	d := min(poll<<min(failures-1, 10), max(poll, maxClaimBackoff))
+	return d + rand.N(d/2+1)
+}
+
 // statement bounds one statement of the queue. A database that stops answering with its
 // connections open (a network partition) fails nothing by itself: without a limit, it would hold
-// the job's slot, the loop or Stop for as long as TCP waits, a quarter of an hour.
+// the job's slot, the loop or Stop for as long as TCP waits, a quarter of an hour. Shorter than the
+// limit of every statement of the service (internal/database), which knows nothing of a lease: that
+// one is for the statements of the others.
 func (c *Consumer) statement(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, max(c.o.Lease/3, time.Second))
 }
@@ -325,8 +338,9 @@ func (c *Consumer) statement(ctx context.Context) (context.Context, context.Canc
 func (c *Consumer) takeJobs() {
 	defer close(c.loop)
 	ctx := c.claims
+	failures := 0 // rounds in a row in which a queue could not be read
 	for !c.stopping() {
-		claimed := 0
+		claimed, failed := 0, false
 		for _, q := range c.o.Queues {
 			free := c.o.Concurrency - c.Running()
 			if free <= 0 || c.stopping() {
@@ -337,8 +351,11 @@ func (c *Consumer) takeJobs() {
 			jobs, err := c.claim(claimCtx, q, free)
 			cancel()
 			if err != nil {
-				// What was claimed before it failed is held, and runs.
-				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs))
+				failed = true
+				if !c.stopping() {
+					// What was claimed before it failed is held, and runs.
+					obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs), "failures", failures+1)
+				}
 			} else {
 				c.claimed.Store(time.Now().UnixNano())
 			}
@@ -360,10 +377,18 @@ func (c *Consumer) takeJobs() {
 		if claimed > 0 && c.Running() < c.o.Concurrency {
 			continue
 		}
-		timer := time.NewTimer(c.o.Poll)
+		wait, freed := c.o.Poll, c.slot
+		if failed {
+			failures++
+			// A slot that frees does not cut this wait short: the queue is what is missing.
+			wait, freed = claimBackoff(c.o.Poll, failures), nil
+		} else {
+			failures = 0
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-c.stop:
-		case <-c.slot:
+		case <-freed:
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -709,7 +734,13 @@ func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
 	if c.o.Result == nil {
 		return nil
 	}
-	return c.o.Result(job, err)
+	var out []Outgoing
+	// A job whose result meets a bug ends without one: left unfinished, it would come back for ever.
+	if bug := obs.Caught(func() error { out = c.o.Result(job, err); return nil }); bug != nil {
+		obs.LogError(context.Background(), c.o.Logger, "the job ends without its result", bug, "queue", job.Queue, "jobId", job.ID)
+		return nil
+	}
+	return out
 }
 
 // ErrBusy is what a handler returns, wrapped, when it could not start the job yet (for instance
