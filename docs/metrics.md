@@ -1,5 +1,5 @@
 <!-- Written from contracts/metrics/metrics.json: change that file, then run
-     pnpm --filter @libredi/contracts generate:metrics -->
+    pnpm --filter @libredi/contracts generate:metrics -->
 
 # Metrics
 
