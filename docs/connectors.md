@@ -111,8 +111,9 @@ memory:
   other names than the `pattern` or were set aside, the poll fails, and the folder needs sorting out
   at its source.
 
-The logs, and the connection test for any folder over the limit, say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
-deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+The logs, and the connection test for any folder over the limit, say `ANSWER_TOO_LONG`. A mail
+whose parts are nested more than 20 deep goes to the error mailbox without being read
+(`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
