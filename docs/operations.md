@@ -496,9 +496,10 @@ scripts/dead-letters.sh list connectors_deliver
 | --- | --- | --- |
 | `waits` | Its job was not done | Fix the cause, then `send` |
 | `alert` | An alert that was not sent | The same; or leave it, if it is old news |
-| `replay` | A step of the worker: its message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |
+| `replay` | A step of the worker whose message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |
 | `replayed` | Its message was replayed since | Nothing: sending it too would deliver the file twice |
 | `done` | Its message was delivered or acknowledged, is a duplicate, or is past its retention | Nothing |
+| `scheduled` | A sweep of the alerts or of the retention | Nothing to send: the next one does its work. Why it failed is in its reason |
 | `unreadable` | It names no message | Find who sent it, below |
 
 **Read one** whole, with the text of its error, which can quote the partner's file (the table of a
@@ -548,8 +549,11 @@ scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --
 - They go by thousands, each thousand in one transaction: a letter is either back in the queue or
   still dead, and a command that was stopped can be run again.
 - Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
-  for one do not hold back the others. `--per-minute` spares a server that has just come back.
-- Without `--yes`, it says how many would go and changes nothing.
+  for one do not hold back the others. `--per-minute` spares a server that has just come back; each
+  run counts from its own start, so two at once send twice as fast.
+- It takes the letters there are when it starts, not those that fail again meanwhile.
+- Without `--yes`, it shows which would go and changes nothing.
+- Do not replay a message whose letter you sent again: nothing can tell that the file is on its way.
 
 **Remove those nobody needs**, by their age in days:
 
@@ -557,7 +561,8 @@ scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --
 scripts/dead-letters.sh purge connectors_deliver --older-than 90 --yes
 ```
 
-It removes what is `replayed`, `done`, `alert` or `unreadable`. It never removes a letter whose job
+It removes what is `replayed`, `done`, `scheduled`, `alert` or `unreadable`: look at what it shows
+without `--yes`, as an alert that was never sent is among them. It never removes a letter whose job
 is still to be done, nor one that keeps the error of a message that is still `failed`. Nothing
 removes dead letters by itself.
 

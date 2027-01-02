@@ -11,9 +11,9 @@
 #
 # send puts letters back in their queue as new jobs: only those whose job is still to be done. A
 # letter whose message was delivered or replayed stays: sending it would deliver the file twice.
-# Send one first (--limit 1) to see that the cause is fixed. purge removes the letters that nobody
-# needs any more, and never one whose job is still to be done. Both only say what they would do
-# without --yes.
+# Send one first (--limit 1) to see that the cause is fixed. It takes the letters there are when it
+# starts, not those that fail again meanwhile. purge removes the letters that nobody needs any more,
+# and never one whose job is still to be done. Both only show what they would take without --yes.
 #
 # Exit status: 0 done, 1 the database refused or does not answer, 2 wrong use.
 set -eu
@@ -27,11 +27,12 @@ usage() {
   exit 2
 }
 
+# A whole number from 1 to $3.
 number() {
   case "$2" in
-    '' | *[!0-9]* | 0*) usage "$1 takes a whole number from 1" ;;
+    '' | *[!0-9]* | 0*) usage "$1 takes a whole number from 1 to $3" ;;
   esac
-  [ "${#2}" -le 7 ] || usage "$1 is too large"
+  { [ "${#2}" -le 7 ] && [ "$2" -le "$3" ]; } || usage "$1 takes a whole number from 1 to $3"
 }
 
 [ "$#" -ge 2 ] || usage
@@ -47,10 +48,14 @@ while [ "$#" -gt 0 ]; do
   esac
   [ "$#" -ge 2 ] || usage "$1 needs a value, or is not an option"
   case "$action $1" in
-    "send --limit") number "$1" "$2" && limit=$2 ;;
-    "send --per-minute") number "$1" "$2" && pace=$2 ;;
-    "send --group") group=$2 ;;
-    "purge --older-than") number "$1" "$2" && days=$2 ;;
+    "send --limit") number "$1" "$2" 9999999 && limit=$2 ;;
+    "send --per-minute") number "$1" "$2" 9999999 && pace=$2 ;;
+    "send --group")
+      # Nothing would mean every group.
+      [ -n "$2" ] || usage "--group takes a name of the column whose of list"
+      group=$2
+      ;;
+    "purge --older-than") number "$1" "$2" 3650 && days=$2 ;;
     *) usage "$1 is not an option of $action" ;;
   esac
   shift 2
@@ -60,15 +65,16 @@ done
 # Every value goes to psql as a variable, quoted by psql: never into the text of a statement.
 sql() {
   (cd "$repo" && docker compose exec -T postgres psql --username=libredi --dbname=libredi \
-    --set=ON_ERROR_STOP=1 --quiet --no-psqlrc --set=queue="$queue" --set=group="$group" \
-    --set=pace="$pace" --set=days="$days" "$@") || {
-    echo "dead-letters: the database refused, or does not answer" >&2
-    exit 1
-  }
+    --set=ON_ERROR_STOP=1 --quiet --no-psqlrc --pset=footer=off --set=queue="$queue" \
+    --set=group="$group" --set=pace="$pace" --set=days="$days" "$@")
+}
+refused() {
+  echo "dead-letters: the database refused, or does not answer" >&2
+  exit 1
 }
 
 if [ "$action" = list ]; then
-  sql --pset=footer=off <<'SQL'
+  sql <<'SQL' || refused
 SELECT fate, whose, cause, letters, first::timestamptz(0), last::timestamptz(0)
   FROM api.dead_letters(:'queue');
 SQL
@@ -77,28 +83,43 @@ fi
 
 if [ "$yes" -eq 0 ]; then
   if [ "$action" = send ]; then
-    count=$(sql --tuples-only --no-align <<'SQL'
-SELECT coalesce(sum(letters), 0) FROM api.dead_letters(:'queue')
+    sql <<'SQL' || refused
+SELECT fate, whose, cause, letters, first::timestamptz(0), last::timestamptz(0)
+  FROM api.dead_letters(:'queue')
   WHERE fate IN ('waits', 'alert') AND (:'group' = '' OR whose = :'group');
 SQL
-    )
-    [ "$queue" != messages ] || count=0
-    [ -z "$limit" ] || [ "$count" -le "$limit" ] || count=$limit
-    echo "$count letters of $queue would be sent again. Add --yes to do it."
+    echo "These would be sent again${limit:+, $limit of them at most}. Add --yes to do it."
   else
-    count=$(sql --tuples-only --no-align <<'SQL'
-SELECT coalesce(sum(letters), 0) FROM api.dead_letters(:'queue')
-  WHERE fate NOT IN ('waits', 'replay') AND first < now() - make_interval(days => :'days'::int);
+    sql <<'SQL' || refused
+SELECT fate, whose, cause, letters, first::timestamptz(0), last::timestamptz(0)
+  FROM api.dead_letters(:'queue', make_interval(days => :'days'::int))
+  WHERE fate NOT IN ('waits', 'replay');
 SQL
-    )
-    echo "Up to $count letters of $queue would be removed. Add --yes to do it."
+    echo "These would be removed. Add --yes to do it."
   fi
   exit 0
 fi
 
+up_to=$(
+  sql --tuples-only --no-align <<'SQL'
+SELECT api.last_letter(:'queue');
+SQL
+) || refused
+
 # A transaction for each batch: what stops half-way has done whole batches, and can be run again.
 done_so_far=0
 after=0
+said() {
+  if [ "$action" = send ]; then
+    echo "$done_so_far letters of $queue sent again."
+  else
+    echo "$done_so_far letters of $queue removed."
+  fi
+}
+stopped() {
+  said >&2
+  refused
+}
 while :; do
   size=$batch
   if [ -n "$limit" ]; then
@@ -107,27 +128,26 @@ while :; do
     [ "$left" -ge "$size" ] || size=$left
   fi
   if [ "$action" = send ]; then
-    answer=$(sql --tuples-only --no-align --field-separator=' ' --set=size="$size" \
-      --set=after="$after" --set=already="$done_so_far" <<'SQL'
+    answer=$(
+      sql --tuples-only --no-align --field-separator=' ' --set=size="$size" \
+      --set=after="$after" --set=already="$done_so_far" --set=up_to="$up_to" <<'SQL'
 SELECT moved, last_id FROM api.redrive_letters(:'queue', :'size'::int, :'after'::bigint,
-  nullif(:'group', ''), nullif(:'pace', '')::int, :'already'::bigint);
+  nullif(:'group', ''), nullif(:'pace', '')::int, :'already'::bigint, :'up_to'::bigint);
 SQL
-    )
+    ) || stopped
   else
-    answer=$(sql --tuples-only --no-align --field-separator=' ' --set=size="$size" \
+    answer=$(
+      sql --tuples-only --no-align --field-separator=' ' --set=size="$size" \
       --set=after="$after" <<'SQL'
 SELECT removed, last_id FROM api.purge_letters(:'queue', make_interval(days => :'days'::int),
   :'size'::int, :'after'::bigint);
 SQL
-    )
+    ) || stopped
   fi
   count=${answer%% *}
+  # Until a batch finds nothing: a shorter one may have left letters that another run held.
+  [ "$count" -gt 0 ] || break
   done_so_far=$((done_so_far + count))
-  [ "$count" -eq "$size" ] || break
   after=${answer#* }
 done
-if [ "$action" = send ]; then
-  echo "$done_so_far letters of $queue sent again."
-else
-  echo "$done_so_far letters of $queue removed."
-fi
+said

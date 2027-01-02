@@ -108,6 +108,39 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     expect(await fate(DELIVER, "not-an-id'; SELECT 1")).toBe("unreadable");
     // A step of the worker starts only from the state it expects: the message is replayed.
     expect(await fate("messages", await message("failed"))).toBe("replay");
+    // The worker could not fail the message: it is where the step starts, and replaying it is refused.
+    expect(await fate("messages", await message("parsed"))).toBe("waits");
+    // A job of a schedule is about no message, and the next one does its work.
+    expect(await fate("worker_retention", undefined)).toBe("scheduled");
+  });
+
+  it.each([
+    ["PermanentError: price 12.50 for 5412345000013", "PermanentError"],
+    ["5 attempts, the last failed: dropfolder: a file already exists: orders.csv", "dropfolder"],
+    ["poison: read 11 times without finishing", "poison"],
+    // What the connectors write can begin with anything a server or a file says.
+    ["3 attempts, the last failed: open /data/in/ACME/ORDERS_123.edi: no such file", "other"],
+    ["ORDERS_123.edi: refused", "other"],
+    ["a sentence with no colon at all, 12.50", "other"],
+    ["\u001b]0;title\u0007: x", "other"],
+    ["", "other"],
+  ])("shows of the reason %j the kind only", async (reason, cause) => {
+    const { rows } = await owner.query("SELECT api.letter_cause($1) AS cause", [reason]);
+    expect(rows).toEqual([{ cause }]);
+  });
+
+  it("does not take the letters that fail again while it sends", async () => {
+    const waits = await message("failed");
+    await bury(DELIVER, waits);
+    await bury(DELIVER, waits);
+    const { rows: last } = await owner.query("SELECT api.last_letter($1) AS id", [DELIVER]);
+    await bury(DELIVER, waits); // sent, and failed again already
+    const { rows } = await owner.query(
+      "SELECT moved::int FROM api.redrive_letters($1, 10, p_up_to => $2)",
+      [DELIVER, last[0].id],
+    );
+    expect(rows).toEqual([{ moved: 2 }]);
+    expect(await left()).toEqual([waits]);
   });
 
   it("never sends again what was delivered or replayed meanwhile", async () => {
@@ -151,7 +184,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
   });
 
   it.each([
-    ["SELECT * FROM api.redrive_letters('messages')", "22023"],
+    ["SELECT * FROM api.redrive_letters('connectors_deliver', NULL)", "22023"],
+    ["SELECT * FROM api.purge_letters('connectors_deliver', interval '9 days', NULL)", "22023"],
     ["SELECT * FROM api.redrive_letters('nothing')", "42P01"],
     ["SELECT * FROM api.redrive_letters('connectors_deliver', 20000)", "22023"],
     ["SELECT * FROM api.redrive_letters('connectors_deliver', 10, 0, NULL, 0)", "22023"],
@@ -167,7 +201,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
       `SELECT bool_or(has_function_privilege(role, p.oid, 'EXECUTE')) AS may
         FROM unnest(ARRAY['libredi_api', 'libredi_worker', 'libredi_connectors']) AS role, pg_proc p
         WHERE p.pronamespace = 'api'::regnamespace
-          AND p.proname IN ('letter_fate', 'letters_of', 'dead_letters', 'redrive_letters', 'purge_letters')`,
+          AND p.proname IN ('letter_fate', 'letter_cause', 'letters_of', 'last_letter', 'dead_letters',
+            'redrive_letters', 'purge_letters')`,
     );
     expect(rows).toEqual([{ may: false }]);
   });
@@ -216,9 +251,11 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       // The text of an error can quote a document: only its kind is shown.
       expect(list.out).not.toMatch(/12\.50|a\.csv/);
 
-      expect(run("send", DELIVER).out).toBe(
-        `2300 letters of ${DELIVER} would be sent again. Add --yes to do it.\n`,
-      );
+      const wouldSend = run("send", DELIVER);
+      expect(wouldSend).toMatchObject({ status: 0, err: "" });
+      expect(wouldSend.out).toMatch(/waits.*2300/);
+      expect(wouldSend.out).not.toContain("done");
+      expect(wouldSend.out).toContain("Add --yes to do it.");
       expect((await left()).length).toBe(2301);
       expect(run("send", DELIVER, "--limit", "1", "--yes").out).toBe(
         `1 letters of ${DELIVER} sent again.\n`,
@@ -232,15 +269,46 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       expect(pace.rows[0]?.minutes).toBeLessThan(39);
       expect(await left()).toEqual([delivered]);
 
-      expect(run("purge", DELIVER, "--older-than", "90").out).toContain("Up to 1 letters");
+      // Shown as they would go: not the recent one of the same group and cause.
+      await bury(DELIVER, delivered, { group: "test/other", days: 1, reason: "conflict: b.csv" });
+      expect(run("purge", DELIVER, "--older-than", "90").out).toMatch(/done.*conflict\s*\|\s*1 /);
       expect(run("purge", DELIVER, "--older-than", "90", "--yes").out).toBe(
         `1 letters of ${DELIVER} removed.\n`,
       );
-      expect(await left()).toEqual([]);
+      expect(await left()).toEqual([delivered]);
     }, 60_000);
 
+    it("says how far it went when the database stops answering half-way, and goes on when run again", async () => {
+      const waits = await message("failed");
+      await owner.query(
+        `INSERT INTO pgmq.q_${DELIVER}_dlq (vt, message)
+          SELECT now(), jsonb_build_object('reason', 'refused: x',
+            'message', jsonb_build_object('messageId', $1::text)) FROM generate_series(1, 2500)`,
+        [waits],
+      );
+      // The third batch is refused: a job that no batch may send.
+      await owner.query(
+        `ALTER TABLE pgmq.q_${DELIVER} ADD CONSTRAINT full_disk CHECK (msg_id % 100000 <= 2000) NOT VALID`,
+      );
+      await owner.query(`ALTER TABLE pgmq.q_${DELIVER} ALTER COLUMN msg_id RESTART WITH 100001`);
+      const stopped = run("send", DELIVER, "--yes");
+      await owner.query(`ALTER TABLE pgmq.q_${DELIVER} DROP CONSTRAINT full_disk`);
+      expect(stopped.status).toBe(1);
+      expect(stopped.err).toContain(`2000 letters of ${DELIVER} sent again.`);
+      expect(stopped.err).toContain("the database refused, or does not answer");
+      expect((await left()).length).toBe(500);
+      expect(run("send", DELIVER, "--yes").out).toBe(`500 letters of ${DELIVER} sent again.\n`);
+    }, 60_000);
+
+    it("sends nothing of the steps whose message is to be replayed", async () => {
+      await bury("messages", await message("failed"));
+      expect(run("send", "messages", "--yes")).toMatchObject({
+        status: 0,
+        out: "0 letters of messages sent again.\n",
+      });
+    });
+
     it.each([
-      [["send", "messages", "--yes"], 1],
       [["list", "nothing"], 1],
       [["list"], 2],
       [["drop", DELIVER], 2],
@@ -248,6 +316,8 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       [["list", "a; SELECT 1"], 2],
       [["purge", DELIVER], 2],
       [["purge", DELIVER, "--older-than", "0"], 2],
+      [["purge", DELIVER, "--older-than", "4000"], 2],
+      [["send", DELIVER, "--group", "", "--yes"], 2],
       [["send", DELIVER, "--limit", "ten"], 2],
       [["send", DELIVER, "--older-than", "3"], 2],
       [["send", DELIVER, "--limit"], 2],

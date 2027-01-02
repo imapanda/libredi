@@ -76,6 +76,25 @@ describe("redriving many dead letters", () => {
     expect(rows).toEqual([{ n: 1090, reads: 0 }]);
   });
 
+  it("does not take the letters that fail again meanwhile, nor one that holds no job", async () => {
+    await bury(600);
+    await db.query(`INSERT INTO ${DEAD} (vt, message) VALUES (now(), '{"reason": "by hand"}')`);
+    let pages = 0;
+    const failingAgain: SqlClient = {
+      query: async (text, values) => {
+        // A consumer gives up the jobs as fast as they are sent.
+        if (text === "COMMIT" && ++pages < 20) await bury(100);
+        return db.query(text, values as unknown[]) as never;
+      },
+    };
+    expect(await redrive(failingAgain, QUEUE, { limit: 100_000 })).toBe(600);
+  });
+
+  it("refuses a pace or a limit that is none", async () => {
+    await expect(redrive(db, QUEUE, { perMinute: 0 })).rejects.toThrow(RangeError);
+    await expect(redrive(db, QUEUE, { limit: Number.NaN })).rejects.toThrow(RangeError);
+  });
+
   it("stops at its limit, in the middle of a page too", async () => {
     await bury(700);
     expect(await redrive(db, QUEUE, { limit: 503 })).toBe(503);

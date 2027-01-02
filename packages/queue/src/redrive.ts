@@ -18,7 +18,8 @@ const PAGE = 500;
 
 /**
  * Sends dead letters back to their queue, as new jobs with their attempts counted from 1 again,
- * once the cause is fixed: the oldest first, each looked at once. They are moved by pages of 500,
+ * once the cause is fixed: the oldest first, each looked at once, up to the last there is when it
+ * starts, so that it does not take those that fail again meanwhile. They are moved by pages of 500,
  * each in one transaction: a letter is either back in the queue or still a dead letter, and what
  * stops half-way can be run again. Two at once share the letters. Returns how many were sent back.
  * It reads the dead-letter queue: run it with the role of the queue's consumer or the owner, not one
@@ -34,8 +35,15 @@ export async function redrive(
 ): Promise<number> {
   checkName(queue);
   const limit = options.limit ?? 100;
+  if (!(limit >= 0) || !((options.perMinute ?? 1) > 0)) {
+    throw new RangeError("a redrive has a limit of 0 or more, and sends more than 0 per minute");
+  }
   const dead = queueTable(deadLetterQueue(queue));
   const secondsApart = options.perMinute === undefined ? 0 : 60 / options.perMinute;
+  const { rows: ends } = await client.query<{ last: string }>(
+    `SELECT coalesce(max(msg_id), 0)::text AS last FROM ${dead}`,
+  );
+  const last = ends[0]?.last ?? "0";
   let moved = 0;
   let after = "0";
   while (moved < limit) {
@@ -44,9 +52,10 @@ export async function redrive(
       const { rows } = await client.query<{ msg_id: string; message: DeadLetter }>(
         // By the number, not by the text of the same name that is returned.
         `SELECT letter.msg_id::text AS msg_id, letter.message FROM ${dead} AS letter
-          WHERE letter.msg_id > $1::bigint AND letter.vt <= clock_timestamp()
+          WHERE letter.msg_id > $1::bigint AND letter.msg_id <= $2::bigint
+            AND letter.vt <= clock_timestamp() AND letter.message ? 'message'
           ORDER BY letter.msg_id LIMIT ${PAGE} FOR UPDATE SKIP LOCKED`,
-        [after],
+        [after, last],
       );
       const chosen = rows
         .filter((row) => options.select?.(row.message) ?? true)
@@ -69,9 +78,9 @@ export async function redrive(
       }
       await client.query("COMMIT");
       moved += chosen.length;
-      const last = rows.at(-1);
-      if (last === undefined) break;
-      after = String(last.msg_id);
+      const seen = rows.at(-1);
+      if (seen === undefined) break;
+      after = String(seen.msg_id);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
