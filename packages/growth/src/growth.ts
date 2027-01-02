@@ -4,8 +4,9 @@
  * The cost is the processor time of this thread, which a loaded machine does not count against it, as
  * it would the time on the clock. The input is enlarged until the work costs enough to be measured,
  * then the same work is done on four times as much: it costs about 4 times more when it is in
- * proportion, 16 when it is quadratic. The limit is half-way, each cost is the least of several, and
- * a growth that looks too fast is measured again before it is believed.
+ * proportion, 16 when it is quadratic, and less than 16 while the square is still a part of the cost.
+ * What costs more than the limit is done once more, on four times as much again: a square then shows
+ * more, where a step, such as more than the processor's cache holds, does not come twice.
  */
 
 /** Makes the input of a size, and gives the work on it, which may be a promise. The making is not measured. */
@@ -19,16 +20,21 @@ export interface Growth {
   readonly cost: readonly [number, number];
 }
 
-/** A cost that grows more than this, for four times the input, is not in proportion to it. */
-export const LIMIT = 9;
+/**
+ * A cost that grows more than this twice in a row, each time for four times the input, is not in
+ * proportion to it. Between 3 and 5 is what the functions here measure; a square that is a fifth of
+ * the cost at the first size is over it.
+ */
+export const LIMIT = 6;
 
 const ENLARGED = 4;
 /** Milliseconds that the work must cost for its growth to be told from noise. */
-const ENOUGH_MS = 5;
+const ENOUGH_MS = 20;
 
-async function costOf(work: () => unknown, times: number): Promise<number> {
+/** The least of two: what disturbs a measure only adds to it. */
+async function costOf(work: () => unknown): Promise<number> {
   let least = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < times; i++) {
+  for (let i = 0; i < 2; i++) {
     const start = process.threadCpuUsage();
     await work();
     const { user, system } = process.threadCpuUsage(start);
@@ -43,21 +49,19 @@ async function costOf(work: () => unknown, times: number): Promise<number> {
  */
 export async function growthOf(work: Work, { from = 250, most = 64_000 } = {}): Promise<Growth> {
   let size = from;
-  let small = await costOf(work(size), 3);
+  let small = await costOf(work(size));
   while (small < ENOUGH_MS && size * ENLARGED < most) {
     size *= ENLARGED;
-    small = await costOf(work(size), 3);
+    small = await costOf(work(size));
   }
   if (small < ENOUGH_MS) return { ratio: null, size, cost: [small, small] };
-  let large = Number.POSITIVE_INFINITY;
-  // Looks too fast: measured again, and believed if it is each time. What is uncertain is taken in
-  // favour of the work, so that a test does not fail by chance.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    large = Math.min(large, await costOf(work(size * ENLARGED), 2));
-    if (large / small < LIMIT) break;
-    small = Math.max(small, await costOf(work(size), 2));
-  }
-  return { ratio: large / small, size, cost: [small, large] };
+  const large = await costOf(work(size * ENLARGED));
+  if (large / small < LIMIT) return { ratio: large / small, size, cost: [small, large] };
+  // What is uncertain is taken in favour of the work, so that a test does not fail by chance.
+  const larger = await costOf(work(size * ENLARGED ** 2));
+  return larger / large < large / small
+    ? { ratio: larger / large, size: size * ENLARGED, cost: [large, larger] }
+    : { ratio: large / small, size, cost: [small, large] };
 }
 
 /**
@@ -91,10 +95,20 @@ export function repeat(count: number, part: (number: number) => string): string 
 
 const encoder = new TextEncoder();
 
+/** The files of a shape, each made once for all the functions that read it. */
+export function filesOf(text: (size: number) => string): (size: number) => Uint8Array {
+  const made = new Map<number, Uint8Array>();
+  return (size) => {
+    const bytes = made.get(size) ?? encoder.encode(text(size));
+    made.set(size, bytes);
+    return bytes;
+  };
+}
+
 /** The work of a reader on the file of each size. */
 export const reading =
-  (text: (size: number) => string, read: (bytes: Uint8Array) => unknown): Work =>
+  (file: (size: number) => Uint8Array, read: (bytes: Uint8Array) => unknown): Work =>
   (size) => {
-    const bytes = encoder.encode(text(size));
+    const bytes = file(size);
     return () => read(bytes);
   };

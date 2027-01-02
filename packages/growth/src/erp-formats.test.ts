@@ -13,7 +13,7 @@ import {
   renderXml,
 } from "@libredi/erp-formats";
 import { describe, expect, it } from "vitest";
-import { reading, repeat, tooFast, type Work } from "./growth.ts";
+import { filesOf, reading, repeat, tooFast, type Work } from "./growth.ts";
 
 /*
  * The readers and the writers of the ERP's files, over the shapes that such a file can take.
@@ -89,7 +89,7 @@ describe("reading an ERP file takes a time in proportion to it, with", () => {
     "%s (CSV)",
     async (shape, text) => {
       const read = refused((bytes) => readCsv(csv, { f: bytes }));
-      await inProportion("csv", shape, reading(text, read));
+      await inProportion("csv", shape, reading(filesOf(text), read));
     },
     180_000,
   );
@@ -112,7 +112,7 @@ describe("reading an ERP file takes a time in proportion to it, with", () => {
     "%s (fixed width)",
     async (shape, text) => {
       const read = refused((bytes) => readFixedWidth(fixed, { f: bytes }));
-      await inProportion("fixed", shape, reading(text, read));
+      await inProportion("fixed", shape, reading(filesOf(text), read));
     },
     180_000,
   );

@@ -7,13 +7,13 @@ from the beginning of the file, a search in a list for each of its lines. Such a
 of the samples, and one is enough to hold up a worker.
 
 Each test gives the functions that read a kind of file, or write it, one shape of it, at a size and
-at four times that size, and fails when the second costs more than 9 times the first (in proportion
-it costs 4, the square is 16). `src/growth.ts` says how it measures: the processor time of the
-thread and not the clock, the least of several runs, and sizes that are enlarged until there is
-enough to measure. What is uncertain is taken in favour of the function, so that a loaded machine
-does not fail a test.
+at four times that size. In proportion, the second costs 4 times the first, and the square 16; past
+6 times, it is done once more on four times as much again, and the test fails when it is past 6 times
+again. `src/growth.ts` says how it measures: the processor time of the thread and not the clock, and
+sizes that are enlarged until there is enough to measure. What is uncertain is taken in favour of the
+function, so that a loaded machine does not fail a test.
 
-Work that costs less than 5 ms at the largest size has no growth to measure, and passes: the square
+Work that costs less than 20 ms at the largest size has no growth to measure, and passes: the square
 of that size would take far longer. So that a file refused by mistake at its first line does not pass
 for that reason, the tests check that each shape is read to its end, or refused as it should be, and
 that each function was measured on some of them.

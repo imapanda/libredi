@@ -13,10 +13,14 @@ const spin = (rounds: number) => {
 
 const proportional: Work = (size) => () => spin(size * 2000);
 const sorting: Work = (size) => {
-  const values = Array.from({ length: size }, (_, i) => (i * 7919) % size);
+  const values = Array.from({ length: size * 10 }, (_, i) => (i * 7919) % size);
   return () => values.toSorted((a, b) => a - b);
 };
 const quadratic: Work = (size) => () => spin(size * size);
+/** A square behind work in proportion, which is most of the cost of a small file. */
+const hidden: Work = (size) => () => spin(size * 20_000 + 6 * size * size);
+/** Work in proportion that costs twice as much from a size on, as what no longer fits in a cache. */
+const step: Work = (size) => () => spin(size * (size > 4000 ? 20_000 : 10_000));
 
 describe("the growth of a cost", () => {
   it("is in proportion, or nearly, for work that is", async () => {
@@ -25,12 +29,17 @@ describe("the growth of a cost", () => {
     expect([...measured]).toEqual(["proportional", "sorting"]);
   }, 60_000);
 
-  it("is told when it is the square of the input", async () => {
-    const found = await tooFast({ quadratic, proportional });
-    expect(found).toHaveLength(1);
+  it("is told when it is the square of the input, or a part of it is", async () => {
+    const found = await tooFast({ quadratic, hidden, proportional }, { from: 1000 });
+    expect(found).toHaveLength(2);
     expect(found[0]).toMatch(
       /^quadratic: \d+ cost [\d.]+ ms and \d+ [\d.]+ ms, \d+\.\d times more/,
     );
+    expect(found[1]).toMatch(/^hidden: /);
+  }, 60_000);
+
+  it("is not a step that comes once", async () => {
+    expect(await tooFast({ step }, { from: 4000 })).toEqual([]);
   }, 60_000);
 
   it("does not matter for work that costs nothing at the largest input", async () => {

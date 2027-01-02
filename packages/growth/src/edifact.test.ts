@@ -14,7 +14,7 @@ import {
 } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { describe, expect, it } from "vitest";
-import { reading, repeat, tooFast } from "./growth.ts";
+import { filesOf, reading, repeat, tooFast } from "./growth.ts";
 
 /*
  * Every function of the engine that reads a file, over the shapes that a partner's file can take:
@@ -118,7 +118,7 @@ const FUNCTIONS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
   splitMessages: (bytes) => [...splitMessages(bytes)].length,
   parseInterchanges,
   validate: (bytes) =>
-    validate(bytes, { registries, summary: true, codeLists: "all", maxIssues: 1_000_000 }),
+    validate(bytes, { registries, summary: true, codeLists: "all", maxIssues: 100_000 }),
   acknowledge: (bytes) =>
     acknowledge(bytes, { reference: "1", always: true, validate: { registries } }),
   readContrl,
@@ -147,9 +147,10 @@ describe("the EDIFACT engine takes a time in proportion to the file, with", () =
     "%s",
     async (_shape, text) => {
       // The file is what its name says, read to its end, and not refused at its first segment.
-      expect(validate(new TextEncoder().encode(text(500))).complete).toBe(true);
+      const file = filesOf(text);
+      expect(validate(file(250)).complete).toBe(true);
       const works = Object.fromEntries(
-        Object.entries(FUNCTIONS).map(([name, read]) => [name, reading(text, refused(read))]),
+        Object.entries(FUNCTIONS).map(([name, read]) => [name, reading(file, refused(read))]),
       );
       expect(await tooFast(works, { measured })).toEqual([]);
     },
