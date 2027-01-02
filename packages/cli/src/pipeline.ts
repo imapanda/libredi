@@ -18,6 +18,7 @@ import {
   serializeData,
   validate,
 } from "@libredi/edifact";
+import { EInvoiceError, problemText, writeEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
   readCsv,
@@ -140,6 +141,12 @@ function messagesOf(bytes: Uint8Array): Message[] {
   );
 }
 
+async function all<T>(items: AsyncIterable<T>): Promise<T[]> {
+  const list: T[] = [];
+  for await (const item of items) list.push(item);
+  return list;
+}
+
 /** An EDIFACT file to the files of the ERP format: one document for each message of the file. */
 export async function convertInbound(
   flow: Flow,
@@ -180,8 +187,18 @@ export async function convertInbound(
         return [{ name: flow.outputName, bytes: renderJson(flow.format, outputs) }];
       case "xml":
         return [{ name: flow.outputName, bytes: renderXml(flow.format, outputs) }];
+      case "einvoice":
+        return await all(writeEInvoices(flow.format, () => outputs, outputs.length));
     }
   } catch (error) {
+    if (error instanceof EInvoiceError) {
+      const listed = error.problems.map((problem) => `${problem.code} at ${problemText(problem)}`);
+      const more = error.count - listed.length;
+      throw new ConvertError(
+        "output",
+        `The electronic invoice is not written (${error.count} ${error.count === 1 ? "problem" : "problems"}):\n${listed.join("\n")}${more > 0 ? `\n... and ${more} more` : ""}`,
+      );
+    }
     if (error instanceof FormatError) {
       throw new ConvertError("output", `The ERP file cannot be written: ${error.message}`);
     }

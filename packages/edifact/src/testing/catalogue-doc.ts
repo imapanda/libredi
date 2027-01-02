@@ -315,6 +315,7 @@ The codes and the reasons are stable; the messages may be improved without notic
 | \`TIMEOUT\` | The document took longer than the time limit | Look for a list read again for each item of another one, or for a regular expression with a repetition inside another, such as \`(a+)+\` |
 | \`OUT_OF_MEMORY\` | The document needed more memory than the limit | The same |
 | \`INVALID_MAPPING\` | The mapping is not shaped as [its contract](../contracts/mapping/README.md) says | Check the file against its schema: the field is named |
+| \`CANONICAL_INVALID\` | The mapping ran, and what it gave is not the valid canonical document its \`flow\` names | The message names the place, the rule and the schema ([canonical documents](../contracts/canonical/README.md)). Map the value, or ask for a file that has it |
 | \`INVALID_INPUT\` | The input is not JSON data | A fault of the program that calls the runner |
 | \`WORKER_FAILED\`, \`BUSY\` | The worker stopped, or too many documents wait | Not a fault of the mapping: try again, then see the logs of the translator |
 
