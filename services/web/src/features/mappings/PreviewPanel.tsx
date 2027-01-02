@@ -27,28 +27,42 @@ function parseJson(text: string): Parsed {
   }
 }
 
-/** A JSON value edited as text, written back only while it is valid JSON. */
+/** The texts of fixtures that are not valid JSON yet, by {@link unfinishedKey}. */
+export type Unfinished = ReadonlyMap<string, string>;
+const unfinishedKey = (index: number, part: "input" | "expected") => `${index}-${part}`;
+
+/**
+ * A JSON value edited as text, written back only while it is valid JSON. Until then the page keeps
+ * the text, since it is in no document: it is not lost to a change made elsewhere.
+ */
 function JsonField({
   label,
   value,
+  unfinished,
+  onUnfinished,
   onChange,
 }: {
   label: string;
   value: unknown;
+  /** What was typed, while it is not valid JSON. */
+  unfinished: string | undefined;
+  onUnfinished: (text: string | undefined) => void;
   onChange: (value: unknown) => void;
 }) {
   const mt = useMappingsText();
   const id = useId();
-  const [text, setText] = useState(() => json(value));
-  const [error, setError] = useState<string | undefined>();
-  // A new fixture, or a value changed elsewhere: show it, unless it is what is being typed.
+  const kept = json(value);
+  const [valid, setValid] = useState(kept);
+  // A value changed elsewhere: show it, unless it is what is being typed.
   useEffect(() => {
-    setText((current) => {
+    setValid((current) => {
       const parsed = parseJson(current);
-      return parsed.ok && json(parsed.value) === json(value) ? current : json(value);
+      return parsed.ok && json(parsed.value) === kept ? current : kept;
     });
-    setError(undefined);
-  }, [value]);
+  }, [kept]);
+  const text = unfinished ?? valid;
+  const parsed = unfinished === undefined ? undefined : parseJson(unfinished);
+  const error = parsed?.ok === false ? parsed.message : undefined;
   return (
     <p className="json-field">
       <label htmlFor={id}>{label}</label>
@@ -60,13 +74,12 @@ function JsonField({
         aria-invalid={error === undefined ? "false" : "true"}
         aria-describedby={error === undefined ? undefined : `${id}-error`}
         onChange={(event) => {
-          setText(event.target.value);
-          const parsed = parseJson(event.target.value);
-          if (parsed.ok) {
-            setError(undefined);
-            onChange(parsed.value);
-          } else {
-            setError(parsed.message);
+          const typed = event.target.value;
+          const read = parseJson(typed);
+          onUnfinished(read.ok ? undefined : typed);
+          if (read.ok) {
+            setValid(typed);
+            onChange(read.value);
           }
         }}
       />
@@ -89,6 +102,8 @@ export function PreviewPanel({
   fixtures,
   lowConfidence,
   runner,
+  unfinished,
+  onUnfinished,
   onChangeFixture,
 }: {
   mapping: Mapping;
@@ -96,6 +111,8 @@ export function PreviewPanel({
   /** The keys of the fields with low confidence, such as `rows.unit`. */
   lowConfidence: ReadonlySet<string>;
   runner: PreviewRunner;
+  unfinished: Unfinished;
+  onUnfinished: (unfinished: Unfinished) => void;
   onChangeFixture: (index: number, part: "input" | "expected", value: unknown) => void;
 }) {
   const mt = useMappingsText();
@@ -137,6 +154,15 @@ export function PreviewPanel({
     );
   }
   const position = Math.min(index, fixtures.length - 1);
+  const textOf = (part: "input" | "expected") => ({
+    unfinished: unfinished.get(unfinishedKey(position, part)),
+    onUnfinished: (text: string | undefined) => {
+      const next = new Map(unfinished);
+      if (text === undefined) next.delete(unfinishedKey(position, part));
+      else next.set(unfinishedKey(position, part), text);
+      onUnfinished(next);
+    },
+  });
   return (
     <section className="preview" aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>{mt("mappings.preview.title")}</h2>
@@ -160,12 +186,14 @@ export function PreviewPanel({
           key={`input-${position}`}
           label={mt("mappings.preview.input")}
           value={fixture.input}
+          {...textOf("input")}
           onChange={(value) => onChangeFixture(position, "input", value)}
         />
         <JsonField
           key={`expected-${position}`}
           label={mt("mappings.preview.expected")}
           value={fixture.expected}
+          {...textOf("expected")}
           onChange={(value) => onChangeFixture(position, "expected", value)}
         />
       </div>
@@ -187,7 +215,7 @@ export function PreviewPanel({
           <p className="field-error">
             {differences.length === 1
               ? mt("mappings.preview.failOne")
-              : mt("mappings.preview.fail", { count: String(differences.length) })}
+              : mt("mappings.preview.fail", { count: differences.length })}
           </p>
         )}
       </div>
@@ -248,7 +276,10 @@ export function PreviewPanel({
           {differences.length > 0 && (
             <button
               type="button"
-              onClick={() => onChangeFixture(position, "expected", result.output)}
+              onClick={() => {
+                textOf("expected").onUnfinished(undefined);
+                onChangeFixture(position, "expected", result.output);
+              }}
             >
               {mt("mappings.preview.useOutput")}
             </button>

@@ -34,21 +34,48 @@ revoked or expired*. On a development stack, the bootstrap token is the first on
 - *Your session has ended*: the token expired or was revoked while you worked; sign in again.
 - *The API cannot be reached*: you stay signed in; *Try again* once the API is back.
 
+On every page:
+
+- **The environment** chosen on a page is the one of the next pages, in this tab.
+- **What was read stays** when it cannot be read again: a list keeps what was loaded and chosen in
+  it, and says that it may be out of date.
+- **A long list** of partners, endpoints or flows (more than 10) has a field that finds lines by
+  name, by identifier, by partner or by message, without case nor accents, and shows a hundred
+  lines at a time.
+- **The times** are those of the browser, whose zone the foot of the page gives; the alerts sent by
+  email or webhook give theirs in UTC.
+- **Signing out** of a token kept on the device signs out the other tabs that had it; of a token of
+  one tab, that tab only.
+- **A form that was changed** (a partner, an endpoint, a flow, the alert settings) asks before it is
+  left for a link, another environment or the sign-out. Only the fields you changed are saved: the
+  others stay as they are now, even when someone changed them while the form was open. The settings
+  of an endpoint or a flow count as one field.
+- **An error of a page** stops that page only: it says so, with a button to load it again, and the
+  navigation goes on working.
+
+An error of the API itself gives the id of the request: the log lines of the API have
+it (`reqId`), so the cause can be found in them.
+
 ## Dashboard
 
 Who you are signed in as (the name and role of the token), and whether the API is ready: when it
 is not, the dashboard says which check fails (the database, for example). Everyone sees it.
 
+**What waits for a person** comes first: for each environment of the token, production before
+test, how many messages are to take in hand and how many someone has acknowledged, with a link to
+the *Alerts* page of that environment. It is read again every five minutes.
+
 **Messages of the last 7 days** (#120), per partner and state, in the environment chosen (test
 first): one row per partner by name, and one for the messages from the ERP; a column per state
-that has messages, and the total. Failures are marked. It refreshes every minute
-(`GET /messages/counts`).
+that has messages, and the total. Failures are marked. Each count of a partner leads to those
+messages in the list, from the start of the first day counted. It refreshes every minute (`GET /messages/counts`).
 
 ### The getting-started guide
 
-An administrator whose token has the test environment sees a guide above the service status, until
-it is hidden. Five steps take an empty installation to production, one at a time: the next one is
-marked as the current step, and the later ones say they come after the previous step.
+An administrator whose token has the test environment sees a guide below what waits for a person,
+until it is hidden. Five steps take an empty installation to production, one at a time: the next one
+is marked as the current step, and the later ones say they come after the previous step. Once every
+step is done, they are folded.
 
 1. **A partner**: a name and one identifier in test; with a token that has production, *Also create
    the partner in production* adds its own identifier there, because partners are per environment.
@@ -67,11 +94,14 @@ marked as the current step, and the later ones say they come after the previous 
    ERP format and, outbound, its envelope in the flow's settings, so the worker can run it at
    once. A click again after a lost answer updates that flow instead of making a second one.
 4. **A test message**: inbound, *Send the example file* posts the first file of the example to
-   the intake of test as the flow's partner's, with an idempotency key kept until the file is
-   received, then links to the message, whose page says what happened to it or why it failed.
-   Outbound, the file is the ERP's, and the intake records every file it is sent as a partner's:
-   the guide offers the file to download and names the ERP's endpoint to put it in, the flow's
-   source. When the last test message failed, the step says so and links to it.
+   the intake of test as the flow's partner's, with the partner's own identifier (its GLN, or
+   else its first one) as the sender of the interchange: the worker refuses any other sender.
+   It uses an idempotency key kept until the file is received, then links to the message, whose
+   page says what happened to it or why it failed. The same file sent again is a duplicate, which
+   nothing processes: the step says so and links to the first message, to replay it. Outbound,
+   the file is the ERP's, and the intake records every file it is sent as a partner's: the guide
+   offers the file to download and names the ERP's endpoint to put it in, the flow's source. When
+   the last test message failed, the step says so and links to it.
 5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
    without production sees that production is for an administrator of production.
 
@@ -96,10 +126,14 @@ read-only users do not see the guide.
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
 Everyone sees it.
 
-- **Filters**: the environment (test or production), the state, the partner, a period, or a file
-  name or message id; *Show* applies them, and *Show more* loads the next page. The days of the
-  period are those of your browser's time zone: *Received from* starts at your midnight, and
-  *Received before* stops at the midnight that starts its day.
+- **Filters**: the environment (test or production), the state, the partner by its name (among
+  those of the environment chosen), a period, or a file name or message id; *Show* applies them,
+  and *Show more* loads the next page. The days of the period are those of your browser's time
+  zone: *Received from* starts at your midnight, and *Received before* stops at the midnight that
+  starts its day.
+- **The address holds the filters** (`/messages?environment=production&state=failed`): reload it,
+  keep it, send it to a colleague, and find the same list on the way back from a message. *Show*
+  with the same filters reads the list again, for what came since.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.
@@ -110,7 +144,8 @@ Everyone sees it.
 - Open a message by its file name.
 - **Replay several messages** (#124): those who may replay in the environment of the list
   (operators in test; admins of production there) get a box on each failed, delivered or
-  acknowledged message, and one to select every such message shown.
+  acknowledged message, and one to select every such message shown. A file whose interchanges
+  were partly received has none: it is replayed from its own page, once confirmed.
   - **Limit**: one action takes 100 messages at most; selecting all keeps the newest 100, and
     says so.
   - **Choice**: the versions each message's flow runs now (the default), or one mapping version
@@ -122,7 +157,8 @@ Everyone sees it.
     with the reason of the api (a message that moved on meanwhile, a draft in production). The
     others go on. The page lists each outcome, with a link to each new message.
   - **Retries**: the action has its own key, so sending it again gives back the replays it made
-    instead of making new ones.
+    instead of making new ones. When no answer comes, the page says that the outcome is not
+    known: the same order, sent again, keeps its key.
   - **Audit log**: each replay, and the action with its messages and replays
     (*Messages replayed together*).
   - **Api**: `POST /environments/{environment}/messages/replays`, 30 actions a minute per token
@@ -132,7 +168,9 @@ Everyone sees it.
 
 Everyone sees it; a token sees only the messages of its environments (#122).
 
-- **The facts**: its id, environment, direction, partner, state, size and SHA-256. A duplicate
+- **The facts**: its id, environment, direction, partner, the endpoint it came through, state, size
+  and SHA-256. While the worker has the message in hand, the page reads its state and its history
+  again by itself, every 3 seconds at first and then less and less often. A duplicate
   links to its original, a replay to the message it repeats, and a replayed message to each of
   its replays, with their state. **Processed with**: the flow and the mapping versions (`name vN`)
   of its move to *Mapped*; for a replay, **Replayed with**: the versions it was given. Each move
@@ -140,9 +178,12 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems. It says what to
   do: fix the cause, then replay the message, since the same file sent again is only recorded as
-  a `duplicate` of it. A file refused for its sender (`SENDER_NOT_PARTNER`) also shows the sender
-  its interchanges name (UNB, with its qualifier), read from the file in the browser, to add to
-  the partner's identifiers if it is theirs.
+  a `duplicate` of it. A file one of whose interchanges was processed before, or is in it twice
+  (`INTERCHANGE_RECEIVED_ALREADY`) is the exception: a replay would deliver those again, so the page
+  asks the partner for the new ones, and the replay has to be confirmed. A file refused for its
+  sender (`SENDER_NOT_PARTNER`) also shows the sender its interchanges name (UNB, with its
+  qualifier), read from the file in the browser, to add to the partner's identifiers if it is
+  theirs.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
   from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
   (the default, #439) or a mapping version chosen. A message whose processing stopped
@@ -160,8 +201,9 @@ Four tabs follow; the arrow keys, Home and End move between them.
     move to *Failed* as it was then;
   - each output written and each file delivered;
   - each replay, linked.
-- **File as received**, segment by segment, with the byte where each starts, and *Download the
-  file*. Only the first 2,000 segments are shown. **Problems** (#335) explains each problem in
+- **File as received**, segment by segment, with the byte of the file where each starts, whatever
+  its character set, and *Download the file*. Only the first 2,000 segments are shown.
+  **Problems** (#335) explains each problem in
   plain language: what is wrong, a link to its segment (the row is marked), what was expected
   and found, and what to do, from the catalogue of [validation errors](validation-errors.md):
   - once the worker has validated the file with the rules of its flow, the first ten problems it
@@ -210,6 +252,8 @@ with the promotion of its first flow, which copies it there with its identifiers
   qualifier, or with no qualifier on either side, whatever the scheme. A sender that identifiers
   recorded before this rule name for two partners is refused
   ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)), until each has its own.
+- **Id**: the number the configuration of the connectors names a partner by (`partner`,
+  `sftpGateway.partners`).
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
 
@@ -220,10 +264,22 @@ server, AS2, an HTTP webhook, a mailbox, a local folder. Each belongs to a partn
 Everyone sees them; an administrator creates them.
 
 - Choose the environment, then *New endpoint*: a name, the kind, the partner (or the ERP), and its
-  settings (*Add a setting*: a host, a port, a folder, a user).
-- **Settings never hold a password or a key**: give the name of the secret, which the installation
-  provides. A setting named like a secret (`password`, `apiToken`) with a value is refused, and
-  such settings are shown *(hidden)*.
+  settings. *Change*, on a row, changes the name, the settings, and whether files are received
+  through it; the kind and the partner stay.
+- **Id**: the number the configuration of the connectors gives the endpoint (`id`), which a stored
+  secret needs.
+- **Settings** (#587): the form offers those the connection test reads for the kind (the server,
+  the port, the user, the password or the key, the host key, the folder), and *Largest file
+  accepted* (`maxFileBytes`). Each is saved in the type the connectors take: a port is a number.
+  *Other settings* takes any other one: a text, a number, a yes or no, a secret by its name, or a
+  list or object in JSON. The form says which settings the connection test still needs.
+- **They are not the configuration of the connectors**: files are transferred with
+  `connectors.json`, which names the endpoint by its name ([connectors](connectors.md)). Change
+  both.
+- **Settings never hold a password or a key**: the form asks where the secret is (sealed here, a
+  variable or a file of the connectors) and its name there. A setting named like a secret
+  (`password`, `apiToken`) with a value is refused, and such settings are shown *(hidden)*. After
+  an endpoint is saved with a sealed secret that is not stored yet, the panel that stores it opens.
 - **Secrets** (#397): an administrator stores a password, a private key or a webhook secret of an
   endpoint in its *Secrets* panel. It is sealed at once and never shown again, to anyone; the panel
   lists which fields are set, to which sealing key and since when. The settings name it as
@@ -240,17 +296,37 @@ acknowledgement, its source and destination endpoints, and its chain of mappings
 version. Everyone sees them; an administrator creates them, **in test only**.
 
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
-  CONTRL), the endpoints, then the mapping and its version.
-- **In production, flows are never edited**: they arrive by promotion from test.
+  such as `ORDERS`) and its directory (`D.96A`), validation strict or lenient, the acknowledgement
+  (none or CONTRL, with the endpoint the CONTRLs go to) and the source and destination endpoints.
+  Then what the worker runs (#734):
+  - **the chain of mappings**, each at a version, in the order they run: one for a file of a
+    partner, two for a file of the ERP;
+  - **the ERP format**, the layout of the ERP's file, typed or taken from the format file of a
+    flow's folder ([`contracts/erp-formats`](../contracts/erp-formats/README.md));
+  - **the envelope** of an outbound flow: your identifier, the partner's, the character set.
+- *Change*, on a row, changes all of it but the partner, the direction and the message.
+- **What a flow still needs** is said in the form and in the list: a flow may be saved before it has
+  everything, and the worker fails the messages of a flow it cannot run
+  (`FLOW_NOT_CONFIGURED`). An outbound flow needs its source endpoint too: a file of the ERP finds
+  its flow by the endpoint it comes through.
+- *Disable* stops a flow of test, after a question: the files received until it is enabled again
+  are recorded without a flow and fail, and cannot be replayed afterwards (#680). The list shows
+  which flows are disabled.
+- **In production, flows are never edited**: they arrive by promotion from test. To stop what a
+  partner sends there, disable its endpoint (*Change*, on the Endpoints page): the files received
+  through it are refused and set aside, and have to be released once it is enabled again
+  ([files that keep failing](connectors.md#files-that-keep-failing)).
 
 ### Promotion to production
 
 *Review and promote*, on a flow of test, opens its promotion page (administrators):
 
 1. **The differences with production**, field by field: the endpoints, the rules, the mappings
-   and their versions, then the fields of each mapping that change, with their confidence. A flow
-   not yet in production is created by the promotion.
+   and their versions, each setting that changes by its path (`format.files[0].name`), then what
+   changes in each mapping: its fields, with their confidence and their order (the one of the
+   output), each entry of its lookup tables, its fixtures, its notes and the rest. A flow not yet
+   in production is created by the promotion. A version that cannot be loaded is said, and the
+   flow cannot be promoted then.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
    *Check again* after a fix.
 3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions
@@ -264,6 +340,9 @@ fixtures run as you change it. Everyone can open it: it works on a file of your 
 nothing on the server.
 
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
+  While there are changes that were not downloaded, the console asks before another mapping is
+  opened, another page is shown or you sign out, and the browser asks before the tab is closed.
+  The text of a fixture that is not valid JSON yet is such a change: it is not in the download.
   The editor does not save to the API: the API stores mappings and their versions (`/mappings`),
   and `libredi flow import` creates them from a flow's folder
   ([partner onboarding](partner-onboarding.md)), so put the downloaded file in the flow's folder
@@ -274,6 +353,10 @@ nothing on the server.
 - *Edit* a field: its JSONata expression, with colours, and the place of an error marked with its
   line and column; the functions a mapping may not call are refused as the translator refuses them.
   Change the confidence, the specification and the note in the same panel.
+- **Probable mistakes** (#856): what `libredi lint` finds in a mapping that is valid, such as a name
+  the message does not have, or a comparison that is never true
+  ([the rules](mapping-reference.md#what-the-lint-finds)). Each is under its field, and marked at its
+  place in the expression. They stop nothing: neither the download nor a promotion.
 - **Completion** (#337): as a path is typed, or on Ctrl+Space, the names the input of
   the first fixture has at that place (segments, groups, elements, components); arrows to choose,
   Enter or Tab to insert, Escape to close.
@@ -292,6 +375,10 @@ expiry dates, and whether they are revoked.
 - **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
   empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
   it*. Only a hash of it is kept.
+- **Replace** a token before it expires, or to change a secret: a new one is made with the same
+  name, role and environments, for as many days, and shown once. The old one works for 24 hours
+  more, the time to give the new one to its user, and is then refused
+  (`POST /tokens/{id}/rotation`). Copy the new one before you replace another: it is shown once.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token
@@ -299,7 +386,8 @@ expiry dates, and whether they are revoked.
 
 ## Alerts
 
-Everyone sees it; it shows the environment chosen (production first, when the token has it).
+Everyone sees it; it shows the environment chosen (production first, when the token has it), which
+the address holds (`/alerts?environment=production`).
 
 **What waits for a person** lists the messages of that environment that need someone now: failed,
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link

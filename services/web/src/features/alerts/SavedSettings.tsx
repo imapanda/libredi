@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
-import { ProblemMessage } from "../../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
 import { AlertSettingsForm } from "./AlertSettingsForm.tsx";
 
@@ -40,9 +40,10 @@ export function SavedSettings({ environment }: { environment: EnvironmentKey }) 
   return (
     <section aria-labelledby={`${id}-saved`}>
       <h3 id={`${id}-saved`}>{t("alerts.saved.title")}</h3>
+      <StaleNotice query={settings} />
       {settings.isPending ? (
         <p role="status">{t("alerts.saved.loading")}</p>
-      ) : settings.isError ? (
+      ) : settings.data === undefined ? (
         <ProblemMessage error={settings.error} message="alerts.saved.error" />
       ) : settings.data.savedAt === null ? (
         <p>{t("alerts.saved.none")}</p>
@@ -73,13 +74,11 @@ export function SavedSettings({ environment }: { environment: EnvironmentKey }) 
 function Saved({ settings, savedAt }: { settings: Settings; savedAt: string }) {
   const { t } = useI18n();
   const minutes = (value: number | null) =>
-    value === null
-      ? t("alerts.saved.never")
-      : t("alerts.saved.minutes", { minutes: String(value) });
+    value === null ? t("alerts.saved.never") : t("alerts.saved.minutes", { minutes: value });
   return (
     <>
       <p>{t("alerts.saved.at", { date: savedAt })}</p>
-      <dl>
+      <dl className="details">
         <dt>{t("alerts.saved.failed")}</dt>
         <dd>{settings.failed ? t("alerts.saved.yes") : t("alerts.saved.no")}</dd>
         <dt>{t("alerts.saved.stuck")}</dt>

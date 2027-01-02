@@ -1,10 +1,10 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
+import { Link, lazyRouteComponent, useParams } from "@tanstack/react-router";
+import { Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile, type UnbParty } from "../features/errors/check.ts";
-import { isFileProblem, plainError } from "../features/errors/plain.ts";
+import { isFileProblem, isPartlyReceived, plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
 import { FileProblem } from "../features/message-detail/FileProblem.tsx";
@@ -17,17 +17,25 @@ import { versionLabels } from "../features/message-detail/versions.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
-import { decodeFile, splitSegments } from "../segments.ts";
+import { usePartners } from "../partners.ts";
+import { lastMessagesSearch } from "../search.ts";
+import { splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
+import { FILE_CALL } from "../slow-calls.ts";
 import { ReplayPanel } from "./ReplayPanel.tsx";
 
 type History = Components["schemas"]["MessageHistory"];
 type TabId = "timeline" | "raw" | "documents" | "outputs";
 
 // Loaded when a file is shown: it brings the catalogue of the errors, in two languages.
-const ErrorPanel = lazy(() =>
-  import("../features/errors/ErrorPanel.tsx").then(({ ErrorPanel }) => ({ default: ErrorPanel })),
+const ErrorPanel = lazyRouteComponent(
+  () => import("../features/errors/ErrorPanel.tsx"),
+  "ErrorPanel",
 );
+
+/** The states the worker moves a message out of by itself, and how often the page looks again. */
+const IN_PROGRESS = ["received", "parsed", "validated", "mapped"] as const;
+const REFRESH_MS = 3_000;
 
 /** Segments shown at most: a larger file is downloaded rather than displayed. */
 const SHOWN = 2000;
@@ -115,9 +123,11 @@ function Failure({
       <p className="hint">
         {error.code === "PROCESSING_STOPPED"
           ? dt("detail.failure.stopped")
-          : isFileProblem(error.code)
-            ? dt("detail.failure.fileProblem")
-            : dt("detail.failure.fixThenReplay")}
+          : isPartlyReceived(error)
+            ? dt("detail.failure.partlyReceived")
+            : isFileProblem(error.code)
+              ? dt("detail.failure.fileProblem")
+              : dt("detail.failure.fixThenReplay")}
       </p>
       {error.issues.length > 0 && (
         <p>
@@ -128,6 +138,21 @@ function Failure({
       )}
     </section>
   );
+}
+
+/** A partner by its name: a message names it by its id. */
+function PartnerName({ environment, id }: { environment: string; id: string }) {
+  return usePartners(environment).nameOf(id);
+}
+
+/** The endpoint a file came through, by its name. */
+function EndpointName({ environment, id }: { environment: string; id: string }) {
+  const { api } = useSession();
+  const endpoints = useQuery({
+    queryKey: ["endpoints", environment],
+    queryFn: () => api.listEndpoints({ params: { environment } }),
+  });
+  return endpoints.data?.items.find((endpoint) => endpoint.id === id)?.name ?? id;
 }
 
 /** A panel that needs the history: while it loads, or when it cannot. */
@@ -167,14 +192,28 @@ function MessageDetail({ id }: { id: string }) {
   const message = useQuery({
     queryKey: ["message", id],
     queryFn: () => api.getMessage({ params: { id } }),
+    // Read again while the worker has it: what it becomes shows without a reload.
+    // Less and less often: one that does not move is stuck, and a page may stay open all night.
+    refetchInterval: ({ state: { data, dataUpdateCount } }) =>
+      IN_PROGRESS.some((state) => state === data?.state)
+        ? Math.min(REFRESH_MS * 2 ** Math.floor(dataUpdateCount / 10), 60_000)
+        : false,
   });
   const history = useQuery({
     queryKey: ["message-history", id],
     queryFn: () => api.getMessageHistory({ params: { id } }),
   });
+  // A move of the message is a new line of its history.
+  const state = message.data?.state;
+  const shownState = useRef(state);
+  const readHistory = history.refetch;
+  useEffect(() => {
+    if (shownState.current !== undefined && shownState.current !== state) void readHistory();
+    shownState.current = state;
+  }, [state, readHistory]);
   const content = useQuery({
     queryKey: ["message-content", id],
-    queryFn: () => api.getMessageContent({ params: { id } }),
+    queryFn: () => api.getMessageContent({ params: { id } }, FILE_CALL),
     // The bytes of a message never change.
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -198,7 +237,7 @@ function MessageDetail({ id }: { id: string }) {
 
   // Kept across renders: a tab change must not split and mark 2,000 segments again.
   const segments = useMemo(
-    () => (content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1)),
+    () => (content.data === undefined ? [] : splitSegments(content.data, SHOWN + 1)),
     [content.data],
   );
   const rows = useMemo(
@@ -216,7 +255,8 @@ function MessageDetail({ id }: { id: string }) {
   );
 
   if (message.isPending) return <p role="status">{t("message.loading")}</p>;
-  if (message.isError) return <ProblemMessage error={message.error} message="message.error" />;
+  if (message.data === undefined)
+    return <ProblemMessage error={message.error} message="message.error" />;
   const m = message.data;
   const replays = history.data?.replays ?? [];
   const processed = history.data?.processedWith;
@@ -267,7 +307,7 @@ function MessageDetail({ id }: { id: string }) {
             {t("message.download")}
           </button>
           {segments.length > SHOWN && (
-            <p className="hint">{t("message.truncated", { count: String(SHOWN) })}</p>
+            <p className="hint">{t("message.truncated", { count: SHOWN })}</p>
           )}
           <table className="segments">
             <caption className="visually-hidden">{t("message.raw")}</caption>
@@ -307,7 +347,9 @@ function MessageDetail({ id }: { id: string }) {
     <section>
       <PageHeading title="message.title">{m.fileName ?? t("messages.noFileName")}</PageHeading>
       <p>
-        <Link to="/messages">{t("message.back")}</Link>
+        <Link to="/messages" search={lastMessagesSearch()}>
+          {t("message.back")}
+        </Link>
       </p>
       <dl className="details">
         <dt>{t("messages.column.id")}</dt>
@@ -323,7 +365,21 @@ function MessageDetail({ id }: { id: string }) {
         <dt>{t("message.direction")}</dt>
         <dd>{t(`flows.direction.${m.direction}`)}</dd>
         <dt>{t("messages.column.partner")}</dt>
-        <dd>{m.partnerId ?? t("messages.noPartner")}</dd>
+        <dd>
+          {m.partnerId === null ? (
+            t("messages.noPartner")
+          ) : (
+            <PartnerName environment={m.environment} id={m.partnerId} />
+          )}
+        </dd>
+        {m.endpointId !== null && (
+          <>
+            <dt>{t("message.endpoint")}</dt>
+            <dd>
+              <EndpointName environment={m.environment} id={m.endpointId} />
+            </dd>
+          </>
+        )}
         <dt>{t("messages.column.state")}</dt>
         <dd>{t(`state.${m.state}`)}</dd>
         {processedParts.length > 0 && (
@@ -403,7 +459,8 @@ function MessageDetail({ id }: { id: string }) {
         />
       )}
 
-      <ReplayPanel message={m} />
+      {/* To send back a message that failed is the next thing to do; any other, a rare one. */}
+      {m.state === "failed" && <ReplayPanel message={m} />}
 
       <Tabs
         label={dt("detail.tabs")}
@@ -441,6 +498,7 @@ function MessageDetail({ id }: { id: string }) {
           },
         ]}
       />
+      {m.state !== "failed" && <ReplayPanel message={m} />}
     </section>
   );
 }

@@ -2,10 +2,19 @@ import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { Fragment, useMemo } from "react";
+import { BusyButton } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
-import { compareFlows, compareMappingFields, type DiffField, sameMessage } from "../promotion.ts";
+import {
+  compareFlows,
+  compareMappingFields,
+  compareMappingParts,
+  type DiffRow,
+  type PartChange,
+  sameMessage,
+} from "../promotion.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { SLOW_CALL } from "../slow-calls.ts";
 
@@ -50,10 +59,16 @@ export function PromotionPage() {
     queryFn: () => api.listPartners({ params: { environment: "production" } }),
     enabled: hasProduction,
   });
-  const partnerName = (flow: { partnerId: string }) =>
-    [...(testPartners.data?.items ?? []), ...(productionPartners.data?.items ?? [])].find(
-      (partner) => partner.id === flow.partnerId,
-    )?.name ?? flow.partnerId;
+  const names = useMemo(
+    () =>
+      new Map(
+        [testPartners.data, productionPartners.data].flatMap((data) =>
+          (data?.items ?? []).map(({ id: of, name }) => [of, name] as const),
+        ),
+      ),
+    [testPartners.data, productionPartners.data],
+  );
+  const partnerName = (flow: { partnerId: string }) => names.get(flow.partnerId) ?? flow.partnerId;
   // The gate of the promotion, run by the api without promoting: admins see it at once.
   const check = useQuery({
     queryKey: ["promotion-check", id],
@@ -73,20 +88,21 @@ export function PromotionPage() {
     step,
     before: flowInProduction?.mappings.find((other) => other.mappingId === step.mappingId),
   }));
+  const wanted = steps.flatMap(({ step, before }) => [
+    step,
+    ...(before === undefined ? [] : [before]),
+  ]);
   const versions = useQueries({
-    queries: steps.flatMap(({ step, before }) =>
-      [step, ...(before === undefined ? [] : [before])].map((s) => ({
-        queryKey: ["mapping-version", s.mappingId, s.version],
-        queryFn: () =>
-          api.getMappingVersion({ params: { id: s.mappingId, version: String(s.version) } }),
-        staleTime: Number.POSITIVE_INFINITY,
-      })),
-    ),
+    queries: wanted.map(({ mappingId, version }) => ({
+      queryKey: ["mapping-version", mappingId, version],
+      queryFn: () => api.getMappingVersion({ params: { id: mappingId, version: String(version) } }),
+      staleTime: Number.POSITIVE_INFINITY,
+    })),
   });
-  const document = (mappingId: string, version: number) =>
-    versions.find(
-      (result) => result.data?.mappingId === mappingId && result.data.version === version,
-    )?.data?.document;
+  const versionOf = (of: { readonly mappingId: string; readonly version: number }) =>
+    versions[wanted.findIndex((w) => w.mappingId === of.mappingId && w.version === of.version)];
+  // Nothing is promoted that could not be compared (#688).
+  const compared = versions.every((result) => result.isSuccess);
   const promote = useMutation({
     mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
@@ -141,6 +157,8 @@ export function PromotionPage() {
     no: t("promotion.no"),
   });
   const changes = rows.filter((row) => row.changed).length;
+  const nameOf = (row: DiffRow) =>
+    [t(`promotion.field.${row.field}`), ...(row.path === undefined ? [] : [row.path])].join(" ");
   const refused =
     promote.error instanceof ApiError && promote.error.status === 422
       ? (promote.error.problem?.["promotion"] as Report | undefined)
@@ -159,12 +177,12 @@ export function PromotionPage() {
           ? t("promotion.newInProduction")
           : changes === 0
             ? t("promotion.noChange")
-            : t("promotion.changes", { count: String(changes) })}
+            : t("promotion.changes", { count: changes })}
       </p>
       {partnerCopied && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
       )}
-      <table>
+      <table className="compare">
         <caption className="visually-hidden">{t("promotion.diffCaption")}</caption>
         <thead>
           <tr>
@@ -176,17 +194,27 @@ export function PromotionPage() {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.field} className={row.changed ? "changed" : undefined}>
-              <th scope="row">{t(`promotion.field.${row.field satisfies DiffField}`)}</th>
-              <td>
-                {row.production === undefined ? (
-                  t("promotion.absent")
-                ) : (
-                  <code>{row.production}</code>
+            <tr
+              key={`${row.field}-${row.path ?? ""}`}
+              className={row.changed ? "changed" : undefined}
+            >
+              <th scope="row">
+                {t(`promotion.field.${row.field}`)}
+                {row.path !== undefined && (
+                  <>
+                    {" "}
+                    <code>{row.path}</code>
+                  </>
                 )}
+              </th>
+              <td>
+                <Value
+                  text={row.production}
+                  of={`${nameOf(row)}, ${t("promotion.column.production")}`}
+                />
               </td>
               <td>
-                <code>{row.test}</code>
+                <Value text={row.test} of={`${nameOf(row)}, ${t("promotion.column.test")}`} />
               </td>
               <td>{t(row.changed ? "promotion.changed" : "promotion.same")}</td>
             </tr>
@@ -197,18 +225,27 @@ export function PromotionPage() {
       {steps.map(({ step, before }) => {
         const name =
           mappings.data?.items.find((m) => m.id === step.mappingId)?.name ?? step.mappingId;
-        const after = document(step.mappingId, step.version);
-        if (after === undefined) {
+        const both = [versionOf(step), ...(before === undefined ? [] : [versionOf(before)])];
+        const missing = both.find((version) => version?.isError);
+        if (missing !== undefined) {
+          return (
+            <Fragment key={step.mappingId}>
+              <p>{t("promotion.fieldsOf", { name })}</p>
+              <ProblemMessage error={missing.error} message="promotion.versionError" />
+            </Fragment>
+          );
+        }
+        const [after, old] = both.map((version) => version?.data?.document);
+        if (after === undefined || (before !== undefined && old === undefined)) {
           return (
             <p key={step.mappingId} role="status">
               {t("promotion.fieldsLoading", { name })}
             </p>
           );
         }
-        const changes = compareMappingFields(
-          before === undefined ? undefined : document(before.mappingId, before.version),
-          after,
-        );
+        const changes = compareMappingFields(old, after);
+        // All of a mapping that production's flow does not have is new, its tables included.
+        const parts = compareMappingParts(old ?? {}, after);
         return (
           <section key={step.mappingId} aria-label={t("promotion.fieldsOf", { name })}>
             <h3>
@@ -221,9 +258,9 @@ export function PromotionPage() {
                   })}
             </h3>
             {changes.length === 0 ? (
-              <p>{t("promotion.fieldsSame")}</p>
+              <p>{t(parts.length === 0 ? "promotion.allSame" : "promotion.fieldsSame")}</p>
             ) : (
-              <table>
+              <table className="compare">
                 <caption className="visually-hidden">{t("promotion.fieldsOf", { name })}</caption>
                 <thead>
                   <tr>
@@ -244,8 +281,22 @@ export function PromotionPage() {
                         <code>{change.path}</code>
                       </th>
                       <td>{t(`promotion.change.${change.change}`)}</td>
-                      <td>{change.before === undefined ? "" : <code>{change.before}</code>}</td>
-                      <td>{change.after === undefined ? "" : <code>{change.after}</code>}</td>
+                      <td>
+                        {change.before !== undefined && (
+                          <Value
+                            text={change.before}
+                            of={`${change.path}, ${t("promotion.column.production")}`}
+                          />
+                        )}
+                      </td>
+                      <td>
+                        {change.after !== undefined && (
+                          <Value
+                            text={change.after}
+                            of={`${change.path}, ${t("promotion.column.test")}`}
+                          />
+                        )}
+                      </td>
                       <td>
                         {change.confidenceBefore === change.confidenceAfter
                           ? t(`promotion.confidence.${change.confidenceAfter ?? "unset"}`)
@@ -258,6 +309,7 @@ export function PromotionPage() {
                 </tbody>
               </table>
             )}
+            <PartChanges name={name} parts={parts} />
           </section>
         );
       })}
@@ -275,21 +327,25 @@ export function PromotionPage() {
           ) : check.data !== undefined ? (
             <PromotionRefusal report={check.data} title="promotion.checkFailed" />
           ) : null}
-          <button type="button" disabled={check.isFetching} onClick={() => void check.refetch()}>
+          <BusyButton
+            className="secondary"
+            busy={check.isFetching}
+            onClick={() => void check.refetch()}
+          >
             {t("promotion.checkAgain")}
-          </button>
+          </BusyButton>
         </div>
       )}
       {admin && (
-        <button
-          type="button"
-          disabled={promote.isPending || check.data?.passed !== true}
+        <BusyButton
+          busy={promote.isPending}
+          disabled={check.data?.passed !== true || !compared}
           onClick={() => {
             if (globalThis.confirm(t("promotion.confirm", { name: flow.name }))) promote.mutate();
           }}
         >
           {t("flows.promote")}
-        </button>
+        </BusyButton>
       )}
       <div aria-live="polite">
         {promote.isPending && <p role="status">{t("promotion.promoting")}</p>}
@@ -300,6 +356,77 @@ export function PromotionPage() {
         )}
       </div>
     </section>
+  );
+}
+
+/** What fits a cell: a longer value, such as all the settings of a flow, is shown when asked. */
+const SHORT = 200;
+
+/** A value of one side of the comparison; `of` says which, where a button is read out of its table. */
+function Value({ text, of }: { text: string | undefined; of: string }) {
+  const { t } = useI18n();
+  if (text === undefined) return t("promotion.absent");
+  if (text.length <= SHORT) return <code>{text}</code>;
+  return (
+    <details>
+      <summary>
+        {t("promotion.show")}
+        <span className="visually-hidden">{` ${of}`}</span>
+      </summary>
+      <code>{text}</code>
+    </details>
+  );
+}
+
+/** Shown at most: a lookup table may have thousands of entries. */
+const MOST_PARTS = 200;
+
+/** What changes in a mapping besides its fields: its tables, its fixtures, the rest. */
+function PartChanges({ name, parts }: { name: string; parts: readonly PartChange[] }) {
+  const { t } = useI18n();
+  if (parts.length === 0) return null;
+  return (
+    <>
+      <table className="compare">
+        <caption className="visually-hidden">{t("promotion.partsOf", { name })}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t("promotion.column.part")}</th>
+            <th scope="col">{t("partners.column.name")}</th>
+            <th scope="col">{t("promotion.column.change")}</th>
+            <th scope="col">{t("promotion.column.production")}</th>
+            <th scope="col">{t("promotion.column.test")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {parts.slice(0, MOST_PARTS).map((change) => (
+            <tr key={`${change.part}-${change.name}`}>
+              <td>{t(`promotion.part.${change.part}`)}</td>
+              <th scope="row">
+                <code>{change.name}</code>
+              </th>
+              <td>{t(`promotion.change.${change.change}`)}</td>
+              <td>
+                {change.before !== undefined && (
+                  <Value
+                    text={change.before}
+                    of={`${change.name}, ${t("promotion.column.production")}`}
+                  />
+                )}
+              </td>
+              <td>
+                {change.after !== undefined && (
+                  <Value text={change.after} of={`${change.name}, ${t("promotion.column.test")}`} />
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {parts.length > MOST_PARTS && (
+        <p>{t("promotion.partsMore", { shown: MOST_PARTS, count: parts.length })}</p>
+      )}
+    </>
   );
 }
 

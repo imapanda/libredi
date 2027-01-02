@@ -1,7 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { App } from "./App.tsx";
 import { VALID } from "./features/errors/fixtures.ts";
 import { LANGUAGES } from "./i18n/i18n.tsx";
@@ -44,9 +44,10 @@ function problems(root: ParentNode): string[] {
     if (tabindex !== null && Number(tabindex) > 0) found.push(`${name}: positive tabindex`);
     if (tabindex !== "-1") continue;
     const target =
-      element.matches("h1, h2, h3, main, tr, [role='tab'], [role='tabpanel']") ||
-      element.classList.contains("bulk-result");
-    // A roving tab, a row the links of the error panel lead to, a heading or a region that takes
+      element.matches(
+        "h1, h2, h3, main, tr, th, [role='tab'], [role='tabpanel'], [role='status'], [role='status'] *",
+      ) || element.classList.contains("bulk-result");
+    // A roving tab, a row the links of the error panel lead to, a heading, a status or a region that takes
     // the focus by script: reachable by a link or by arrows, not by Tab, on purpose.
     if (!target) found.push(`${name}: out of the tab order`);
   }
@@ -63,6 +64,27 @@ describe("the focus after a navigation", () => {
     await screen.findByRole("heading", { level: 1, name: t["nav.dashboard"] });
     await user.click(screen.getByRole("link", { name }));
     const heading = await screen.findByRole("heading", { level: 1, name });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+});
+
+describe("the focus when the browser loads a page", () => {
+  it("stays at the top, where the skip link is, until someone uses the page", async () => {
+    const api = fakeApi();
+    sessionStorage.setItem("libredi.token", api.add("reader", "viewer"));
+    const activation = { hasBeenActive: false, isActive: false };
+    Object.defineProperty(navigator, "userActivation", { value: activation, configurable: true });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "userActivation");
+    });
+    const history = createMemoryHistory({ initialEntries: ["/partners"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    await screen.findByRole("heading", { level: 1, name: "Partners" });
+    expect(document.activeElement).toBe(document.body);
+
+    activation.hasBeenActive = true;
+    await userEvent.setup().click(screen.getByRole("link", { name: "Messages" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Messages" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 });

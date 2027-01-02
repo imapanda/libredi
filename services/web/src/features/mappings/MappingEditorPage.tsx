@@ -1,6 +1,9 @@
+import type { Finding } from "@libredi/mapping";
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Document } from "yaml";
+import { useFocusNext } from "../../focus.tsx";
 import { PageHeading } from "../../PageHeading.tsx";
+import { mayDiscard, useUnsavedGuard } from "../../unsaved.ts";
 import { contextValues, forEachChain, type PathTree, pathTree, suggest } from "./completion.ts";
 import {
   changeField,
@@ -16,12 +19,14 @@ import {
 } from "./document.ts";
 // A copy of contracts/mapping/examples/order-to-csv.mapping.yaml: the image is built without contracts/.
 import example from "./example.mapping.yaml?raw";
-import { FieldPanel, FieldTable } from "./FieldTable.tsx";
+import { FILTER_ID, FieldPanel, FieldTable, FindingList, fieldButtonId } from "./FieldTable.tsx";
 import { useMappingsText } from "./messages.ts";
-import { PreviewPanel } from "./PreviewPanel.tsx";
+import { PreviewPanel, type Unfinished } from "./PreviewPanel.tsx";
 import { createPreviewRunner, type PreviewRunner } from "./preview.ts";
 import { localFileStore, type MappingStore } from "./store.ts";
 import "./mappings.css";
+
+const LINT_AFTER_MS = 400;
 
 interface Open {
   readonly name: string;
@@ -50,6 +55,12 @@ export function MappingEditorPage({
   const [open, setOpen] = useState<Open | undefined>();
   const [fileError, setFileError] = useState<string | undefined>();
   const [selected, setSelected] = useState<string | undefined>();
+  const focusNext = useFocusNext();
+  /** What was typed in the fixtures and is not JSON yet: a change too, which no download has. */
+  const [unfinished, setUnfinished] = useState<Unfinished>(new Map());
+  // The only copy of the changes is in this page until they are downloaded (#591).
+  const unsaved = open !== undefined && (open.changed || unfinished.size > 0);
+  useUnsavedGuard(unsaved ? mt("mappings.file.discard") : undefined);
 
   const data = useMemo(() => (open ? mappingData(open.document) : undefined), [open]);
   const problems = useMemo(() => (data ? validateMapping(data) : []), [data]);
@@ -61,6 +72,36 @@ export function MappingEditorPage({
     [rows],
   );
   const row = rows.find((candidate) => candidate.key === selected);
+  const [found, setFound] = useState<readonly Finding[]>([]);
+  useEffect(() => {
+    // One that does not follow the contract is not read: what is wrong with it is said already.
+    if (mapping === undefined || problems.length > 0) return;
+    let current = true;
+    // After a pause longer than that of the preview, which answers what was just typed.
+    const timer = setTimeout(() => {
+      runner.lint(mapping).then(
+        (findings) => {
+          if (current && findings !== undefined) setFound(findings);
+        },
+        // It is a help: without it, the editor is as it was.
+        () => {},
+      );
+    }, LINT_AFTER_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [mapping, problems, runner]);
+  // What was found in an expression says nothing of the one that replaced it.
+  const findings = useMemo(() => {
+    const expressions = new Map(rows.map((one) => [one.key, one.expression ?? one.forEach]));
+    return found.filter(
+      ({ field, expression }) =>
+        field === null ||
+        (expressions.has(field) &&
+          (expression === undefined || expression === expressions.get(field))),
+    );
+  }, [found, rows]);
 
   // Completion of the input paths: the names of the input of the first fixture, from where the
   // field being edited reads it (inside the forEach around it).
@@ -92,7 +133,10 @@ export function MappingEditorPage({
       return;
     }
     setFileError(undefined);
+    if (!mayDiscard()) return;
     setSelected(undefined);
+    setUnfinished(new Map());
+    setFound([]);
     setOpen({ name, document: parsed.document, changed: false });
   };
   const change = (next: (document: Document) => Document) =>
@@ -126,9 +170,15 @@ export function MappingEditorPage({
           <button
             type="button"
             onClick={() => {
+              const { name, document } = open;
+              // A change made while it was being saved is not in the file.
               void store
-                .save({ name: open.name, text: serializeMapping(open.document) })
-                .then(() => setOpen((current) => current && { ...current, changed: false }));
+                .save({ name, text: serializeMapping(document) })
+                .then(() =>
+                  setOpen((current) =>
+                    current?.document === document ? { ...current, changed: false } : current,
+                  ),
+                );
             }}
           >
             {mt("mappings.file.download")}
@@ -146,7 +196,7 @@ export function MappingEditorPage({
         <>
           <p>
             {mt("mappings.file.name", { name: open.name })}
-            {open.changed && (
+            {unsaved && (
               <>
                 {" "}
                 <span className="badge">{mt("mappings.file.unsaved")}</span>
@@ -157,8 +207,8 @@ export function MappingEditorPage({
             {mt("mappings.summary", {
               name: typeof data["name"] === "string" ? data["name"] : open.name,
               version: String(data["version"] ?? "?"),
-              fields: String(rows.length),
-              low: String(low.size),
+              fields: rows.length,
+              low: low.size,
             })}
           </p>
           <div role="status" aria-labelledby={`${id}-contract`}>
@@ -185,17 +235,37 @@ export function MappingEditorPage({
               </>
             )}
           </div>
+          <div role="status">
+            {findings.length > 0 && (
+              <p>{mt("mappings.findings.count", { count: findings.length })}</p>
+            )}
+          </div>
+          {findings.length > 0 && <p className="hint">{mt("mappings.findings.hint")}</p>}
+          <FindingList
+            label={mt("mappings.findings.label")}
+            findings={findings.filter(({ field }) => field === null)}
+          />
           <div className="mapping-columns">
             <div>
-              <FieldTable rows={rows} selected={selected} onSelect={setSelected} />
+              <FieldTable
+                rows={rows}
+                findings={findings}
+                selected={selected}
+                onSelect={setSelected}
+              />
               {row && (
                 <FieldPanel
                   key={row.key}
                   row={row}
+                  findings={findings.filter(({ field }) => field === row.key)}
                   onChange={(fieldChange: FieldChange) =>
                     change((document) => changeField(document, row.path, fieldChange))
                   }
-                  onClose={() => setSelected(undefined)}
+                  onClose={() => {
+                    setSelected(undefined);
+                    // A field the filter no longer shows has no button: then the filter itself.
+                    focusNext(fieldButtonId(row.key), FILTER_ID);
+                  }}
                   {...(complete === undefined ? {} : { complete })}
                 />
               )}
@@ -205,6 +275,8 @@ export function MappingEditorPage({
               fixtures={cases}
               lowConfidence={low}
               runner={runner}
+              unfinished={unfinished}
+              onUnfinished={setUnfinished}
               onChangeFixture={(index, part, value) =>
                 change((document) => changeFixture(document, index, part, value))
               }

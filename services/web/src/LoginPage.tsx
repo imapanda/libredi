@@ -1,11 +1,13 @@
 import { ApiError } from "@libredi/api-client";
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { BusyButton } from "./focus.tsx";
 import { useI18n } from "./i18n/i18n.tsx";
 import { LanguageSelect } from "./LanguageSelect.tsx";
 import { LicenceFooter } from "./LicenceFooter.tsx";
 import { useSession } from "./session.tsx";
 
-export function LoginPage() {
+/** The sign-in. `returned`: shown in place of the console, whose focus went with it. */
+export function LoginPage({ returned = false }: { returned?: boolean }) {
   const { t } = useI18n();
   const { signIn, ended } = useSession();
   const id = useId();
@@ -13,12 +15,17 @@ export function LoginPage() {
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<"login.invalid" | "login.unreachable" | undefined>();
   const [pending, setPending] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (returned) heading.current?.focus();
+  }, [returned]);
   useEffect(() => {
     document.title = t("app.pageTitle", { page: t("login.title") });
   }, [t]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (pending) return;
     setPending(true);
     setError(undefined);
     try {
@@ -36,7 +43,9 @@ export function LoginPage() {
       <h1>{t("app.name")}</h1>
       <LanguageSelect />
       <form onSubmit={submit} aria-labelledby={`${id}-title`}>
-        <h2 id={`${id}-title`}>{t("login.title")}</h2>
+        <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
+          {t("login.title")}
+        </h2>
         {ended === "expired" && error === undefined && <p role="status">{t("login.expired")}</p>}
         <p id={`${id}-intro`}>{t("login.intro")}</p>
         <label htmlFor={`${id}-token`}>{t("login.token")}</label>
@@ -63,9 +72,9 @@ export function LoginPage() {
         <p id={`${id}-remember-hint`} className="hint">
           {t("login.rememberHint")}
         </p>
-        <button type="submit" disabled={pending}>
+        <BusyButton type="submit" busy={pending}>
           {pending ? t("login.submitting") : t("login.submit")}
-        </button>
+        </BusyButton>
         {error !== undefined && <p role="alert">{t(error)}</p>}
       </form>
       <LicenceFooter about={false} />

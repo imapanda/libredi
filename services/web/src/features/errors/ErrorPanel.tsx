@@ -145,11 +145,11 @@ export function ErrorPanel({
         <>
           <p role="status">
             {et("errors.counts", {
-              errors: String(check.errorCount),
-              warnings: String(check.warningCount),
+              errors: check.errorCount,
+              warnings: check.warningCount,
             })}
             {check.issues.length < check.issueCount &&
-              ` ${et("errors.more", { shown: String(check.issues.length), count: String(check.issueCount) })}`}
+              ` ${et("errors.more", { shown: check.issues.length, count: check.issueCount })}`}
           </p>
           {!check.complete && <p>{et("errors.incomplete")}</p>}
           <ul className="problems">

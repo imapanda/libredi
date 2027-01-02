@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import type { Finding } from "@libredi/mapping";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Suggestion } from "./completion.ts";
 import type { Confidence, FieldChange, FieldRow } from "./document.ts";
 import { ExpressionEditor } from "./ExpressionEditor.tsx";
@@ -25,19 +26,32 @@ export function Code({ source }: { source: string }) {
   );
 }
 
+/** The id of the filter of the fields: where the focus goes when the field edited is filtered out. */
+export const FILTER_ID = "fields-filter";
+
 /** The fields of the mapping, one row each, with a button to edit each one. */
 export function FieldTable({
   rows,
+  findings,
   selected,
   onSelect,
 }: {
   rows: readonly FieldRow[];
+  /** What the lint found, each under its field. */
+  findings: readonly Finding[];
   selected: string | undefined;
   onSelect: (key: string) => void;
 }) {
   const mt = useMappingsText();
-  const filterId = useId();
+  const filterId = FILTER_ID;
   const [onlyLow, setOnlyLow] = useState(false);
+  const byField = useMemo(() => {
+    const map = new Map<string | null, Finding[]>();
+    for (const finding of findings) {
+      map.set(finding.field, [...(map.get(finding.field) ?? []), finding]);
+    }
+    return map;
+  }, [findings]);
   const shown = onlyLow ? rows.filter((row) => row.confidence === "low") : rows;
   return (
     <section aria-labelledby={`${filterId}-title`}>
@@ -76,6 +90,7 @@ export function FieldTable({
                 <th scope="row" className={`depth-${Math.min(row.path.length - 1, 4)}`}>
                   <button
                     type="button"
+                    id={fieldButtonId(row.key)}
                     className="link-button"
                     aria-label={mt("mappings.edit", { field: row.key })}
                     onClick={() => onSelect(row.key)}
@@ -91,6 +106,10 @@ export function FieldTable({
                   ) : (
                     mt("mappings.kind.group")
                   )}
+                  <FindingList
+                    label={mt("mappings.findings.labelOf", { field: row.key })}
+                    findings={byField.get(row.key) ?? []}
+                  />
                 </td>
                 <td>
                   {row.confidence === undefined ? (
@@ -122,14 +141,34 @@ export function FieldTable({
   );
 }
 
+/** What the lint found, in its own words, which are English. */
+export function FindingList({ label, findings }: { label: string; findings: readonly Finding[] }) {
+  if (findings.length === 0) return null;
+  return (
+    <ul className="findings" aria-label={label}>
+      {findings.map(({ rule, field, message, position }) => (
+        <li key={`${rule}-${field}-${position}-${message}`} lang="en">
+          {message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The id of the button that opens a field, for the focus to come back to it. */
+export const fieldButtonId = (key: string) => `field-${key}`;
+
 /** The editor of one field: its expression, confidence, specification and note. */
 export function FieldPanel({
   row,
+  findings,
   onChange,
   onClose,
   complete,
 }: {
   row: FieldRow;
+  /** What the lint found in this field. */
+  findings: readonly Finding[];
   /** The names of the input to offer in the expression, when there is an input to read them from. */
   complete?: (text: string, caret: number, explicit: boolean) => Suggestion | undefined;
   onChange: (change: FieldChange) => void;
@@ -154,6 +193,7 @@ export function FieldPanel({
         <ExpressionEditor
           label={mt("mappings.editor.expression")}
           value={row.expression ?? ""}
+          findings={findings}
           onChange={(expression) => onChange({ expression })}
           {...(complete === undefined ? {} : { complete })}
         />
@@ -161,6 +201,7 @@ export function FieldPanel({
         <ExpressionEditor
           label={mt("mappings.editor.forEach")}
           value={row.forEach ?? ""}
+          findings={findings}
           onChange={(forEach) => onChange({ forEach })}
           {...(complete === undefined ? {} : { complete })}
         />

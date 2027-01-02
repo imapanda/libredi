@@ -1,6 +1,11 @@
 import type { Components } from "@libredi/contracts/api";
 import { describe, expect, it } from "vitest";
-import { compareFlows, compareMappingFields, sameMessage } from "./promotion.ts";
+import {
+  compareFlows,
+  compareMappingFields,
+  compareMappingParts,
+  sameMessage,
+} from "./promotion.ts";
 
 type Flow = Components["schemas"]["Flow"];
 const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
@@ -75,6 +80,26 @@ describe("compareFlows", () => {
     );
     expect(rows.find((row) => row.field === "settings")?.changed).toBe(false);
   });
+
+  it("names each setting that changes, rather than the whole format twice", () => {
+    const settings = (name: string, more = {}) => ({
+      format: { format: "csv", files: [{ name, columns: ["a", "b"] }], ...more },
+    });
+    const rows = compareFlows(
+      flow({ settings: settings("new.csv", { separator: ";" }) }),
+      flow({ settings: { ...settings("old.csv"), fileNames: "as-configured" } }),
+      context,
+    );
+    expect(
+      rows.flatMap(({ field, path, production, test }) =>
+        field === "settings" ? [[path, production, test]] : [],
+      ),
+    ).toEqual([
+      ["format.files[0].name", "old.csv", "new.csv"],
+      ["format.separator", undefined, ";"],
+      ["fileNames", "as-configured", undefined],
+    ]);
+  });
 });
 
 describe("sameMessage", () => {
@@ -128,5 +153,103 @@ describe("compareMappingFields", () => {
     expect(
       compareMappingFields(undefined, doc({ a: { expression: "x" } })).map((c) => c.change),
     ).toEqual(["added"]);
+  });
+});
+
+describe("compareMappingParts (#688)", () => {
+  const before = {
+    name: "orders in",
+    version: 1,
+    description: "Orders",
+    lookups: { units: { PCE: "EA", KGM: "KG" }, customers: { A: 1 } },
+    fields: {
+      unit: { expression: "x", note: "checked by the ERP team" },
+      qty: { expression: "y" },
+    },
+    fixtures: [
+      { name: "one line", input: { a: 1 }, expected: { b: 1 } },
+      { name: "the one that failed", input: {}, expected: {} },
+    ],
+  };
+
+  it("lists each entry of a table, each fixture, the notes and the rest that differ", () => {
+    const after = {
+      ...before,
+      version: 2,
+      description: "Orders, revised",
+      lookups: { units: { PCE: "BOX", KGM: "KG", LTR: "L" } },
+      fields: { ...before.fields, unit: { expression: "x", note: "to check" } },
+      fixtures: [{ ...before.fixtures[0], expected: { b: 2 } }, { name: "two lines" }],
+    };
+    expect(compareMappingParts(before, after)).toEqual([
+      {
+        part: "other",
+        name: "description",
+        change: "changed",
+        before: "Orders",
+        after: "Orders, revised",
+      },
+      { part: "fixture", name: "one line", change: "changed" },
+      { part: "fixture", name: "two lines", change: "added" },
+      { part: "fixture", name: "the one that failed", change: "removed" },
+      { part: "lookup", name: "units.PCE", change: "changed", before: "EA", after: "BOX" },
+      { part: "lookup", name: "units.LTR", change: "added", after: "L" },
+      { part: "lookup", name: "customers.A", change: "removed", before: "1" },
+      {
+        part: "annotation",
+        name: "unit",
+        change: "changed",
+        before: '{"note":"checked by the ERP team"}',
+        after: '{"note":"to check"}',
+      },
+    ]);
+  });
+
+  it("finds nothing in the same mapping under another version, in another order of its keys", () => {
+    const { lookups, ...others } = before;
+    const same = { lookups: { customers: { A: 1 }, units: { KGM: "KG", PCE: "EA" } }, ...others };
+    expect(compareMappingParts(before, { ...same, version: 9 })).toEqual([]);
+  });
+
+  it("says that the fields are in another order, which is the order of the output", () => {
+    const field = { expression: "x" };
+    const line = (...names: string[]) => Object.fromEntries(names.map((name) => [name, field]));
+    const one = { fields: { a: field, b: field, c: field, rows: { fields: line("x", "y", "z") } } };
+    const two = {
+      fields: { a: field, c: field, new: field, b: field, rows: { fields: line("z", "y", "x") } },
+    };
+    expect(compareMappingParts(one, two)).toEqual([
+      { part: "order", name: "fields", change: "changed", before: "b, c", after: "c, b" },
+      {
+        part: "order",
+        name: "rows.fields",
+        change: "changed",
+        before: "x, y, z",
+        after: "z, y, x",
+      },
+    ]);
+    // A field added or removed moves none of the others.
+    expect(compareMappingParts(one, { fields: { b: field, rows: one.fields.rows } })).toEqual([]);
+  });
+
+  it("shows the tables of a mapping that is new", () => {
+    expect(compareMappingParts({}, { lookups: { units: { PCE: "BOX" } } })).toEqual([
+      { part: "lookup", name: "units.PCE", change: "added", after: "BOX" },
+    ]);
+  });
+
+  it("keeps apart two fixtures of one name, and two entries that dots would make one", () => {
+    const one = { lookups: { "a.b": { c: 1 } }, fixtures: [{ name: "x" }, { name: "x", a: 1 }] };
+    const two = { lookups: { a: { "b.c": 1 }, empty: {} }, fixtures: [{ name: "x" }] };
+    expect(compareMappingParts(one, two).map(({ name, change }) => [name, change])).toEqual([
+      ["x (2)", "removed"],
+      ['a["b.c"]', "added"],
+      ["empty", "added"],
+      ['a.b["c"]', "removed"],
+    ]);
+  });
+
+  it("does not stop at a document that is not what the contract says", () => {
+    expect(compareMappingParts({ lookups: [1], fixtures: "none" }, { lookups: null })).toEqual([]);
   });
 });

@@ -11,7 +11,7 @@ It has two layers, so that the browser preview runs exactly what the translator 
 
 | Import | Runs in | What it does |
 | --- | --- | --- |
-| `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
+| `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture; `lintMapping` reads a mapping for [mistakes](../../docs/mapping-reference.md#what-the-lint-finds); `unreadBy` lists what it does not read of a document |
 | `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
 ```ts
@@ -25,9 +25,13 @@ const same = await pool.run(mapping, input); // the translator
 await pool.close();
 ```
 
-Both throw a `MappingError` with a `code`, a `message`, the output `field` being computed (such as
-`lines[2].unit`) and the `position` in the expression when JSONata gives one. Nothing partial is
-kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
+Both throw a `MappingError`, and nothing partial is kept. It has a `code`, a `message` made to be
+acted on, the output `field` being computed (such as `lines[2].unit`) and the `position` in its
+expression; and, when they are known, the `limit` that was reached, the `reason` an expression
+failed, the `expression` itself, the part of it that `reads` the value at fault, and the value
+`found`, 32 characters of it at most ([ADR 14](../../docs/adr/0014-what-errors-logs-and-alerts-quote.md)).
+[Errors of a mapping](../../docs/validation-errors.md#errors-of-a-mapping) lists the codes and the
+reasons, which are stable. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 ([CLI](../cli/README.md#libredi-test)).
 
 ## What a mapping cannot do
@@ -58,7 +62,7 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 | `residentMb` (pool of processes, on Linux) | `memoryMb` + 160 MiB | The whole memory of a worker process, heap or not | `OUT_OF_MEMORY` |
 
 The last three of `limits` are checked before anything is parsed: the api compiles a mapping it is
-given in its own thread.
+given in a process beside its own, one at a time.
 
 What an expression reads counts as what it builds: a text of more than `maxStringLength` in the
 input fails the field that reads it, even to copy it. `maxValueSize` is twice the largest input the
@@ -143,10 +147,8 @@ as `processUrl`, or that of `worker.ts` as `workerUrl`. `heapUsed()` asks each w
 
 ### What is refused before a run
 
-An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
-is not one, or a function given as a value, such as `$string` without parentheses)
-`EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`. What the runner is
-given is checked too, so that a mistake of the caller gets a message rather than a `TypeError`:
+An expression that does not parse is `INVALID_EXPRESSION`. What the runner is given is checked too,
+so that a mistake of the caller gets a message rather than a `TypeError`:
 
 - a mapping that is not shaped as [`contracts/mapping`](../../contracts/mapping/README.md) says
   (no `fields`, a field with both an expression and fields, an expression that is not text, a lookup
@@ -162,6 +164,16 @@ given is checked too, so that a mistake of the caller gets a message rather than
 - **Expressions are compiled once** per mapping and per worker (each worker keeps its last 32
   mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
   input, `$root`, `$lookups` and `$index` as bindings.
+- **The functions that Libredi adds** to JSONata's (`library.ts`) are those of the
+  [contract](../../contracts/mapping/README.md#functions-of-libredi): the tests compare them with the
+  reference evaluator, which has its own, on random values.
+- **The lint says nothing of what it does not know** (`lint.ts`, `shape.ts`). It follows the paths of
+  an expression on the canonical schema, on the form of the names of EDIFACT, or on the names of the
+  fixtures; past a wildcard, a transform or a function that gives anything, it stops.
+- **An error is explained where it is caught**, from the text of the expression. JSONata gives the
+  position of the outermost call with the name of the innermost one, and quotes the value whole: the
+  runner keeps the last step that ended, which tells which call was being made, and writes the
+  message itself (`explain.ts`).
 - **The lookup tables are copied and frozen** when a mapping is compiled (#539): the transform
   operator, with `$clone` bound to a function that gives its argument, would otherwise change
   them in place for the documents that follow. A write to them fails the document; the caller's

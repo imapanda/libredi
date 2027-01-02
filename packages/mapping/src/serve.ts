@@ -115,7 +115,7 @@ export function createHandler(limits: Limits, spent?: () => number): Handler {
         // for promises, so once the event loop turns nothing of it is left: the worker then
         // says it is free, and the next document has its whole time.
         await new Promise((resolve) => setImmediate(resolve));
-        return { id: job.id, ok: false, error: toMappingError(thrown, null, limits).toData() };
+        return { id: job.id, ok: false, error: toMappingError(thrown, limits).toData() };
       }
     },
     stats: () => ({ stats: { compiled: cache.size } }),

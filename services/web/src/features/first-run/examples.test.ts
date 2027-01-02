@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canonicalJson, EXAMPLES, readMapping } from "./examples.ts";
+import { checkInPlace } from "../errors/check-in-place.ts";
+import { canonicalJson, EXAMPLES, readMapping, sentBy } from "./examples.ts";
 
 // vitest runs from services/web.
 const repository = join(process.cwd(), "../..");
@@ -62,6 +63,33 @@ describe("the bundled examples", () => {
         expect(mapping.text).toContain(`name: ${name}`);
       }
     }
+  });
+
+  it("are sent by the partner of the installation, as a file the gateway reads (#666)", () => {
+    const text = EXAMPLES[0]?.fixture.text ?? "";
+    const senderOf = (sender: { value: string; qualifier: string }) => {
+      const check = checkInPlace(new TextEncoder().encode(sentBy(text, sender)));
+      // Its characters are those its UNB announces, and it is read whole.
+      expect(check).toMatchObject({ ok: true, errorCount: 0 });
+      const { id, qualifier } = (check.ok ? check.senders?.[0] : undefined) ?? {};
+      return { value: id, qualifier: qualifier ?? "" };
+    };
+    for (const sender of [
+      { value: "9520000000042", qualifier: "14" },
+      { value: "00000000000000", qualifier: "" },
+      // The service characters of a value are released, and lowercase needs UNOC.
+      { value: "O'BRIEN+CO:1?", qualifier: "ZZ" },
+      { value: "retailer", qualifier: "ZZZ" },
+      // The file is sent in UTF-8: one that is not ASCII says so, and keeps its 35 characters.
+      { value: "M\u00fcller", qualifier: "ZZZ" },
+      { value: "\u00c9".repeat(35), qualifier: "ZZZ" },
+      { value: "\u20acDEPOT", qualifier: "ZZZ" },
+    ]) {
+      expect(senderOf(sender)).toEqual(sender);
+    }
+    // Nothing but UNB changes.
+    const sent = sentBy(text, { value: "9520000000042", qualifier: "14" });
+    expect(sent.replace("9520000000042:14", "9520000000011:14")).toBe(text);
   });
 
   it("refuses a mapping without a name", () => {

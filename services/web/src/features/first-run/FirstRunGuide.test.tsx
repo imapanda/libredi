@@ -297,6 +297,53 @@ describe("the first-run guide", () => {
     expect(heading.closest("li")?.textContent).not.toContain("Done");
   });
 
+  it("sends the example as the partner of this installation: its identifier is the sender (#666)", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    Object.assign(api.config.partners[0] as object, {
+      identifiers: [
+        { scheme: "siret", qualifier: "5", value: "00000000000000" },
+        { scheme: "gln", qualifier: "14", value: "9520000000042" },
+      ],
+    });
+    seedEndpoint(api);
+    seedFlow(api);
+    const { user } = await open(api);
+    await step("A test message");
+    const send = () =>
+      user.click(screen.getByRole("button", { name: "Send the example file po-0100.edi" }));
+    await send();
+    await screen.findByText("The file po-0100.edi was sent.");
+    const text = new TextDecoder().decode(api.config.intakes[0]?.bytes);
+    expect(text).toContain("\nUNB+UNOA:3+9520000000042:14+9520000000035:14+");
+    const first = api.messages[0]?.id;
+
+    // The same file again is a duplicate, which nothing processes: the page leads to the first.
+    Object.assign(api.messages[0] as object, { state: "failed" });
+    await send();
+    await screen.findByText(/^The file po-0100.edi was received before/);
+    expect(api.messages.map((message) => message.state)).toEqual(["failed", "duplicate"]);
+    expect(screen.getByRole("link", { name: "Open the message" }).getAttribute("href")).toBe(
+      `/messages/${first}`,
+    );
+    const why = await screen.findByRole("link", { name: "See why" });
+    expect(why.getAttribute("href")).toBe(`/messages/${first}`);
+  });
+
+  it("asks for an identifier before the example can be sent: the file would be refused", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    Object.assign(api.config.partners[0] as object, { identifiers: [] });
+    seedEndpoint(api);
+    seedFlow(api);
+    await open(api);
+    const heading = await step("A test message");
+    const item = within(heading.closest("li") as HTMLElement);
+    expect(item.getByText(/^The partner Retailer has no identifier/)).toBeTruthy();
+    expect(item.getByRole("link", { name: "See the partners" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send the example file/ })).toBeNull();
+  });
+
   it("says when the last test message failed, and counts only one that got through", async () => {
     const api = fakeApi();
     seedPartner(api);
@@ -464,6 +511,11 @@ describe("the first-run guide", () => {
       ),
     ).toBeTruthy();
     expect(await screen.findByText("Every step is done. You can hide this guide.")).toBeTruthy();
+    // The steps are folded: what waits for a person is not under five of them.
+    expect(screen.getByText("The five steps").closest("details")?.open).toBe(false);
+    const order = screen.getByRole("heading", { name: "What waits for a person" });
+    const guide = screen.getByRole("heading", { name: "Get started" });
+    expect(order.compareDocumentPosition(guide)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(document.querySelector('[aria-current="step"]')).toBeNull();
   });
 

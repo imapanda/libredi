@@ -18,6 +18,8 @@ describe("the messages the preview worker takes", () => {
     const run = { type: "run", id: 1, mapping, input: {} };
     expect(previewRequestOf({ origin: "", data: run }, own)).toEqual(run);
     expect(previewRequestOf({ origin: own, data: run }, own)).toEqual(run);
+    const lint = { type: "lint", id: 2, mapping };
+    expect(previewRequestOf({ origin: "", data: lint }, own)).toEqual(lint);
     expect(
       previewRequestOf({ origin: "https://elsewhere.example", data: run }, own),
     ).toBeUndefined();
@@ -65,6 +67,25 @@ describe("the messages the preview worker takes", () => {
       await vi.waitFor(() => expect(posted).toHaveBeenCalled());
       expect(runInPlace).toHaveBeenCalledWith(mapping, { n: 1 });
       expect(posted.mock.calls[0]?.[0]).toMatchObject({ id: 3 });
+    });
+
+    it("lints a mapping, and answers that it found nothing in one it cannot read", async () => {
+      const wrong = { fields: { a: { expression: "$lookup($lookups.none, b)" } } };
+      for (const [id, asked] of [wrong, { fields: { a: { expression: "(" } } }].entries()) {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: { type: "lint", id: 10 + id, mapping: asked } }),
+        );
+      }
+      await vi.waitFor(() =>
+        expect(posted.mock.calls.map(([answer]) => answer)).toContainEqual({
+          id: 11,
+          findings: [],
+        }),
+      );
+      expect(posted.mock.calls.map(([answer]) => answer)).toContainEqual({
+        id: 10,
+        findings: [expect.objectContaining({ rule: "unknown-lookup", field: "a" })],
+      });
     });
   });
 });

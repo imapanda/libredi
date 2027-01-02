@@ -1,16 +1,26 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { isPartlyReceived } from "../features/errors/plain.ts";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { randomId } from "../random-id.ts";
+import { isUnknownOutcome } from "../retry.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Message = Components["schemas"]["Message"];
 
 /** The states a message is replayed from (decided for #98 on 2026-12-04). */
 export const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+
+/**
+ * Whether a message is offered to the bulk replay. Not one whose interchanges were partly received
+ * (#665): replaying it delivers some of them twice, which a person confirms on its own page.
+ */
+export const replaysInBulk = (message: Message): boolean =>
+  REPLAYABLE.includes(message.state) && !isPartlyReceived(message.error);
 
 /** Whether a token replays in an environment: operators in test, admins of production there. */
 export function mayReplay(me: ReturnType<typeof useMe>, environment: string): boolean {
@@ -31,11 +41,13 @@ export function ReplayPanel({ message }: { message: Message }) {
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  const focusNext = useFocusNext();
   const me = useMe();
   const production = message.environment === "production";
   const allowed = mayReplay(me, message.environment);
   const offered = allowed && REPLAYABLE.includes(message.state);
-  const redelivers = message.state !== "failed";
+  const partlyReceived = isPartlyReceived(message.error);
+  const redelivers = message.state !== "failed" || partlyReceived;
   const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
     queryKey: ["mappings"],
@@ -46,13 +58,21 @@ export function ReplayPanel({ message }: { message: Message }) {
   const [version, setVersion] = useState("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  // One key per replay asked: a second click returns the same replay instead of a second one.
-  const [key] = useState(() => `replay-${randomId()}`);
+  // One key per replay asked: a second click, or the same order after a lost answer, returns the
+  // same replay instead of a second one; another version is another replay (#686).
+  const keys = useRef(new Map<string, string>());
+  const keyOf = (order: string) => {
+    const key = keys.current.get(order) ?? `replay-${randomId()}`;
+    keys.current.set(order, key);
+    return key;
+  };
   const replay = useMutation({
     mutationFn: () =>
       api.replayMessage({
         params: { environment: message.environment, id: message.id },
-        headers: { "Idempotency-Key": key },
+        headers: {
+          "Idempotency-Key": keyOf(mode === "flow" ? "flow" : `${mappingId}@${Number(version)}`),
+        },
         body: {
           // Without versions, the api runs those of the message's flow.
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
@@ -74,7 +94,7 @@ export function ReplayPanel({ message }: { message: Message }) {
       <p className="hint">{t("replay.intro")}</p>
       {production && <p className="hint">{t("replay.productionHint")}</p>}
       {replay.isSuccess ? (
-        <p role="status">
+        <p role="status" id={`${id}-done`} tabIndex={-1}>
           {t("replay.done")}{" "}
           <Link to="/messages/$id" params={{ id: replay.data.id }}>
             <code>{replay.data.id}</code>
@@ -84,7 +104,8 @@ export function ReplayPanel({ message }: { message: Message }) {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            replay.mutate();
+            // The form goes with its button: the focus goes to the link of the replay.
+            replay.mutate(undefined, { onSuccess: () => focusNext(`${id}-done`) });
           }}
         >
           <VersionChoice
@@ -100,6 +121,9 @@ export function ReplayPanel({ message }: { message: Message }) {
             version={version}
             onVersion={setVersion}
           />
+          {mappings.isError && (
+            <ProblemMessage error={mappings.error} message="replay.mappingsError" />
+          )}
           <p>
             <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
             <input
@@ -118,20 +142,27 @@ export function ReplayPanel({ message }: { message: Message }) {
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />{" "}
-              <label htmlFor={`${id}-redeliver`}>{t("replay.redeliver")}</label>
+              <label htmlFor={`${id}-redeliver`}>
+                {t(partlyReceived ? "replay.redeliverPart" : "replay.redeliver")}
+              </label>
             </p>
           )}
-          <button
+          <BusyButton
             type="submit"
+            busy={replay.isPending}
             disabled={
-              replay.isPending ||
               (mode === "chosen" && (mappingId === "" || version === "")) ||
               (redelivers && !confirmed)
             }
           >
             {t("replay.submit", { environment: message.environment })}
-          </button>
-          {replay.isError && <ProblemMessage error={replay.error} message="replay.error" />}
+          </BusyButton>
+          {replay.isError && (
+            <ProblemMessage
+              error={replay.error}
+              message={isUnknownOutcome(replay.error) ? "replay.unknown" : "replay.error"}
+            />
+          )}
         </form>
       )}
     </section>

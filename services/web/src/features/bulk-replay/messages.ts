@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { format, type Language, useI18n, type Values } from "../../i18n/i18n.tsx";
 import { bulkFr } from "./messages.fr.ts";
 
 /*
@@ -28,6 +28,8 @@ export const bulkEn = {
   "bulk.confirm": "Replay now ({count})",
   "bulk.cancel": "Cancel",
   "bulk.error": "The messages could not be replayed.",
+  "bulk.unknown":
+    "The outcome is not known: no answer came in time. The messages may have been replayed. Send it again as it is: those already replayed are not replayed twice. With another selection or version, they may be.",
   "bulk.result":
     "Replayed: {replayed}. Already replayed by this action: {already}. Refused: {refused}.",
   "bulk.replayedAs": "{message} replayed as",
@@ -39,10 +41,13 @@ export type BulkMessages = Record<BulkKey, string>;
 
 export const BULK_MESSAGES: Record<Language, BulkMessages> = { en: bulkEn, fr: bulkFr };
 
-export type BulkTranslate = (key: BulkKey, values?: Record<string, string>) => string;
+export type BulkTranslate = (key: BulkKey, values?: Values) => string;
 
 /** The texts of the bulk replay, in the language of the console. */
 export function useBulkText(): BulkTranslate {
   const { language } = useI18n();
-  return useCallback((key, values) => format(BULK_MESSAGES[language][key], values), [language]);
+  return useCallback(
+    (key, values) => format(BULK_MESSAGES[language][key], values, language),
+    [language],
+  );
 }

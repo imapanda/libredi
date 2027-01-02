@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
 
 type Counters = Components["schemas"]["UsageReport"]["totals"];
@@ -64,6 +64,8 @@ export function UsagePage() {
       <td>{s(row.translationMs)}</td>
     </>
   );
+  // The days are counted in UTC: written in it too, or they would show as the day before.
+  const days = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: "UTC" });
   const unit = usage.data === undefined ? undefined : perThousand(usage.data.totals);
 
   return (
@@ -72,27 +74,32 @@ export function UsagePage() {
       <p className="hint">{t("usage.hint")}</p>
       <form onSubmit={submit} aria-labelledby={`${id}-period`} className="filters">
         <h2 id={`${id}-period`}>{t("usage.period")}</h2>
-        <label htmlFor={`${id}-from`}>{t("usage.from")}</label>
-        <input
-          id={`${id}-from`}
-          type="date"
-          required
-          value={draft.from}
-          onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))}
-        />
-        <label htmlFor={`${id}-to`}>{t("usage.to")}</label>
-        <input
-          id={`${id}-to`}
-          type="date"
-          required
-          value={draft.to}
-          onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))}
-        />
+        <div className="field">
+          <label htmlFor={`${id}-from`}>{t("usage.from")}</label>
+          <input
+            id={`${id}-from`}
+            type="date"
+            required
+            value={draft.from}
+            onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-to`}>{t("usage.to")}</label>
+          <input
+            id={`${id}-to`}
+            type="date"
+            required
+            value={draft.to}
+            onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))}
+          />
+        </div>
         <button type="submit">{t("usage.show")}</button>
       </form>
+      <StaleNotice query={usage} />
       {usage.isPending ? (
         <p role="status">{t("usage.loading")}</p>
-      ) : usage.isError ? (
+      ) : usage.data === undefined ? (
         <ProblemMessage error={usage.error} message="usage.error" />
       ) : usage.data.rows.length === 0 ? (
         <p role="status">{t("usage.empty")}</p>
@@ -121,7 +128,7 @@ export function UsagePage() {
             <tbody>
               {usage.data.rows.map((row) => (
                 <tr key={`${row.day}-${row.environment}-${row.direction}`}>
-                  <th scope="row">{row.day}</th>
+                  <th scope="row">{days.format(new Date(`${row.day}T00:00:00Z`))}</th>
                   <td>
                     {row.environment === "test" || row.environment === "production"
                       ? t(`environment.${row.environment}`)

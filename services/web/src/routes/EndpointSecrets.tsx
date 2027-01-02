@@ -1,24 +1,19 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../EnvironmentSelect.tsx";
+import { useEndpointsText } from "../features/endpoints/messages.ts";
+import { SECRET_FIELD, storedSecrets } from "../features/endpoints/settings.ts";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Endpoint = Components["schemas"]["Endpoint"];
 
 /** Whether settings name the stored secret `field` (`{"stored": "<field>"}`), at any depth. */
-export function namesSecret(settings: unknown, field: string): boolean {
-  if (Array.isArray(settings)) return settings.some((item) => namesSecret(item, field));
-  if (typeof settings !== "object" || settings === null) return false;
-  const value = settings as Record<string, unknown>;
-  if (value["stored"] === field && Object.keys(value).length === 1) return true;
-  return Object.values(value).some((item) => namesSecret(item, field));
-}
-
-/** Must match the api: a letter, then letters, digits and dashes, 32 characters at most. */
-const FIELD_PATTERN = "[a-z][a-zA-Z0-9\\-]{0,31}";
+export const namesSecret = (settings: unknown, field: string): boolean =>
+  storedSecrets(settings).includes(field);
 
 /**
  * The sealed secrets of one endpoint. Everyone who sees the page reads the list (field, key
@@ -29,22 +24,28 @@ const FIELD_PATTERN = "[a-z][a-zA-Z0-9\\-]{0,31}";
 export function EndpointSecrets({
   environment,
   endpoint,
+  firstField = "password",
   onClose,
 }: {
   environment: EnvironmentKey;
   endpoint: Endpoint;
+  /** The field the form starts on: one the settings name and that is not stored yet. */
+  firstField?: string | undefined;
   onClose: () => void;
 }) {
   const { t, language } = useI18n();
+  const et = useEndpointsText();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
   const queryClient = useQueryClient();
   const id = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
+  const focusNext = useFocusNext();
+  // The panel opens on its heading, so that a keyboard or screen reader user lands in it.
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const value = useRef<HTMLInputElement>(null);
   /** The value on its way to the api: taken by the request, then forgotten. */
   const sending = useRef<string | undefined>(undefined);
-  const [field, setField] = useState("password");
+  const [field, setField] = useState(firstField);
   const [done, setDone] = useState<string | undefined>(undefined);
   const key = ["endpoint-secrets", environment, endpoint.id];
   const params = { environment, id: endpoint.id };
@@ -72,14 +73,11 @@ export function EndpointSecrets({
     mutationFn: (name: string) => api.deleteEndpointSecret({ params: { ...params, field: name } }),
     onSuccess: async (_none, name) => {
       setDone(t("endpointSecrets.removed", { field: name }));
+      // The row goes with its button.
+      focusNext(`${id}-done`);
       await queryClient.invalidateQueries({ queryKey: key });
     },
   });
-
-  // The panel opens on its heading, so that a keyboard or screen reader user lands in it.
-  useEffect(() => {
-    heading.current?.focus();
-  }, []);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -100,9 +98,10 @@ export function EndpointSecrets({
       </h2>
       <p className="hint">{t("endpointSecrets.hint")}</p>
 
+      <StaleNotice query={secrets} />
       {secrets.isPending ? (
         <p role="status">{t("endpointSecrets.loading")}</p>
-      ) : secrets.isError ? (
+      ) : secrets.data === undefined ? (
         <ProblemMessage error={secrets.error} message="endpointSecrets.error" />
       ) : secrets.data.items.length === 0 ? (
         <p>{t("endpointSecrets.empty")}</p>
@@ -133,10 +132,9 @@ export function EndpointSecrets({
                 <td>{dates.format(new Date(secret.updatedAt))}</td>
                 {admin && (
                   <td>
-                    <button
-                      type="button"
+                    <BusyButton
                       aria-label={t("endpointSecrets.removeLabel", { field: secret.field })}
-                      disabled={remove.isPending}
+                      busy={remove.isPending}
                       onClick={() => {
                         // A sealed secret cannot be recovered (#584): say what, where, and what
                         // stops without it, and remove nothing unless the administrator agrees.
@@ -157,7 +155,7 @@ export function EndpointSecrets({
                       }}
                     >
                       {t("endpointSecrets.remove")}
-                    </button>
+                    </BusyButton>
                   </td>
                 )}
               </tr>
@@ -172,7 +170,8 @@ export function EndpointSecrets({
           <input
             id={`${id}-field`}
             required
-            pattern={FIELD_PATTERN}
+            pattern={SECRET_FIELD}
+            title={et("endpointForm.secret.format.stored")}
             maxLength={32}
             autoComplete="off"
             spellCheck={false}
@@ -190,9 +189,9 @@ export function EndpointSecrets({
             spellCheck={false}
           />
           <div className="row">
-            <button type="submit" disabled={save.isPending}>
+            <BusyButton type="submit" busy={save.isPending}>
               {t(save.isPending ? "endpointSecrets.saving" : "endpointSecrets.save")}
-            </button>
+            </BusyButton>
           </div>
         </form>
       )}
@@ -202,7 +201,11 @@ export function EndpointSecrets({
         {remove.isError && (
           <ProblemMessage error={remove.error} message="endpointSecrets.removeError" />
         )}
-        {done !== undefined && <p role="status">{done}</p>}
+        {done !== undefined && (
+          <p role="status" id={`${id}-done`} tabIndex={-1}>
+            {done}
+          </p>
+        )}
       </div>
       <div className="row">
         <button type="button" onClick={onClose}>

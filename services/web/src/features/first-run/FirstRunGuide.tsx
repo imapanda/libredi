@@ -2,12 +2,20 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { identifierProblem } from "../../routes/PartnersPage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
 import { readSetting, writeSetting } from "../../storage.ts";
-import { canonicalJson, EXAMPLES, type ExampleFlow, exampleOf, readMapping } from "./examples.ts";
+import {
+  canonicalJson,
+  EXAMPLES,
+  type ExampleFlow,
+  exampleOf,
+  readMapping,
+  sentBy,
+} from "./examples.ts";
 
 type Identifier = Components["schemas"]["PartnerIdentifier"];
 type Partner = Components["schemas"]["Partner"];
@@ -123,6 +131,8 @@ function GuideBody({
 
   const testEndpoints = endpoints.data?.items ?? [];
   const recent = messages.data?.items ?? [];
+  // A duplicate is not processed: what happened is told by the message it repeats (#666).
+  const last = recent.find((message) => message.state !== "duplicate");
   const done = [
     (partners.data?.items.length ?? 0) > 0,
     // A flow needs both: the partner's endpoint and the ERP's (an endpoint of no partner).
@@ -150,6 +160,15 @@ function GuideBody({
     if (current >= 0) headings.current[current]?.focus();
     else headingRef.current?.focus();
   }, [current, loading, headingRef]);
+  // The steps fold once the last is done, however late that is known: what had the focus in them is
+  // gone, and the browser gave it to the document.
+  const before = useRef(current);
+  useEffect(() => {
+    if (before.current >= 0 && current === -1 && document.activeElement === document.body) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+    before.current = current;
+  }, [current, headingRef]);
   const progressed = () => {
     const from = current;
     focusFrom.current = from;
@@ -205,61 +224,74 @@ function GuideBody({
     );
   };
 
+  const steps = (
+    <ol className="plain">
+      {item(
+        0,
+        "firstRun.partner.title",
+        <PartnerStep
+          state={stateOf(0)}
+          production={production}
+          count={testPartners.length}
+          onProgress={progressed}
+        />,
+      )}
+      {item(1, "firstRun.endpoint.title", <EndpointStep state={stateOf(1)} />)}
+      {item(
+        2,
+        "firstRun.flow.title",
+        <FlowStep
+          state={stateOf(2)}
+          partners={testPartners}
+          endpoints={endpoints.data?.items ?? []}
+          flowCount={testFlows.length}
+          onProgress={progressed}
+        />,
+      )}
+      {item(
+        3,
+        "firstRun.message.title",
+        <MessageStep
+          state={stateOf(3)}
+          flow={target}
+          example={targetExample}
+          partner={testPartners.find((partner) => partner.id === target?.partnerId)}
+          endpoints={testEndpoints}
+          firstMessageId={
+            recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
+            last?.id ??
+            recent[0]?.duplicateOf ??
+            undefined
+          }
+          lastFailed={last?.state === "failed" ? last.id : undefined}
+          onProgress={progressed}
+        />,
+      )}
+      {item(4, "firstRun.promotion.title", <PromotionStep state={stateOf(4)} flow={target} />)}
+    </ol>
+  );
   return (
     <section aria-labelledby={titleId}>
       <h2 id={titleId} ref={headingRef} tabIndex={-1}>
         {t("firstRun.title")}
       </h2>
-      <p>{t("firstRun.intro")}</p>
+      {current !== -1 && <p>{t("firstRun.intro")}</p>}
       {loading && !failed && <p role="status">{t("firstRun.loading")}</p>}
       {failed !== undefined && <ProblemMessage error={failed.error} message="firstRun.error" />}
-      {!loading && failed === undefined && (
-        <ol className="plain">
-          {item(
-            0,
-            "firstRun.partner.title",
-            <PartnerStep
-              state={stateOf(0)}
-              production={production}
-              count={testPartners.length}
-              onProgress={progressed}
-            />,
-          )}
-          {item(1, "firstRun.endpoint.title", <EndpointStep state={stateOf(1)} />)}
-          {item(
-            2,
-            "firstRun.flow.title",
-            <FlowStep
-              state={stateOf(2)}
-              partners={testPartners}
-              endpoints={endpoints.data?.items ?? []}
-              flowCount={testFlows.length}
-              onProgress={progressed}
-            />,
-          )}
-          {item(
-            3,
-            "firstRun.message.title",
-            <MessageStep
-              state={stateOf(3)}
-              flow={target}
-              example={targetExample}
-              partner={testPartners.find((partner) => partner.id === target?.partnerId)}
-              endpoints={testEndpoints}
-              firstMessageId={
-                recent.find((m) => m.state === "delivered" || m.state === "acknowledged")?.id ??
-                recent[0]?.id
-              }
-              lastFailed={recent[0]?.state === "failed" ? recent[0].id : undefined}
-              onProgress={progressed}
-            />,
-          )}
-          {item(4, "firstRun.promotion.title", <PromotionStep state={stateOf(4)} flow={target} />)}
-        </ol>
-      )}
       {current === -1 && !loading && <p role="status">{t("firstRun.allDone")}</p>}
+      {!loading &&
+        failed === undefined &&
+        (current === -1 ? (
+          // Out of the way of what is below it: the steps are there for whoever wants them again.
+          <details>
+            <summary>{t("firstRun.steps")}</summary>
+            {steps}
+          </details>
+        ) : (
+          steps
+        ))}
       <p>
-        <button type="button" onClick={onHide}>
+        <button type="button" className="secondary" onClick={onHide}>
           {t("firstRun.hide")}
         </button>
       </p>
@@ -395,7 +427,7 @@ function PartnerStep({
       <p>{t("firstRun.partner.text")}</p>
       {state === "done" && (
         <p>
-          {t("firstRun.partner.done", { count: String(count) })}{" "}
+          {t("firstRun.partner.done", { count })}{" "}
           <Link to="/partners">{t("firstRun.partner.link")}</Link>
         </p>
       )}
@@ -430,9 +462,9 @@ function PartnerStep({
             </>
           )}
           {invalid !== undefined && <p role="alert">{t(invalid)}</p>}
-          <button type="submit" disabled={save.isPending}>
+          <BusyButton type="submit" busy={save.isPending}>
             {t("firstRun.partner.create")}
-          </button>
+          </BusyButton>
         </form>
       )}
       {save.isError &&
@@ -583,7 +615,7 @@ function FlowStep({
       <p>{t("firstRun.flow.text")}</p>
       {state === "done" && (
         <p>
-          {t("firstRun.flow.done", { count: String(flowCount) })}{" "}
+          {t("firstRun.flow.done", { count: flowCount })}{" "}
           <Link to="/flows">{t("firstRun.flow.link")}</Link>
         </p>
       )}
@@ -664,17 +696,13 @@ function FlowStep({
             </p>
           )}
           <p className="hint">{t("firstRun.flow.settings")}</p>
-          <button
+          <BusyButton
             type="submit"
-            disabled={
-              create.isPending ||
-              chosenPartner === "" ||
-              destination === "" ||
-              chosenErpEndpoint === ""
-            }
+            busy={create.isPending}
+            disabled={chosenPartner === "" || destination === "" || chosenErpEndpoint === ""}
           >
             {t("firstRun.flow.create")}
-          </button>
+          </BusyButton>
         </form>
       )}
       {create.isError && <ProblemMessage error={create.error} message="flows.saveError" />}
@@ -708,17 +736,22 @@ function MessageStep({
   const queryClient = useQueryClient();
   const [status, setStatus] = useState("");
   const [sent, setSent] = useState<string | undefined>();
+  // The identifier the file names as its sender: the worker refuses any other than the partner's.
+  const sender =
+    partner?.identifiers.find(({ scheme }) => scheme === "gln" || scheme === "edifact") ??
+    partner?.identifiers[0];
   // One key per intake, kept until it succeeds: a click again after a lost answer is the same
-  // intake, not a second message. Another flow or example is another intake.
+  // intake, not a second message. Another flow, example or sender is another intake.
   const key = useRef<string | null>(null);
   useEffect(() => {
     key.current = null;
-  }, [flow?.id, example?.flowName]);
+  }, [flow?.id, example?.flowName, sender?.value, sender?.qualifier]);
 
   // A file sent to the intake is a partner's, inbound (#480): the partner of the flow. A file of
   // the ERP comes in through the ERP's endpoint that is the flow's source, which finds its flow: it
   // is never sent here as the partner's.
   const fromErp = example?.direction === "outbound";
+  const inbound = example !== undefined && !fromErp;
   const source = endpoints.find((endpoint) => endpoint.id === flow?.sourceEndpointId);
   const send = useMutation({
     mutationFn: ({
@@ -738,9 +771,13 @@ function MessageStep({
     onSuccess: async (message, { file }) => {
       key.current = null;
       onProgress();
-      setSent(message.id);
+      setSent(message.duplicateOf ?? message.id);
       await queryClient.invalidateQueries({ queryKey: ["messages"] });
-      setStatus(t("firstRun.message.sent", { file: file.fileName }));
+      setStatus(
+        t(message.duplicateOf === null ? "firstRun.message.sent" : "firstRun.message.duplicate", {
+          file: file.fileName,
+        }),
+      );
     },
   });
   const messageId = sent ?? firstMessageId;
@@ -775,20 +812,31 @@ function MessageStep({
           </p>
         </>
       )}
-      {state === "current" && example !== undefined && !fromErp && (
+      {state === "current" && inbound && partner !== undefined && sender === undefined && (
         <p>
-          <button
-            type="button"
-            disabled={send.isPending || flow === undefined}
+          {t("firstRun.message.noIdentifier", { partner: partner.name })}{" "}
+          <Link to="/partners">{t("firstRun.partner.link")}</Link>
+        </p>
+      )}
+      {state === "current" && inbound && sender !== undefined && (
+        <p>
+          <BusyButton
+            busy={send.isPending}
+            disabled={flow === undefined}
             onClick={() => {
               if (flow === undefined) return;
               setStatus("");
               key.current ??= newKey();
-              send.mutate({ key: key.current, partnerId: flow.partnerId, file: example.fixture });
+              const { fileName, text } = example.fixture;
+              send.mutate({
+                key: key.current,
+                partnerId: flow.partnerId,
+                file: { fileName, text: sentBy(text, sender) },
+              });
             }}
           >
             {t("firstRun.message.send", { file: example.fixture.fileName })}
-          </button>{" "}
+          </BusyButton>{" "}
           {partner !== undefined && (
             <span className="hint">{t("firstRun.message.for", { partner: partner.name })}</span>
           )}

@@ -188,6 +188,19 @@ tr.confidence-low {
   text-decoration: underline wavy var(--color-danger);
 }
 
+/* Something to look at, which stops nothing: the colours of a low confidence, and a list. */
+.expression-finding {
+  background: var(--low-bg);
+  color: inherit;
+  text-decoration: underline wavy var(--low-border);
+}
+
+.findings {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: 1.25rem;
+  font-size: 0.875rem;
+}
+
 .field-error {
   color: var(--color-danger);
 }
