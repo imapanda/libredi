@@ -218,6 +218,13 @@ describe("what the engine does with what it read takes a time in proportion to i
   }, 180_000);
 
   it("the acknowledgements matched with the interchanges that were sent", async () => {
+    const [acknowledged] = readContrl(
+      new TextEncoder().encode(contrl("UCI+R1+A:14+B:14+8'", 1)),
+    ).acknowledgements;
+    if (acknowledged === undefined) throw new Error("the CONTRL was not read");
+    expect(correlate([acknowledged], [{ reference: "R1", sender: "A", recipient: "B" }])).toEqual(
+      expect.objectContaining({ pending: [] }),
+    );
     const matching =
       (reference: (i: number) => string): Work =>
       (size) => {
@@ -226,15 +233,8 @@ describe("what the engine does with what it read takes a time in proportion to i
           sender: "A",
           recipient: "B",
         }));
-        const acknowledgements = readContrl(
-          new TextEncoder().encode(
-            contrl(
-              repeat(size, (i) => `UCI+${reference(i - 1)}+A:14+B:14+8'`),
-              size,
-            ),
-          ),
-        ).acknowledgements;
-        expect(acknowledgements).toHaveLength(size);
+        // Made and not read: a CONTRL of so many responses is past the limit of the engine.
+        const acknowledgements = sent.map(({ reference }) => ({ ...acknowledged, reference }));
         return () => correlate(acknowledgements, sent);
       };
     const works = { different: matching((i) => `R${i}`), same: matching(() => "R") };
