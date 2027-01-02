@@ -4,9 +4,15 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   applyOverrides,
+  buildInterchange,
+  DocumentError,
   ISSUE_CATALOGUE,
   type OverridesView,
+  parseMessages,
   type RegistryView,
+  readingRegistry,
+  readMessage,
+  serializeData,
   severityRules,
   validate,
 } from "./index.ts";
@@ -535,13 +541,14 @@ describe("the files of contracts/overrides", () => {
   const example = read("overrides/examples/fictitious-retailer.overrides.json") as OverridesView;
   const fictitious = read("registry/examples/fictitious-registry.json") as RegistryView;
 
-  it("let a partner change the severity of every code of the catalogue but those of a file that cannot be read", () => {
+  it("let a partner change the severity of every code of the catalogue but those of a file that cannot be read whole", () => {
     const schema = read("overrides/overrides.schema.json") as {
       properties: { severity: { propertyNames: { enum: string[] } } };
     };
     const allowed = Object.entries(ISSUE_CATALOGUE)
       .filter(([, info]) => info.layer !== "tokenizer")
       .map(([code]) => code)
+      .filter((code) => code !== "MISSING_ENVELOPE_SEGMENT" && code !== "UNEXPECTED_SEGMENT")
       .sort();
     expect(schema.properties.severity.propertyNames.enum).toEqual(allowed);
     // The engine agrees with the schema about which ones count.
@@ -616,5 +623,161 @@ describe("the files of contracts/overrides", () => {
         true,
       ),
     ).toEqual([["TOO_MANY_REPETITIONS", "error", "XQT"]]);
+  });
+});
+
+describe("the trees of a partner's messages (#711)", () => {
+  const directory = registry96.directory;
+  const order = textOf(readSample("valid", "orders-d96a-s3-unoa-minimal"));
+  const bgm = /BGM\+[^']*'/.exec(order)?.[0] as string;
+  const treeOf = (text: string, ...overrides: OverridesView[]) => {
+    const [message] = [...parseMessages(bytesOf(text))];
+    return readMessage(message as NonNullable<typeof message>, [
+      readingRegistry(registry96, overrides),
+    ]) as Record<string, unknown>;
+  };
+  const rule = (nodes: Record<string, { maxOccurs?: number; status?: "M" | "C" }>) => ({
+    directory,
+    messages: { ORDERS: { nodes } },
+  });
+
+  it("hold every segment that a rule lets the partner repeat, as a list", () => {
+    const twice = rule({ BGM: { maxOccurs: 2 } });
+    const repeated = order
+      .replace(bgm, `${bgm}${bgm}`)
+      .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`);
+    expect(validate(bytesOf(repeated), { registries: [registry96] }).valid).toBe(false);
+    expect(
+      validate(bytesOf(repeated), { registries: [registry96], overrides: [twice] }).valid,
+    ).toBe(true);
+    expect(treeOf(repeated, twice)["BGM"]).toHaveLength(2);
+    // One that comes once is a list of one: the mapping sees one shape.
+    expect(treeOf(order, twice)["BGM"]).toHaveLength(1);
+  });
+
+  it("are built from a list where a rule lets several come, and read back the same", () => {
+    const twice = rule({ BGM: { maxOccurs: 2 }, SG7: { maxOccurs: 200 } });
+    const repeated = order.replace(bgm, `${bgm}${bgm.replace(/\+9'$/, "+5'")}`);
+    const tree = treeOf(repeated, twice);
+    const build = (registry: RegistryView) =>
+      serializeData(
+        buildInterchange(
+          {
+            syntax: { identifier: "UNOA", version: 3 },
+            sender: { id: "A" },
+            recipient: { id: "B" },
+            reference: "1",
+            preparedAt: "2030-10-15T08:30",
+          },
+          [
+            {
+              type: "ORDERS",
+              version: "D",
+              release: "96A",
+              agency: "UN",
+              reference: "1",
+              document: tree,
+            },
+          ],
+          [registry],
+        ),
+      );
+    const built = build(readingRegistry(registry96, [twice]));
+    expect(textOf(built).match(/BGM\+/g)).toHaveLength(2);
+    expect(validate(built, { registries: [registry96], overrides: [twice] }).issues).toEqual([]);
+    expect(treeOf(textOf(built), twice)["BGM"]).toEqual(tree["BGM"]);
+  });
+
+  it("keep the shape of the directory when a rule only asks for less, or for something else", () => {
+    const plain = treeOf(order);
+    expect(Array.isArray(plain["DTM"])).toBe(true);
+    for (const document of [
+      rule({ DTM: { maxOccurs: 1 }, SG1: { maxOccurs: 1 } }),
+      rule({ DTM: { status: "M" } }),
+      { directory, dataElements: { "1004": { maxLength: 12 } }, severity: { UNKNOWN_CODE: "off" } },
+    ] as OverridesView[]) {
+      expect(treeOf(order, document)).toEqual(plain);
+    }
+    expect(readingRegistry(registry96, [])).toBe(registry96);
+  });
+
+  it("are read with one registry for the same rules, so that what is made of it is kept", () => {
+    const document = rule({ BGM: { maxOccurs: 2 } });
+    expect(readingRegistry(registry96, [document])).toBe(readingRegistry(registry96, [document]));
+  });
+
+  it("hold all that a file says, or it is not read, whatever severities are lowered", () => {
+    const codes = Object.keys(ISSUE_CATALOGUE).map((code) => [code, "off"]);
+    const lenient: OverridesView = { directory, severity: Object.fromEntries(codes) };
+    const reading = [readingRegistry(registry96, [lenient])];
+    const one = order.split(/(?<=')\s*/).filter((segment) => segment !== "");
+    const tagOf = (segment: string) => segment.slice(0, 3);
+    const unh = one.findIndex((segment) => tagOf(segment) === "UNH");
+    const unz = one.findIndex((segment) => tagOf(segment) === "UNZ");
+    const message = one.slice(unh, unz);
+    // Two orders in an interchange, the second under a number of its own.
+    const second = message.map((segment) =>
+      segment
+        .replace("UNH+1+", "UNH+2+")
+        .replace(/^(UNT\+\d+\+)1/, "$12")
+        .replace("PO-", "QO-"),
+    );
+    const segments = [...one.slice(0, unh), ...message, ...second, "UNZ+2+IC000101'"].map(
+      (segment, i, all) =>
+        i === all.length - 1 ? (one[unz] as string).replace("UNZ+1", "UNZ+2") : segment,
+    );
+    const changed: [string, string[]][] = [["as it is", segments]];
+    for (const [i, segment] of segments.entries()) {
+      if (tagOf(segment) === "UNA") continue;
+      const name = `${tagOf(segment)} ${i}`;
+      const before = segments.slice(0, i);
+      const after = segments.slice(i + 1);
+      const longer = (more: string) => segment.replace(/'$/, `${more}'`);
+      changed.push(
+        [`${name} left out`, [...before, ...after]],
+        [`${name} twice`, [...before, segment, segment, ...after]],
+        [`${name} a hundred and twenty times`, [...before, ...Array(120).fill(segment), ...after]],
+        [`${name} last`, [...before, ...after, segment]],
+        [
+          `${name} before the one in front of it`,
+          [...before.slice(0, -1), segment, ...before.slice(-1), ...after],
+        ],
+        [`${name} with more elements`, [...before, longer("+X+Y+Z+W+V"), ...after]],
+        [`${name} with more components`, [...before, longer(":X:Y:Z:W:V:U"), ...after]],
+      );
+    }
+    const values = (value: unknown): string[] =>
+      typeof value === "string"
+        ? [value].filter((text) => text !== "")
+        : Object.values(value ?? {}).flatMap(values);
+    const SERVICE = /^(UNA|UNB|UNG|UNH|UNT|UNE|UNZ)/;
+    const ends = { read: 0, refused: 0, notRead: 0 };
+    for (const [name, text] of changed) {
+      const bytes = bytesOf(text.join(""));
+      if (!validate(bytes, { registries: [registry96], overrides: [lenient] }).valid) {
+        ends.refused++;
+        continue;
+      }
+      // What the file says, from its text: not from what the parser makes of it.
+      const said = text
+        .filter((segment) => !SERVICE.test(segment))
+        .flatMap((segment) => segment.slice(4, -1).split(/[+:]/))
+        .filter((value) => value !== "");
+      let trees: string[];
+      try {
+        trees = [...parseMessages(bytes)].flatMap((unit) => {
+          const { interchange: _unb, message: _unh, ...body } = readMessage(unit, reading);
+          return values(body);
+        });
+      } catch (error) {
+        expect(error, name).toBeInstanceOf(DocumentError);
+        ends.notRead++;
+        continue;
+      }
+      expect(trees.sort(), name).toEqual(said.sort());
+      ends.read++;
+    }
+    // Each happens, or this test would say nothing.
+    expect(Math.min(...Object.values(ends)), JSON.stringify(ends)).toBeGreaterThan(5);
   });
 });

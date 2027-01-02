@@ -14,6 +14,8 @@ is in the repository; build your registries on your machine with `libredi regist
 | Orders in | [`orders-to-csv`](../examples/flows/orders-to-csv) | ORDERS D.96A → canonical order → CSV of the ERP |
 | Order responses out | [`csv-to-ordrsp`](../examples/flows/csv-to-ordrsp) | CSV of the ERP → canonical order response → ORDRSP D.96A |
 | Despatch advices out | [`csv-to-desadv`](../examples/flows/csv-to-desadv) | CSV of the ERP → canonical despatch advice → DESADV D.96A |
+| Order changes in | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv) | ORDCHG D.96A → canonical order change → CSV of the ERP |
+| Receiving advices in | [`recadv-to-csv`](../examples/flows/recadv-to-csv) | RECADV D.96A → canonical receiving advice → CSV of the customer receipts |
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
 | CONTRL out, for the orders | A setting of the inbound flow | Below |
 | CONTRL in, for what you send | A setting and an endpoint | Below |
@@ -23,7 +25,9 @@ is in the repository; build your registries on your machine with `libredi regist
 | You need | Start from | Chain |
 | --- | --- | --- |
 | Order responses in | [`ordrsp-to-csv`](../examples/flows/ordrsp-to-csv) | ORDRSP D.96A → canonical order response → CSV of the ERP |
+| Order changes out | [`csv-to-ordchg`](../examples/flows/csv-to-ordchg) | CSV of the ERP → canonical order change → ORDCHG D.96A |
 | Despatch advices in | [`desadv-to-csv`](../examples/flows/desadv-to-csv) | DESADV D.96A → canonical despatch advice → CSV of the expected receipts |
+| Receiving advices out | [`csv-to-recadv`](../examples/flows/csv-to-recadv) | CSV of the goods received → canonical receiving advice → RECADV D.96A |
 | Invoices in | [`invoic-to-csv`](../examples/flows/invoic-to-csv) | INVOIC D.96A → canonical invoice → CSV of the supplier invoices |
 
 `csv-to-invoic` and `invoic-to-csv` are the two sides of the same invoice: the INVOIC the first
@@ -38,10 +42,11 @@ registry for is acknowledged as rejected.
 
 - **Out, for the interchanges a partner sends you**: import the inbound flow with an
   acknowledgement endpoint, `libredi flow import ... --acknowledgements <the partner's endpoint>`
-  ([partner onboarding](partner-onboarding.md)). For each interchange that asks for one (UNB
-  0031 = 1), the worker writes a CONTRL from its validation (accepted, or rejected with the
-  segments and codes at fault), numbers it with the interchange counter of the partner, and sends
-  it. An interchange that does not ask gets none.
+  ([partner onboarding](partner-onboarding.md)). For each interchange that asks for one (UNB 0031 =
+  1), the worker writes a CONTRL from its validation (accepted, or rejected with the segments and
+  codes at fault), numbers it with the interchange counter of the partner, and sends it. An
+  interchange that does not ask gets none. In the test environment every CONTRL is marked as a test
+  (UNB 0035), as every interchange you send is; in production, only that of a test.
 - **In, for the interchanges you send**: ask for it in the outbound flow's envelope
   (`acknowledgementRequest`, [flow files](../examples/README.md#flow-files)), and let the
   partner's CONTRL arrive through one of its endpoints. The worker matches it with the

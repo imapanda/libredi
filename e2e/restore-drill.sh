@@ -98,7 +98,7 @@ sed 's/^/  /' "$drill/after"
 # where they are, so that the drill also follows E2E_MEASURE or E2E_CHAOS.
 services up --detach --wait api worker translator connectors sftp-gateway
 # The registries of the restored folder (the flows are in the database since #452).
-compose logs --no-log-prefix worker | grep '"registries loaded"' | grep -q '"registries":[1-9]' ||
+compose logs --no-log-prefix worker | grep '"registries loaded"' | grep -q '"registries":\["' ||
   { echo "The worker did not load the registries of the restored configuration" >&2; compose logs worker | tail -n 20 >&2; exit 1; }
 delivered=$(query "SELECT count(*) FROM api.messages WHERE direction = 'inbound' AND state = 'delivered'")
 next=$(query "SELECT prefix || lpad(next_value::text, width, '0') FROM api.reference_counters WHERE partner_id = 1 AND kind = 'interchange'")
@@ -120,9 +120,10 @@ echo "The partner's client accepted the same host key, and its new order was del
 sed 's/DES-0001/DES-0002/' examples/flows/csv-to-desadv/fixtures/des-0001.csv \
   >"$work/erp/out/despatch-after-restore.csv"
 tries=0
-until [ -f "$work/partner/in/$next.edi" ]; do
+# Of the test environment, so marked as a test in its name too (#604, #608).
+until [ -f "$work/partner/in/$next.test.edi" ]; do
   tries=$((tries + 1))
-  [ "$tries" -lt 90 ] || { echo "No $next in the partner's folder after the restore" >&2; ls "$work/partner/in" >&2; exit 1; }
+  [ "$tries" -lt 90 ] || { echo "No $next.test.edi in the partner's folder after the restore" >&2; ls "$work/partner/in" >&2; exit 1; }
   sleep 1
 done
 

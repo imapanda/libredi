@@ -1,0 +1,131 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical receiving advice to the customer receipts file of the ERP
+description: >-
+  Turns a canonical receiving advice into what the ERP of the supplier imports: a header, the
+  documents it answers, one line per product with what was despatched, received and accepted, and
+  one row per discrepancy with the number of its line. What this file has no place for is refused
+  rather than left out: notes, a second unit in a line, and an advice that replaces or cancels an
+  earlier one, since the ERP would book it as another receipt.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: customer-receipts
+    version: "1"
+  canonical:
+    documentType: receivingAdvice
+    schemaVersion: 1
+lookups:
+  kinds:
+    despatchAdvice: DESPATCH
+    order: ORDER
+  reasons:
+    missing: SHORT
+    excess: OVER
+    damaged: DAMAGED
+    expired: EXPIRED
+    notAnnounced: UNANNOUNCED
+    wrongProduct: WRONG
+    late: LATE
+fields:
+  header:
+    fields:
+      receiptNumber:
+        expression: >-
+          documentFunction in ["replacement", "cancellation"]
+            ? $error("receipt " & documentNumber & " is a " & documentFunction & ", and the ERP only books new ones")
+            : $exists(notes) or $exists(lines.notes)
+              ? $error("receipt " & documentNumber & " has notes, which this file has no column for")
+              : documentNumber
+      issueDate: { expression: "$substring(issueDate, 0, 10)" }
+      receivedDate: { expression: "$substring(receivedDate, 0, 10)" }
+      buyerGln: { expression: parties.buyer.gln }
+      supplierGln: { expression: parties.supplier.gln }
+      shipToGln: { expression: parties.shipTo.gln }
+  references:
+    forEach: references
+    fields:
+      kind:
+        expression: '$lookup($lookups.kinds, type) ?? $error("no reference kind for " & type)'
+      number: { expression: value }
+  lines:
+    forEach: lines
+    fields:
+      line: { expression: lineNumber }
+      gtin: { expression: product.gtin }
+      supplierItem: { expression: product.supplierItemId }
+      despatched: { expression: despatchedQuantity.value }
+      received: { expression: receivedQuantity.value }
+      accepted:
+        expression: >-
+          acceptedQuantity.value ?? (
+            $doubt := discrepancies[reason in ["damaged", "expired", "wrongProduct"]];
+            $exists($doubt)
+              ? $error("line " & lineNumber & " is " & $doubt[0].reason & " and does not say how much of it is accepted")
+              : receivedQuantity.value)
+        note: >-
+          No accepted quantity means that the whole quantity received is accepted, unless a
+          discrepancy says that it may not be.
+      unit:
+        expression: >-
+          ($units := $distinct([
+            receivedQuantity.unit, despatchedQuantity.unit, acceptedQuantity.unit, discrepancies.quantity.unit
+          ]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per line")
+            : $units[0])
+      batch: { expression: batchNumber }
+      sscc: { expression: '$join(sscc, " ")' }
+  discrepancies:
+    forEach: 'lines.($line := lineNumber; discrepancies.{"line": $line, "item": $})'
+    fields:
+      line: { expression: line }
+      reason:
+        expression: '$lookup($lookups.reasons, item.reason) ?? $error("no reason code for " & item.reason)'
+      quantity: { expression: item.quantity.value }
+fixtures:
+  - name: a line accepted in part, and a line received in full
+    input:
+      documentType: receivingAdvice
+      schemaVersion: 1
+      documentNumber: REC-0001
+      issueDate: "2030-10-21T15:30:00+02:00"
+      receivedDate: "2030-10-21"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references:
+        - { type: despatchAdvice, value: DES-0001 }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          receivedQuantity: { value: "48", unit: PCE }
+          acceptedQuantity: { value: "42", unit: PCE }
+          discrepancies: [{ reason: damaged, quantity: { value: "6", unit: PCE } }]
+          sscc: ["395200000000000012", "395200000000000029"]
+          batchNumber: LOT-0001
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          receivedQuantity: { value: "24", unit: PCE }
+    expected:
+      header:
+        receiptNumber: REC-0001
+        issueDate: "2030-10-21"
+        receivedDate: "2030-10-21"
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"
+      references:
+        - { kind: DESPATCH, number: DES-0001 }
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          received: "48"
+          accepted: "42"
+          unit: PCE
+          batch: LOT-0001
+          sscc: 395200000000000012 395200000000000029
+        - { line: 2, gtin: "9520000010027", received: "24", accepted: "24", unit: PCE }
+      discrepancies:
+        - { line: 1, reason: DAMAGED, quantity: "6" }
