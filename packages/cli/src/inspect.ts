@@ -39,8 +39,9 @@ Options:
   --max-issues <n>      Most issues to list; all are counted. Default 1000.
   --code-lists <mode>   Which code lists are enforced: closed (the default: the lists that hold
                         every valid value), all (open lists too, as warnings) or off.
-  --memory-budget <n>   Most memory, in bytes, for the arrays of one message. Default 64 MiB; a
-                        message that needs more is reported and the check stops there.
+  --memory-budget <n>   Most memory, in bytes, for the arrays of one message. Default 16 MiB, a
+                        message of about 4 MB; one that needs more is reported and the check
+                        stops there.
   -h, --help            Show this help.
 
 Exit status:
