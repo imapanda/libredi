@@ -279,8 +279,8 @@ export const AT_ONCE_PER_TOKEN = 8;
 export const AT_ONCE = 48;
 /**
  * How long a request may keep its place for its own sake, in milliseconds: to send its body (1.5 MiB
- * at most), and to read its answer. A client slower than that is let go, so that none holds a place
- * by sending or reading a byte at a time.
+ * at most), and to read its answer, the time of the tool left out. A client slower than that is let go,
+ * so that none holds a place by sending or reading a byte at a time.
  */
 export const BODY_MS = 20_000;
 export const ANSWER_MS = 60_000;
@@ -370,15 +370,44 @@ async function inTime<T>(sent: Promise<T>, within: number): Promise<T | typeof S
   }
 }
 
-/** Gives an answer at the pace its client reads it, for so long at most: then it is cut. */
+/**
+ * Gives an answer at the pace its client reads it, and cuts it when the client takes longer than it
+ * may, in all. The time a tool takes is not the client's: an answer starts before its tool has run,
+ * and a tool may run for two minutes (check_promotion).
+ */
 export async function relay(
   body: ReadableStream<Uint8Array>,
   response: ServerResponse,
   within: number,
 ): Promise<void> {
-  await pipeline(Readable.fromWeb(body as NodeReadableStream<Uint8Array>), response, {
-    signal: AbortSignal.timeout(within),
-  });
+  const cut = new AbortController();
+  let left = within;
+  let since = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const reading = () => {
+    since = performance.now();
+    timer = setTimeout(() => cut.abort(), left);
+  };
+  const waiting = () => {
+    clearTimeout(timer);
+    left -= performance.now() - since;
+  };
+  async function* timed(chunks: AsyncIterable<Uint8Array>) {
+    for await (const chunk of chunks) {
+      // Until the next one is asked for: the client has read enough of this one.
+      reading();
+      yield chunk;
+      waiting();
+    }
+    // What is left on the way, until it is all gone.
+    reading();
+  }
+  try {
+    const source = Readable.fromWeb(body as NodeReadableStream<Uint8Array>);
+    await pipeline(source, timed, response, { signal: cut.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {

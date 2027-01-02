@@ -329,6 +329,30 @@ describe("drafting a mapping from a specification", () => {
     expect(await exists(join(draftsRoot, "erp-side", "orders.csv.yaml"))).toBe(false);
   });
 
+  it("hides nothing from the person who reviews it, whatever a note says", async () => {
+    const note = "<!-- ` **done** [here](https://example.com) | x";
+    const content = await draft((fields) => {
+      for (const field of Object.values(fields)) field["note"] = note;
+    });
+    await call(client, "draft_mapping", { name: "with-notes", specification: SPEC, content });
+    const review = await readFile(join(draftsRoot, "with-notes", "REVIEW.md"), "utf8");
+    const row = review.split("\n").find((line) => line.includes("done"));
+    expect(row).toContain("\\<\\!-- \\` \\*\\*done\\*\\* \\[here\\](https://example.com) \\| x |");
+    // The only comment of the page is its marker.
+    expect(review.match(/(?<!\\)<!--/g)).toHaveLength(1);
+  });
+
+  it("takes no folder for a draft because its review is a link", async () => {
+    await mkdir(join(draftsRoot, "linked-review"));
+    await writeFile(join(inputs, "review-of-another.md"), "<!-- libredi draft review -->\n");
+    await symlink(
+      join(inputs, "review-of-another.md"),
+      join(draftsRoot, "linked-review", "REVIEW.md"),
+    );
+    const refused = await call(client, "run_draft_fixtures", { name: "linked-review" });
+    expect(refused.text).toMatch(/^Error NOT_POSSIBLE: draft_mapping wrote no draft of this name/);
+  });
+
   it("gives a page longer than an answer in parts, none left out", async () => {
     // A guide without a form feed is one page, whatever its length.
     const guide = Array.from({ length: 9_000 }, (_, n) => `Rule ${n}: as the guide says.`).join(

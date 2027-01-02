@@ -203,7 +203,8 @@ server.
 - A replica serves 8 requests of one token at once, and 48 in all: each may hold a body of 1.5 MiB
   and the answers of the api. Beyond, 429 for the token or 503 for the replica, before the body is
   read, with `Retry-After: 1`; more replicas serve more. A body has 20 seconds to arrive (408 after
-  that), and an answer 60 to be read. A client that leaves stops what was asked of the api for it.
+  that), and an answer 60 to be read, the time its tool runs left out. A client that leaves stops
+  what was asked of the api for it.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;

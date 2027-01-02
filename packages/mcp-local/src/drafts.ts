@@ -1,15 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { say } from "@libredi/mcp-text";
 import { parse } from "yaml";
@@ -144,13 +134,24 @@ export function reviewFields(mapping: unknown, specification: Specification): Re
   return reviewed;
 }
 
-/** Text from the draft or the specification, safe in a Markdown table cell. */
+/**
+ * Text from the draft or the specification, in a Markdown table cell: only text there, whatever it
+ * holds (a comment that would hide the rows after it, a link, emphasis).
+ */
 const cell = (text: string) =>
   text
-    .replaceAll("\\", "\\\\")
-    .replaceAll("|", "\\|")
+    .slice(0, 300)
     .replace(/[\r\n]+/g, " ")
-    .slice(0, 300);
+    .replace(/[\\`*_[\]<>|~&!]/g, "\\$&");
+/** The same between backticks, where nothing is escaped but the bar of the table. */
+const code = (text: string) =>
+  text
+    .slice(0, 300)
+    .replace(/[\r\n`]+/g, " ")
+    .replaceAll("|", "\\|");
+
+/** The review a person reads is a page, not a book. */
+const MAX_REVIEW_BYTES = 4 * 1024 * 1024;
 
 const MARKER = "<!-- libredi draft review -->";
 
@@ -180,7 +181,7 @@ export function reviewDocument(
     "| --- | --- | --- | --- |",
     ...sorted.map(
       (field) =>
-        `| \`${cell(field.path)}\` | ${field.confidence === "low" ? "**low**" : field.confidence} | page ${field.page}: ${cell(field.location)} | ${cell(field.note ?? "")} |`,
+        `| \`${code(field.path)}\` | ${field.confidence === "low" ? "**low**" : field.confidence} | page ${field.page}: ${cell(field.location)} | ${cell(field.note ?? "")} |`,
     ),
     "",
     "## Fixtures",
@@ -278,15 +279,21 @@ export class Drafts {
   /** Whether a draft exists, and was written by these tools (its REVIEW.md has the marker). */
   async isDraft(name: string): Promise<boolean | undefined> {
     checkDraftName(name);
-    const review = await readFile(join(this.root, name, "REVIEW.md"), "utf8").catch(
-      () => undefined,
-    );
-    if (review === undefined) {
-      return (await lstat(join(this.root, name)).catch(() => undefined)) === undefined
-        ? undefined
-        : false;
-    }
+    const there = await lstat(join(this.root, name)).catch(() => undefined);
+    if (there === undefined) return undefined;
+    // A link, or a page no tool wrote: what has this name is not a draft of theirs.
+    const review = await this.review(join(this.root, name)).catch(() => "");
     return review.startsWith(MARKER);
+  }
+
+  /** The REVIEW.md of a draft's folder, never read through a link. */
+  async review(folder: string): Promise<string> {
+    const bytes = await readRegularFile(
+      join(folder, "REVIEW.md"),
+      MAX_REVIEW_BYTES,
+      say`The review of the draft`,
+    );
+    return bytes.toString("utf8");
   }
 
   /** Writes a file of a draft whole or not at all, never through a link. */

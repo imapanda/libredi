@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultFolder, ToolProblem } from "./files.ts";
+import { defaultFolder, holdsHome, ToolProblem } from "./files.ts";
 
 describe("the folder read when none is given", () => {
   it("is the working directory, unless that opens the user's own folder or the disk", () => {
@@ -13,5 +13,9 @@ describe("the folder read when none is given", () => {
       );
     }
     expect(() => defaultFolder("/", "/root")).toThrow(ToolProblem);
+    expect([
+      holdsHome("/home/edi/drafts", "/home/edi"),
+      holdsHome("/home/edi", "/home/edi"),
+    ]).toEqual([false, true]);
   });
 });
