@@ -214,6 +214,38 @@ const readingRegistries = (flow: Flow): RegistryView[] =>
 /** A qualifier is an..4. The table of the claims takes a longer one, but not its unique index. */
 const QUALIFIER = 4;
 
+/**
+ * The error of a file that is valid with the partner's rules, and of which the tree of the directory
+ * has no place for a part: a rule that only lowers a severity hides what would be lost. Undefined
+ * for a file that is read whole, as any is without such rules, which are then not looked for.
+ */
+function unreadMessage(
+  bytes: Uint8Array,
+  flow: InboundFlow,
+): { code: string; message: string } | undefined {
+  if ((flow.overrides ?? []).length === 0) return undefined;
+  const { type, version, release, agency } = flow.message;
+  const registries = readingRegistries(flow);
+  try {
+    for (const unit of parseMessages(bytes)) {
+      const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
+      // Of another type: refused for that, after.
+      if (id.join() !== [type, version, release, agency].join()) return undefined;
+      readMessage(unit, registries);
+    }
+  } catch (error) {
+    if (!(error instanceof DocumentError)) {
+      if (cannotBeRead(error)) return undefined;
+      throw error;
+    }
+    return {
+      code: "MESSAGE_NOT_READ",
+      message: `The file is valid with the partner's rules, but a message of it has what the directory gives no place to: ${error.message}. Change the rules of the flow (settings.overrides) to allow it, rather than to hide the error.`,
+    };
+  }
+  return undefined;
+}
+
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
 
@@ -868,7 +900,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
       report.valid && flow.parties !== undefined
         ? checkParties(parseMessages(bytes), flow.parties)
         : [];
-    if (report.valid && partyProblems.length === 0) {
+    // Before the claim too: a file that is not read whole is not received (#711), and its partner
+    // sends the same interchange again, corrected.
+    const notRead = report.valid ? unreadMessage(bytes, flow) : undefined;
+    if (report.valid && notRead === undefined && partyProblems.length === 0) {
       const repeated = await repeatsAnInterchange(client, message, flow, report.interchanges);
       if (repeated !== null) return { repeated };
     }
@@ -878,6 +913,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(errors, report.errorCount),
       });
+      return "failed";
+    }
+    if (notRead !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error: notRead });
       return "failed";
     }
     const documents: string[] = [];
@@ -910,18 +949,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
         });
       }
     } catch (error) {
-      if (error instanceof DocumentError) {
-        // Valid with the partner's rules, and the tree of the directory has no place for it: a rule
-        // that only lowers a severity hides what would be lost.
-        await moved(client, message.id, "parsed", "failed", {
-          component,
-          error: {
-            code: "MESSAGE_NOT_READ",
-            message: `The file is valid with the partner's rules, but a message of it has what the directory gives no place to: ${error.message}. Change the rules of the flow (settings.overrides) to allow it, rather than to hide the error.`,
-          },
-        });
-        return "failed";
-      }
       // The validation read the file whole, so this is a limit of the reading, not of the file.
       if (!cannotBeRead(error)) throw error;
       await moved(client, message.id, "parsed", "failed", {

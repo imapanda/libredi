@@ -541,13 +541,14 @@ describe("the files of contracts/overrides", () => {
   const example = read("overrides/examples/fictitious-retailer.overrides.json") as OverridesView;
   const fictitious = read("registry/examples/fictitious-registry.json") as RegistryView;
 
-  it("let a partner change the severity of every code of the catalogue but those of a file that cannot be read, or was cut", () => {
+  it("let a partner change the severity of every code of the catalogue but those of a file that cannot be read whole", () => {
     const schema = read("overrides/overrides.schema.json") as {
       properties: { severity: { propertyNames: { enum: string[] } } };
     };
     const allowed = Object.entries(ISSUE_CATALOGUE)
-      .filter(([code, info]) => info.layer !== "tokenizer" && code !== "MISSING_ENVELOPE_SEGMENT")
+      .filter(([, info]) => info.layer !== "tokenizer")
       .map(([code]) => code)
+      .filter((code) => code !== "MISSING_ENVELOPE_SEGMENT" && code !== "UNEXPECTED_SEGMENT")
       .sort();
     expect(schema.properties.severity.propertyNames.enum).toEqual(allowed);
     // The engine agrees with the schema about which ones count.
@@ -705,62 +706,78 @@ describe("the trees of a partner's messages (#711)", () => {
     expect(readingRegistry(registry96, [document])).toBe(readingRegistry(registry96, [document]));
   });
 
-  it("hold all that a message says, or the message is not read, whatever severities are lowered", () => {
+  it("hold all that a file says, or it is not read, whatever severities are lowered", () => {
     const codes = Object.keys(ISSUE_CATALOGUE).map((code) => [code, "off"]);
     const lenient: OverridesView = { directory, severity: Object.fromEntries(codes) };
-    const segments = order.split(/(?<=')\s*/).filter((segment) => segment !== "");
-    const from = segments.findIndex((segment) => segment.startsWith("UNH")) + 1;
-    const to = segments.findIndex((segment) => segment.startsWith("UNT"));
+    const reading = [readingRegistry(registry96, [lenient])];
+    const one = order.split(/(?<=')\s*/).filter((segment) => segment !== "");
+    const tagOf = (segment: string) => segment.slice(0, 3);
+    const unh = one.findIndex((segment) => tagOf(segment) === "UNH");
+    const unz = one.findIndex((segment) => tagOf(segment) === "UNZ");
+    const message = one.slice(unh, unz);
+    // Two orders in an interchange, the second under a number of its own.
+    const second = message.map((segment) =>
+      segment
+        .replace("UNH+1+", "UNH+2+")
+        .replace(/^(UNT\+\d+\+)1/, "$12")
+        .replace("PO-", "QO-"),
+    );
+    const segments = [...one.slice(0, unh), ...message, ...second, "UNZ+2+IC000101'"].map(
+      (segment, i, all) =>
+        i === all.length - 1 ? (one[unz] as string).replace("UNZ+1", "UNZ+2") : segment,
+    );
     const changed: [string, string[]][] = [["as it is", segments]];
-    for (let i = from; i < to; i++) {
-      const segment = segments[i] as string;
-      const tag = segment.slice(0, 3);
+    for (const [i, segment] of segments.entries()) {
+      if (tagOf(segment) === "UNA") continue;
+      const name = `${tagOf(segment)} ${i}`;
       const before = segments.slice(0, i);
       const after = segments.slice(i + 1);
       const longer = (more: string) => segment.replace(/'$/, `${more}'`);
       changed.push(
-        [`${tag} twice`, [...before, segment, segment, ...after]],
-        [`${tag} a hundred and twenty times`, [...before, ...Array(120).fill(segment), ...after]],
+        [`${name} left out`, [...before, ...after]],
+        [`${name} twice`, [...before, segment, segment, ...after]],
+        [`${name} a hundred and twenty times`, [...before, ...Array(120).fill(segment), ...after]],
+        [`${name} last`, [...before, ...after, segment]],
         [
-          `${tag} first`,
-          [...segments.slice(0, from), segment, ...segments.slice(from, i), ...after],
+          `${name} before the one in front of it`,
+          [...before.slice(0, -1), segment, ...before.slice(-1), ...after],
         ],
-        [`${tag} last`, [...before, ...segments.slice(i + 1, to), segment, ...segments.slice(to)]],
-        [`${tag} with more elements`, [...before, longer("+X+Y+Z+W+V"), ...after]],
-        [`${tag} with more components`, [...before, longer(":X:Y:Z:W:V:U"), ...after]],
+        [`${name} with more elements`, [...before, longer("+X+Y+Z+W+V"), ...after]],
+        [`${name} with more components`, [...before, longer(":X:Y:Z:W:V:U"), ...after]],
       );
     }
     const values = (value: unknown): string[] =>
       typeof value === "string"
         ? [value].filter((text) => text !== "")
         : Object.values(value ?? {}).flatMap(values);
-    let read = 0;
-    let refused = 0;
+    const SERVICE = /^(UNA|UNB|UNG|UNH|UNT|UNE|UNZ)/;
+    const ends = { read: 0, refused: 0, notRead: 0 };
     for (const [name, text] of changed) {
       const bytes = bytesOf(text.join(""));
-      const report = validate(bytes, { registries: [registry96], overrides: [lenient] });
-      expect(report.valid, name).toBe(true);
-      const [message] = [...parseMessages(bytes)];
-      const said = (message?.segments ?? [])
-        .filter((segment) => segment.tag !== "UNH" && segment.tag !== "UNT")
-        .flatMap((segment) => segment.elements)
-        .flatMap((element) => element.repetitions.flat())
-        .map((component) => component.text())
-        .filter((value) => value !== "");
-      let tree: Record<string, unknown>;
-      try {
-        tree = treeOf(text.join(""), lenient);
-      } catch (error) {
-        expect(error, name).toBeInstanceOf(DocumentError);
-        refused++;
+      if (!validate(bytes, { registries: [registry96], overrides: [lenient] }).valid) {
+        ends.refused++;
         continue;
       }
-      const { interchange: _unb, message: _unh, ...body } = tree;
-      expect(values(body).sort(), name).toEqual(said.sort());
-      read++;
+      // What the file says, from its text: not from what the parser makes of it.
+      const said = text
+        .filter((segment) => !SERVICE.test(segment))
+        .flatMap((segment) => segment.slice(4, -1).split(/[+:]/))
+        .filter((value) => value !== "");
+      let trees: string[];
+      try {
+        trees = [...parseMessages(bytes)].flatMap((unit) => {
+          const { interchange: _unb, message: _unh, ...body } = readMessage(unit, reading);
+          return values(body);
+        });
+      } catch (error) {
+        expect(error, name).toBeInstanceOf(DocumentError);
+        ends.notRead++;
+        continue;
+      }
+      expect(trees.sort(), name).toEqual(said.sort());
+      ends.read++;
     }
-    // Both happen: lists past the most the directory allows are read, what has no place is not.
-    expect(read).toBeGreaterThan(5);
-    expect(refused).toBeGreaterThan(5);
+    // Each happens, or this test would say nothing.
+    expect(Math.min(...Object.values(ends)), JSON.stringify(ends)).toBeGreaterThan(5);
   });
 });
