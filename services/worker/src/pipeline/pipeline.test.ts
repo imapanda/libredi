@@ -178,6 +178,68 @@ describe("the pipeline of the worker", () => {
     expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
+  it("runs the flow that reads the first message of the file, and asks for no other file (#679)", async () => {
+    const asked: unknown[] = [];
+    const route = store.route.bind(store);
+    store.route = (client, id, message) => {
+      asked.push(message);
+      return route(client, id, message);
+    };
+    // The intake gave every file the flow of the invoices.
+    const invoices: Flow = {
+      ...flow,
+      id: "invoices",
+      message: { ...flow.message, type: "INVOIC" },
+    };
+    store.routes.set("ORDERS", flow.id);
+    const given = async (text: string) => {
+      const id = await receiveBytes(new TextEncoder().encode(text));
+      const message = store.messages.get(id);
+      if (message !== undefined) store.messages.set(id, { ...message, flowId: invoices.id });
+      return id;
+    };
+    const orders = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const text = new TextDecoder().decode(orders);
+    const id = await given(text);
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(store.messages.get(id)).toMatchObject({ flowId: flow.id, state: "mapped" });
+    expect(asked).toEqual([
+      { type: "ORDERS", version: "D96A", association: expect.stringMatching(/^[A-Z0-9]*$/) },
+    ]);
+    // The code of the association as the partner writes it, and the first message that is not a
+    // CONTRL: a file that begins with one goes the way of the others, and fails (#651).
+    asked.length = 0;
+    const energy = text.replaceAll("IC000101", "IC000103").replace(":UN:LBR001'", ":UN:2.8e'");
+    const contrl = "UNH+1+CONTRL:D:3:UN'UCI+R1+A+B+7'UNT+3+1'";
+    const mixed = text.replaceAll("IC000101", "IC000104").replace("UNH+1+", `${contrl}UNH+2+`);
+    const both = [await given(energy), await given(mixed)];
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(asked).toMatchObject([
+      { type: "ORDERS", association: "2.8e" },
+      { type: "ORDERS", association: "LBR001" },
+    ]);
+    expect(both.map((id) => store.messages.get(id)?.flowId)).toEqual([flow.id, flow.id]);
+    expect(store.messages.get(both[1] ?? "")?.state).toBe("failed");
+
+    // A UNH that no flow is for, a file that holds none, and a replay, which keeps its flow.
+    asked.length = 0;
+    const replay = await given(text.replaceAll("IC000101", "IC000105"));
+    const message = store.messages.get(replay);
+    if (message !== undefined) store.messages.set(replay, { ...message, replayOf: id });
+    const others = [
+      await given(
+        text.replaceAll("IC000101", "IC000102").replace(":UN:LBR001'", `:UN:${"L".repeat(36)}'`),
+      ),
+      await given("order;date\n1;2030-10-15\n"),
+      replay,
+    ];
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(asked).toEqual([]);
+    for (const other of others) {
+      expect(store.messages.get(other)).toMatchObject({ flowId: invoices.id, state: "failed" });
+    }
+  });
+
   it("names whose job each one is: the partner's in its own queue, the endpoint's in the connectors' (#811)", async () => {
     await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     const groupsOf = async (queue: string) =>
