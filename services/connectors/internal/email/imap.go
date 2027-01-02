@@ -27,6 +27,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -204,6 +205,10 @@ type Poller struct {
 	// too many, or not a mail that can be read) or a file refused for good, once it is in the error
 	// mailbox.
 	SetAside func()
+	// RefusedPause, when set, is how long every replica leaves the mailbox alone once it refused the login, or
+	// this poller for another reason that trying again could make worse: Run goes on after it, where it
+	// ends without.
+	RefusedPause time.Duration
 	// Polled, when set, is told of each poll that went through every unseen message, or that started on
 	// messages for as long as it may, clean when none failed. Not of one that stopped on the way: the
 	// server or the intake no longer answered.
@@ -265,6 +270,8 @@ func (p *Poller) leaseKey() string { return "imap:" + p.Endpoint }
 // pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
 // leaves the mailbox alone until then.
 func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Received, wait time.Duration, err error) {
+	// What a server or a mail holds, a library parses: a panic there is the failure of this mailbox.
+	defer obs.Recovered(&err)
 	wait = interval
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
 		return nil, wait, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
@@ -293,6 +300,9 @@ func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
 		p.failedLogins = 0
 	}
 	wait := retry.Wait(err, interval)
+	if retry.IsPermanent(err) {
+		return max(wait, p.RefusedPause)
+	}
 	if p.failedLogins > 1 {
 		wait = max(wait, loginBackoff(interval, p.failedLogins))
 	}
@@ -770,7 +780,7 @@ func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head
 			}
 			h.raw = make([]byte, item.Literal.Size())
 			if _, err := io.ReadFull(item.Literal, h.raw); err != nil {
-				abandon(conn, fetch)
+				broken(client, conn, fetch)
 				return h, err
 			}
 		}
@@ -789,6 +799,46 @@ func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head
 func abandon(conn net.Conn, fetch *imapclient.FetchCommand) {
 	_ = conn.Close()
 	_ = fetch.Close()
+}
+
+// broken closes a connection that failed while a message was read from it. The client goes before the
+// fetch: until its reader has stopped, closing the fetch would read what is left of the message next to
+// it. (In abandon, that reader waits for a message that nobody reads: the fetch goes first.)
+func broken(client *imapclient.Client, conn net.Conn, fetch *imapclient.FetchCommand) {
+	_ = conn.Close()
+	_ = client.Close()
+	_ = fetch.Close()
+}
+
+// arriving is a message as it comes from the server. It reads nothing after the end of the message, nor
+// after a failure: the client then reads the connection itself. A message cut short, which the client
+// ends as it does a whole one, is a failure.
+type arriving struct {
+	r     io.Reader
+	left  int64
+	ended bool
+	err   error
+}
+
+func (a *arriving) Read(b []byte) (int, error) {
+	switch {
+	case a.err != nil:
+		return 0, a.err
+	case a.ended:
+		return 0, io.EOF
+	}
+	n, err := a.r.Read(b)
+	a.left -= int64(n)
+	switch {
+	case errors.Is(err, io.EOF) && a.left > 0:
+		a.err = io.ErrUnexpectedEOF
+		return n, a.err
+	case errors.Is(err, io.EOF):
+		a.ended = true
+	case err != nil:
+		a.err = err
+	}
+	return n, err
 }
 
 // connectionError is an error of reading from the server, not of what was read.
@@ -856,13 +906,13 @@ func fetchBody(client *imapclient.Client, conn net.Conn, uids imap.UIDSet, limit
 		abandon(conn, fetch)
 		return connectionError{fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)}
 	}
-	source := &failing{r: archive.AtMost(literal, limit)}
+	source := &arriving{r: archive.AtMost(literal, limit), left: literal.Size()}
 	err := read(source, literal.Size())
 	if source.err == nil {
 		_, _ = io.Copy(io.Discard, source) // what the parsers did not need
 	}
 	if source.err != nil {
-		abandon(conn, fetch)
+		broken(client, conn, fetch)
 		return connectionError{source.err}
 	}
 	if closeErr := fetch.Close(); closeErr != nil {
@@ -1060,13 +1110,17 @@ func brief(s string) string {
 // Run polls every interval until ctx is done: one poll an interval for all the replicas of a
 // database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
 // other errors go to onError, which may be nil. A login refused for its
-// credentials stops Run after reporting it; after other login failures in a row, Run waits
+// credentials stops Run after reporting it, or with RefusedPause makes every replica wait that long;
+// after other login failures in a row, Run waits
 // longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, wait, err := p.pollOnce(ctx, interval)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
 			onError(err)
+		}
+		if p.RefusedPause > 0 {
+			err = retry.NotPermanent(err)
 		}
 		return wait, err
 	})

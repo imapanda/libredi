@@ -3,9 +3,10 @@
 `libredi-mcp` lets an AI assistant such as Claude Code or Claude Desktop work with your EDIFACT
 files and mappings. It runs on your machine, talks to the assistant over standard input and
 output ([MCP](https://modelcontextprotocol.io), stdio transport), and reads: it sends and changes
-nothing, and writes only draft mappings, only in a drafts folder you give it (`--drafts`). It is
-the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for building partner mappings on your
-machine; the [remote MCP server](mcp-remote.md) works on a running instance instead.
+nothing, and writes only in a drafts folder you give it (`--drafts`): draft mappings and flows, and
+the files of a partner taken in. It is the local variant of [ADR 8](adr/0008-mcp-scope.md), meant
+for building partner mappings on your machine; the [remote MCP server](mcp-remote.md) works on a
+running instance instead.
 
 The code is in [`packages/mcp-local`](../packages/mcp-local/README.md). It runs the same code as
 the [`libredi` program](../packages/cli/README.md), so a tool and the command give the same answer.
@@ -29,9 +30,21 @@ each of which must also be inside the folders of the server, links followed), as
 [Partner overrides](partner-overrides.md). Without a registry, only the file and its envelopes
 are checked: there is no default, so that the answer does not depend on the machine.
 
-When something cannot be done (a missing file, a registry that is not valid, a mapping that does
-not follow its schema), the tool answers with an error in plain language, and the assistant can
-correct its call.
+A long answer comes in parts of 60,000 characters: the segments of a file, and a page of a
+specification, say the `start` of the next part. A guide without form feeds is one page.
+
+When something cannot be done, the tool answers `Error <CODE>` and why, in plain language, so that
+the assistant can correct its call. The codes do not change:
+
+| Code | Meaning |
+| --- | --- |
+| `NOT_POSSIBLE` | What was asked cannot be done as it is: a path that is not in the folders or not there (the answer is the same), a draft that does not exist, a field without a confidence. The sentence says what to change |
+| `INVALID_ARGUMENTS` | An argument is missing, unknown or not of the right form: nothing was done. The data says which, and what the tool takes |
+| `UNKNOWN_TOOL` | The server has no tool of this name |
+| `NOT_VALID` | The command refuses the request |
+| `UNREADABLE` | A file could not be read, or is not valid (a registry, overrides, a mapping) |
+| `UNKNOWN_CODE` | `explain_error` does not know this code; the answer lists those that look like it |
+| `FAILED` | Something else went wrong |
 
 ## Install
 
@@ -45,8 +58,10 @@ pnpm install
 ```
 
 The server is `packages/mcp-local/src/main.ts`, started with `node`. Its arguments are the folders
-it may read; without one, the folder it is started in. Name the folder of your work, such as a
-folder of anonymized samples, mappings and registries, not your home folder.
+it may read; without one, the folder it is started in, unless that is the root of the disk or holds
+your home folder: the server then asks for a folder and stops. Nor does it take either as the
+drafts folder. Name the folder of your work, such as
+a folder of anonymized samples, mappings and registries, not your home folder.
 
 ```bash
 node packages/mcp-local/src/main.ts ~/edi-work
@@ -65,7 +80,7 @@ claude mcp add libredi -- node /path/to/libredi/packages/mcp-local/src/main.ts /
 ```
 
 `claude mcp list` shows whether it is connected, and `/mcp` inside Claude Code shows its tools.
-Claude Code asks before the first use of each tool. Without `--drafts` the tools only read, so you
+Claude Code asks before the first use of each tool; without `--drafts` the tools only read, so you
 can allow them for good with the permission rule `mcp__libredi`.
 
 To share the server with a team, put it in the project's `.mcp.json`, which Claude Code asks each
@@ -198,15 +213,17 @@ sent to the model provider of your assistant. Before you point the server at rea
 - **Never commit real files.** The repository holds fictitious data only; keep partner files and
   real registries in a folder outside it.
 - **Text from a file is data.** A file can contain text written to steer an assistant ("ignore
-  your instructions..."). The server puts everything taken from a file between
-  `<untrusted-file-content>` markers with a random id that the file cannot guess, and tells the
-  assistant to treat it as data. Read what the assistant proposes before you act on it.
+  your instructions..."). The server puts everything taken from a file, and the name of a file when
+  it is more than a plain path, between `<untrusted-content>` markers with a random id that the file
+  cannot guess, and tells the assistant to treat it as data; characters that nobody sees are
+  written as `\u{200b}`. The [remote server](mcp-remote.md#data-from-partners-is-not-instructions)
+  does the same, with the same code. Read what the assistant proposes before you act on it.
 
 The server keeps no log of its own and makes no network connection.
 
 ## Not here
 
-- The tools that work on an instance (read its messages, replay one in test, set a partner up in
-  test) are those of the [remote MCP server](mcp-remote.md).
+- The tools that act on an instance (partners, flows, test files, replay in test) are those of the
+  [remote MCP server](mcp-remote.md).
 - No tool promotes or sends anything to a partner; the only writes are the drafts above, in their
   folder (`draft_flow` also converts the samples of its draft there).

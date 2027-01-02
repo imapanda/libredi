@@ -11,11 +11,8 @@ let baseUrl = "";
 const ADMIN_TOKEN = `libredi_0123456789abcdef_${"s".repeat(43)}`;
 
 beforeAll(async () => {
-  // Port 9 (discard) on loopback refuses connections: the database is "down".
-  api = await createApiServer(
-    { PGHOST: "127.0.0.1", PGPORT: "9", LIBREDI_ADMIN_TOKEN: ADMIN_TOKEN },
-    false,
-  );
+  // No database: everything is in memory (unavailable.test.ts has the api on a database that fails).
+  api = await createApiServer({ LIBREDI_ADMIN_TOKEN: ADMIN_TOKEN }, false);
   running = await startService({
     service: SERVICE,
     createServer: () => api.server,
@@ -35,11 +32,11 @@ describe("the api service over HTTP, through the generated client", () => {
     await expect(client().getHealth()).resolves.toEqual({ status: "ok", service: SERVICE });
   });
 
-  it("is not ready while the database is unreachable", async () => {
+  it("is ready without a database, which it then does not need", async () => {
     await expect(client().getReadiness()).resolves.toEqual({
-      status: "not_ready",
+      status: "ready",
       service: SERVICE,
-      checks: { database: "failed" },
+      checks: {},
     });
   });
 
@@ -81,8 +78,7 @@ describe("the api service over HTTP, through the generated client", () => {
     await expect(admin.getMessageContent({ params: { id: first.id } })).resolves.toEqual(body);
   });
 
-  it("refuses an invalid PGPORT or LIBREDI_ADMIN_TOKEN at start-up", async () => {
-    await expect(createApiServer({ PGPORT: "postgres" }, false)).rejects.toThrow(/PGPORT/);
+  it("refuses an invalid LIBREDI_ADMIN_TOKEN at start-up", async () => {
     await expect(createApiServer({ LIBREDI_ADMIN_TOKEN: "secret" }, false)).rejects.toThrow(
       /LIBREDI_ADMIN_TOKEN is invalid/,
     );

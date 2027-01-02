@@ -7,7 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -195,4 +198,97 @@ func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {
 			t.Errorf("%s is not in the folder any more: %v", name, err)
 		}
 	}
+}
+
+// A network share that goes away for a while is not the files' failure: none is set aside, and they
+// are taken once it is back.
+func TestDropFolderCountsNothingWhileTheShareIsDown(t *testing.T) {
+	down := true
+	w, dir, set := quarantineWatcher(t, func(Received) error {
+		if down {
+			return fmt.Errorf("read: %w", &os.PathError{Op: "read", Path: "a.csv", Err: syscall.EIO})
+		}
+		return nil
+	})
+	drop(t, dir, "a.csv")
+	for range 6 { // more than MaxFailures
+		if _, err := w.Scan(t.Context()); err == nil {
+			t.Fatal("no error while the share is down")
+		}
+	}
+	down = false
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 || len(*set) != 0 {
+		t.Fatalf("once it is back: took %d, %v, set aside %v", len(got), err, *set)
+	}
+}
+
+// #879: a program that appends to one file all day, and never closes it, is told of once.
+func TestAFileThatIsNeverFinishedIsToldOf(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, dir, _ := quarantineWatcher(t, func(Received) error { return nil })
+		w.Config = Config{Dir: dir} // no marker: a file is taken once two scans agree on it
+		if err := w.Config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		var told []string
+		count := -1
+		w.Changing = func(name string, files int) {
+			if count = files; name != "" {
+				told = append(told, name)
+			}
+		}
+		line := "x"
+		for range 20 {
+			if err := os.WriteFile(filepath.Join(dir, "log.csv"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			line += "x"
+			if got, err := w.Scan(t.Context()); err != nil || len(got) != 0 {
+				t.Fatalf("took %v, %v", got, err)
+			}
+			time.Sleep(5 * time.Minute)
+		}
+		if !slices.Equal(told, []string{"log.csv"}) || count != 1 {
+			t.Errorf("told of %v, %d files; want log.csv once, and one file", told, count)
+		}
+		if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 || count != 0 {
+			t.Errorf("once it is finished: %v, %v, %d files", got, err, count)
+		}
+	})
+}
+
+// So is one behind the files that the intake does not take for now: each scan stops before it.
+func TestAFileBehindOthersThatIsNeverFinishedIsToldOf(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, dir, _ := quarantineWatcher(t, func(Received) error { return retry.After(errors.New("429"), time.Minute) })
+		w.Config = Config{Dir: dir}
+		if err := w.Config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 30 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("a%02d.csv", i)), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var told []string
+		w.Changing = func(name string, _ int) {
+			if name != "" {
+				told = append(told, name)
+			}
+		}
+		line := "x"
+		for range 20 {
+			line += "x"
+			if err := os.WriteFile(filepath.Join(dir, "log.csv"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := w.Scan(t.Context()); len(got) != 0 {
+				t.Fatalf("took %v", got)
+			}
+			time.Sleep(5 * time.Minute)
+		}
+		if !slices.Equal(told, []string{"log.csv"}) {
+			t.Errorf("told of %v, want log.csv once", told)
+		}
+	})
 }

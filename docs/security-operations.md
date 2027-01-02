@@ -96,9 +96,14 @@ times, somewhere off the server. The audit log is the api's, on the console's *A
 `GET /api/audit` (admin): it is kept in the database, shared by the replicas, and lists what the
 api recorded (#484). The worker and the database write entries of their own in the same table
 (`retention.apply`, `message.legal-hold`, `message.duplicate-interchange`), which only a query
-of `api.audit_log` shows. Data-protection law may oblige you to notify a breach of personal data
-within a short time: involve whoever is responsible for that in your organisation as soon as
-personal data may be involved.
+of `api.audit_log` shows. A change that cannot be recorded there is not made, the revocation of a
+token and the turning off of a partner included. When the database refuses to write (a full disk),
+the api answers with an error: cut by stopping what lets them in instead
+(`docker compose stop proxy` for the api and the console, `sftp-gateway` and `connectors` for the
+partners), or disable the partner's gateway user.
+
+Data-protection law may oblige you to notify a breach of personal data within a short time: involve
+whoever is responsible for that in your organisation as soon as personal data may be involved.
 
 The commands below read your admin token from `.auth`, a file only you can read (`rm .auth` at the
 end): on a command line, every user of the machine would see it.
@@ -216,13 +221,16 @@ check them against checksums kept elsewhere.
 
 Someone sends as the partner, or the partner's own system is compromised.
 
-1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above), which also
-   closes its open sessions. From its servers, remove the `poll` of the endpoints that reach them from
-   `config/connectors/connectors.json`, and for a mailbox its whole entry (a mailbox without `poll`
-   keeps the connectors from starting), then restart the connectors
-   (`docker compose restart connectors`), and disable those endpoints in the api
-   (`PATCH /api/environments/<env>/endpoints/<id>` with `{"enabled": false}`, or the console),
-   which then refuses a polled file that names them.
+1. **Stop the intake** from it. Turn the partner off, in the console or with the api
+   (`PATCH /api/environments/<env>/partners/<id>` with `{"active": false}`): the api then refuses
+   every file of the partner, whichever way it comes, and the connectors leave those files where they
+   are ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
+   To stop one way in only, disable its endpoint (`.../endpoints/<id>` with `{"enabled": false}`).
+   Over the SFTP gateway, disable its gateway user too (above), which also closes its open sessions:
+   nobody uploads or reads there with its credentials. To stop reaching its servers, remove
+   the `poll` of their endpoints from `config/connectors/connectors.json`, and for a mailbox its
+   whole entry (a mailbox without `poll` keeps the connectors from starting), then restart the
+   connectors (`docker compose restart connectors`).
 2. **Stop deliveries** to it if what receives them is compromised: remove its outbound endpoints
    from `connectors.json` and restart the connectors. A delivery for an endpoint they no longer have
    goes to the dead-letter queue at once (`UNKNOWN_ENDPOINT`), from which you send it again later
@@ -233,7 +241,11 @@ Someone sends as the partner, or the partner's own system is compromised.
 4. **Tell the partner** what you saw (times, file names and message ids), what you disabled, and
    what you need from it: a new key or password, and which files were really its own. Tell other
    partners only if their data went where it should not have.
-5. **Start again** with new credentials. Decide message by message whether to process again what
+5. **Look at what waits** before you turn the partner on again: its files of the window are still in
+   the gateway's `in/` folder, in the mailbox or on its server, and come in as soon as it is turned
+   on. They have no message yet, so the list of step 3 does not show them. Remove those the partner
+   does not recognise.
+6. **Start again** with new credentials. Decide message by message whether to process again what
    came in during the window (a replay is a new message linked to the original).
 
 ## After an incident

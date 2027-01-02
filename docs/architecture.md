@@ -30,7 +30,9 @@ stateDiagram-v2
     Parsed --> Validated: directory and partner rules OK
     Validated --> Mapped: canonical document built, output rendered
     Mapped --> Delivered: written to destination, confirmed
-    Delivered --> Acknowledged: CONTRL received or sent, APERAK and MDN not built yet
+    Delivered --> Acknowledged: the partner accepts it (CONTRL)
+    Delivered --> Failed: the partner rejects it (CONTRL)
+    Validated --> Acknowledged: a partner's CONTRL, once read
     Received --> Failed
     Parsed --> Failed
     Validated --> Failed
@@ -77,6 +79,12 @@ payloads in JSON Schema; files travel by archive reference; each service owns it
 | `messages` | `api` (the intake, in the transaction that records the message); the `worker` itself, from one step to the next | `worker` (#316, #319) | `message.parse`, then the steps of the pipeline (`message.map`, `message.render`, …) |
 | `connectors_deliver` | `worker`, in the transaction of its render step | `connectors` (#300) | `transport.deliver`: one file to write or send to an endpoint |
 | `worker_events` | `connectors`, in the transaction that ends a delivery | `worker` (#319) | `transport.result`: what became of one delivery |
+
+**The consumers take turns between partners** (#811). Each job names whose it is: its partner on
+`messages`, its endpoint on the two others. A consumer takes one job of each in turn, so that a
+partner who sends 100,000 files does not hold back one who sends 3, nor a slow server the others.
+With `G` of them that have a job ready and `C` consumers, the first job of each is taken within
+`G / C` jobs.
 
 Each queue has a dead-letter queue, where a job goes after its last attempt or when it cannot be
 read, with the reason and the attempts, for a person to inspect and redrive. Its name is

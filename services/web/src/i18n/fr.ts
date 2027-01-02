@@ -81,6 +81,7 @@ export const fr: Messages = {
   "messages.column.state": "État",
   "messages.column.size": "Taille",
   "messages.column.id": "Identifiant",
+  "messages.replayed": "Rejoué\u00A0: {state}",
   "messages.noFileName": "(sans nom)",
   "messages.noPartner": "Pas encore connu",
   "environment.test": "Test",
@@ -245,6 +246,12 @@ export const fr: Messages = {
     "En production, un message est rejoué par un administrateur de la production, avec une version de mapping promue seulement.",
   "replay.redeliver":
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
+  "replay.newOrders":
+    "Ses interchanges portent des références déjà reçues. J’ai regardé ses commandes\u00A0: elles sont nouvelles, et seront livrées.",
+  "replay.flow": "Plusieurs flux pourraient traiter ce message. Lequel\u00A0?",
+  "replay.chooseFlow": "Choisir un flux",
+  "replay.redeliverFile":
+    "Son fichier a été livré, en tout ou en partie, ou va l’être\u00A0: il sera livré à nouveau. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
   "replay.fromFlow": "Celles que son flux exécute aujourd’hui",
   "replay.choose": "Une version que je choisis",
@@ -327,6 +334,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
+  "promotion.checkWarnings": "À vérifier avant de promouvoir\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",
@@ -516,6 +524,7 @@ export const fr: Messages = {
   "audit.action.alert-settings.test": "Envoi d’une alerte de test",
   "audit.action.mcp.call": "Appel par le serveur MCP",
   "audit.action.message.replay": "Message rejoué",
+  "audit.action.message.resend-acknowledgement": "Accusé de réception renvoyé",
   "audit.action.message.refused": "Fichier refusé : limite du partenaire",
   "audit.action.message.receive": "Fichier reçu",
   "audit.action.message.bulk-replay": "Messages rejoués ensemble",
@@ -582,6 +591,10 @@ export const fr: Messages = {
   "tokens.create.environments": "Environnements",
   "tokens.create.environmentsHint":
     "Ce sur quoi le jeton peut agir. Le test seul est le choix prudent\u00A0; la production est nécessaire pour promouvoir un flux. Vous ne pouvez donner que les environnements de votre propre jeton.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "Pour un assistant IA",
+  "tokens.create.assistantHint":
+    "Quel que soit son rôle, il ne change rien en production, ne promeut rien et ne gère ni jeton ni secret. Cela ne se change plus ensuite.",
   "tokens.create.noEnvironment": "Choisissez au moins un environnement.",
   "nav.samples": "Valider un échantillon",
   "samples.title": "Valider un échantillon",
@@ -641,7 +654,7 @@ export const fr: Messages = {
   "usage.direction.outbound": "Sortant",
   "usage.total": "Total",
   "usage.notYet":
-    "Les livraisons, les échecs et le temps de traduction sont comptés dès que l’API enregistre les résultats du traitement\u00A0; d’ici là, ils restent à 0.",
+    "Livrés et En échec disent où en sont les messages reçus ce jour-là, rejeux compris. Le temps de traduction n’est pas encore enregistré\u00A0: il reste à 0.",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.back": "Retour au tableau de bord",

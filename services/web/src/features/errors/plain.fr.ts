@@ -32,6 +32,21 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   TOO_MANY_SENDERS: "Le fichier nomme plus d’expéditeurs qu’un partenaire n’en a",
   TOO_MANY_MESSAGES:
     "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
+  ARCHIVE_FILE_MISSING: "Un fichier du message manque dans l’archive\u00A0: restaurez-le",
+  ARCHIVE_FILE_DAMAGED: "Un fichier du message est abîmé dans l’archive\u00A0: restaurez-le",
   TOO_MANY_DOCUMENTS:
     "Le fichier de l’ERP contient trop de documents\u00A0: écrivez-les dans plusieurs fichiers",
+  HOST_KEY_MISMATCH: "Non livré\u00A0: la clé d’hôte du serveur a changé",
+  TLS_UNTRUSTED: "Non livré\u00A0: le certificat du serveur n’est pas reconnu",
+  AUTHENTICATION_FAILED: "Non livré\u00A0: le serveur a refusé la connexion du compte",
+  FOLDER_MISSING: "Non livré\u00A0: le dossier n’existe pas à destination",
+  PERMISSION_DENIED: "Non livré\u00A0: le compte n’a pas le droit d’écrire à destination",
+  DISK_FULL: "Non livré\u00A0: le disque de destination est plein",
+  CONFLICT: "Non livré\u00A0: un autre fichier porte déjà ce nom à destination",
+  DESTINATION_FORBIDDEN: "Non livré\u00A0: la destination n’est pas autorisée",
+  REJECTED: "Non livré\u00A0: la destination a refusé le fichier",
+  UNAVAILABLE: "Non livré\u00A0: la destination n’a pas pu prendre le fichier",
+  UNREACHABLE: "Non livré\u00A0: la destination n’a pas pu être jointe",
+  FILE_UNAVAILABLE: "Non livré\u00A0: le fichier manque dans l’archive",
+  ARCHIVE_UNAVAILABLE: "Non livré\u00A0: l’archive n’a pas pu être lue",
 };

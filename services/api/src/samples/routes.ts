@@ -107,7 +107,7 @@ export function registerSampleRoutes(
   api.post(
     "/environments/:environment/samples/validate",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       // The base64 of a sample of MAX_SAMPLE_BYTES, and the rest of the request.
       bodyLimit: Math.ceil(MAX_SAMPLE_BYTES / 3) * 4 + 64 * 1024,
       schema: {
@@ -193,7 +193,7 @@ export function registerSampleRoutes(
     "/environments/:environment/mappings/:id/versions/:version/run",
     {
       // In the translator, which tries a run again when it does not answer.
-      config: { access: "operator", timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
+      config: { access: "operator", timeoutMs: SLOW_ROUTE_TIMEOUT_MS, assistant: true },
       schema: {
         params: RunParams,
         headers: IdempotencyHeaders,

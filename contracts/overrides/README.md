@@ -69,14 +69,18 @@ the same tag at the same level of a message (the two `UNS` of a message): it cha
   no effect there unless the document also sets `closed` to true.
 - **A severity is changed wherever the code is found.** `MISSING_MANDATORY_ELEMENT` and
   `INVALID_DATA_TYPE` are also found in the envelope segments (UNB, UNT...): turning them off to
-  relax an element rule relaxes those too.
+  relax an element rule relaxes those too. One error of these segments stays, whatever
+  `VALUE_TOO_LONG` is made: a name that is too long (the reference of an interchange or a message,
+  the identification of a party, the type of a message).
 - **Severity `off`** drops the issue: it is not counted, not listed and not in the summary a CONTRL
-  is written from. The severity of the codes of a file that cannot be read (layer `tokenizer`: a bad
-  UNA string, a cut-off file, a character the set does not allow, a message too large) cannot be
-  changed, since a rule of a partner cannot make such a file readable: the schema refuses those
-  codes. Nor can those of `MISSING_ENVELOPE_SEGMENT`, which is how a file cut between two segments
-  looks, and of `UNEXPECTED_SEGMENT`, a segment outside any message, which is how an order without
-  its UNH looks: a part of the file would be read by no one, and no one told.
+  is written from. The severity of the codes of a file that cannot be read (layer `tokenizer`: a
+  bad UNA string, a cut-off file, a character the set does not allow, a message too large) cannot
+  be changed, since a rule of a partner cannot make such a file readable: the schema refuses those
+  codes. The warnings of that layer, about values that were read, can be changed.
+- **Nor does one apply to a file of which a part would be lost**: the severity of
+  `MISSING_ENVELOPE_SEGMENT`, which is how a file cut between two segments looks, and of
+  `UNEXPECTED_SEGMENT`, a segment outside any message, which is how an order without its UNH looks,
+  cannot be changed either. That part would be read by no one, and no one told.
 - **A lowered severity hides an error, it does not make room.** Where the tree of a message has no
   place for what the partner sends (a segment that comes again, an element the directory does not
   know), the message is not read, whatever its severity: nothing is left out in silence. To take
@@ -114,13 +118,15 @@ one), and the engine given a document of the wrong shape, which may throw a `Typ
 
 ## Compatibility
 
-The rules are those of the other contracts ([`../README.md`](../README.md)), except that objects are
-closed (above); `$schema` alone is allowed in a document, for editors. Removing or renaming a
+The rules are those of the other contracts ([`../README.md`](../README.md)), except that objects
+are closed (above); `$schema` alone is allowed in a document, for editors. Removing or renaming a
 property, making an optional one required, or adding a value to an enumeration (`status`, `type`,
-`severity`) needs a new `schemaVersion`. The list of issue codes that `severity` accepts is the
-catalogue of `@libredi/edifact` without the codes of the layer `tokenizer`; a test fails when the
-two differ, so a new code is added to the schema in the same pull request that adds it to the
-catalogue.
+or what a code of `severity` may be: `error`, `warning`, `off`) needs a new `schemaVersion`. A new
+issue code is a new optional property of `severity`, and does not: a document that uses it needs a
+version of Libredi that knows the code, and an older one refuses the document. The list of issue
+codes that `severity` accepts is the catalogue of `@libredi/edifact` without the errors of the
+layer `tokenizer`; a test fails when the two differ, so a new code is added to the schema in the
+same pull request that adds it to the catalogue.
 
 ## Left open
 

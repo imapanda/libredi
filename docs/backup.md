@@ -164,9 +164,24 @@ its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.l
 ```bash
 docker compose stop api worker connectors sftp-gateway
 scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key --archive ./data/archive --yes
+  --identity ~/libredi-backup.key --archive ./data/archive --keep-numbering --yes
 docker compose up --wait
 ```
+
+**Say what becomes of the numbering.** The backup takes the counters of interchanges and messages
+(UNB 0020, UNH 0062) back to when it was made. What partners were sent since would be numbered
+again, and a partner takes a reference used twice for a duplicate and drops the new one. So the
+script asks for one of these, and applies it before any service numbers again:
+
+| Option | When |
+| --- | --- |
+| `--keep-numbering` | The database in use is the one that numbered what was sent since: data deleted by mistake, a [rollback](upgrades.md#rolling-back). Each counter goes on from there. Refused when that database is behind the backup: it is another one, of a new machine for example |
+| `--advance-numbering <n>` | That database is lost or damaged: each counter moves `n` past the backup's, more than any partner was sent since ([disaster recovery](disaster-recovery.md#on-the-new-machine), step 4) |
+| `--no-advance` | Nothing was sent to a partner since the backup |
+
+The jobs that waited in the queues when the backup was made are back too, and run again at the
+start: a message that was delivered since is delivered again, under a new reference. Tell the
+partners and the ERP of the period, or look at the messages in flight before you start the worker.
 
 1. **Everything is checked first**: the signature (`--signer`; `--unsigned` restores an unsigned
    backup, such as one older than signatures, knowingly), the checksums, and that the folder holds
@@ -177,11 +192,22 @@ docker compose up --wait
    damaged or forged backup is refused before anything changes.
 2. **Without `--yes`**, the script stops there and says what it would do.
 3. **The roles** that are missing are created; a role that exists is not changed.
-4. **The database is replaced** by the one of the backup, in a single transaction
-   (`pg_restore --clean --single-transaction --exit-on-error`), with its owners: if anything fails,
-   the data is left as it was (the roles that were missing stay created). Then the SFTP gateway's,
-   the same way; its host keys replace those of its volume, and its folders are made again. Its
-   volumes must exist (start the gateway once on a new machine) and not be in use.
+4. **The database is replaced** by the one of the backup. It is restored into an empty database
+   beside the one in use, with its owners, then takes its place, with the SFTP gateway's, in one
+   transaction: until then nothing is changed, whatever fails (the roles that were missing stay
+   created), and nothing of the one in use is mixed with the backup's. No service may be connected
+   meanwhile; the script says which is. The gateway's host keys then replace those of its volume,
+   and its folders are made again. Its volumes must exist (start the gateway once on a new machine)
+   and not be in use.
+
+   **What was in use is set aside**, not deleted: `libredi_before_<time>` (and
+   `sftpgo_before_<time>`), on the same server. What came in since the backup can be read there
+   (`docker compose exec postgres psql -U libredi -d libredi_before_<time>`). It takes its room on
+   the disk until you drop it, with the command that the script prints. Backups leave it out.
+
+   When a later step fails (the gateway's volumes, the configuration, the archive), fix the cause
+   and run the same command again, with the same numbering option: it goes on after the databases,
+   which are in place, and names the ones set aside again.
 5. **The configuration folder** gets back the files of the backup, with their modes, which
    replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
    left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,
@@ -207,6 +233,24 @@ folder and the installation's own files in an empty folder; `scripts/install.sh`
 starts PostgreSQL only, with the other containers created for their volumes; restore with
 `--advance-numbering`, then `docker compose up --wait`. Not the whole stack before the restore:
 its connectors would take partners' files into a database that the restore replaces.
+
+### When the disk has no room for both
+
+The restored databases are written beside those in use. The script stops before it changes anything
+when the disk has less room than it needs: an estimate, from the size of those in use and of the dumps
+(three times them, since they are compressed), and 1 GiB for the journal. `--skip-room-check` goes on
+all the same. Grow the volume, or drop a database set aside by an
+earlier restore. Failing that, once `verify-backup.sh` has shown that the backup restores, give up the
+database in use, for good, and restore into a new one:
+
+```bash
+docker compose down                           # keeps the volumes
+docker volume ls | grep postgres-data         # <project>_postgres-data, libredi_ by default
+docker volume rm libredi_postgres-data        # the database, and the SFTP gateway's: the backup holds both
+docker compose up --detach --wait postgres    # an empty database, and nothing that takes files
+```
+
+Then `restore.sh` as above, with `--advance-numbering <n>`: the counters went with the database.
 
 Backups made before the roles were saved (no `roles.sql`) restore on a cluster that has the roles
 already, such as the one they came from. Backups made before the configuration folder was saved

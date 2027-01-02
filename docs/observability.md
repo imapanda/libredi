@@ -113,11 +113,21 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_http_requests_total` | counter | `method`, `route`, `status` | Requests answered; `status` is `aborted` when the client left |
 | `libredi_http_request_duration_seconds` | histogram | `method`, `route` | Time to answer |
 | `libredi_http_requests_in_flight` | gauge | | Requests being handled |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt) |
+| `libredi_http_places` | gauge | `class` | Requests of a class that a replica handles at once, at most ([overload](operations.md#when-more-comes-than-a-replica-can-handle)) |
+| `libredi_http_places_taken` | gauge | `class` | Places taken now |
+| `libredi_http_requests_waiting` | gauge | `class` | Requests that wait for a place |
+| `libredi_http_place_wait_seconds` | histogram | `class` | Time a request that had to wait for a place waited, when it got one |
+| `libredi_http_requests_refused_total` | counter | `class`, `reason` | Requests refused for lack of a place: `full` (no room to wait), `waited` (too long) or `closing` (the service stops) |
+| `libredi_http_clients_at_their_pace` | gauge | | Requests without a place while their client sends the body or reads the answer |
+| `libredi_http_clients_cut_total` | counter | `reason` | Connections cut: `late` (the answer was not over in time), `slow` (too many clients sent or read slowly), `reading` (others waited for the place of a file being read), `pipelined` (a request sent before the last one was answered) |
+| `libredi_http_connections_dropped_total` | counter | | Connections closed as they came, over the 4,000 a service has at most |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried`, `deferred` (it waits for something that is down, or busy, and spends no attempt) or `dead_lettered` (a failure on the last attempt) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
-| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now |
+| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now: exact up to 10,000, then PostgreSQL's estimate of the table, so that reading it costs the same whatever waits |
 | `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job that has been ready the longest has waited to be taken: a queue that is not drained. A job between two tries is not ready |
+| `libredi_circuit_open` | gauge | `dependency` | 1 while a dependency that keeps failing is left alone: its calls fail at once ([failure modes](failure-modes.md)) |
+| `libredi_dependency_failures_total` | counter | `dependency` | Calls that a dependency failed: no answer, or an answer that says it is in trouble |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
@@ -183,8 +193,8 @@ spans still waiting are sent before the service exits, for at most two seconds.
   the call. There is no span for the client side of a call yet.
 - **The depth of the queues** is read in three places: the worker (every 30 s) and the connectors
   export `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
-  consume, and `scripts/check-postgres.sh` writes the length and age of every pgmq queue for
-  node_exporter ([health dashboards](health-dashboards.md)).
+  consume (`api.queue_state`, `packages/db`), and `scripts/check-postgres.sh` writes the length
+  and age of every pgmq queue for node_exporter ([health dashboards](health-dashboards.md)).
 - **No collector or Grafana in `compose.yaml`**; Prometheus and Alertmanager are in
   `compose.monitoring.yaml` ([monitoring](monitoring.md)). The dashboards, the alert rules and
   the Prometheus configuration are in `infra/observability`

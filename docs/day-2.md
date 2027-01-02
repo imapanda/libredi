@@ -177,7 +177,7 @@ In this order; each step is a page of its own:
 
 ## Hold a flow, or everything
 
-Production has no switch for one flow yet
+No switch holds one flow alone yet
 ([#782](https://github.com/imapanda/libredi/issues/782)). What holds the files, and loses none:
 
 **Everything, now.** Nothing is mapped and nothing leaves. The files that partners and the ERP send
@@ -190,20 +190,17 @@ docker compose stop worker connectors
 `docker compose up --detach --wait` takes it up again where it was. The alert `LibrediServiceDown`
 fires meanwhile.
 
-**One flow: hold what it starts from**, in `config/connectors/connectors.json`, then
-`docker compose restart connectors`. What was received before goes on to its end.
+**One flow: turn off the endpoint it starts from**, with an admin token and
+`PATCH /api/environments/<env>/endpoints/<id>`, `{"enabled": false}` (the console shows it, and cannot
+change it). Its files wait where they are (the partner's server, the mailbox, the gateway's `in/`
+folder, the drop folder), nothing alerts, and they come in once the endpoint is turned on again. What
+was received before goes on to its end.
+Every flow that starts from this endpoint waits with it, and of the files that a partner sends under
+one same name, only the last is kept
+([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
 
-- **Files uploaded to the SFTP gateway**: give its user, in `sftpGateway.endpoints`, the name of an
-  endpoint that the api does not have (`"retail": "on-hold"`). The api refuses it, the uploads wait
-  in the user's `in/.waiting/`, and the alert `LibrediIntakeRefused` fires. Taking the user out of
-  the list is not enough: with an empty list, every upload goes through the endpoint `sftp-gateway`.
-- **A partner's server, or a drop folder**: take out the `poll` of its entry, and leave the rest,
-  which may be where other files go. The files wait where they are.
-- **A mailbox**: take out its entry, which only receives. The mails wait, unread.
-
-Put back what you took out, restart the connectors, and the files are taken. **Do not disable the
-flow** to hold its files: those that arrive meanwhile fail without a flow, and cannot be replayed
-([#680](https://github.com/imapanda/libredi/issues/680)).
+**Do not disable the flow** to hold its files: those that arrive meanwhile fail without a flow, and
+you have to replay each of them.
 
 ## Take back a promotion
 

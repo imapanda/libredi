@@ -1,3 +1,4 @@
+import { defaultRegistry, Registry } from "@libredi/service-kit";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
@@ -8,9 +9,11 @@ import {
   checkPartnerLimits,
   DEFAULT_PARTNER_LIMITS,
   endpointMaxFileBytes,
+  PARTNER_LIMIT_CODES,
   type PartnerLimitReached,
   type PartnerLimits,
   partnerLimitsFromEnv,
+  refusalCounter,
 } from "./partner-limits.ts";
 import { MemoryIntakeArchive, sha256Of } from "./ports.ts";
 
@@ -134,9 +137,9 @@ describe("the intake, for what a partner may send (#398)", () => {
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7"
-          ? { id: "7", partnerId: "p1", maxFileBytes: 40 }
+          ? { id: "7", partnerId: "p1", maxFileBytes: 40, enabled: true }
           : idOrName === "8"
-            ? { id: "8", partnerId: null }
+            ? { id: "8", partnerId: null, enabled: true }
             : undefined,
     };
     const audit = new MemoryAuditLog();
@@ -230,13 +233,35 @@ describe("the intake, for what a partner may send (#398)", () => {
     expect((await post(file(5), "")).statusCode).toBe(400);
   });
 
-  it("notes the first refusal of a partner for a reason in a minute, not every one", async () => {
+  it("notes the first refusal of a partner for a reason in a minute, and counts every one (#398)", async () => {
     const { post, refusals } = await setup({ ...DEFAULT_PARTNER_LIMITS, filesPerMinute: 1 });
+    const counted = (code: string) => {
+      const series = `libredi_partner_files_refused_total{environment="test",code="${code}"} `;
+      const line = defaultRegistry
+        .render()
+        .split("\n")
+        .find((text) => text.startsWith(series));
+      return Number(line?.slice(series.length));
+    };
+    const before = counted("PARTNER_RATE_REACHED");
     expect((await post(file(1), "&partnerId=p1")).statusCode).toBe(201);
+    expect(counted("PARTNER_RATE_REACHED")).toBe(before);
     for (let n = 2; n < 6; n++) {
       expect((await post(file(n), "&partnerId=p1")).statusCode).toBe(429);
     }
     expect(await refusals()).toHaveLength(1);
+    expect(counted("PARTNER_RATE_REACHED")).toBe(before + 4);
+  });
+
+  it("has every reason counted from the start, so that an alert sees the first refusal (#398)", () => {
+    const registry = new Registry();
+    refusalCounter(["test", "production"], registry);
+    const lines = registry
+      .render()
+      .split("\n")
+      .filter((line) => line.startsWith("libredi_partner_files_refused_total{"));
+    expect(lines).toHaveLength(2 * PARTNER_LIMIT_CODES.length);
+    expect(lines.every((line) => line.endsWith(" 0"))).toBe(true);
   });
 
   it("limits an archived file recorded for the partner its caller names, without an endpoint", async () => {

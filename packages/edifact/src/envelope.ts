@@ -1,11 +1,13 @@
 import { type IssueDraft, shown } from "./issues.ts";
+import { MAX_KEPT_TEXT } from "./limits.ts";
 import type { LineColumn } from "./line-index.ts";
+import { checkServiceSegment, countName } from "./service-segments.ts";
 import type { Envelope, Message, MessageInterchange, Segment } from "./tree.ts";
 
 /*
  * Envelope validation: the segments that wrap the data, checked without a registry. The rules are
- * those of ISO 9735 for UNB/UNZ (interchange), UNG/UNE (group) and UNH/UNT (message): the
- * mandatory data of each segment, the control references that open and close, and the counts.
+ * those of ISO 9735 for UNB/UNZ (interchange), UNG/UNE (group) and UNH/UNT (message): the data of
+ * each segment (service-segments.ts), the control references that open and close, and the counts.
  *
  * The checker reads the stream of messages and envelope segments in file order, one item at a
  * time, and keeps only a few numbers: the memory does not depend on the size of the file. It
@@ -17,72 +19,12 @@ export interface IssueSink {
   add(draft: IssueDraft, locate: (offset: number) => LineColumn): void;
 }
 
-/** A mandatory data element of an envelope segment, and the components that it must have. */
-interface Mandatory {
-  readonly element: number;
-  readonly name: string;
-  /** The names of the components of a composite; absent for a simple data element. */
-  readonly components?: readonly string[];
-}
-
-const MANDATORY: Readonly<Record<string, readonly Mandatory[]>> = {
-  UNB: [
-    { element: 1, name: "syntax identifier", components: ["syntax identifier", "syntax version"] },
-    { element: 2, name: "sender", components: ["sender identification"] },
-    { element: 3, name: "recipient", components: ["recipient identification"] },
-    {
-      element: 4,
-      name: "date and time of preparation",
-      components: ["date of preparation", "time of preparation"],
-    },
-    { element: 5, name: "interchange control reference" },
-  ],
-  UNZ: [
-    { element: 1, name: "interchange control count" },
-    { element: 2, name: "interchange control reference" },
-  ],
-  UNG: [
-    { element: 1, name: "functional group identification" },
-    { element: 2, name: "sender", components: ["sender identification"] },
-    { element: 3, name: "recipient", components: ["recipient identification"] },
-    {
-      element: 4,
-      name: "date and time of preparation",
-      components: ["date of preparation", "time of preparation"],
-    },
-    { element: 5, name: "group reference number" },
-    { element: 6, name: "controlling agency" },
-    {
-      element: 7,
-      name: "message version",
-      components: ["message version number", "message release number"],
-    },
-  ],
-  UNE: [
-    { element: 1, name: "group message count" },
-    { element: 2, name: "group reference number" },
-  ],
-  UNH: [
-    { element: 1, name: "message reference number" },
-    {
-      element: 2,
-      name: "message identifier",
-      components: [
-        "message type",
-        "message version number",
-        "message release number",
-        "controlling agency",
-      ],
-    },
-  ],
-  UNT: [
-    { element: 1, name: "segment count" },
-    { element: 2, name: "message reference number" },
-  ],
-};
-
 const WHOLE_NUMBER = /^[0-9]+$/;
-const SYNTAX_VERSIONS: ReadonlySet<string> = new Set(["3", "4"]);
+/**
+ * Versions 1 and 2 are read as version 3: the service segments and the data are written the same
+ * way, and version 3 added character sets. Partners of old (shipping, automotive) still send them.
+ */
+const SYNTAX_VERSIONS: ReadonlySet<string> = new Set(["1", "2", "3", "4"]);
 
 interface GroupState {
   readonly ung: Segment;
@@ -94,7 +36,12 @@ interface InterchangeState {
   readonly index: number;
   readonly locate: (offset: number) => LineColumn;
   unb: Segment | null;
+  /** The syntax version that UNB names. */
+  version: string | null;
   messages: number;
+  /** Messages in no group, and whether an interchange that has both was told of. */
+  outside: number;
+  mixed: boolean;
   groups: number;
   group: GroupState | null;
   closed: boolean;
@@ -138,12 +85,15 @@ export class EnvelopeChecker {
     state.messages++;
     if (state.group !== null) {
       state.group.messages++;
+    } else {
+      state.outside++;
     }
-    this.#mandatory(state, unh);
+    this.#mixed(state, unh);
+    this.#data(state, unh);
     if (unt === null) {
       state.untMissing = true;
     } else {
-      this.#mandatory(state, unt);
+      this.#data(state, unt);
       this.#count(state, unt, "UNT_COUNT_MISMATCH", message.segmentCount, "segments");
       this.#reference(state, unt, unh, 1, "UNT_REFERENCE_MISMATCH");
     }
@@ -217,7 +167,10 @@ export class EnvelopeChecker {
       index: interchange.index,
       locate: (offset) => interchange.locate(offset),
       unb: null,
+      version: null,
       messages: 0,
+      outside: 0,
+      mixed: false,
       groups: 0,
       group: null,
       closed: false,
@@ -279,8 +232,9 @@ export class EnvelopeChecker {
 
   #open(state: InterchangeState, unb: Segment): void {
     state.unb = unb;
-    this.#mandatory(state, unb);
-    const version = unb.text(1, 2);
+    const version = unb.excerpt(1, 2, MAX_KEPT_TEXT);
+    state.version = version ?? null;
+    this.#data(state, unb);
     if (version !== undefined && version !== "" && !SYNTAX_VERSIONS.has(version)) {
       this.#sink.add(
         {
@@ -289,7 +243,7 @@ export class EnvelopeChecker {
           tag: "UNB",
           element: 1,
           component: 2,
-          expected: "3 or 4",
+          expected: "1, 2, 3 or 4",
           found: shown(version),
           offset: unb.component(1, 2)?.start ?? unb.start,
         },
@@ -303,7 +257,7 @@ export class EnvelopeChecker {
       this.#missingGroupEnd(state, unz);
     }
     state.closed = true;
-    this.#mandatory(state, unz);
+    this.#data(state, unz);
     // The count is of groups when the interchange has any, of messages otherwise.
     const [counted, unit] =
       state.groups > 0 ? [state.groups, "groups"] : [state.messages, "messages"];
@@ -325,7 +279,8 @@ export class EnvelopeChecker {
     }
     state.groups++;
     state.group = { ung, messages: 0 };
-    this.#mandatory(state, ung);
+    this.#mixed(state, ung);
+    this.#data(state, ung);
   }
 
   #closeGroup(state: InterchangeState, une: Segment): void {
@@ -340,7 +295,7 @@ export class EnvelopeChecker {
       return;
     }
     state.group = null;
-    this.#mandatory(state, une);
+    this.#data(state, une);
     this.#count(state, une, "UNE_COUNT_MISMATCH", group.messages, "messages");
     this.#reference(state, une, group.ung, 5, "UNE_REFERENCE_MISMATCH");
     if (group.messages === 0) {
@@ -367,6 +322,26 @@ export class EnvelopeChecker {
     state.group = null;
   }
 
+  /**
+   * An interchange holds groups, or messages in none: UNZ counts the groups when there are some, and
+   * would not tell of a message outside them that was lost.
+   */
+  #mixed(state: InterchangeState, segment: Segment): void {
+    if (state.mixed || state.groups === 0 || state.outside === 0) {
+      return;
+    }
+    state.mixed = true;
+    this.#sink.add(
+      {
+        code: "GROUPS_AND_MESSAGES_MIXED",
+        segment: segment.number,
+        tag: segment.tag,
+        offset: segment.start,
+      },
+      state.locate,
+    );
+  }
+
   // --- Shared -----------------------------------------------------------------------------
 
   #unexpected(state: InterchangeState, segment: Segment, message: string, hint: string): void {
@@ -384,47 +359,9 @@ export class EnvelopeChecker {
     );
   }
 
-  /**
-   * Every mandatory element and component of a segment has a value. A composite that is absent
-   * or empty is one problem, not one for each of its components.
-   */
-  #mandatory(state: InterchangeState, segment: Segment): void {
-    for (const { element, name, components } of MANDATORY[segment.tag] ?? []) {
-      const view = segment.element(element);
-      const has = (components ?? [name]).map(
-        (_name, c) => (segment.text(element, c + 1) ?? "") !== "",
-      );
-      // A composite counts as there when any of its components has a value.
-      const anyValue = view?.components.some((component) => !component.empty) ?? false;
-      const where = {
-        code: "MISSING_MANDATORY_ELEMENT",
-        segment: segment.number,
-        tag: segment.tag,
-        element,
-        found: "nothing",
-        layer: "envelope",
-      } as const;
-      if (!anyValue) {
-        this.#sink.add(
-          { ...where, component: null, expected: name, offset: view?.start ?? segment.end - 1 },
-          state.locate,
-        );
-        continue;
-      }
-      has.forEach((present, c) => {
-        if (!present) {
-          this.#sink.add(
-            {
-              ...where,
-              component: c + 1,
-              expected: components?.[c] ?? name,
-              offset: segment.component(element, c + 1)?.start ?? view?.end ?? segment.end - 1,
-            },
-            state.locate,
-          );
-        }
-      });
-    }
+  /** What the syntax says of the data of the segment, in the version that the UNB names. */
+  #data(state: InterchangeState, segment: Segment): void {
+    checkServiceSegment(segment, state.version, this.#sink, state.locate);
   }
 
   /** The count in the first element of a closing segment is the number that was counted. */
@@ -447,7 +384,7 @@ export class EnvelopeChecker {
           segment: closing.number,
           tag: closing.tag,
           element: 1,
-          name: MANDATORY[closing.tag]?.[0]?.name ?? "the count",
+          name: `the ${countName(closing.tag)}`,
           expected: "a whole number",
           found: shown(text),
           layer: "envelope",

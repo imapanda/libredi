@@ -79,6 +79,7 @@ export const en = {
   "messages.column.state": "State",
   "messages.column.size": "Size",
   "messages.column.id": "Message id",
+  "messages.replayed": "Replayed: {state}",
   "messages.noFileName": "(no name)",
   "messages.noPartner": "Not known yet",
   "environment.test": "Test",
@@ -237,6 +238,12 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
+  "replay.newOrders":
+    "Its interchanges carry references received before. I looked at its orders: they are new, and will be delivered.",
+  "replay.flow": "Several flows could handle this message. Which one?",
+  "replay.chooseFlow": "Choose a flow",
+  "replay.redeliverFile":
+    "Its file was delivered, whole or in part, or is on its way: it will be delivered again. I confirm the replay.",
   "replay.versions": "Mapping versions",
   "replay.fromFlow": "Those its flow runs now",
   "replay.choose": "A version I choose",
@@ -316,6 +323,7 @@ export const en = {
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
+  "promotion.checkWarnings": "To check before you promote:",
   "promotion.checkFailed": "The promotion would be refused:",
   "promotion.checkAgain": "Check again",
   "tokens.title": "API tokens",
@@ -499,6 +507,7 @@ export const en = {
   "audit.action.alert-settings.test": "Test alert sent",
   "audit.action.mcp.call": "Call through the MCP server",
   "audit.action.message.replay": "Message replayed",
+  "audit.action.message.resend-acknowledgement": "Acknowledgement sent again",
   "audit.action.message.refused": "File refused: partner limit",
   "audit.action.message.receive": "File received",
   "audit.action.message.bulk-replay": "Messages replayed together",
@@ -564,6 +573,10 @@ export const en = {
   "tokens.create.environments": "Environments",
   "tokens.create.environmentsHint":
     "What the token may act on. Test only is the safe choice; production is needed to promote a flow. You can only give environments your own token has.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "For an AI assistant",
+  "tokens.create.assistantHint":
+    "Whatever its role, it changes nothing in production, promotes nothing, and manages no token and no secret. This cannot be changed afterwards.",
   "tokens.create.noEnvironment": "Choose at least one environment.",
   "nav.samples": "Validate a sample",
   "samples.title": "Validate a sample",
@@ -621,7 +634,7 @@ export const en = {
   "usage.direction.outbound": "Outbound",
   "usage.total": "Total",
   "usage.notYet":
-    "Delivered, failed and translation time are counted once the api records the results of processing; until then they stay at 0.",
+    "Delivered and failed say where the messages received that day have got to now, replays included. Translation time is not recorded yet: it stays at 0.",
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
   "error.back": "Back to the dashboard",

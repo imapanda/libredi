@@ -1,11 +1,11 @@
 import { partiesProblem } from "@libredi/edifact";
 import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
+import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
-import type { KnownEndpoint } from "../messages/ports.ts";
+import type { KnownEndpoint, KnownPartner } from "../messages/ports.ts";
 import { MappingChecker } from "./document-checker.ts";
 import {
-  documentSha256,
   type FixtureResult,
   type FixtureRunner,
   lowConfidenceFields,
@@ -13,6 +13,7 @@ import {
   withFixtureChecks,
 } from "./mappings.ts";
 import {
+  contrlEndpointOf,
   DEFAULT_ENVIRONMENTS,
   type Endpoint,
   type EndpointKind,
@@ -21,11 +22,14 @@ import {
   type FlowMapping,
   flowKey,
   type InterchangeNumbering,
-  type Mapping,
+  type ListedMapping,
   type MappingVersion,
+  type MappingVersionInfo,
   type Partner,
   type PartnerIdentifier,
+  type RoutedMessage,
 } from "./model.ts";
+import type { ListQuery } from "./pages.ts";
 import {
   type ConfigurationRepository,
   InMemoryConfigurationRepository,
@@ -39,10 +43,28 @@ import {
 export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
   readonly statusCode: number;
-  constructor(statusCode: 400 | 404 | 409 | 503, message: string) {
+  /** The message is written for the caller, a 503 included: the problem shows it (problem.ts). */
+  readonly expose = true;
+  /** For programs, when they tell this refusal from the others of its status. */
+  readonly problemCode: string | undefined;
+  constructor(statusCode: 400 | 404 | 409 | 503, message: string, problemCode?: string) {
     super(message);
     this.statusCode = statusCode;
+    this.problemCode = problemCode;
   }
+}
+
+/**
+ * Refuses a change made from an older state than the one there is (#687): the caller says when what
+ * it read was last changed, and another change came since.
+ */
+function unchangedSince(what: string, now: { readonly updatedAt: Date }, expected?: Date): void {
+  if (expected === undefined || expected.getTime() === now.updatedAt.getTime()) return;
+  throw new ConfigurationError(
+    409,
+    `The ${what} was changed at ${now.updatedAt.toISOString()}, after you read it: read it again, then make your change.`,
+    "CHANGED_SINCE_READ",
+  );
 }
 
 export interface MappingCheck {
@@ -53,10 +75,40 @@ export interface MappingCheck {
   readonly lowConfidence: readonly string[];
 }
 
+/** A version whose fixtures ran, with the SHA-256 of the document they ran on. */
+interface CheckedVersion {
+  readonly check: MappingCheck;
+  readonly sha256: string;
+}
+
 export interface PromotionReport {
   readonly passed: boolean;
+  /**
+   * The SHA-256 of all that the promotion would put in production and of what it would replace: a
+   * promotion names the one of the report that a person read, and is refused when it is another.
+   */
+  readonly digest: string;
   readonly mappings: readonly MappingCheck[];
+  /** What stops the promotion, besides the mappings. */
   readonly problems: readonly string[];
+  /** What does not stop it, and keeps the files of the flow out of production until it changes. */
+  readonly warnings: readonly string[];
+}
+
+/** The code of a promotion refused because it is not the one reviewed (409). */
+export const PROMOTION_CHANGED = "PROMOTION_CHANGED";
+
+/** What a promotion did in production. */
+export interface Promotion {
+  /** The flow as production has it. */
+  readonly flow: Flow;
+  readonly report: PromotionReport;
+  /** The partner copied there with the flow, when production did not have it. */
+  readonly partner: Partner | undefined;
+  /** Whether the flow took the place of the one that handled the same message. */
+  readonly replaced: boolean;
+  /** The endpoints of production that it gave to the partner: nobody had used them yet. */
+  readonly endpoints: readonly Endpoint[];
 }
 
 /** A promotion that fails its gate: nothing was changed. */
@@ -68,6 +120,35 @@ export class PromotionRefused extends Error {
     this.report = report;
   }
 }
+
+/** An identifier of a partner, as it is read: `gln 14:9520000000011`. */
+const identifierText = ({ scheme, qualifier, value }: PartnerIdentifier): string =>
+  `${scheme} ${qualifier === "" ? "" : `${qualifier}:`}${value}`;
+
+/** Another enabled outbound flow that takes the files of the same endpoint. */
+const sameSource = (flow: Flow, flows: readonly Flow[]): Flow | undefined =>
+  flows.find(
+    (other) =>
+      other.id !== flow.id &&
+      other.enabled &&
+      other.direction === "outbound" &&
+      other.sourceEndpointId === flow.sourceEndpointId,
+  );
+
+/**
+ * The flow that would take the files of `flow` once it is stopped: another that shares its endpoint,
+ * when `flow` is the one that runs them all, the first (the intake gives them to one, #679). None
+ * when nothing comes through the endpoint.
+ */
+const successor = (flow: Flow, source: Endpoint | null | undefined, flows: readonly Flow[]) => {
+  if (!source?.enabled || !flow.enabled || flow.direction !== "outbound") return undefined;
+  const sharing = flows.filter((other) => sameSource(flow, [other]) !== undefined);
+  return sharing.some((other) => Number(other.id) < Number(flow.id)) ? undefined : sharing[0];
+};
+
+/** Whether a flow exchanges the files of its partner through an endpoint of another one. */
+const ofAnother = (flow: Flow, endpoint: Endpoint): boolean =>
+  endpoint.partnerId !== null && endpoint.partnerId !== flow.partnerId;
 
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
@@ -93,8 +174,15 @@ const SECRET_WORDS = new Set([
   "authorization",
   "key",
   "apikey",
+  "apikeys",
   "privatekey",
+  "bearer",
+  "hmac",
+  "pw",
+  "auth",
 ]);
+/** What may follow the name of a secret and says how it is written: `privateKeyPem`. */
+const FORMATS = new Set(["pem", "base64", "hex", "value", "text"]);
 /** Names ending with `key` that name no secret. */
 const PUBLIC_KEYS = new Set(["publickey", "hostkey"]);
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -161,7 +249,7 @@ function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefine
   if (value === undefined || typeof value === "boolean") return;
   throw new ConfigurationError(
     400,
-    "settings.acceptTests is true or false: whether production takes the interchanges marked as a test (UNB 0035) as real ones.",
+    "settings.acceptTests is true or false: whether production takes what the partner marks as a test (UNB 0035), the interchanges of an inbound flow or the CONTRLs for what an outbound one sent.",
   );
 }
 
@@ -221,11 +309,12 @@ const words = (name: string) =>
 /** Whether a setting's name says it holds a secret. */
 export function namesASecret(name: string): boolean {
   const all = words(name);
+  while (all.length > 1 && FORMATS.has(all.at(-1) ?? "")) all.pop();
   return SECRET_WORDS.has(all.at(-1) ?? "") && !PUBLIC_KEYS.has(all.slice(-2).join(""));
 }
 
 /** Whether a value is a reference to a secret: exactly one of env, file or stored, a name. */
-function isSecretReference(value: unknown): boolean {
+export function isSecretReference(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const entries = Object.entries(value);
   return (
@@ -237,11 +326,60 @@ function isSecretReference(value: unknown): boolean {
 }
 
 /**
+ * The settings that name a secret by a variable or a file of the connectors (`env`, `file`, in any
+ * case: the connectors read them so). Neither is a property of the endpoint, as the secret a person
+ * stored for it is (`stored`): which one an endpoint reads, and where it then goes, is a person's
+ * choice (ADR 8).
+ */
+export function secretsOfTheConnectors(settings: unknown): string[] {
+  const walk = (value: unknown, at: string, depth: number): string[] => {
+    if (value === null || typeof value !== "object" || depth > SETTINGS_DEPTH) return [];
+    return Object.entries(value).flatMap(([name, inner]) =>
+      !Array.isArray(value) && /^(?:env|file)$/i.test(name)
+        ? [at === "" ? name : at]
+        : walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
+    );
+  };
+  return walk(settings, "", 0);
+}
+
+/**
+ * Whether a text is an address with a password in it, such as `sftp://edi:secret@example.com`, or a
+ * web address with a user, which is often a token.
+ */
+function holdsCredentials(text: string): boolean {
+  // As a URL is read: `https:user:password@host` is one too.
+  if (!/^\s*[a-z][a-z0-9+.-]*:/i.test(text) || !URL.canParse(text)) return false;
+  const url = new URL(text);
+  return url.password !== "" || (/^https?:$/.test(url.protocol) && url.username !== "");
+}
+
+/** What `auth: { ... }` may say in clear: who logs in, and how. */
+const LOGIN = new Set(["type", "scheme", "method", "mechanism", "user", "username", "realm"]);
+
+/** Whether a setting opens the settings of a login, `auth: { ... }`. */
+export const opensALogin = (name: string, value: unknown): value is Record<string, unknown> =>
+  words(name).at(-1) === "auth" &&
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  !isSecretReference(value);
+
+/** Whether a login may say this part of it in clear. */
+export const saysWhoLogsIn = (part: string): boolean => LOGIN.has(part.toLowerCase());
+
+const holdsSecret = (path: string) =>
+  new ConfigurationError(
+    400,
+    `The setting "${path}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
+  );
+
+/**
  * Refuses settings that hold a secret's value: the settings are answered to every reader of the
  * endpoint, a viewer included, so a secret is named by reference only (`{"stored": "password"}`,
  * `{"env": …}` or `{"file": …}`), at any depth, in objects and arrays. A setting named like a
- * secret may also be null or a boolean (`requirePassword: true`). The message names the setting,
- * never its value.
+ * secret may also be null or a boolean (`requirePassword: true`). An address must not hold a
+ * password. The message names the setting, never its value.
  */
 export function checkSettings(settings: Readonly<Record<string, unknown>>): void {
   const walk = (value: unknown, at: string, depth: number): void => {
@@ -252,16 +390,27 @@ export function checkSettings(settings: Readonly<Record<string, unknown>>): void
       for (const [index, item] of value.entries()) walk(item, `${at}[${index}]`, depth + 1);
       return;
     }
+    if (typeof value === "string" && holdsCredentials(value)) {
+      throw new ConfigurationError(
+        400,
+        `The setting "${at}" is an address that holds credentials: take them out, and name the secret by reference in a setting of its own.`,
+      );
+    }
     if (typeof value !== "object" || value === null || isSecretReference(value)) return;
     for (const [name, inner] of Object.entries(value)) {
       const path = at === "" ? name : `${at}.${name}`;
       const plain = inner === null || typeof inner === "boolean" || isSecretReference(inner);
-      if (namesASecret(name) && !plain) {
-        throw new ConfigurationError(
-          400,
-          `The setting "${path}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
-        );
+      // `auth` may also open the settings of a login, which says who and how; the rest is secret.
+      if (opensALogin(name, inner)) {
+        const login = Object.entries(inner).filter(([part]) => saysWhoLogsIn(part));
+        walk(Object.fromEntries(login), path, depth + 1);
+        for (const [part, value] of Object.entries(inner)) {
+          if (saysWhoLogsIn(part) || value === null || typeof value === "boolean") continue;
+          if (!isSecretReference(value)) throw holdsSecret(`${path}.${part}`);
+        }
+        continue;
       }
+      if (namesASecret(name) && !plain) throw holdsSecret(path);
       walk(inner, path, depth + 1);
     }
   };
@@ -332,6 +481,8 @@ function clashingIdentifier(partner: Partner, others: readonly Partner[]): strin
   return undefined;
 }
 
+type Settings = Readonly<Record<string, unknown>>;
+
 /**
  * Partners, endpoints, mappings and flows. Configuration is made in a test environment and
  * reaches production by promotion only, through the fixtures of its mappings
@@ -365,23 +516,26 @@ export class ConfigurationService {
     const known = this.#environments.find((candidate) => candidate.key === environment);
     if (known === undefined) return undefined;
     // By id first; else by name, which is unique in an environment, as the connectors name it.
-    const endpoint =
-      (await this.#repository.getEndpoint(known.key, idOrName)) ??
-      (await this.#repository.listEndpoints(known.key)).find((e) => e.name === idOrName);
+    const endpoint = await this.#repository.findEndpoint(known.key, idOrName);
     return endpoint === undefined
       ? undefined
       : {
           id: endpoint.id,
           partnerId: endpoint.partnerId,
           kind: endpoint.kind,
+          enabled: endpoint.enabled,
           maxFileBytes: endpointMaxFileBytes(endpoint.settings),
         };
   }
 
-  /** Whether a partner is one of an environment: the intake refuses a file of another (#480). */
-  async partner(environment: string, id: string): Promise<boolean> {
-    if (!this.#environments.some((candidate) => candidate.key === environment)) return false;
-    return (await this.#repository.getPartner(environment, id)) !== undefined;
+  /**
+   * A partner of an environment, for the intake, which refuses a file of another one (#480) and of
+   * one that is not active; undefined when there is none.
+   */
+  async partner(environment: string, id: string): Promise<KnownPartner | undefined> {
+    if (!this.#environments.some((candidate) => candidate.key === environment)) return undefined;
+    const partner = await this.#repository.getPartner(environment, id);
+    return partner === undefined ? undefined : { active: partner.active };
   }
 
   /** Stops the workers that check mappings and run fixtures; the app calls it when it closes. */
@@ -407,8 +561,14 @@ export class ConfigurationService {
   // Partners
 
   /** The partners of one environment: those of another are never seen from it. */
-  listPartners(environment: string): Promise<Partner[]> {
-    return this.#repository.listPartners(this.environment(environment).key);
+  listPartners(environment: string, query?: ListQuery): Promise<Partner[]> {
+    return this.#repository.listPartners(this.environment(environment).key, query);
+  }
+
+  async getPartner(environment: string, id: string): Promise<Partner> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    return partner;
   }
 
   async createPartner(
@@ -445,12 +605,14 @@ export class ConfigurationService {
       active?: boolean | undefined;
       identifiers?: readonly PartnerIdentifier[] | undefined;
     },
+    expectedUpdatedAt?: Date,
   ) {
     const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
       await this.#repository.lockPartners(key);
       const partner = await this.#repository.getPartner(key, id);
       if (partner === undefined) throw notFound("partner");
+      unchangedSince("partner", partner, expectedUpdatedAt);
       if (input.name !== undefined) await this.#checkPartnerName(key, input.name, id);
       if (input.identifiers !== undefined) {
         await this.#checkIdentifiers(key, input.identifiers, id);
@@ -509,8 +671,8 @@ export class ConfigurationService {
 
   /** A name is unique in an environment: promotion finds production's partner by it. */
   async #checkPartnerName(environment: string, name: string, id: string | undefined) {
-    const same = (await this.#repository.listPartners(environment)).find(
-      (partner) => partner.name === name && partner.id !== id,
+    const [same] = (await this.#repository.listPartners(environment, { name })).filter(
+      (partner) => partner.id !== id,
     );
     if (same !== undefined) {
       throw new ConfigurationError(409, `A partner of ${environment} is already named "${name}".`);
@@ -532,7 +694,8 @@ export class ConfigurationService {
     if (new Set(wanted).size !== wanted.length) {
       throw new ConfigurationError(400, "The same identifier is given twice.");
     }
-    for (const other of await this.#repository.listPartners(environment)) {
+    const values = identifiers.map(({ value }) => value);
+    for (const other of await this.#repository.partnersIdentifiedBy(environment, values)) {
       if (other.id === partnerId) continue;
       const taken = other.identifiers.find((identifier) =>
         identifiers.some((mine) => sameSender(identifier, mine)),
@@ -548,8 +711,8 @@ export class ConfigurationService {
 
   // Endpoints
 
-  listEndpoints(environment: string): Promise<Endpoint[]> {
-    return this.#repository.listEndpoints(this.environment(environment).key);
+  listEndpoints(environment: string, query?: ListQuery): Promise<Endpoint[]> {
+    return this.#repository.listEndpoints(this.environment(environment).key, query);
   }
 
   async createEndpoint(
@@ -599,25 +762,71 @@ export class ConfigurationService {
     id: string,
     input: {
       name?: string | undefined;
+      partnerId?: string | null | undefined;
       settings?: Readonly<Record<string, unknown>> | undefined;
       enabled?: boolean | undefined;
     },
+    expectedUpdatedAt?: Date,
+    /** The settings to save, of those given and those saved: for a caller that reads them masked. */
+    meant: (given: Settings, saved: Settings) => Settings = (given) => given,
   ) {
     const key = this.environment(environment).key;
-    if (input.settings !== undefined) checkSettings(input.settings);
+    // Asked before the endpoint is held: it may read every message.
+    const used = input.partnerId !== undefined && (await this.#repository.endpointUsed(id));
     return this.#repository.transaction(async () => {
+      await this.#repository.lockEndpoint(id);
       const endpoint = await this.#repository.getEndpoint(key, id);
       if (endpoint === undefined) throw notFound("endpoint");
+      unchangedSince("endpoint", endpoint, expectedUpdatedAt);
+      // Settings sent back as they are were taken by an earlier rule: an endpoint can always be
+      // turned off by a form that sends the whole of it.
+      const settings =
+        input.settings === undefined ? undefined : meant(input.settings, endpoint.settings);
+      if (settings !== undefined && canonicalJson(settings) !== canonicalJson(endpoint.settings)) {
+        checkSettings(settings);
+      }
       if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
-      const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
+      const { partnerId } = input;
+      if (partnerId !== undefined) await this.#checkEndpointPartner(endpoint, partnerId, used);
+      const updated = merge(endpoint, { ...input, settings, updatedAt: this.#now() });
       await this.#repository.saveEndpoint(updated);
       return updated;
     });
   }
 
+  /**
+   * The partner of an endpoint says whose files come through it, and in which direction: it is
+   * corrected until the first file (#781). After it, the files received would change hands.
+   */
+  async #checkEndpointPartner(endpoint: Endpoint, partnerId: string | null, used: boolean) {
+    if (partnerId === endpoint.partnerId) return;
+    const { environment, id, name } = endpoint;
+    if (
+      partnerId !== null &&
+      (await this.#repository.getPartner(environment, partnerId)) === undefined
+    ) {
+      throw new ConfigurationError(400, `There is no partner ${partnerId} in ${environment}.`);
+    }
+    const flow = (await this.#repository.listFlows(environment, { endpointId: id })).find(
+      (candidate) => partnerId !== null && candidate.partnerId !== partnerId,
+    );
+    if (flow !== undefined) {
+      throw new ConfigurationError(
+        409,
+        `Flow ${flow.id} (${flow.name}), of another partner, uses this endpoint.`,
+      );
+    }
+    if (used) {
+      throw new ConfigurationError(
+        409,
+        `Files came through the endpoint "${name}" already: its partner stays. Create another endpoint for the other partner.`,
+      );
+    }
+  }
+
   async #checkEndpointName(environment: string, name: string, id: string | undefined) {
-    const same = (await this.#repository.listEndpoints(environment)).find(
-      (endpoint) => endpoint.name === name && endpoint.id !== id,
+    const [same] = (await this.#repository.listEndpoints(environment, { name })).filter(
+      (endpoint) => endpoint.id !== id,
     );
     if (same !== undefined) {
       throw new ConfigurationError(
@@ -629,32 +838,52 @@ export class ConfigurationService {
 
   // Mappings
 
-  listMappings(): Promise<Mapping[]> {
-    return this.#repository.listMappings();
+  /** The mappings, by name, each with the number of its newest version. */
+  listMappings(query?: ListQuery): Promise<ListedMapping[]> {
+    return this.#repository.listMappings(query);
   }
 
-  async latestVersion(mappingId: string): Promise<number | null> {
-    return (await this.#repository.listVersions(mappingId))[0]?.version ?? null;
+  async getMapping(id: string): Promise<ListedMapping> {
+    const mapping = await this.#repository.getMapping(id);
+    if (mapping === undefined) throw notFound("mapping");
+    return mapping;
   }
 
-  async createMapping(input: { name: string }) {
+  async createMapping(input: { name: string }): Promise<ListedMapping> {
     return this.#repository.transaction(async () => {
-      if ((await this.#repository.listMappings()).some((mapping) => mapping.name === input.name)) {
+      if ((await this.#repository.listMappings({ name: input.name })).length > 0) {
         throw new ConfigurationError(409, `A mapping is already named "${input.name}".`);
       }
-      const mapping: Mapping = {
+      const mapping = {
         id: await this.#repository.nextId(),
         name: input.name,
         createdAt: this.#now(),
       };
       await this.#repository.saveMapping(mapping);
-      return mapping;
+      return { ...mapping, latestVersion: null };
     });
   }
 
-  async listVersions(mappingId: string): Promise<MappingVersion[]> {
+  /**
+   * A page of the versions of a mapping, newest first, without their documents, and the number the
+   * next page starts below, or null. A document is read on its own ({@link getVersion}).
+   */
+  async listVersions(
+    mappingId: string,
+    page: { readonly limit: number; readonly before?: number | undefined },
+  ): Promise<{ items: MappingVersionInfo[]; next: number | null }> {
     if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
-    return this.#repository.listVersions(mappingId);
+    const found = await this.#repository.listVersions(mappingId, {
+      ...page,
+      limit: page.limit + 1,
+    });
+    const items = found.slice(0, page.limit);
+    return { items, next: found.length > page.limit ? (items.at(-1)?.version ?? null) : null };
+  }
+
+  /** What is known of a version without its document; undefined when there is none. */
+  versionInfo(mappingId: string, version: number): Promise<MappingVersionInfo | undefined> {
+    return this.#repository.getVersionInfo(mappingId, version);
   }
 
   async getVersion(mappingId: string, version: number): Promise<MappingVersion> {
@@ -689,25 +918,47 @@ export class ConfigurationService {
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
     await this.#checker.check(document);
     return this.#repository.transaction(async () => {
-      if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
+      await this.#repository.lockMapping(mappingId);
+      const mapping = await this.#repository.getMapping(mappingId);
+      if (mapping === undefined) throw notFound("mapping");
       const version: MappingVersion = {
         mappingId,
-        version: ((await this.latestVersion(mappingId)) ?? 0) + 1,
+        version: (mapping.latestVersion ?? 0) + 1,
         status: "draft",
         sha256: documentSha256(document),
         document,
         createdAt: this.#now(),
         promotedAt: null,
       };
-      await this.#repository.saveVersion(version);
+      await this.#repository.addVersion(version);
       return version;
     });
   }
 
   // Flows
 
-  listFlows(environment: string): Promise<Flow[]> {
-    return this.#repository.listFlows(this.environment(environment).key);
+  /** One flow of an environment, or undefined: for the replay of its messages. */
+  flow(environment: string, id: string): Promise<Flow | undefined> {
+    return this.#repository.getFlow(environment, id);
+  }
+
+  /**
+   * The enabled flows that could handle a message that has none, by id (#680): those of its
+   * partner in its direction, or when its partner is not known, those that take the files of its
+   * endpoint.
+   */
+  flowsFor(message: RoutedMessage): Promise<Flow[]> {
+    return this.#repository.flowsFor(message);
+  }
+
+  listFlows(environment: string, query?: ListQuery): Promise<Flow[]> {
+    return this.#repository.listFlows(this.environment(environment).key, query);
+  }
+
+  async getFlow(environment: string, id: string): Promise<Flow> {
+    const flow = await this.#repository.getFlow(this.environment(environment).key, id);
+    if (flow === undefined) throw notFound("flow");
+    return flow;
   }
 
   async createFlow(environment: string, input: NewFlowInput) {
@@ -739,25 +990,36 @@ export class ConfigurationService {
         createdAt: now,
         updatedAt: now,
       };
-      await this.#checkFlow(flow);
+      await this.#checkFlow(flow, undefined);
       await this.#repository.saveFlow(flow);
       return flow;
     });
   }
 
-  async updateFlow(environment: string, id: string, input: FlowUpdateInput) {
-    const key = this.#editable(environment);
+  async updateFlow(
+    environment: string,
+    id: string,
+    input: FlowUpdateInput,
+    expectedUpdatedAt?: Date,
+  ) {
+    // What runs in production came through a promotion, and is stopped there at once (#782).
+    const stops =
+      input.enabled !== undefined &&
+      Object.entries(input).every(([name, value]) => name === "enabled" || value === undefined);
+    const key = stops ? this.environment(environment).key : this.#editable(environment);
     checkEnvelope(input.settings);
     checkAcceptTests(input.settings);
     return this.#repository.transaction(async () => {
+      await this.#repository.lockFlow(id);
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
+      unchangedSince("flow", flow, expectedUpdatedAt);
       // A client that reads a flow and sends it back whole gives what an earlier version stored.
       if (input.validation !== flow.validation) checkValidation(input.validation);
       checkFileNames(flow.direction, input.settings);
       if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
-      await this.#checkFlow(updated);
+      await this.#checkFlow(updated, flow);
       await this.#repository.saveFlow(updated);
       return updated;
     });
@@ -769,14 +1031,18 @@ export class ConfigurationService {
     if (found.isProduction) {
       throw new ConfigurationError(
         409,
-        "Flows are not edited in production: change the flow in a test environment, then promote it.",
+        "Flows are not edited in production, but to enable or disable them: change the flow in a test environment, then promote it.",
       );
     }
     return found.key;
   }
 
-  /** What a flow refers to exists, in its environment, and no other flow handles its message. */
-  async #checkFlow(flow: Flow) {
+  /**
+   * What a flow refers to exists, in its environment, and no other flow handles its message, nor
+   * takes its files. `before` is the flow that it changes: what was there already is left alone, so
+   * that one saved before a rule can still be changed, and disabled, but not enabled again.
+   */
+  async #checkFlow(flow: Flow, before: Flow | undefined) {
     this.#checkParties(flow.settings["parties"]);
     if ((await this.#repository.getPartner(flow.environment, flow.partnerId)) === undefined) {
       throw new ConfigurationError(
@@ -784,30 +1050,45 @@ export class ConfigurationService {
         `There is no partner ${flow.partnerId} in ${flow.environment}.`,
       );
     }
-    for (const endpointId of [flow.sourceEndpointId, flow.destinationEndpointId]) {
-      if (
-        endpointId !== null &&
-        (await this.#repository.getEndpoint(flow.environment, endpointId)) === undefined
-      ) {
+    // What it chooses, and all of it when it starts: a flow saved before the rule does not run on.
+    const starts = before === undefined || (flow.enabled && !before.enabled);
+    const contrl = contrlEndpointOf(flow);
+    const named =
+      contrl === undefined || (!starts && contrl === contrlEndpointOf(before))
+        ? undefined
+        : (await this.#repository.listEndpoints(flow.environment, { name: contrl }))[0]?.id;
+    const ends = (["sourceEndpointId", "destinationEndpointId"] as const).flatMap((end) => {
+      const id = flow[end];
+      return id === null ? [] : [{ id, chosen: starts || before[end] !== id }];
+    });
+    if (named !== undefined) ends.push({ id: named, chosen: true });
+    // Those it chooses are held: their partner does not change before the flow is there.
+    const held = new Set(ends.flatMap(({ id, chosen }) => (chosen ? [id] : [])));
+    for (const id of [...held].sort()) await this.#repository.lockEndpoint(id);
+    for (const { id, chosen } of ends) {
+      const endpoint = await this.#repository.getEndpoint(flow.environment, id);
+      if (endpoint === undefined) {
+        throw new ConfigurationError(400, `There is no endpoint ${id} in ${flow.environment}.`);
+      }
+      if (chosen && ofAnother(flow, endpoint)) {
         throw new ConfigurationError(
           400,
-          `There is no endpoint ${endpointId} in ${flow.environment}.`,
+          `Endpoint ${id} (${endpoint.name}) is of another partner: a flow uses the endpoints of its partner, and those of the ERP, which have none.`,
         );
       }
     }
-    const versions: MappingVersion[] = [];
+    await this.#checkSource(flow, before);
     for (const step of flow.mappings) {
-      const version = await this.#repository.getVersion(step.mappingId, step.version);
-      if (version === undefined) {
+      if ((await this.#repository.getVersionInfo(step.mappingId, step.version)) === undefined) {
         throw new ConfigurationError(
           400,
           `Mapping ${step.mappingId} has no version ${step.version}.`,
         );
       }
-      versions.push(version);
     }
-    this.#checkEInvoiceFormat(flow, versions);
-    const same = (await this.#repository.listFlows(flow.environment)).find(
+    await this.#checkEInvoiceFormat(flow);
+    const { partnerId } = flow;
+    const same = (await this.#repository.listFlows(flow.environment, { partnerId })).find(
       (other) => other.id !== flow.id && flowKey(other) === flowKey(flow),
     );
     if (same !== undefined) {
@@ -816,6 +1097,50 @@ export class ConfigurationService {
         `Flow ${same.id} (${same.name}) already handles this message in ${flow.environment}.`,
       );
     }
+  }
+
+  /**
+   * An ERP file does not say which flow it is for (#679): two outbound flows that take the files of
+   * one endpoint would both be for it, and the files of one partner would go to another.
+   */
+  async #checkSource(flow: Flow, before: Flow | undefined) {
+    const { sourceEndpointId } = flow;
+    if (before?.enabled && !flow.enabled) await this.#checkStop(before);
+    if (flow.direction !== "outbound" || !flow.enabled || sourceEndpointId === null) return;
+    if (before?.enabled && before.sourceEndpointId === sourceEndpointId) return;
+    // Of two that take it at the same moment, the second waits, and finds the first.
+    await this.#repository.lockEndpoint(sourceEndpointId);
+    const other = sameSource(
+      flow,
+      await this.#repository.listFlows(flow.environment, { endpointId: sourceEndpointId }),
+    );
+    if (other === undefined) return;
+    throw new ConfigurationError(
+      409,
+      `Flow ${other.id} (${other.name}) already takes the files of this endpoint, and a file of the ERP does not say which flow it is for: give each outbound flow a source endpoint of its own.`,
+      "SOURCE_TAKEN",
+    );
+  }
+
+  /**
+   * Of the flows that shared an endpoint before the rule, the first takes every file: stopping it
+   * alone would send the files of its partner to the partner of the next one, without an error.
+   */
+  async #checkStop(flow: Flow) {
+    const { sourceEndpointId } = flow;
+    if (sourceEndpointId === null) return;
+    await this.#repository.lockEndpoint(sourceEndpointId);
+    const next = successor(
+      flow,
+      await this.#repository.getEndpoint(flow.environment, sourceEndpointId),
+      await this.#repository.listFlows(flow.environment, { endpointId: sourceEndpointId }),
+    );
+    if (next === undefined) return;
+    throw new ConfigurationError(
+      409,
+      `Flow ${next.id} (${next.name}) is for the files of the same endpoint too: with this flow stopped, it would take them all, those of this flow's partner included. Disable it first, or turn the endpoint off: nothing comes in through it then.`,
+      "SOURCE_TAKEN",
+    );
   }
 
   /**
@@ -845,8 +1170,8 @@ export class ConfigurationService {
    * of ERP files when it reads the flow. Such a format writes the canonical invoice itself: the flow
    * is inbound, and has no mapping but the partner's.
    */
-  #checkEInvoiceFormat(flow: Flow, mappings: readonly MappingVersion[]) {
-    const format = flow.settings["format"] as { format?: unknown } | undefined;
+  async #checkEInvoiceFormat(flow: Flow) {
+    const format = flow.settings["format"] as { format?: unknown } | null | undefined;
     if (format?.format !== "einvoice") return;
     try {
       loadEInvoiceFormat(format);
@@ -857,11 +1182,15 @@ export class ConfigurationService {
         `settings.format is not a valid e-invoice format: ${error.message}.`,
       );
     }
-    const about = mappings.map(
-      ({ document }) =>
-        (document["flow"] as { canonical?: { documentType?: unknown } } | undefined)?.canonical
-          ?.documentType,
-    );
+    const about: unknown[] = [];
+    // The documents, which can take 5 MiB each, are read for such a flow only (#581).
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      const source = version?.document["flow"] as
+        | { canonical?: { documentType?: unknown } }
+        | undefined;
+      about.push(source?.canonical?.documentType);
+    }
     if (flow.direction !== "inbound" || about.length > 1 || about.some((t) => t !== "invoice")) {
       throw new ConfigurationError(
         400,
@@ -880,92 +1209,299 @@ export class ConfigurationService {
   }
 
   /**
-   * The gate of a promotion: runs the fixtures of every mapping version of the flow's chain, and
-   * finds production's endpoints and partner by name. Changes nothing. A partner that production
-   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
-   * already names another partner of production.
+   * The part of the gate that can take long: runs the fixtures of every mapping version of a
+   * flow's chain. Outside any transaction and any lock (#655): a translator that does not answer
+   * must hold up nobody else. What it says of a version holds for good, since the document of a
+   * version never changes. A version that is not there has no check: {@link #gate} says so.
    */
-  async #gate(source: string, target: string, flow: Flow) {
-    const problems: string[] = [];
-    const checks: MappingCheck[] = [];
-    const versions: MappingVersion[] = [];
+  async #runFixtures(flow: Flow): Promise<CheckedVersion[]> {
+    const checks: CheckedVersion[] = [];
     for (const step of flow.mappings) {
       const version = await this.#repository.getVersion(step.mappingId, step.version);
       const mapping = await this.#repository.getMapping(step.mappingId);
-      if (version === undefined || mapping === undefined) {
-        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
-        continue;
-      }
-      versions.push(version);
-      // A promotion freezes drafts; a retired version stays retired, and production runs none
-      // (#452): it would fail every message of the flow there.
-      if (version.status === "retired") {
-        problems.push(
-          `Mapping "${mapping.name}" version ${version.version} is retired: chain a version that is not.`,
-        );
-      }
+      if (version === undefined || mapping === undefined) continue;
       const fields = (version.document["fields"] ?? {}) as Parameters<
         typeof lowConfidenceFields
       >[0];
       checks.push({
-        mappingId: mapping.id,
-        name: mapping.name,
-        version: version.version,
-        fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
-        lowConfidence: lowConfidenceFields(fields),
+        sha256: version.sha256,
+        check: {
+          mappingId: mapping.id,
+          name: mapping.name,
+          version: version.version,
+          fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
+          lowConfidence: lowConfidenceFields(fields),
+        },
       });
     }
-    if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+    return checks;
+  }
 
-    const production = await this.#repository.listEndpoints(target);
-    const endpointIn = async (endpointId: string | null): Promise<string | null> => {
+  /**
+   * The gate of a promotion, from the fixtures already run: finds the versions of the flow's chain,
+   * and production's endpoints and partner by name. Changes nothing. A partner that production
+   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
+   * already names another partner of production.
+   */
+  async #gate(
+    source: string,
+    target: string,
+    flow: Flow,
+    checked: readonly CheckedVersion[],
+    /** Whether files came through an endpoint: found once, before the locks of a promotion. */
+    used: Map<string, boolean> = new Map(),
+  ) {
+    const checks = checked.map(({ check }) => check);
+    const problems: string[] = [];
+    const warnings: string[] = [];
+    const versions: MappingVersionInfo[] = [];
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersionInfo(step.mappingId, step.version);
+      // The fixtures ran on this very document.
+      const check = checked.find(
+        ({ check: done, sha256 }) =>
+          done.mappingId === step.mappingId &&
+          done.version === step.version &&
+          sha256 === version?.sha256,
+      )?.check;
+      if (version !== undefined) versions.push(version);
+      if (version === undefined || check === undefined) {
+        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
+        continue;
+      }
+      // A promotion freezes drafts; a retired version stays retired, and production runs none
+      // (#452): it would fail every message of the flow there.
+      if (version.status === "retired") {
+        problems.push(
+          `Mapping "${check.name}" version ${version.version} is retired: chain a version that is not.`,
+        );
+      }
+    }
+    if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+    // Saved by a version that did not look: the worker would fail each message of the flow (#711).
+    for (const check of [
+      () => checkOverrides(flow),
+      () => checkFileNames(flow.direction, flow.settings),
+    ]) {
+      try {
+        check();
+      } catch (error) {
+        if (!(error instanceof ConfigurationError)) throw error;
+        problems.push(error.message);
+      }
+    }
+
+    const inProduction = async (name: string): Promise<Endpoint | undefined> =>
+      (await this.#repository.listEndpoints(target, { name }))[0];
+    // Partners are matched by their name, and an endpoint without one is the ERP's.
+    const ownerIn = async (environment: string, { partnerId }: Endpoint) =>
+      partnerId === null
+        ? "the ERP"
+        : `the partner "${(await this.#repository.getPartner(environment, partnerId))?.name ?? partnerId}"`;
+    const unused = async ({ id }: Endpoint) => {
+      const known = used.get(id) ?? (await this.#repository.endpointUsed(id));
+      used.set(id, known);
+      return !known;
+    };
+    const given: Endpoint[] = [];
+    const endpointIn = async (endpointId: string | null): Promise<Endpoint | null> => {
       if (endpointId === null) return null;
       const endpoint = await this.#repository.getEndpoint(source, endpointId);
-      const match = production.find((candidate) => candidate.name === endpoint?.name);
+      const match = endpoint === undefined ? undefined : await inProduction(endpoint.name);
       if (match === undefined) {
+        const owner = endpoint === undefined ? "its partner" : await ownerIn(source, endpoint);
         problems.push(
-          `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first.`,
+          `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first, for ${owner}${endpoint?.partnerId == null ? "" : " (create that partner there too, if it is not)"}.`,
         );
         return null;
       }
-      return match.id;
+      await compare(endpoint, match);
+      return match;
     };
-    const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
-    const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+    /** Whose files go through an endpoint: the same in both environments, and the flow's or the ERP's. */
+    const compare = async (endpoint: Endpoint | undefined, match: Endpoint) => {
+      const owner = endpoint === undefined ? "its partner" : await ownerIn(source, endpoint);
+      if (endpoint !== undefined && ofAnother(flow, endpoint)) {
+        problems.push(
+          `The endpoint "${endpoint.name}" of ${source} is of ${owner}, and the flow is for another partner: give the flow an endpoint of its partner, or of the ERP.`,
+        );
+        return;
+      }
+      const there = await ownerIn(target, match);
+      if (
+        match.partnerId === null &&
+        endpoint?.partnerId === flow.partnerId &&
+        (await unused(match))
+      ) {
+        // Made there before the partner, which comes with the promotion: it is for that partner.
+        if (!given.some(({ id }) => id === match.id)) given.push(match);
+      } else if (there !== owner) {
+        problems.push(
+          `The endpoint "${match.name}" is of ${there} in production, and of ${owner} in ${source}: the files that go through it would be those of ${there}. Set its partner in production.`,
+        );
+      }
+    };
+    const sourceEndpoint = await endpointIn(flow.sourceEndpointId);
+    if (sourceEndpoint?.enabled === false) {
+      warnings.push(
+        `The endpoint "${sourceEndpoint.name}" is turned off in production: no file comes in through it until it is turned on.`,
+      );
+    }
+    const destinationEndpoint = await endpointIn(flow.destinationEndpointId);
     // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
     // there, #452): production must have one of that name, or every CONTRL it sends would fail.
+    let acknowledgementEndpoint: Endpoint | undefined;
     if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
-      const acknowledgements = flow.settings["acknowledgements"];
-      const named =
-        typeof acknowledgements === "object" && acknowledgements !== null
-          ? (acknowledgements as Record<string, unknown>)["endpoint"]
-          : undefined;
-      if (typeof named !== "string" || named === "") {
+      const named = contrlEndpointOf(flow);
+      if (named === undefined) {
         problems.push(
           "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
         );
-      } else if (!production.some((candidate) => candidate.name === named)) {
-        problems.push(
-          `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
-        );
+      } else {
+        acknowledgementEndpoint = await inProduction(named);
+        if (acknowledgementEndpoint === undefined) {
+          problems.push(
+            `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
+          );
+        } else {
+          const [here] = await this.#repository.listEndpoints(source, { name: named });
+          // Not made in test, where the CONTRLs then fail: in production, it is the partner's or the ERP's.
+          const partnerId = acknowledgementEndpoint.partnerId === null ? null : flow.partnerId;
+          await compare(here ?? { ...acknowledgementEndpoint, partnerId }, acknowledgementEndpoint);
+        }
       }
     }
 
     const testPartner = await this.#repository.getPartner(source, flow.partnerId);
-    let partner: { id: string } | { carry: Partner } | undefined;
+    let partner: { found: Partner } | { carry: Partner } | undefined;
     if (testPartner === undefined) {
       problems.push(`There is no partner ${flow.partnerId} in ${source}.`);
     } else {
-      const partners = await this.#repository.listPartners(target);
-      const existing = partners.find((candidate) => candidate.name === testPartner.name);
+      const { name } = testPartner;
+      const [existing] = await this.#repository.listPartners(target, { name });
       if (existing !== undefined) {
-        partner = { id: existing.id };
+        partner = { found: existing };
+        const has = new Set(existing.identifiers.map(identifierText));
+        const lacking = testPartner.identifiers
+          .map(identifierText)
+          .filter((identifier) => !has.has(identifier));
+        if (lacking.length > 0) {
+          warnings.push(
+            `The partner "${existing.name}" has identifiers in ${source} that it does not have in production: ${lacking.slice(0, 20).join(", ")}. A file that names one of them is refused there until you add it.`,
+          );
+        }
+        if (!existing.active) {
+          warnings.push(
+            `The partner "${existing.name}" is turned off in production: its files are refused until it is turned on.`,
+          );
+        }
       } else {
-        const clash = clashingIdentifier(testPartner, partners);
+        // It would be turned off there too, and say so nowhere.
+        if (!testPartner.active) {
+          problems.push(
+            `Production does not have the partner "${testPartner.name}", which is turned off in ${source}: turn it on there, or create it in production first.`,
+          );
+        }
+        const clash = clashingIdentifier(
+          testPartner,
+          await this.#repository.partnersIdentifiedBy(
+            target,
+            testPartner.identifiers.map(({ value }) => value),
+          ),
+        );
         if (clash === undefined) partner = { carry: testPartner };
         else problems.push(clash);
       }
     }
+
+    // The same message in production: same fields, with production's partner.
+    const partnerId = partner !== undefined && "found" in partner ? partner.found.id : undefined;
+    const flowsOfPartner =
+      partnerId === undefined ? [] : await this.#repository.listFlows(target, { partnerId });
+    const flowsThrough = (endpointId: string) => this.#repository.listFlows(target, { endpointId });
+    const replaced = flowsOfPartner.find(
+      (other) => flowKey(other) === flowKey({ ...flow, partnerId: other.partnerId }),
+    );
+    if (sourceEndpoint !== null) {
+      const others = (await flowsThrough(sourceEndpoint.id)).filter(
+        (other) => other.id !== replaced?.id,
+      );
+      const taken = sameSource({ ...flow, sourceEndpointId: sourceEndpoint.id }, others);
+      if (flow.direction === "outbound" && flow.enabled && taken !== undefined) {
+        problems.push(
+          `The flow "${taken.name}" takes the files of the endpoint "${sourceEndpoint.name}" in production already, and a file of the ERP does not say which flow it is for: give this one a source endpoint of its own, or disable the other.`,
+        );
+      }
+    }
+    // The flow it replaces was the one that took the files of an endpoint others are for too.
+    const leftId = replaced?.sourceEndpointId ?? null;
+    const left =
+      leftId === null || (flow.enabled && leftId === sourceEndpoint?.id)
+        ? undefined
+        : await this.#repository.getEndpoint(target, leftId);
+    const next =
+      replaced === undefined || left === undefined
+        ? undefined
+        : successor(replaced, left, await flowsThrough(left.id));
+    if (next !== undefined && !flow.enabled) {
+      problems.push(
+        `The flow "${next.name}" is for the files of the same endpoint in production too: with this flow stopped, it would take them all, those of this flow's partner included. Disable it there first, or turn the endpoint off.`,
+      );
+    } else if (next !== undefined) {
+      warnings.push(
+        `The flow "${next.name}" takes the files of the endpoint "${left?.name}" of production from now on: the ERP must put those of this flow in its new endpoint.`,
+      );
+    }
+    const older = flowsOfPartner.find(
+      (other) =>
+        other.enabled &&
+        other.id !== replaced?.id &&
+        flowKey({ ...other, associationCode: flow.associationCode }) ===
+          flowKey({ ...flow, partnerId: other.partnerId }),
+    );
+    if (older !== undefined) {
+      warnings.push(
+        `Production keeps the flow "${older.name}", of the same message ${older.associationCode === "" ? "without an association code" : `with the association code ${older.associationCode}`}: disable it there if this one replaces it.`,
+      );
+    }
+    for (const { id, name } of given) {
+      const other = (await flowsThrough(id)).find((candidate) => candidate.partnerId !== partnerId);
+      if (other === undefined) {
+        warnings.push(
+          `The endpoint "${name}" of production is of no partner yet: the promotion gives it to "${testPartner?.name ?? flow.partnerId}", whose files then come through it.`,
+        );
+      } else {
+        problems.push(
+          `The endpoint "${name}" of production is of no partner, and the flow "${other.name}" of another partner uses it: create one there for the partner of this flow, under another name in both environments.`,
+        );
+      }
+    }
+    const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...copied } = flow;
+    // What production has already, as it is: not when it was changed, two changes may share an instant.
+    const asItIs = (row: Endpoint | Partner | Flow | null | undefined) => {
+      if (row == null) return null;
+      const { createdAt: _created, updatedAt: _updated, ...kept } = row;
+      return kept;
+    };
+    const digest = documentSha256({
+      flow: copied,
+      versions: versions.map(({ mappingId, version, sha256 }) => [mappingId, version, sha256]),
+      sourceEndpoint: asItIs(sourceEndpoint),
+      destinationEndpoint: asItIs(destinationEndpoint),
+      acknowledgementEndpoint: asItIs(acknowledgementEndpoint),
+      partner:
+        partner === undefined
+          ? null
+          : "found" in partner
+            ? asItIs(partner.found)
+            : {
+                name: partner.carry.name,
+                active: partner.carry.active,
+                identifiers: partner.carry.identifiers,
+              },
+      replaces: asItIs(replaced),
+      given: given.map(({ id }) => id),
+    });
 
     const passed =
       problems.length === 0 &&
@@ -973,8 +1509,17 @@ export class ConfigurationService {
         (check) =>
           check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
       );
-    const report: PromotionReport = { passed, mappings: checks, problems };
-    return { report, versions, sourceEndpointId, destinationEndpointId, partner };
+    const report: PromotionReport = { passed, digest, mappings: checks, problems, warnings };
+    return {
+      report,
+      versions,
+      sourceEndpoint,
+      destinationEndpoint,
+      acknowledgementEndpoint,
+      partner,
+      replaced,
+      given,
+    };
   }
 
   /**
@@ -986,69 +1531,119 @@ export class ConfigurationService {
     const target = this.#production().key;
     const flow = await this.#repository.getFlow(source, id);
     if (flow === undefined) throw notFound("flow");
-    return (await this.#gate(source, target, flow)).report;
+    return (await this.#gate(source, target, flow, await this.#runFixtures(flow))).report;
   }
 
   /**
    * Promotes a test flow to production: runs the gate, and refuses (PromotionRefused, nothing
    * changed) when a fixture fails, a field has low confidence or production lacks an endpoint the
    * flow uses. Otherwise freezes the versions and writes the production flow, replacing the one
-   * that handles the same message.
+   * that handles the same message. The fixtures run first, before the transaction and its lock on
+   * production's partners (#655); the rest of the gate runs under them, on what is there then.
+   *
+   * `reviewed` is the digest of the report the caller read: a promotion that would put anything
+   * else in production, or replace anything else there, is refused (#687). `record` runs in the
+   * transaction, for the audit log: a promotion that cannot be recorded is not made (#696).
    */
   async promoteFlow(
     environment: string,
     id: string,
-  ): Promise<{ flow: Flow; report: PromotionReport }> {
+    options: {
+      readonly reviewed: string;
+      readonly record?: (promotion: Promotion) => Promise<void>;
+    },
+  ): Promise<Promotion> {
     const source = this.#editable(environment);
     const target = this.#production().key;
+    const { reviewed } = options;
+    const asReviewed = (digest: string) => {
+      if (reviewed === digest) return;
+      throw new ConfigurationError(
+        409,
+        "What the promotion would change in production is not what you reviewed: the flow, its partner or production changed since. Check the promotion again, then promote it.",
+        PROMOTION_CHANGED,
+      );
+    };
+    const asked = await this.#repository.getFlow(source, id);
+    if (asked === undefined) throw notFound("flow");
+    // At once when it changed already: the fixtures take their time.
+    const used = new Map<string, boolean>();
+    const found = await this.#gate(source, target, asked, [], used);
+    asReviewed(found.report.digest);
+    const checks = await this.#runFixtures(asked);
     return this.#repository.transaction(async () => {
       // The promotion may carry the partner into production, checked against its partners there.
       await this.#repository.lockPartners(target);
+      // Nor does the flow change before it is there, or an endpoint of production that it uses.
+      await this.#repository.lockFlow(id);
+      // The one it replaces is stopped by a PATCH of its own (#782): a stop made at the same moment
+      // is read below, and is not undone.
+      if (found.replaced !== undefined) await this.#repository.lockFlow(found.replaced.id);
+      const { sourceEndpoint, destinationEndpoint, acknowledgementEndpoint } = found;
+      for (const endpoint of [sourceEndpoint, destinationEndpoint, acknowledgementEndpoint]) {
+        if (endpoint != null) await this.#repository.lockEndpoint(endpoint.id);
+      }
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
-      const gate = await this.#gate(source, target, flow);
+      if (JSON.stringify(flow.mappings) !== JSON.stringify(asked.mappings)) {
+        throw new ConfigurationError(
+          409,
+          "The mappings of the flow changed while its fixtures ran: check it, then promote it again.",
+          PROMOTION_CHANGED,
+        );
+      }
+      const gate = await this.#gate(source, target, flow, checks, used);
+      asReviewed(gate.report.digest);
       if (!gate.report.passed) throw new PromotionRefused(gate.report);
 
       const now = this.#now();
       for (const version of gate.versions) {
         if (version.status === "draft") {
-          await this.#repository.saveVersion({ ...version, status: "promoted", promotedAt: now });
+          await this.#repository.promoteVersion(version.mappingId, version.version, now);
         }
       }
-      let partnerId: string;
       if (gate.partner === undefined) throw new PromotionRefused(gate.report);
-      if ("id" in gate.partner) {
-        partnerId = gate.partner.id;
-      } else {
+      let partner: Partner | undefined;
+      if ("carry" in gate.partner) {
         // The partner reaches production with the flow: a copy, with its own id.
-        partnerId = await this.#repository.nextId();
-        await this.#repository.savePartner({
+        partner = {
           ...gate.partner.carry,
-          id: partnerId,
+          id: await this.#repository.nextId(),
           environment: target,
           createdAt: now,
           updatedAt: now,
-        });
+        };
+        await this.#repository.savePartner(partner);
       }
-      // The same message in production: same fields, with production's partner.
-      const existing = (await this.#repository.listFlows(target)).find(
-        (other) => flowKey(other) === flowKey({ ...flow, partnerId }),
-      );
       const promoted: Flow = {
         ...flow,
-        id: existing?.id ?? (await this.#repository.nextId()),
+        id: gate.replaced?.id ?? (await this.#repository.nextId()),
         environment: target,
-        partnerId,
-        sourceEndpointId: gate.sourceEndpointId,
-        destinationEndpointId: gate.destinationEndpointId,
+        partnerId: partner?.id ?? (gate.partner as { found: Partner }).found.id,
+        sourceEndpointId: gate.sourceEndpoint?.id ?? null,
+        destinationEndpointId: gate.destinationEndpoint?.id ?? null,
         settings: withoutTestIndicator(flow.settings),
         // A flow stored as lenient by an earlier version was strict all along (#704).
         validation: "strict",
-        createdAt: existing?.createdAt ?? now,
+        createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
       };
+      const endpoints = gate.given.map((endpoint) => ({
+        ...endpoint,
+        partnerId: promoted.partnerId,
+        updatedAt: now,
+      }));
+      for (const endpoint of endpoints) await this.#repository.saveEndpoint(endpoint);
       await this.#repository.saveFlow(promoted);
-      return { flow: promoted, report: gate.report };
+      const promotion = {
+        endpoints,
+        flow: promoted,
+        report: gate.report,
+        partner,
+        replaced: gate.replaced !== undefined,
+      };
+      await options.record?.(promotion);
+      return promotion;
     });
   }
 }

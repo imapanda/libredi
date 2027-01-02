@@ -70,10 +70,18 @@ place that says why a file that fails the directory is accepted from this partne
   summarised, and a CONTRL written from the result does not mention it. A code is changed
   wherever the validator finds it, in every layer that uses it: `MISSING_MANDATORY_ELEMENT` and
   `INVALID_DATA_TYPE` are also found in UNB, UNT and the other envelope segments, so turning them
-  off to relax a rule about an element relaxes those too.
-- **Not for a file that cannot be read.** A bad UNA string, a cut-off file, a character the
-  character set does not allow, a message too large for the memory budget: no rule of a partner can
-  make these acceptable, and the schema does not accept their codes in `severity`.
+  off to relax a rule about an element relaxes those too. `VALUE_TOO_LONG` is an exception: a name
+  of the envelope that is too long (a control reference, the identification of a party) stays an
+  error whatever the rule says.
+- **Not for a file that cannot be read.** A bad UNA string, a cut-off file, a character the character
+  set does not allow, a message too large for the memory budget: no rule of a partner can make these
+  acceptable, and the schema does not accept their codes in `severity`. The two warnings about
+  values that were read, `SUSPECT_ENCODING` and `UNNEEDED_RELEASE_CHARACTER`, can be made errors for
+  a strict flow, or dropped.
+- **What an interchange must name stays needed in part.** With `MISSING_MANDATORY_ELEMENT` lowered,
+  the worker still refuses an interchange without a sender (`SENDER_NOT_PARTNER`). It processes one
+  without a control reference, but cannot know it when it comes again: only the same bytes are then
+  a duplicate.
 - **Valid is not always read.** A rule that lowers the severity of a segment that comes again, or
   that the directory does not know, makes the file valid, and the tree that the mappings read still
   has no place for it. `libredi inspect`, the sample check of the api and the MCP tools only
@@ -107,8 +115,8 @@ the registry package; a document that passed the check above is one, and so is a
 the registry package. `overrides` is always a list, even for one document. For a document that is
 applied after others, check it against the registry they leave (`applyOverrides` of the earlier
 ones), which is what `libredi inspect` does: it then sees the codes they added, and the lengths of
-both documents are compared. Where documents are stored, and which belong to a flow, is for the
-service that stores partners.
+both documents are compared. The documents of a flow are in its settings (`overrides`,
+[contracts/flow](../contracts/flow/README.md#the-partners-rules)).
 
 From the command line:
 
