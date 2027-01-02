@@ -13,8 +13,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/oapi-codegen/runtime"
 )
 
 // Defines values for AlertIncidentKind.
@@ -2541,18 +2539,6 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 // The interface specification for the client above.
 type ClientInterface interface {
 
-	// ResendAcknowledgement Send an acknowledgement again
-	//
-	// Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
-	// the history of the message), once its cause is fixed: the same file, under the same name and
-	// reference, never a new one. Its delivery is then under way: the history says what becomes of
-	// it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
-	// of the connectors, is refused (409). Operators send again in test; in production, admins of
-	// production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
-	//
-	// Corresponds with POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend (the `ResendAcknowledgement` operationId).
-	ResendAcknowledgement(ctx context.Context, environment string, id string, sha256 string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// GetHealth Liveness of the process
 	//
 	// Answers 200 as long as the process is running. It never touches the database.
@@ -2631,28 +2617,6 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /readyz (the `GetReadiness` operationId).
 	GetReadiness(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-}
-
-// ResendAcknowledgement Send an acknowledgement again
-//
-// Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
-// the history of the message), once its cause is fixed: the same file, under the same name and
-// reference, never a new one. Its delivery is then under way: the history says what becomes of
-// it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
-// of the connectors, is refused (409). Operators send again in test; in production, admins of
-// production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
-//
-// Corresponds with POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend (the `ResendAcknowledgement` operationId).
-func (c *Client) ResendAcknowledgement(ctx context.Context, environment string, id string, sha256 string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewResendAcknowledgementRequest(c.Server, environment, id, sha256)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
 }
 
 // GetHealth Liveness of the process
@@ -2782,54 +2746,6 @@ func (c *Client) GetReadiness(ctx context.Context, reqEditors ...RequestEditorFn
 		return nil, err
 	}
 	return c.Client.Do(req)
-}
-
-// NewResendAcknowledgementRequest constructs an http.Request for the ResendAcknowledgement method
-func NewResendAcknowledgementRequest(server string, environment string, id string, sha256 string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "environment", environment, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "sha256", sha256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/environments/%s/messages/%s/acknowledgements/%s/resend", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
 }
 
 // NewGetHealthRequest constructs an http.Request for the GetHealth method
@@ -2997,20 +2913,6 @@ func WithBaseURL(baseURL string) ClientOption {
 // ClientWithResponsesInterface is the interface specification for the client with responses above.
 type ClientWithResponsesInterface interface {
 
-	// ResendAcknowledgementWithResponse Send an acknowledgement again
-	//
-	// Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
-	// the history of the message), once its cause is fixed: the same file, under the same name and
-	// reference, never a new one. Its delivery is then under way: the history says what becomes of
-	// it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
-	// of the connectors, is refused (409). Operators send again in test; in production, admins of
-	// production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend (the `ResendAcknowledgement` operationId).
-	ResendAcknowledgementWithResponse(ctx context.Context, environment string, id string, sha256 string, reqEditors ...RequestEditorFn) (*ResendAcknowledgementResponse, error)
-
 	// GetHealthWithResponse Liveness of the process
 	//
 	// Answers 200 as long as the process is running. It never touches the database.
@@ -3095,54 +2997,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /readyz (the `GetReadiness` operationId).
 	GetReadinessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetReadinessResponse, error)
-}
-
-type ResendAcknowledgementResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *MessageAcknowledgements
-	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
-	ApplicationproblemJSONDefault *Problem
-}
-
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ResendAcknowledgementResponse) GetJSON200() *MessageAcknowledgements {
-	return r.JSON200
-}
-
-// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
-func (r ResendAcknowledgementResponse) GetApplicationproblemJSONDefault() *Problem {
-	return r.ApplicationproblemJSONDefault
-}
-
-// GetBody returns the raw response body bytes
-func (r ResendAcknowledgementResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r ResendAcknowledgementResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r ResendAcknowledgementResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r ResendAcknowledgementResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
 }
 
 type GetHealthResponse struct {
@@ -3351,26 +3205,6 @@ func (r GetReadinessResponse) ContentType() string {
 	return ""
 }
 
-// ResendAcknowledgementWithResponse Send an acknowledgement again
-//
-// Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
-// the history of the message), once its cause is fixed: the same file, under the same name and
-// reference, never a new one. Its delivery is then under way: the history says what becomes of
-// it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
-// of the connectors, is refused (409). Operators send again in test; in production, admins of
-// production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend (the `ResendAcknowledgement` operationId).
-func (c *ClientWithResponses) ResendAcknowledgementWithResponse(ctx context.Context, environment string, id string, sha256 string, reqEditors ...RequestEditorFn) (*ResendAcknowledgementResponse, error) {
-	rsp, err := c.ResendAcknowledgement(ctx, environment, id, sha256, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseResendAcknowledgementResponse(rsp)
-}
-
 // GetHealthWithResponse Liveness of the process
 //
 // Answers 200 as long as the process is running. It never touches the database.
@@ -3484,39 +3318,6 @@ func (c *ClientWithResponses) GetReadinessWithResponse(ctx context.Context, reqE
 		return nil, err
 	}
 	return ParseGetReadinessResponse(rsp)
-}
-
-// ParseResendAcknowledgementResponse parses an HTTP response from a ResendAcknowledgementWithResponse call
-func ParseResendAcknowledgementResponse(rsp *http.Response) (*ResendAcknowledgementResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &ResendAcknowledgementResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest MessageAcknowledgements
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
-		var dest Problem
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.ApplicationproblemJSONDefault = &dest
-
-	}
-
-	return response, nil
 }
 
 // ParseGetHealthResponse parses an HTTP response from a GetHealthWithResponse call

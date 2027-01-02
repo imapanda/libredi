@@ -271,16 +271,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
     const contrl = sha256(bytes("UNB+UNOC:3+B+A+261211:2301+13'"));
     await api.owner.query(
       `WITH object AS (
-         INSERT INTO api.archive_objects (sha256, size) VALUES (decode($2, 'hex'), 30)
-         RETURNING sha256
-       ), file AS (
-         INSERT INTO api.message_files (message_id, role, sha256, file_name)
-         SELECT $1::uuid, 'acknowledgement-sent', sha256, '13.contrl.edi' FROM object
-         RETURNING message_id, role, sha256
-       )
-       INSERT INTO api.acknowledgements
-         (message_id, role, sha256, position, interchange_reference, outcome, control_reference)
-       SELECT message_id, role, sha256, 1, '1', 'accepted', '13' FROM file`,
+        INSERT INTO api.archive_objects (sha256, size) VALUES (decode($2, 'hex'), 30)
+        RETURNING sha256
+      ), file AS (
+        INSERT INTO api.message_files (message_id, role, sha256, file_name)
+        SELECT $1::uuid, 'acknowledgement-sent', sha256, '13.contrl.edi' FROM object
+        RETURNING message_id, role, sha256
+      )
+      INSERT INTO api.acknowledgements
+        (message_id, role, sha256, position, interchange_reference, outcome, control_reference)
+      SELECT message_id, role, sha256, 1, '1', 'accepted', '13' FROM file`,
       [message, contrl],
     );
     const givenUp = async () => {
