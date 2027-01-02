@@ -200,7 +200,7 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 // A name that a sender chose becomes one the contract takes, whatever it holds.
 func TestFileNameIsOneTheContractTakes(t *testing.T) {
 	for name, want := range map[string]string{
-		"orders.edi": "orders.edi", "commandes été 2030.edi": "commandes été 2030.edi",
+		"orders.edi": "orders.edi", "orders é 2030.edi": "orders é 2030.edi",
 		"../../etc/passwd": "passwd", `C:\out\orders.edi`: "orders.edi", "a\x00b\r\n.edi": "ab.edi", "  a.edi ": "a.edi",
 		"": "none", ".": "none", "..": "none", "/": "none", "\x00\x01": "none", " ": "none", "a/": "a", "\xff\xfe.edi": ".edi",
 		strings.Repeat("a", 2000) + ".edi": strings.Repeat("a", 1020) + ".edi",
