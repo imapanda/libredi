@@ -91,6 +91,7 @@ fields:
       unitPrice:
         fields:
           amount: { expression: 'SG30.PRI.e1[c1 = "AAA"].c2' }
+          basisQuantity: { expression: 'SG30.PRI.e1[c1 = "AAA"].c5' }
 fixtures:
   - name: one line accepted, one changed, one rejected
     input:

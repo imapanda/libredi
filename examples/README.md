@@ -15,8 +15,8 @@ The partners, companies, products and numbers are fictitious, like the
 | [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
 | [`csv-to-invoic`](flows/csv-to-invoic) | outbound | CSV of the customer invoices of the ERP (an H row, L rows and T rows per invoice) → ERP mapping → canonical invoice or credit note → partner mapping → INVOIC D.96A, the message that `invoic-to-csv` reads |
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
-| [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
-| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate, the invoice a credit note refers to) |
+| [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (a row per line and pallet, with its SSCC and the quantity it holds) |
+| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, discounts and charges on the whole, one row per VAT rate, what was paid in advance, the invoice a credit note refers to) |
 | [`recadv-to-csv`](flows/recadv-to-csv) | inbound | RECADV D.96A of a retailer → partner mapping → canonical receiving advice → ERP mapping → CSV of the customer receipts (per line what was received and accepted, and a row per discrepancy) |
 | [`csv-to-recadv`](flows/csv-to-recadv) | outbound | CSV of the goods received → ERP mapping → canonical receiving advice → partner mapping → RECADV D.96A, the message that `recadv-to-csv` reads |
 | [`ordchg-to-csv`](flows/ordchg-to-csv) | inbound | ORDCHG D.96A of a distributor → partner mapping → canonical order change → ERP mapping → CSV of the order changes (the lines added, changed or cancelled, or the whole order cancelled) |
@@ -27,6 +27,12 @@ RECADV and ORDCHG have both directions with one layout of the ERP file, so a fil
 and comes back is the same, byte for byte: `packages/cli/src/reference-messages.test.ts` checks it,
 with what each message is refused for. The
 [mapping reference](../docs/mapping-reference.md#message-types) says what each mapping reads.
+
+**A flow refuses what it cannot carry.** A file of the partner or of the ERP that says something
+the other side has no place for (a cancellation, free goods, a price for a hundred, two dates where
+one is read) fails with a sentence that names it, rather than be booked without it
+(`packages/cli/src/reference-refusals.test.ts`). When you copy a flow, keep these checks, or give
+what they refuse a column of its own.
 
 Each folder holds:
 
