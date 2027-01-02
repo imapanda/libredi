@@ -414,20 +414,20 @@ CONTRL by the interchange it answers (`UCI`, element 1), or by another place wit
 as `RFF+DQ.1.2`. When several messages have the same number, those of the same parties go together,
 the identical ones first; what is left is on one side only, so a document sent twice shows.
 
-Each message is compared segment by segment and element by element, its `UNB` and `UNH` included:
-the parties, the version of the message and the test indicator are part of what a partner receives.
-What legitimately differs between two tools is taken as equal **by these rules, and by nothing
-else**:
+Each message is compared segment by segment and element by element, its `UNB`, `UNH` and `UNZ`
+included: the parties, the version of the message and the test indicator are part of what a partner
+receives. What legitimately differs between two tools is taken as equal **by these rules, and by
+nothing else**:
 
 | Rule | On | What it takes as equal | What it never hides |
 | --- | --- | --- | --- |
 | `separators` | yes | The service characters (`UNA`), line breaks between segments, release characters | A value, which is compared as read |
 | `trailing-separators` | yes | Separators of what is empty at the end of a segment or a composite | An element at another place, a last value left out |
-| `interchange-reference` | yes | The control reference of `UNB` and `UNG`, each tool's own | One that is missing, over 14 characters, or not the one of `UNZ` |
-| `message-reference` | yes | The reference of `UNH`, each tool's own | One that is missing, over 14 characters, or not the one of `UNT` |
+| `interchange-reference` | yes | The control reference of `UNB` and `UNG`, each tool's own | One that is missing, over 14 characters, not the one of `UNZ`, or that one side gives to two interchanges for one recipient |
+| `message-reference` | yes | The reference of `UNH`, each tool's own | One that is missing, over 14 characters, not the one of `UNT`, or that two messages of an interchange have |
 | `preparation-time` | yes | The date and time of `UNB` and `UNG`: when each tool wrote it | What is not a date of the calendar and a time of the day |
 | `batching` | yes | How many messages an interchange holds | A count of `UNZ` that is not what the file holds |
-| `numbers` | yes | Zeros that do not count and the decimal mark, in `QTY`, `PRI`, `MOA`, `PCD`, `CNT`, `MEA`, `PAC`, `QVR`, `TAX` and `CUX` | Another value; a mark that may be a thousands separator (`1,875` against `1875.00`), with the reason; a zero in front of a code or a reference |
+| `numbers` | yes | Zeros that do not count and the decimal mark, in `QTY`, `PRI`, `MOA`, `PCD`, `CNT`, `MEA`, `PAC`, `QVR`, `TAX` and `CUX`, and how the counts of `UNT`, `UNE` and `UNZ` are written | Another value; a mark that may be a thousands separator (`1,875` against `1875.00`), with the reason; a zero in front of a code or a reference |
 | `document-time` | no | The time of day of the date of the document (`DTM+137`) | Another day, any other date |
 | `qualified-order` | no | The order of `DTM`, `RFF`, `MOA`, `QTY`, `PIA` and `MEA` that follow each other directly, by qualifier | Two of one qualifier swapped, one under another segment, another one just before a segment that says more about it |
 
@@ -437,7 +437,8 @@ silence: the report lists every rule, whether it was on and how often it was use
 each pair of values (`absorbed`), ignored ones included.
 
 The counts and references of each side's envelope (`UNT`, `UNE`, `UNZ`) are checked against its own
-file, and a wrong one is a difference. The other errors of a message (a character that its character
+file, and a wrong one is a difference. So is a reference that one side gives twice, which a partner
+takes for a duplicate and drops. The other errors of a message (a character that its character
 set does not have) are listed with it, by code (`otherErrors`), and are no difference when both
 sides have the same value; a text that cannot be decoded is compared by its bytes. Two messages that
 need more than 2,000 edits to align are paired by what their segments are, and the segments that are
@@ -474,9 +475,10 @@ compared with the rules of the flow, by `libredi compare` (a flow with its `flow
 `libredi compare-edifact` (one with `edifact`, the types of its messages), and the day is summed up
 in `summary.json` and `summary.md`: the counts of each flow, the rules with their reasons, and the
 working days in a row without a difference. Without `--date`, the day before, in the time zone of
-the pilot file. What was not compared is never identical: a working day with
-a flow that has nothing to compare, an entry that is no file, or messages of a type that no flow
-compares is not clean until the pilot file says why (#669). The status is 0 when every flow is
+the pilot file. What was not compared is never identical: a working day with a flow that has nothing
+to compare, an entry that is no file, or messages of a type that no flow compares is not clean until
+the pilot file says why (#669); nor is a day compared before it was over, or without a flow that
+joined the pilot file since, until it is compared again. The status is 0 when every flow is
 identical or has nothing to compare as expected, 1 when one differs or something was not compared
 without a reason, 2 on a usage error,
 3 when the pilot file cannot be read or a flow could not be compared, 4 when the reports cannot be
@@ -516,11 +518,13 @@ libredi pilot report <pilot.yaml> [--until <YYYY-MM-DD>] [--outside] [--json]
 Computes the six [exit criteria](../../docs/pilot-exit-criteria.md#the-criteria) from what `libredi
 pilot day` recorded, the log and `criteria` of the pilot file, and says for each whether it is met,
 why not, and which files of the reports folder show it. What cannot be established is not met, and a
-file of evidence that cannot be read stops the command. It writes `report.md`, `report.json` and
-`outside.md` in `<reports>/end/`; the last one, which `--outside` prints, has counts only, without a
-name, a document or a value. The status is 0 when every criterion is met, 1 while one is not, 2 on a
-usage error, 3 when the pilot file, the log or a folder it names cannot be read, 4 when a report
-cannot be read or written.
+file of evidence that cannot be read stops the command. The folders of both sides are listed again:
+a file that came in after the comparison of its day, or on a day that nobody compared, is not met.
+The report lists every rule that a day was compared with, and ends with what a person has to
+confirm. It writes `report.md`, `report.json` and `outside.md` in `<reports>/end/`; the last one,
+which `--outside` prints, has counts only, without a name, a document or a value. The status is 0
+when every criterion is met, 1 while one is not, 2 on a usage error, 3 when the pilot file, the log
+or a folder it names cannot be read, 4 when a report cannot be read or written.
 
 ### A rehearsal
 

@@ -122,10 +122,14 @@ Each morning, cron compares the day before, with the cron lines of
   the evidence of criteria 4 and 5), and `summary.json` and `summary.md`: for each flow, the
   counts, the rules and their reasons, and **the working days in a row without a difference**,
   this one included, which criterion 5 needs to reach 10. Saturdays and Sundays do not count and
-  are not read: a difference found on one is dealt with like any other, without ending the run. A
+  are not read: a difference found on one is dealt with like any other, without ending the run
+  (unless it is Libredi's fault: the report starts the count again, whatever the day). A
   working day with no summary ends the run, and so does a run that stopped half-way, which leaves
   none; a day on which every flow has nothing to compare, as the pilot file says (a public holiday),
   proves nothing: it neither counts nor ends the run.
+- **A day is compared once it is over**: before that, it is *not confirmed*. When a flow joins the
+  pilot file, the days before are compared again with it: until then, they say nothing of it, and
+  end the run.
 - **What was not compared is never identical** (#669): a working day is *not confirmed*, which ends
   the run of clean days, while something of it was left aside and nobody said why. Look at it, say
   what you found in the pilot file, and compare the day again:
@@ -197,27 +201,31 @@ criteria:
   start: 2030-10-01              # the first day; those before do not count
   busiestWeekday: monday
   types: [ORDERS, INVOIC]        # the message types in scope
-  partners:                      # each with the types it exchanges, in either direction
-    - { name: retail, exchanges: [ORDERS, INVOIC] }
-    - { name: wholesale, exchanges: [ORDERS], noAcknowledgements: it reads none }
-  inbound: [inbound/retail, inbound/wholesale]   # the folders the copies come into
+  partners:                      # each with the types it exchanges, in either direction, and the
+                                 # folder that the copies of its files come into
+    - { name: retail, exchanges: [ORDERS, INVOIC], inbound: inbound/retail }
+    - { name: wholesale, exchanges: [INVOIC], sendsNothing: it orders by telephone,
+        noAcknowledgements: it reads none }
   alone: C. Example              # only for who works alone: may agree with their own explanations
 ```
 
 and, for each flow, its `partner`. For each criterion it says met or not met, why, and which files
-show it. Nothing is taken for granted: what cannot be established is not met.
+show it. Nothing is taken for granted: what cannot be established is not met. It lists the folders
+of both sides again, as a file that came in after the comparison of its day is in no summary.
 
 | # | How it is computed |
 | --- | --- |
-| 1 | The days from `start` to the last one compared (or `--until`): at least 28, each working day compared, files on the last working day of a month that ended, and on one of the busiest weekdays |
+| 1 | The days from `start` to the last one compared (or `--until`): at least 28, each working day compared once it was over, with every flow of the pilot file, files on the last working day of a month that ended, and on one of the busiest weekdays. Without `--until`, no later day has files that were not compared |
 | 2 | The messages that both sides have, by type: a file of the ERP counts as one message. A type with fewer than 50 is met when no message of it is on one side only |
-| 3 | For each partner, at least one message of each type of `exchanges`; those with fewer than 10 in all are named |
-| 4 | No day has a file or a message on one side only, an entry that could not be compared, a type that no flow compares, or a flow with nothing to compare that nobody explained |
-| 5 | Every difference ever reported is settled (above), every entry of the log is about one of them, and the last 10 working days are identical. A day with a difference of the category "Libredi is wrong" is not one of them, even fixed since |
-| 6 | For each partner, acknowledgements were compared (or `noAcknowledgements` says why not) and their differences are settled; no copy waits in the folders of `inbound`, nor is in their `error/` |
+| 3 | For each partner, at least one message of each type of `exchanges`; those with fewer than 10 in all, acknowledgements apart, are named |
+| 4 | No day has a file or a message on one side only, one that cannot be read or compared, a file that came in since and that no comparison has, a type that no flow compares, or a flow with nothing to compare that nobody explained |
+| 5 | Every difference ever reported is settled (above), every entry of the log is about one of them, no day was compared with a rule that the pilot file no longer has, and the last 10 working days are identical. A day with a difference of the category "Libredi is wrong", a Saturday too, starts them again, even fixed since |
+| 6 | For each partner, acknowledgements were compared (or `noAcknowledgements` says why not) and their differences are settled; no copy waits in the `inbound` folder of a partner, nor is in its `error/` (`sendsNothing` says why a partner has none) |
 
 It is written in `reports/end/`: `report.md` and `report.json` for the private environment, and
-`outside.md`, with counts only.
+`outside.md`, with counts only. It ends with what no file says, for a person to confirm: that every
+partner and type is in the pilot file, that the copies are complete, that nobody changed a mapping
+in the last ten working days.
 
 ## Recording the end of the pilot
 

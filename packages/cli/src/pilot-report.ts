@@ -5,7 +5,7 @@ import { addDays, daysBetween, isWorkingDay, weekdayOf } from "./pilot-days.ts";
 import { type DayDifference, differencesOf } from "./pilot-differences.ts";
 import type { Criteria, Pilot } from "./pilot-file.ts";
 import { CATEGORIES, type Category, type LogEntry, missingOf } from "./pilot-log.ts";
-import type { Unseen } from "./pilot-sources.ts";
+import type { Aside, Unseen } from "./pilot-sources.ts";
 
 /*
  * `libredi pilot report`: whether the shadow pilot may end. It computes each criterion of
@@ -54,6 +54,8 @@ export interface Recorded {
   readonly inbound: readonly Inbound[];
   /** The files of its folders, from the first day, that no comparison has (pilot-sources.ts). */
   readonly unseen: readonly Unseen[];
+  /** The folders in them that are no day, which nothing reads. */
+  readonly aside: readonly Aside[];
   /** The differences of the days before the first one, which the log may explain too. */
   readonly earlier: ReadonlySet<string>;
   /** The day it is, in the time zone of the pilot: it is not over. */
@@ -341,6 +343,10 @@ function sameFiles(recorded: Recorded): CriterionResult {
   for (const { flow, side, date, names } of unseenIn(recorded, false)) {
     const what = `${plural(names.length, "file")} on one side that no comparison has`;
     criterion.lacks(`${date}, ${flow}, ${side}: ${what} (${some(names, 3)})`, what);
+  }
+  for (const { flow, side, folder, files } of recorded.aside) {
+    const what = `${plural(files, "file")} set aside in a folder that is no day, compared by nobody`;
+    criterion.found(`${flow}, ${side}, ${folder}/: ${what}`, what);
   }
   const both = plural(compared, "file or message", "files and messages");
   criterion.foundCount(`${both} that both sides have`);

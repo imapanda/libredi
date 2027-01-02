@@ -99,7 +99,7 @@ one cause, usually. For each group:
    | *Only in theirs* | The console, for a message that failed; `inbound/`, for a copy that never came | `libredi` or `timing` |
    | *Only in ours* | Whether the provider had an outage, or refuses such a message | `timing` or `provider` |
    | *Moved* | Whether the order says something (the lines of a text) or not | `convention`, with `qualified-order` |
-   | *Envelope*, *not readable* | The whole file, with `libredi inspect` | `libredi` or `provider` |
+   | *Envelope*, *not readable* | The whole file: `libredi inspect` for an EDIFACT file; for a file of the ERP, the line that the report of the flow names. While a file cannot be read, criterion 4 is not met, explained or not: what else differs in it is not known | `libredi` or `provider` |
 
 3. **Write it down**: `libredi pilot differences pilot.yaml --yaml` prints the entries to fill in
    and to add to `differences.yaml`, with the ids. An entry covers those ids and no other: a value
@@ -185,9 +185,11 @@ a morning that was missed: compare the days one by one with `--date`.
 files that show it. It is written in `reports/end/`, and its exit status is 0 only when all six are
 met.
 
-- **Met**: put what `--outside` prints in [#162](https://github.com/imapanda/libredi/issues/162),
-  once someone else has read it. The founder decides the switch from it;
-  then the [go-live checklist](go-live-checklist.md), on the machine of production.
+- **Met**: confirm the lines at the end of the report, which no file can, then put what `--outside`
+  prints in [#162](https://github.com/imapanda/libredi/issues/162), once someone else has read it.
+  The founder decides the switch from it; then the [go-live checklist](go-live-checklist.md), on the
+  machine of production: another installation than this one, which never leaves [shadow
+  mode](pilot.md#shadow-mode).
 - **Not met at the planned end**: two more weeks, at the end of which every criterion must hold.
 - **Not met after that**: stop and think again. The same place that differs each week, or a partner
   whose messages are too few, will not change by waiting. Say which criterion, why, and what would

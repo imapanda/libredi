@@ -100,6 +100,7 @@ function complete(): { -readonly [K in keyof Recorded]: Recorded[K] } & { days: 
     log: new Map(),
     inbound: [{ partner: "retail", folder: "/inbound/retail", waiting: 0, refused: 0 }],
     unseen: [],
+    aside: [],
     earlier: new Set(),
     today: "2030-11-05",
   };
@@ -895,10 +896,15 @@ flows:
       "2030-10-15, invoices, theirs: 2 files on one side that no comparison has (late.edi, top.edi)",
       "2030-10-17, invoices, theirs: 1 file on one side that no comparison has (3.edi)",
     ]);
-    // Put in the folder of its day, and the day compared again: nothing is left.
+    // Put in the folder of its day, and the day compared again: nothing is left. What a fix replaced
+    // is set aside, in a folder that is no day: said, and not compared.
     await rename(join(root, "theirs/top.edi"), join(root, "theirs/2030-10-15/top.edi"));
+    await write("ours/replaced/a.edi", invoice("162.35"));
     await compareDay();
     expect(await missing("--until", "2030-10-16")).toEqual([]);
+    expect(out).toContain(
+      "invoices, ours, replaced/: 1 file set aside in a folder that is no day, compared by nobody",
+    );
   });
 
   it("do not take a day that is not over for a clean one", async () => {

@@ -129,7 +129,7 @@ export async function reportCommand(
   const report = evaluate({
     ...{ pilot, criteria, log, inbound, earlier },
     days: await recordedDays(pilot.reports, start, options.until),
-    unseen: await unseenOf(pilot, withReports, start),
+    ...(await unseenOf(pilot, withReports, start)),
     today: dayOf(now, pilot.timeZone),
     ...(options.until === undefined ? {} : { until: options.until }),
   });

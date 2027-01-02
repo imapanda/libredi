@@ -74,9 +74,10 @@ What shadow mode does not hold back is Alertmanager, when you add `compose.monit
 the receivers you set. Its alerts can name an endpoint: then give the endpoints names that say
 nothing of the partner, or leave the monitoring out of the pilot.
 
-Shadow mode ends by taking both out, `compose.shadow.yaml` of `COMPOSE_FILE` and `"shadow": true` of
-`connectors.json`, which is a step of the switch, not of the pilot; `scripts/check-go-live.sh`
-refuses a go-live while it is on.
+**Shadow mode is never turned off on the pilot's machine.** What is queued there, or failed and is
+tried again, would go to the real ERP and the real partners, which the provider served already, and
+every partner would switch at once. Production is another installation, empty at its start, where
+each partner comes in its turn. `scripts/check-go-live.sh` refuses a go-live in shadow mode.
 
 ## The machine
 
@@ -132,7 +133,7 @@ sh install.sh --version v1.0.0-rc.1 --dir /srv/pilot/libredi
 ```bash
 git clone --depth 1 --branch v1.0.0-rc.1 https://github.com/imapanda/libredi.git /srv/pilot/cli
 cd /srv/pilot/cli && pnpm install --frozen-lockfile
-alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
+alias libredi='node /srv/pilot/cli/packages/cli/src/main.ts'
 ```
 
 <!-- x-release-please-end -->
@@ -261,8 +262,7 @@ criteria:                              # what `libredi pilot report` computes th
   busiestWeekday: monday
   types: [ORDERS]
   partners:
-    - { name: retail, exchanges: [ORDERS] }
-  inbound: [inbound/retail]
+    - { name: retail, exchanges: [ORDERS], inbound: inbound/retail }
 flows:
   - name: retail-orders
     partner: retail
@@ -318,8 +318,11 @@ can name a file): what it prints goes to a log of the pilot folder.
 ```text
 PATH=<the folders of node and pnpm>:/usr/bin:/bin
 MAILTO=""
-30 6 * * * cd /srv/pilot && pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi pilot day /srv/pilot/pilot.yaml >>/srv/pilot/reports/cron.log 2>&1
+30 6 * * * cd /srv/pilot && node cli/packages/cli/src/main.ts pilot day pilot.yaml >>reports/cron.log 2>&1
 ```
+
+Give the full path of `node` (`command -v node`) when `reports/cron.log` says that cron does not
+find it.
 
 It copies the files of the day of both sides into `reports/<date>/<flow>/`, compares them, and
 writes `reports/<date>/summary.md` (counts and rules only), `summary.json` and the report of each
@@ -337,10 +340,14 @@ is 0 when every flow is identical, 1 when one differs, 3 when a flow could not b
   [runbook](pilot-runbook.md#a-difference).
 - **After a fix**, the day is compared again with Libredi's files of that day made again by the
   fixed flow, into a folder of the day, which the comparison takes instead of the files delivered
-  then. The partners' files of that day are in `inbound/<partner>/done/`:
+  then. Those go aside first, into a folder that is no day: the report lists the folders again, and
+  a file of a day that no comparison has is not met. The partners' files of that day are in
+  `inbound/<partner>/done/`:
 
   ```bash
-  mkdir -p shadow/production/erp-orders/2030-10-15
+  mkdir -p shadow/production/erp-orders/replaced shadow/production/erp-orders/2030-10-15
+  find shadow/production/erp-orders -maxdepth 1 -type f \
+    -newermt 2030-10-15 ! -newermt 2030-10-16 -exec mv -t shadow/production/erp-orders/replaced {} +
   for f in inbound/retail/done/<the files of that day>; do
     libredi convert "$PWD/$f" --flow "$PWD/flows/retail-orders/flow.yaml" \
       --registry "$PWD/registries" \
@@ -372,8 +379,10 @@ dead-letter queues and the alerts ([operations](operations.md)). Keep the backup
 
 ## Stopping
 
-- **A pause**: stop copying the files of both sides, and keep Libredi and the cron job running: a
-  day without files neither counts nor ends the count of clean days. If Libredi is stopped too
+- **A pause**: stop copying the files of both sides, and keep Libredi and the cron job running. Say
+  so in the pilot file, at its top: `quiet: [{ date: 2030-10-15, reason: a pause }]`, one entry for
+  each day. Such a day neither counts nor ends the count of clean days; without a reason, it ends
+  it. If Libredi is stopped too
   (`docker compose stop` in `/srv/pilot/libredi`), nothing is lost: the copies made meanwhile are
   taken up at the next start, and delivered that day; give them their day
   ([Feeding the pilot](#feeding-the-pilot)).
