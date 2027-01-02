@@ -383,8 +383,11 @@ validated it, in the transaction of the step.
   whose unique index of 0008 makes one original of each key, and gives back those an original
   holds already, with the original's message. It claims all or none: a file that also repeats an
   interchange, or holds one twice, claims nothing, so that its new interchanges stay free. Two
-  copies claimed at the same moment wait for each other on the index. A replay claims nothing
-  new (0008 marks its interchanges).
+  copies claimed at the same moment wait for each other on the index. A replay claims what no
+  message of its file holds ([`0049`](migrations/0049_replays_claim.sql)): after an original refused
+  before its claim, it claims as an original does, and is a duplicate of a copy that came first.
+  Otherwise its interchanges are marked as a replay's (0008), outside the index: it processes again,
+  on purpose, those its file holds, or those of a duplicate that somebody found to be new.
 - `api.worker_mark_duplicate(message, component, original)` moves a received message to
   `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
   audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).

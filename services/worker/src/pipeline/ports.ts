@@ -46,7 +46,7 @@ export interface StoredMessage {
    * api.mapping_versions, which run instead of those of the flow.
    */
   readonly mappingVersionIds?: readonly string[];
-  /** A replay: the message it repeats. Its interchanges are not claimed. */
+  /** A replay: the message it repeats. It claims its interchanges when no message of its file did. */
   readonly replayOf?: string;
 }
 
