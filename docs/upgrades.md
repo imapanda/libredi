@@ -75,7 +75,7 @@ before the worker, or both together, as a normal upgrade does.
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, four changes ask something of an upgrade (and files set aside while the api
+Since 1.0.0-rc.1, five changes ask something of an upgrade (and files set aside while the api
 refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
@@ -94,10 +94,20 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   does not open with the new version, and the connectors stop at their start when their
   configuration names it. The `secrets` check
   ([`scripts/upgrade-checks/secrets.sql`](../scripts/upgrade-checks/secrets.sql)) lists them, used or
-  not. Before the upgrade, give the connectors the value of each one they use with `file` or `env`
-  in their configuration, in place of `stored`, and restart them; then remove the stored value (the
-  console's *Endpoints* page). Libredi never shows a stored value: if nobody kept it, ask the
-  partner for it again, or for a new one. After the upgrade, you may store them again.
+  not. Before the upgrade, for each one that the connectors use:
+  1. put its value in a file of `config/secrets/`, readable by its owner only;
+  2. in `config/connectors/connectors.json`, write `{"file": "/etc/libredi/secrets/<name>"}` in place
+     of `{"stored": "<field>"}`;
+  3. `docker compose restart connectors`. Not `up`: once `install.sh` has put the files of the new
+     version in place, `up` would start 1.0.0-rc.1 with the settings of the new version, without the
+     key that opens the other stored secrets.
+
+  Then remove every stored value, used or not (the console's *Endpoints* page). Libredi never shows
+  one: if nobody kept it, ask the partner for it again, or for a new one. After the upgrade, you may
+  store them again.
+- **The configuration of the connectors**: no check reads it before the upgrade. The new version
+  refuses `deliver.concurrency` over 16, which 1.0.0-rc.1 took, and stops at its start: lower it
+  first.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 
@@ -114,14 +124,18 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 ```
 
-It gets and checks the files of the new version and puts them in place, keeping `.env`,
-`config/`, `data/` and `compose.override.yaml`. Then it runs the
-[checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack:
-when one lists something, it stops there and the old version keeps running; fix it, then run the
-same command again. It does not recheck the mappings: do it first, from a checkout of the new
-version (step 2 of a git checkout). Then it pulls the new images while the old version runs,
-stops the services that take files, backs up and checks the backup, and starts the new version,
-whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
+It gets and checks the files of the new version and puts them in place, keeping `.env`, `config/`,
+`data/` and `compose.override.yaml`. Then it runs the
+[checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack: when
+one lists something, it stops there and the old version keeps running; fix it, then run the same command
+again. Until then, the folder has the files of the new version: restart a service with
+`docker compose restart`, not `up`. To have the answer before anything is replaced, unpack the
+release in a folder of its own and run its checks on your installation (they only read):
+`LIBREDI_STACK_DIR=~/libredi sh <folder of the release>/scripts/check-upgrade.sh`. It does not
+recheck the mappings: do it first, from a checkout of the new version (step 2 of a git checkout).
+Then it pulls the new images while the old version runs, stops the services that take files, backs
+up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
+install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -294,7 +308,7 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
-| `secrets` | Migration 0022 | Each secret of an endpoint stored in the format of 1.0.0-rc.1, which no service of the new version opens: its environment, its endpoint and its field, never its value. | If the connectors use it, give them its value with `file` or `env` in their configuration ([connectors](connectors.md#stored-secrets)). Then remove the stored value, used or not. Store it again after the upgrade if you wish. |
+| `secrets` | Migration 0022 | Each secret of an endpoint stored in the format of 1.0.0-rc.1, which no service of the new version opens: its environment, its endpoint and its field, never its value. | If the connectors use it, give them its value in a file, as [above](#running-an-upgrade). Then remove the stored value, used or not. Store it again after the upgrade if you wish. |
 
 ## Rules for changes
 

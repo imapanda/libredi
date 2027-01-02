@@ -13,7 +13,7 @@ const CHECKS = fileURLToPath(new URL("../../../scripts/upgrade-checks/", import.
 const LSEC1 = `lsec1.k1.${"A".repeat(80)}.${"B".repeat(40)}`;
 const LSEC2 = `lsec2.k1.${"A".repeat(43)}.${"B".repeat(40)}`;
 const ACTION =
-  'if the connectors use it, give them its value with "file" or "env"; then remove the stored one';
+  "if the connectors use it, give them its value in a file (docs/upgrades.md); then remove the stored one";
 
 describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade checks, on 1.0.0-rc.1", () => {
   let database: TestDatabase;

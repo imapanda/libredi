@@ -8,7 +8,7 @@
 --
 -- Columns: environment | endpoint | field | what to do.
 SELECT e.key AS environment, format('%s (id %s)', ep.name, ep.id) AS endpoint, s.field,
-  'if the connectors use it, give them its value with "file" or "env"; then remove the stored one'
+  'if the connectors use it, give them its value in a file (docs/upgrades.md); then remove the stored one'
     AS action
 FROM api.endpoint_secrets s
 JOIN api.endpoints ep ON ep.id = s.endpoint_id
