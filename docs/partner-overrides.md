@@ -71,9 +71,14 @@ place that says why a file that fails the directory is accepted from this partne
   wherever the validator finds it, in every layer that uses it: `MISSING_MANDATORY_ELEMENT` and
   `INVALID_DATA_TYPE` are also found in UNB, UNT and the other envelope segments, so turning them
   off to relax a rule about an element relaxes those too.
-- **Not for a file that cannot be read.** A bad UNA string, a cut-off file, a character the character
-  set does not allow, a message too large for the memory budget: no rule of a partner can make these
-  acceptable, and the schema does not accept their codes in `severity`.
+- **Not for a file that cannot be read.** A bad UNA string, a cut-off file, a character the
+  character set does not allow, a message too large for the memory budget: no rule of a partner can
+  make these acceptable, and the schema does not accept their codes in `severity`.
+- **Valid is not always read.** A rule that lowers the severity of a segment that comes again, or
+  that the directory does not know, makes the file valid, and the tree that the mappings read still
+  has no place for it. `libredi inspect`, the sample check of the api and the MCP tools only
+  validate: they say that such a file is valid. `libredi convert` and the worker read it too, and
+  refuse it (`MESSAGE_NOT_READ`). Try the samples with `convert` before you promote.
 - **What is checked is judged the same way.** An override changes a length, a status or a list; the
   validator then checks the file with the code it uses for the directory. The messages quote the
   partner's rule and not the directory's: `... where the element allows 12 characters at most`.

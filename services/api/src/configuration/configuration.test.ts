@@ -86,6 +86,29 @@ describe("mapping documents", () => {
   });
 });
 
+/** The envelope of an outbound flow, as its settings keep it. */
+const outboundEnvelope = {
+  syntax: { identifier: "UNOC", version: 3 },
+  sender: { id: "9520000000035", qualifier: "14" },
+  recipient: { id: "9520000000011", qualifier: "14" },
+};
+
+describe("a flow stored with a test indicator by an earlier version (#604)", () => {
+  it("is still renamed, and promoted without it", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { flow } = await testFlow(service);
+    await repository.saveFlow({
+      ...flow,
+      settings: { envelope: { ...outboundEnvelope, test: true }, fileNames: "per-message" },
+    });
+    await service.updateFlow("test", flow.id, { name: "Renamed" });
+    const { flow: promoted } = await service.promoteFlow("test", flow.id);
+    expect(promoted).toMatchObject({ name: "Renamed", environment: "production" });
+    expect(promoted.settings).toEqual({ envelope: outboundEnvelope, fileNames: "per-message" });
+  });
+});
+
 /**
  * A test flow with one mapping and two endpoints, ready to promote. The partner exists in both
  * environments, as two partners with the same name.
@@ -327,6 +350,118 @@ export function describeConfigurationService(
         },
       ]);
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
+    });
+
+    it("refuses a test indicator in a flow's envelope: the environment says it (#604)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const envelope = outboundEnvelope;
+      for (const test of [true, false]) {
+        const settings = { envelope: { ...envelope, test } };
+        const refused = {
+          statusCode: 400,
+          message: expect.stringContaining("settings.envelope.test is not a setting"),
+        };
+        await expect(service.updateFlow("test", flow.id, { settings })).rejects.toMatchObject(
+          refused,
+        );
+        await expect(
+          service.createFlow("test", {
+            partnerId: flow.partnerId,
+            name: "Invoices",
+            direction: "outbound",
+            messageType: "INVOIC",
+            messageVersion: "D.96A",
+            settings,
+            mappings: flow.mappings,
+          }),
+        ).rejects.toMatchObject(refused);
+      }
+      const updated = await service.updateFlow("test", flow.id, { settings: { envelope } });
+      expect(updated.settings).toEqual({ envelope });
+    });
+
+    it("keeps the partner's rules of a flow, promotes them, and refuses those that would change nothing (#711)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service); // of D96A
+      const document = (rules: Record<string, unknown>, release = "96A") => ({
+        schemaVersion: 1,
+        directory: { agency: "UN", version: "D", release },
+        ...rules,
+      });
+      const overrides = [
+        document({ dataElements: { "1004": { maxLength: 12 } } }),
+        document({ severity: { UNKNOWN_CODE: "warning" } }),
+      ];
+      const updated = await service.updateFlow("test", flow.id, { settings: { overrides } });
+      expect(updated.settings).toEqual({ overrides });
+      for (const [value, problem] of [
+        [{}, "settings.overrides is a list of at most 8 documents"],
+        [Array.from({ length: 9 }, () => document({})), "a list of at most 8 documents"],
+        [
+          [document({ dataElements: { "1004": { maxLen: 12 } } })],
+          "settings.overrides[0]/dataElements/1004: ",
+        ],
+        [
+          [...overrides, document({}, "01B")],
+          "settings.overrides[2]/directory: the document is for D.01B",
+        ],
+        [
+          [{ ...document({}), directory: { agency: "ZZ", version: "D", release: "96A" } }],
+          "settings.overrides[0]/directory: the document is for D.96A (ZZ)",
+        ],
+      ] as const) {
+        await expect(
+          service.updateFlow("test", flow.id, { settings: { overrides: value } }),
+        ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
+      }
+      expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual({ overrides });
+    });
+
+    it("refuses a way to name files that the worker does not know (#608)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service); // inbound
+      const outbound = {
+        partnerId: flow.partnerId,
+        name: "Invoices",
+        direction: "outbound" as const,
+        messageType: "INVOIC",
+        messageVersion: "D.96A",
+        mappings: flow.mappings,
+      };
+      const refused = (message: string) => ({
+        statusCode: 400,
+        message: expect.stringContaining(message),
+      });
+      // An inbound flow names the files of the ERP, and apart, the CONTRLs it sends back.
+      for (const fileNames of ["per-message", "as-configured"]) {
+        const settings = {
+          fileNames,
+          acknowledgements: { endpoint: "x", fileNames: "per-message" },
+        };
+        expect((await service.updateFlow("test", flow.id, { settings })).settings).toEqual(
+          settings,
+        );
+      }
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { fileNames: "per_message" } }),
+      ).rejects.toMatchObject(refused("settings.fileNames is per-message or as-configured"));
+      await expect(
+        service.updateFlow("test", flow.id, {
+          settings: { acknowledgements: { endpoint: "x", fileNames: "as-configured" } },
+        }),
+      ).rejects.toMatchObject(refused("settings.acknowledgements.fileNames is per-message"));
+      // An outbound flow names its interchanges by their reference, or per message.
+      for (const fileNames of ["as-configured", true]) {
+        await expect(
+          service.createFlow("test", { ...outbound, settings: { fileNames } }),
+        ).rejects.toMatchObject(refused("settings.fileNames is per-message"));
+      }
+      const created = await service.createFlow("test", {
+        ...outbound,
+        settings: { fileNames: "per-message" },
+      });
+      expect(created.settings).toEqual({ fileNames: "per-message" });
     });
 
     it("keeps the expected parties of a flow by environment, and refuses a list the worker cannot check", async () => {

@@ -61,7 +61,7 @@ shown message by message; nothing is written or sent.
 | `--overrides <path>` | A document of [partner overrides](../../docs/partner-overrides.md) ([`contracts/overrides`](../../contracts/overrides/README.md)): the rules a partner changes, applied on top of the registry of its directory, which a `--registry` must give. Repeat for several, the last one winning. Each is checked against its schema and against the registry as the documents before it leave it; one that is not valid, or names what that registry does not have, is refused (exit status 3, up to three problems shown). Rules about a directory need its `--registry`; a document of severities alone does not. A file named twice is applied twice, where it was named |
 | `--no-tree` | Leave out the segments; the interchanges and messages are still listed |
 | `--max-issues <n>` | Most issues to list; all are counted. Default 1000 |
-| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 64 MiB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
+| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 16 MiB, a message of about 4 MB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
 | `--code-lists <mode>` | `closed` (default: the lists that hold every valid value), `all` (open lists too, as warnings) or `off` |
 | `-h`, `--help` | Show the help |
 
@@ -196,16 +196,21 @@ the order of the properties does not count, the order of array items does.
 small.mapping.yaml: Test mapping, version 2
 FAIL missing and unexpected
   lines[1]: missing, expected {"lineNumber":2}
-  documentNumber: not expected, got "1"
+  documentNumber: not expected, got "1" (line 9)
 FAIL a bad number
-  EXPRESSION_FAILED in lines[1].lineNumber: Unable to cast value to a number: "x" (D3030)
+  EXPRESSION_FAILED in lines[1].lineNumber: $number() cannot read a number: n gives "x". Read another element, or guard the field for the messages that have no number there. (item 2 of rows)
+    line 13: $number(n)
+                    ^
 Result: 2 of 2 fixtures fail.
 ```
 
 Each difference gives the path of the value, then what was expected and what came out (`changed`),
-or only one of them (`missing`, `not expected`); the first 20 are shown for each fixture. A fixture
-that fails gives the error code of the runner and the field. A fixture that no real message
-gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
+or only one of them (`missing`, `not expected`), and the line of the expression in the file; the
+first 20 are shown for each fixture. A fixture that fails gives the code of the error, the field,
+what the expression read, what that gave (32 characters of it at most) and what to change, then the
+expression with a caret under the call that failed: [Errors of a
+mapping](../../docs/validation-errors.md#errors-of-a-mapping) explains each. A fixture that no real
+message gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
 valid canonical document (`contracts/canonical/v1`), or the input of an inbound EDIFACT mapping
 holds a number, a boolean or `null` where the reader gives text (#537). A last line, `Low
 confidence, to review before promotion: ...`, lists the fields of `low` confidence, which block

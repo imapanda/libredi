@@ -36,24 +36,36 @@ Every failure is an `ArchiveError` with a `code`:
 | `NOT_FOUND` | No object has this address |
 | `CORRUPTED` | The stored bytes no longer hash to their address: a disk fault, or a change made behind the archive's back. The message names the address and the hash found; restore the object from a backup or from its source |
 | `HASH_MISMATCH` | `put` was given bytes that do not hash to `expectedSha256` |
+| `UNAVAILABLE` | The store could not be read or written: a full disk, a volume that is not there, no permission, a connection cut before the end. It says nothing against the object: the same call may work later. `cause` is the system's own error |
 
-Other errors (a full disk, no permission) are the system's own and are thrown as they are.
+An error thrown by the stream given to `put` is the caller's own and comes back as it is.
 
 ## The filesystem backend
 
 `FilesystemArchive.open(root)` keeps each object in its own file,
-`objects/<first 2 hex>/<next 2 hex>/<64 hex>`, read-only (mode `0440`).
+`objects/<first 2 hex>/<next 2 hex>/<64 hex>`, read-only (mode `0440`). The layout and the order
+of a write are a [contract](../../contracts/archive/README.md): the connectors implement it in Go on
+the same folder, and both are checked against the same test vectors.
 
-- **Atomic and write-once.** A write goes to a temporary file in `tmp/`, hashed as it is written
-  and flushed to disk. It is then published with a hard link to its address. The link either
-  creates the whole object or fails because the object exists, so a reader never sees half a
+- **Atomic and write-once.** A write goes to a temporary file in `tmp/`, hashed as it is written,
+  flushed to disk and read back. It is then published with a hard link to its address. The link
+  either creates the whole object or fails because the object exists, so a reader never sees half a
   file, two writers of the same bytes store them once, and an object is never replaced by other
-  bytes. The folder of the new name is flushed too. A failed write removes its temporary file.
+  bytes.
+- **Durable.** `put` returns once the object would survive a power cut: its bytes are flushed, and so
+  is every name that leads to it (its folder, and the folders above it the first time the process
+  uses them), also when the object was already there, since whoever wrote it may have stopped
+  half-way. A flush that fails fails the write. Only a file system that cannot flush a folder at all
+  (the contract lists the errors that say so) is taken as it is.
+- **Checked when written.** The file is read back, as the system holds it, before it has an address:
+  bytes that a caller changed while they were written, or that a file system (a network share) did not
+  take though it said so, are never an object. What a disk loses later shows when the object is read.
 - **Repair.** When `put` finds that the stored copy of the same bytes is damaged, it replaces it
   with the good copy it has just written (an atomic rename) and returns `created: false`.
 - **Leftovers.** A process killed in the middle of a write leaves a `tmp/*.part` file. Call
   `removeLeftovers(olderThanMs)` at startup or on a schedule to remove those older than an hour by
-  default; objects are never touched.
+  default; objects are never touched. It goes on past a file it cannot remove, and says so at the
+  end.
 - **Requirements.** `root` must be on one filesystem that supports hard links and `fsync`: any
   local filesystem, or a shared volume that does (not every network share). Several processes and
   machines may share it.
@@ -77,13 +89,18 @@ const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libred
   key (412); two writers of the same bytes store them once. S3 makes an object visible whole or
   not at all, so a write is atomic.
 - **Integrity on the way.** A write sends the SHA-256 of the body (`ChecksumSHA256`), and the store
-  refuses a body damaged in transit. Every read is checked against the address, as on the
+  refuses a body cut or damaged in transit. Every read is checked against the address, as on the
   filesystem, and a damaged object is repaired by a new `put` of the right bytes.
 - **Size.** The content is held in memory to be hashed before it is sent, so an object is at most
   what one PUT takes (5 GiB on AWS) and what the process can hold. Larger files would need a
   multipart upload, not done yet.
-- **Errors.** A missing key (404) is `NOT_FOUND`; any other error of the store (no permission, a
-  network failure) is thrown as the client gives it.
+- **Errors.** A missing key (404) is `NOT_FOUND`. Any other error of the store (no permission, a
+  bucket that does not exist, a network failure) is `UNAVAILABLE`, and so is an answer that stops
+  before the size the store announced: only bytes received whole can be `CORRUPTED`.
+- **Rights.** `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and `s3:DeleteObject` for retention.
+  Without `ListBucket`, S3 answers 403 for a key that does not exist, which reads as `UNAVAILABLE`.
+  A `HEAD` cannot tell a bucket that does not exist from a key that does not: `has` and `stat` then
+  say that there is no object; every other call fails.
 
 It passes the same conformance suite as the other backends twice:
 
@@ -95,7 +112,8 @@ It passes the same conformance suite as the other backends twice:
   skipped otherwise. CI runs it when this package or the script changes. versitygw was chosen
   because it honours `If-None-Match: *` (412, one winner among twelve concurrent writers) and
   `x-amz-checksum-sha256` as AWS does; S3Mock ignores the condition, and MinIO no longer
-  publishes images.
+  publishes images. The test also cuts the network in the middle of uploads and
+  downloads.
 
 It has not run against an AWS account: no credentials in the tests.
 
@@ -137,3 +155,8 @@ SHA-256; twelve concurrent writers store one object; a write that fails at a ran
 nothing; a wrong `expectedSha256` stores nothing; a damaged object is detected by `get` and `read`
 and repaired by a new `put`; a missing object or a bad address gives the right code. The
 filesystem, memory and S3 backends all pass it.
+
+`src/filesystem-crash.test.ts` stops the filesystem backend at every step of a write, and in the
+middle of one, on a model of a disk that forgets what was not flushed (`src/crash-disk.ts`): a power
+cut, a process killed and followed by another, a disk that fails or lies. The Go connectors have the
+same model and the same test.

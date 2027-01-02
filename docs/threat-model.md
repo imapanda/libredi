@@ -35,7 +35,7 @@ disclosure, D: denial of service, E: elevation of privilege.
 | Trading partners | Authenticated per partner, not trusted: their files are hostile input. A partner belongs to one environment (#389) | `sftp-gateway`, mailboxes, their own servers polled by `connectors`; `as2-gateway` (OpenAS2, ADR 13) after v1.0 |
 | The ERP and its integrators | Authenticated, trusted for their own company only | Drop folders, `api` |
 | Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments, `test` only by default (#361) | `web`, `api` |
-| AI assistants | The token, and so the role and the environments, of the user who connected them; read tools on the remote server (#334), tools that try things in test only, with dry runs and idempotency keys (#366, #372, ADR 8), and two that keep and delete a partner's specification in a test environment (#513) | `mcp`, then `api`; locally `libredi-mcp` |
+| AI assistants | The token, and so the role and the environments, of the user who connected them; on the remote server, tools that read (#334), and tools that act in test only, with dry runs (#366, #372, ADR 8): the api refuses an assistant's change of production, whatever its token | `mcp`, then `api`; locally `libredi-mcp` |
 | Operators | Full access to the host, the database, the archive and the sealing keys; one machine for the first production | Everything |
 | Other tenants (hosted offer) | Must never see each other (#175) | Their own data only |
 | The supply chain | Dependencies, base images, GitHub Actions, contributors | The code and the images |
@@ -192,21 +192,26 @@ On `main`:
   declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
   replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
   period (#460).
-- **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
-  header, written by the receiving server and carrying its configured authserv-id, says
-  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it; a forged header
-  lower down never lets a mail in, and one that carries the same authserv-id refuses it. The
-  authserv-id is required: a mailbox without it stays off. Turning the check off takes an explicit
-  `"requireAuthentication": "none"`, which the service warns about at start. Refused mail goes to
-  the error mailbox when the endpoint names one; without, it is marked as read and logged.
+- **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
+  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
+  `Authentication-Results` headers it writes at the top of the mail with its configured
+  authserv-id, one for all its checks or one per check, which must agree; a forged header lower down
+  does not let a mail in. This rests on that server, which has to report the check for every mail, to
+  remove the incoming headers that carry its id, and to quote what it copies from the mail;
+  signatures that hold more than plain values are refused, as not every server quotes them
+  ([connectors](connectors.md#files-in)). The authserv-id is required: a mailbox without it stays
+  off. Turning the check off takes an explicit `"requireAuthentication": "none"`, which the service
+  warns about at start. Refused mail is counted by reason, and goes to the error mailbox when the
+  endpoint names one; without, it is marked as read and logged.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
   characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
   are fuzzed with damaged files (#259). Inbound numbers follow the decimal mark of the interchange
   (#235, #387).
-- **Formulas in CSV cells** (#352): a text value written for the ERP that a spreadsheet would run
-  (starting with `=`, `+`, `-`, `@`, a tab or a carriage return) gets an apostrophe in front by
-  default (`formulaGuard: quote`), or refuses the document (`reject`); numbers are untouched.
+- **Formulas in CSV cells** (#352): a text value written for the ERP holds no start of a formula
+  (`=`, `+`, `-`, `@`) at its start or after any character that a spreadsheet may split on: each gets
+  an apostrophe in front by default (`formulaGuard: quote`), or the document is refused (`reject`);
+  numbers are untouched.
 - **Mappings run in a sandbox** ([`@libredi/mapping`](../packages/mapping/README.md)): no
   `$eval` or clock, limits on time, depth, sequences, strings, the size and nesting of the values
   an expression builds and of the output as JSON (#236), the size of the mapping itself, and heap;
@@ -224,8 +229,12 @@ On `main`:
   api on every request, so the api's role and environments decide what is read; requests whose
   `Origin` is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
   untrusted-content markers. The api takes 300 requests a minute per token from it (#344). The
-  tools that act (validate a sample, run a mapping, keep or delete a partner's specification) work
-  in test only, with a dry run (#366, #372, #513); none promotes.
+  tools that act (try a sample or a mapping, configure a partner and its flows, send a test file,
+  replay) work in test only, with a dry run (#366, #372, #513): the api refuses (403) and records
+  every call of the MCP server that is not a read and acts on a production environment, a promotion
+  included, whatever the role of the token. No tool manages a token, takes a secret, or names one
+  by a variable or a file of the connectors; the address of a webhook is given without its path; and
+  a draft keeps the fields of low confidence for a person.
 - **The local MCP server only reads**, inside the folders it is given (the current one without
   any), unless it is started with `--drafts`: then it also writes, in that folder only, draft
   mappings and flows, the files converted from samples, and the partner's specification and samples
@@ -264,9 +273,10 @@ On `main`:
   allowed, actions pinned by commit, signed commits and DCO, required checks and linear history on
   `main`, secret scanning with push protection, review rules for pull requests from outside
   (#438). The published images are built on native runners, signed with cosign (keyless) and
-  attested with their provenance and an SBOM per architecture (#429); an installation pulls those
-  of a release by its version (#434, [install](install.md)), and `cosign verify` or
-  `gh attestation verify` check them ([CI/CD](ci-cd.md)).
+  attested with their provenance and an SBOM per architecture (#429), by a BuildKit and an SBOM
+  scanner pinned by digest (#601); an installation checks the signature of the files and of every
+  image of a release, and runs the digests it checked (#434, #603,
+  [install](install.md#signatures)).
 - **No real partner data in the repository**: fictitious samples only, by rule and by review, and a
   guard in CI that keeps UN/EDIFACT directories and registries out of Git (ADR 7).
 
@@ -283,7 +293,7 @@ on `main` but its test partner (#342).
 | S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421; `Origin` check of the MCP server (#334) | |
 | T, E | A known vulnerability of the proxy image | Built from Caddy's sources, pinned, scanned in CI (#346) | |
 | I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); TLS 1.2 and 1.3 only (Caddy's defaults); HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
-| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
+| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); connections open at once, in all, and per address on the `tls` profile, where the next one is closed before TLS (`infra/caddy/connlimit`); requests per address and per token in the api; container limits (#306) | Many addresses together (a botnet) can take all the connections: that needs a front with DDoS protection. Behind the plain proxy, the connections of each client are the front's to limit |
 | D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
 | E | A route exposes an internal service | Only `/api/*`, `/mcp/*` and the console (every other path, `GET` and `HEAD` only) are routed; `worker`, `translator`, `connectors` and PostgreSQL never are: `infra/caddy/routes.caddy` has no other route (`scripts/smoke-compose.sh` checks that the worker's own answer never comes through) | |
 
@@ -347,7 +357,7 @@ on `main` but its test partner (#342).
 | --- | --- | --- | --- |
 | S | An assistant acts without the user's consent | The remote server checks the user's token with the api on every request and acts with its role and environments (#334, #361) | |
 | S | A web page calls the remote server from the user's browser | `Origin` refused unless allowed (#334) | |
-| T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; the tools that act work in test only, each tool reaches only the operations of the api it declares (#442), and none promotes: promotion is human (ADR 8) | Each new tool that acts is to be reviewed against this row |
+| T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; the tools that act work in test only, which the api enforces for every call of the MCP server; each tool reaches only the operations of the api it declares (#442); promotion, tokens and secrets are a person's (ADR 8) | A steered assistant can do in test what its token may: give it the least role it needs. Each new tool that acts is to be reviewed against this row |
 | R | An assistant's action cannot be traced | Every request a tool makes to the api recorded under the caller's token, up to the 300 a minute it may make (#345, #344), in the database (#484) | |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343); a specification kept on an instance is read by operators of its test environment only (#513) | |
 | D | An assistant floods the api | 300 requests of the MCP server to the api a minute per token (#344); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
@@ -376,7 +386,7 @@ on `main` but its test partner (#342).
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429) | `install.sh` checks the signature of the release's files, not of the images it runs (#603): check them by hand ([verifying an image](ci-cd.md#verifying-an-image)); the images are built with a BuildKit and an SBOM scanner taken by tag (#601) |
+| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429), and checked by `install.sh`, which runs them by digest (#603) | |
 | T | A third-party component of a gateway is weak or abandoned | SFTPGo pinned by digest; OpenAS2 (after v1.0) in its own container, our own image built from a tagged commit, the AS2 test partner as a fallback (ADR 13) | |
 | T | A malicious pull request | Required checks, DCO, signed commits, zizmor and `check-workflows.sh` on the workflows, no `pull_request_target`, the review rules for pull requests from outside and the sensitive paths in `CODEOWNERS` (#403) | A second maintainer, so that a code owner's approval can be required |
 | I | Secrets or real partner data committed | Fictitious samples only, derived-data guard, secret scanning with push protection | |

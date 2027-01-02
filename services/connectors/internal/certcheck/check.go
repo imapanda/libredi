@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,9 +84,10 @@ type Checker struct {
 	Owner       string
 	Log         *slog.Logger
 	Now         func() time.Time
-	// Expiry, when set, receives the days left of each certificate, by endpoint and
-	// environment: two endpoints may share a name in two environments.
-	Expiry *obs.Metric
+	// Expiry and DaysLeft, when set, receive the time each certificate expires at, and the days left
+	// at the check, by endpoint and environment: two endpoints may share a name in two environments.
+	// An alert reads the time, which stays right when no check reaches the endpoint any more.
+	Expiry, DaysLeft *obs.Metric
 	// Untrusted, when set, is 1 for an endpoint whose host key or certificate is refused (not
 	// the pinned key, not trusted, expired), 0 once it is checked again and fine; by endpoint
 	// and environment, as Expiry.
@@ -182,10 +184,23 @@ func (c *Checker) untrusted(t Target, refused bool) {
 	c.Untrusted.Set(v, t.Endpoint, c.env(t))
 }
 
-// CheckOnce probes every target under the lease "certcheck", so one replica checks at a
-// time. A target that cannot be reached is logged, not alerted: its polls already fail.
+// leaseKey names the lease of the check of every target. Two deployments that share a database, one per
+// environment, check each its own endpoints: with one lease, the second to start could find it taken at
+// every interval (#910).
+func (c *Checker) leaseKey() string {
+	var environments []string
+	for _, t := range c.Targets {
+		environments = append(environments, c.env(t))
+	}
+	slices.Sort(environments)
+	return "certcheck:" + strings.Join(slices.Compact(environments), "+")
+}
+
+// CheckOnce probes every target under a lease, so one replica checks at a time. A target that cannot
+// be reached is logged, not alerted: its polls already fail. The replica that finds the lease taken
+// forgets what it read before: a certificate replaced since would go on being told by its old date.
 func (c *Checker) CheckOnce(ctx context.Context) error {
-	return lease.Hold(ctx, c.Leases, "certcheck", c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+	err := lease.Hold(ctx, c.Leases, c.leaseKey(), c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
 		var errs []error
 		for _, t := range c.Targets {
 			if err := c.check(ctx, t); err != nil {
@@ -194,6 +209,14 @@ func (c *Checker) CheckOnce(ctx context.Context) error {
 		}
 		return errors.Join(errs...)
 	})
+	if errors.Is(err, lease.ErrHeld) {
+		for _, m := range []*obs.Metric{c.Expiry, c.DaysLeft} {
+			if m != nil {
+				m.Forget()
+			}
+		}
+	}
+	return err
 }
 
 func (c *Checker) now() time.Time {
@@ -214,6 +237,15 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 		return nil
 	}
 	now := c.now()
+	days := int(f.NotAfter.Sub(now).Hours() / 24)
+	if t.Protocol != ProtoSSH && !f.NotAfter.IsZero() {
+		if c.Expiry != nil {
+			c.Expiry.Set(float64(f.NotAfter.Unix()), t.Endpoint, c.env(t))
+		}
+		if c.DaysLeft != nil {
+			c.DaysLeft.Set(float64(days), t.Endpoint, c.env(t))
+		}
+	}
 	c.untrusted(t, f.HostKeyChanged || f.Expired || (t.Protocol != ProtoSSH && f.Invalid != nil))
 	switch {
 	case t.Protocol == ProtoSSH:
@@ -231,14 +263,6 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 		return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateUntrusted, EndpointID: t.Endpoint,
 			Summary: fmt.Sprintf("The certificate of endpoint %s is not trusted (%s).", t.Endpoint, reason(f.Invalid))},
 			t.Endpoint, KindCertificateUntrusted, f.Serial, reason(f.Invalid))
-	}
-	days := int(f.NotAfter.Sub(now).Hours() / 24)
-	if c.Expiry != nil {
-		env := t.Environment
-		if env == "" {
-			env = c.Environment
-		}
-		c.Expiry.Set(float64(days), t.Endpoint, env)
 	}
 	thresholds := c.Thresholds
 	if thresholds == nil {

@@ -36,6 +36,18 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "Un élément est répété trop de fois",
     hint: "Chercher un séparateur de répétitions employé comme texte ordinaire (le faire précéder du caractère d’échappement), ou un terminateur de segment manquant.",
   },
+  SEGMENT_TOO_LONG: {
+    title: "Un segment est trop long",
+    hint: "Vérifier que le segment se termine par le terminateur que déclare la chaîne UNA, ou par une apostrophe sans elle : quand un terminateur manque, ce qui suit est lu comme le même segment.",
+  },
+  TOO_MANY_RECORDS: {
+    title: "Le fichier contient trop de messages pour qu’il y soit répondu",
+    hint: "Demander à l’expéditeur d’envoyer les messages dans plusieurs fichiers.",
+  },
+  TOO_MANY_ISSUES: {
+    title: "Le fichier a trop de problèmes pour continuer",
+    hint: "Corriger les premiers problèmes et contrôler le fichier à nouveau : quand il y en a autant, ils ont souvent une seule cause, comme un fichier qui n’est pas de l’EDIFACT ou qui est écrit avec un autre séparateur.",
+  },
   UNSUPPORTED_SYNTAX_VERSION: {
     title: "La version de la syntaxe n’est pas prise en charge",
     hint: "Employer la version 3 ou 4 de la syntaxe, en deuxième composant du premier élément de UNB (par exemple UNOC:3).",

@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
-import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
+import { type CompiledMapping, compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
+  type AcknowledgementReceived,
+  type AcknowledgementResult,
+  type AcknowledgementSent,
   type Archive,
   type DocumentRecord,
+  type EarlierReading,
   type Flow,
   type FlowMapping,
   FlowNotConfigured,
@@ -40,6 +44,10 @@ export class MemoryArchive implements Archive {
 
   async has(sha256: string): Promise<boolean> {
     return this.objects.has(sha256);
+  }
+
+  async size(sha256: string): Promise<number | undefined> {
+    return this.objects.get(sha256)?.byteLength;
   }
 }
 
@@ -152,9 +160,77 @@ export class MemoryMessageStore implements MessageStore {
     return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
   }
 
-  async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {
+  /** Whether the interchange of an outbound message asked for a CONTRL, by message. */
+  readonly acknowledgementRequested = new Map<string, boolean>();
+
+  async setSent(
+    _client: unknown,
+    id: string,
+    sent: SentInterchange,
+    acknowledgementRequested: boolean,
+  ): Promise<void> {
     const message = this.messages.get(id);
     if (message !== undefined) this.messages.set(id, { ...message, sent });
+    this.acknowledgementRequested.set(id, acknowledgementRequested);
+  }
+
+  /** The CONTRLs written for each inbound message, with what became of their delivery. */
+  readonly acknowledgementsSent = new Map<
+    string,
+    (AcknowledgementSent & { deliveredAt?: Date; error?: { code: string; message: string } })[]
+  >();
+
+  async recordAcknowledgementsSent(
+    _client: unknown,
+    id: string,
+    acknowledgements: readonly AcknowledgementSent[],
+  ): Promise<void> {
+    const known = this.acknowledgementsSent.get(id) ?? [];
+    for (const given of acknowledgements) {
+      if (known.some((other) => other.position === given.position)) {
+        throw new Error(`interchange ${given.position} of message ${id} has its CONTRL already`);
+      }
+      known.push({ ...given });
+    }
+    this.acknowledgementsSent.set(id, known);
+  }
+
+  async acknowledgementResult(
+    _client: unknown,
+    id: string,
+    result: AcknowledgementResult,
+  ): Promise<boolean> {
+    const known = this.acknowledgementsSent.get(id) ?? [];
+    const i = known.findIndex((given) => given.sha256 === result.sha256);
+    const given = known[i];
+    if (given === undefined) return false;
+    if (given.deliveredAt !== undefined) return true;
+    const { error: _, ...sent } = given;
+    known[i] =
+      result.error === undefined
+        ? { ...sent, deliveredAt: result.at }
+        : { ...sent, error: result.error };
+    return true;
+  }
+
+  /** What the partners' CONTRLs said of each outbound message, in order. */
+  readonly acknowledgementsReceived = new Map<
+    string,
+    { contrl: string; outcome: AcknowledgementReceived["outcome"]; applied: boolean }[]
+  >();
+
+  async recordAcknowledgementsReceived(
+    _client: unknown,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceived[],
+  ): Promise<void> {
+    for (const { messageId, outcome, applied } of acknowledgements) {
+      const known = this.acknowledgementsReceived.get(messageId) ?? [];
+      this.acknowledgementsReceived.set(messageId, [
+        ...known,
+        { contrl: contrlId, outcome, applied },
+      ]);
+    }
   }
 
   async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {
@@ -167,15 +243,37 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async sentTo(
-    client: unknown,
+    _client: unknown,
     environment: string,
     partner: string,
     references: readonly string[],
   ): Promise<StoredMessage[]> {
-    return (await this.awaitingAcknowledgement(client, environment)).filter(
-      (message) =>
-        message.partner === partner && references.includes(message.sent?.reference ?? ""),
-    );
+    return [...this.messages.values()]
+      .filter(
+        (message) =>
+          message.environment === environment &&
+          message.partner === partner &&
+          message.sent !== undefined &&
+          references.includes(message.sent.reference),
+      )
+      .map((message) => {
+        const code = this.transitions.get(message.id)?.at(-1)?.error?.code;
+        return code === undefined ? message : { ...message, errorCode: code };
+      });
+  }
+
+  async earlierReadings(_client: unknown, id: string): Promise<EarlierReading[]> {
+    const firstOf = (message: StoredMessage): string => {
+      const repeated = this.messages.get(message.replayOf ?? "");
+      return repeated === undefined ? message.id : firstOf(repeated);
+    };
+    const replay = this.messages.get(id);
+    if (replay === undefined) return [];
+    return [...this.messages.values()]
+      .filter((message) => message.id !== id && firstOf(message) === firstOf(replay))
+      .flatMap((message) => this.transitions.get(message.id) ?? [])
+      .filter((transition) => transition.from === "received")
+      .map(({ to, error }) => ({ to, ...(error === undefined ? {} : { errorCode: error.code }) }));
   }
 
   /** The identifiers of each partner, as a test gives them. */
@@ -274,6 +372,8 @@ export class MemoryReferences implements References {
  */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
+  /** Each mapping compiled once: a file of 10,000 messages runs the same one 10,000 times. */
+  readonly #compiled = new WeakMap<Mapping, CompiledMapping>();
   calls = 0;
 
   constructor(archive: Archive) {
@@ -284,7 +384,12 @@ export class LocalTranslator implements Translator {
     this.calls++;
     const input = JSON.parse(new TextDecoder().decode(await this.#archive.get(inputSha256)));
     try {
-      const output = await compileMapping(mapping).run(input);
+      let compiled = this.#compiled.get(mapping);
+      if (compiled === undefined) {
+        compiled = compileMapping(mapping);
+        this.#compiled.set(mapping, compiled);
+      }
+      const output = await compiled.run(input);
       return await this.#archive.put(new TextEncoder().encode(JSON.stringify(output)));
     } catch (error) {
       if (error instanceof MappingError)

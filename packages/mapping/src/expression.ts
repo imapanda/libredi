@@ -1,7 +1,14 @@
 import jsonata from "jsonata";
 import type { Allowance } from "./allowance.ts";
 import { toMillisUtc } from "./dates.ts";
-import { MappingError, overLimit, toMappingError } from "./errors.ts";
+import {
+  limitReached,
+  MappingError,
+  type MappingErrorData,
+  overLimit,
+  withDetails,
+} from "./errors.ts";
+import { explain, type JsonataError } from "./explain.ts";
 import {
   boundedClone,
   boundedJoin,
@@ -13,6 +20,7 @@ import {
   linearDistinct,
   linearSpread,
   nativeSort,
+  weighedMerge,
 } from "./functions.ts";
 import type { Limits } from "./limits.ts";
 import type { Scale } from "./weigh.ts";
@@ -40,10 +48,20 @@ export const FUNCTIONS: readonly string[] =
     " ",
   );
 
-export type Expression = ReturnType<typeof jsonata>;
+type Jsonata = ReturnType<typeof jsonata>;
+
+/** An expression of a mapping, parsed. */
+export interface Expression {
+  /** What it gives, in the run of a document, or a {@link MappingError} that explains why not. */
+  evaluate(
+    context: unknown,
+    bindings: Readonly<Record<string, unknown>>,
+    run: Run,
+  ): Promise<unknown>;
+}
 
 /** What a mapping cannot name: a variable has no space, so no expression reads or binds this one. */
-export const RUN = " run";
+const RUN = " run";
 
 /** One document being mapped, as the hook of its evaluations finds it, bound to {@link RUN}. */
 export interface Run {
@@ -51,6 +69,8 @@ export interface Run {
   readonly scale: Scale;
   /** The document has failed: what JSONata still evaluates of it must stop. */
   over: boolean;
+  /** The step that ended last: what fails next is what it was evaluated for. */
+  last: object | undefined;
 }
 
 /** The run an evaluation belongs to, looked up once for each evaluation: every step asks for it. */
@@ -69,8 +89,11 @@ function checkTime(run: Run, limits: Limits): void {
 
 /** What the compiler reads in the syntax tree of an expression. */
 interface Analysis {
-  /** The variables it reads where nothing in it has bound them: those come from outside. */
-  readonly free: ReadonlySet<string>;
+  /**
+   * The variables it reads where nothing in it has bound them, with the position of the first
+   * reading of each: those come from outside.
+   */
+  readonly free: ReadonlyMap<string, number | null>;
   /**
    * The steps whose value is weighed: those that can put a value inside another one (a list or an
    * object constructor, a grouping, a function), and those whose value JSONata then reads whole.
@@ -100,7 +123,7 @@ function literalParts(node: Record<string, unknown>): unknown[] {
  * `{...}`, is outside the scope the node opens.
  */
 function analyse(ast: unknown): Analysis {
-  const free = new Set<string>();
+  const free = new Map<string, number | null>();
   const weighed = new Set<object>();
   const inLiteral = new Set<unknown>();
   const nameOf = (variable: unknown): unknown => (variable as { value?: unknown } | null)?.value;
@@ -142,7 +165,9 @@ function analyse(ast: unknown): Analysis {
     const { type } = node;
     if (type === "variable") {
       const name = String(node["value"]);
-      if (name !== "" && !scope.has(name)) free.add(name);
+      if (name !== "" && !scope.has(name) && !free.has(name)) {
+        free.set(name, typeof node["position"] === "number" ? node["position"] : null);
+      }
       visitAll(node, scope);
     } else if (type === "block") {
       const inner = new Set(scope);
@@ -186,36 +211,63 @@ function analyse(ast: unknown): Analysis {
   };
 }
 
+/**
+ * How deep the evaluations of an expression can nest: as deep as its syntax tree, unless it writes
+ * a function, which may call itself (`function`, and the transform operator, whose parts are
+ * evaluated at each call). `Infinity` then, or for a tree that holds itself.
+ */
+function nesting(ast: unknown): number {
+  const known = new Map<object, number>();
+  const visit = (node: unknown): number => {
+    if (!isNode(node)) return 0;
+    const before = known.get(node);
+    if (before !== undefined) return before;
+    const { type } = node;
+    if (type === "lambda" || type === "transform") return Number.POSITIVE_INFINITY;
+    known.set(node, Number.POSITIVE_INFINITY); // while it is being read: met again, it holds itself
+    let deepest = 0;
+    for (const child of Object.values(node)) deepest = Math.max(deepest, visit(child));
+    // An array is not evaluated, its items are.
+    const depth = Array.isArray(node) ? deepest : deepest + 1;
+    known.set(node, depth);
+    return depth;
+  };
+  return visit(ast);
+}
+
 const isLiteral = (node: object): boolean => (node as { type?: unknown }).type === "unary";
 
-const unavailable = (name: string, field: string | null): MappingError =>
+const unavailable = (name: string, details: Partial<MappingErrorData> = {}): MappingError =>
   new MappingError({
-    code: "UNAVAILABLE_FUNCTION",
-    message: `$${name}() is not available in a mapping`,
-    field,
+    field: null,
     position: null,
+    ...details,
+    code: "UNAVAILABLE_FUNCTION",
+    message: `$${name}() is not available in a mapping: the same message must always give the same output. Take the value from the message or from a lookup table.`,
   });
 
 /** The hooks of JSONata, before and after each step of an evaluation. */
 const ENTRY = Symbol.for("jsonata.__evaluate_entry");
 const EXIT = Symbol.for("jsonata.__evaluate_exit");
 
-const assign = (expression: Expression, name: string | symbol, value: unknown): void =>
+const assign = (expression: Jsonata, name: string | symbol, value: unknown): void =>
   expression.assign(name as string, value);
 
 /** A function as JSONata holds it, with its signature parsed. */
 interface Definition {
   readonly implementation: Parameters<typeof guarded>[1];
+  /** What it takes and gives, such as `<s-ns?:s>`. */
+  readonly signature?: { readonly definition?: string };
 }
 
 /** The functions of the runner, by name, as JSONata holds them. */
-export type Definitions = readonly (readonly [string, unknown])[];
+export type Definitions = ReadonlyMap<string, Definition>;
 
 /**
  * How to look up the functions of an expression. JSONata gives a definition only to an evaluation,
  * whose first step runs before `evaluate` returns.
  */
-function lookupIn(expression: Expression): (name: string) => Definition {
+function lookupIn(expression: Jsonata): (name: string) => Definition {
   let base: Focus["environment"]["base"] | undefined;
   assign(
     expression,
@@ -248,7 +300,7 @@ export function functionsFor(limits: Limits): Definitions {
   // Shadows each of them in case a name reaches it another way than the compiler looks for.
   for (const name of UNAVAILABLE_FUNCTIONS) {
     define(name, () => {
-      throw unavailable(name, null);
+      throw unavailable(name);
     });
   }
   define("pad", boundedPad(limits), "<s-ns?:s>");
@@ -260,10 +312,11 @@ export function functionsFor(limits: Limits): Definitions {
   define("distinct", linearDistinct(scaleOf), "<x:x>");
   define("spread", linearSpread(limits, scaleOf), "<x-:a<o>>");
   define("sort", nativeSort(), "<af?:a>");
+  define("merge", weighedMerge(scaleOf), "<a<o>:o>");
   const check = (focus: Focus): void => checkTime(runOf(focus.environment), limits);
   const ours = lookupIn(source);
   const builtin = lookupIn(jsonata("1"));
-  const definitions: Definitions = [
+  const definitions: Definitions = new Map([
     ...UNAVAILABLE_FUNCTIONS.map((name) => [name, ours(name)] as const),
     ...FUNCTIONS.map((name) => {
       const known = ours(name);
@@ -271,32 +324,125 @@ export function functionsFor(limits: Limits): Definitions {
       const implementation = guarded(name, known.implementation, length, limits, check);
       return [name, { ...known, implementation }] as const;
     }),
-  ];
+  ]);
   defined.set(limits, definitions);
   return definitions;
 }
 
 const NONE: ReadonlySet<object> = new Set();
 
+/** A call or an operator in the syntax tree of an expression. */
+interface Call {
+  readonly name: string;
+  readonly position: number;
+}
+
+/** The innermost call or operator around the node that is looked for, or that is at a position. */
+function callAround(ast: unknown, sought: object | number): Call | undefined {
+  const seen = new Set<object>();
+  const find = (node: unknown, around: Call | undefined): Call | undefined | false => {
+    if (node === sought) return around;
+    if (!isNode(node) || seen.has(node)) return false;
+    seen.add(node);
+    let call = around;
+    if (typeof node["position"] === "number") {
+      const { type, position } = node as { type?: unknown; position: number };
+      const procedure = node["procedure"] as { value?: unknown } | undefined;
+      if (type === "function") call = { name: String(procedure?.value ?? ""), position };
+      if (type === "binary") call = { name: String(node["value"]), position };
+      if (call !== around && position === sought) return call;
+    }
+    for (const child of Object.values(node)) {
+      const found = find(child, call);
+      if (found !== false) return found;
+    }
+    return false;
+  };
+  const found = find(ast, undefined);
+  return found === false ? undefined : found;
+}
+
+/** Explains what JSONata threw while it parsed or evaluated an expression, and where. */
+function explained(
+  thrown: unknown,
+  source: string,
+  limits: Limits,
+  functions: Definitions,
+  ast?: unknown,
+  last?: object,
+): MappingError {
+  const known = thrown instanceof MappingError ? thrown : limitReached(thrown, limits);
+  const error = (typeof thrown === "object" && thrown !== null ? thrown : {}) as JsonataError;
+  const given = typeof error.position === "number" ? error.position : null;
+  if (known !== undefined) {
+    // The time runs out anywhere: where it did says nothing.
+    const position = known.limit === "timeoutMs" ? null : given;
+    return withDetails(known, { expression: source, position });
+  }
+  if (typeof error.code !== "string") {
+    const message = (thrown instanceof Error ? thrown.message : String(thrown)).slice(0, 300);
+    const code = "EXPRESSION_FAILED";
+    return new MappingError({ code, message, field: null, position: given, expression: source });
+  }
+  // JSONata gives the position of the outermost call, `$map` for a `$number` in the function it
+  // applies, with the name of the innermost one. When they are not one call, the one that failed is
+  // that for which the step that ended last was evaluated. Not always: the members of an object are
+  // evaluated side by side, and the last step may be of another one.
+  const named = (call: Call | undefined): boolean => call?.name === error.token;
+  const inner =
+    given === null ||
+    last === undefined ||
+    error.token === undefined ||
+    named(callAround(ast, given))
+      ? undefined
+      : callAround(ast, last);
+  const position = inner !== undefined && named(inner) ? inner.position : given;
+  const { reason, message, reads, found } = explain({
+    error,
+    source,
+    position,
+    signatureOf: (name) => functions.get(name)?.signature?.definition,
+    functions: FUNCTIONS,
+  });
+  return new MappingError({
+    code: reason === "SYNTAX" ? "INVALID_EXPRESSION" : "EXPRESSION_FAILED",
+    message,
+    field: null,
+    position,
+    reason,
+    expression: source,
+    ...(reads === null ? {} : { reads }),
+    ...(found === null ? {} : { found }),
+  });
+}
+
 /** Parses an expression, refuses the functions it may not call, and bounds its evaluations. */
 export function compileExpression(
   source: string,
-  field: string,
   limits: Limits,
   functions: Definitions,
 ): Expression {
-  let expression: Expression;
+  let expression: Jsonata;
   let analysis: Analysis;
   try {
     // No `timeout`: JSONata would count it for each expression, where the limit is the document's.
-    expression = jsonata(source, { stack: limits.maxDepth, sequence: limits.maxSequence });
-    analysis = analyse(expression.ast());
+    const guardrails = { stack: limits.maxDepth, sequence: limits.maxSequence };
+    expression = jsonata(source, guardrails);
+    const ast = expression.ast();
+    analysis = analyse(ast);
+    // JSONata counts the evaluations that have started and not ended, and it starts the groups of
+    // `rows{key: value}` all at once: more than a few hundred groups would count as a recursion
+    // (#724). For an expression that cannot nest deeper than the limit, that count is only of what
+    // is under way at once, and has a limit of its own. JSONata reads its options at each
+    // evaluation, so the expression is not parsed again.
+    if (nesting(ast) <= limits.maxDepth) guardrails.stack = limits.maxAtOnce;
   } catch (thrown) {
-    throw toMappingError(thrown, field, limits);
+    throw explained(thrown, source, limits, functions);
   }
   // Refused when written, not only when reached: a branch the fixtures do not take is checked too.
   for (const name of UNAVAILABLE_FUNCTIONS) {
-    if (analysis.free.has(name)) throw unavailable(name, field);
+    const position = analysis.free.get(name);
+    if (position !== undefined) throw unavailable(name, { position, expression: source });
   }
   for (const [name, definition] of functions) assign(expression, name, definition);
   const weighed = analysis.weighed.size === 0 ? NONE : analysis.weighed;
@@ -316,7 +462,21 @@ export function compileExpression(
     } else if (typeof result === "object" && result !== null && weighed.has(node)) {
       run.scale.check(result);
     }
+    run.last = node;
   };
   assign(expression, EXIT, afterStep);
-  return expression;
+  return {
+    async evaluate(context, bindings, run) {
+      run.last = undefined;
+      try {
+        if (run.time.isOver()) throw overLimit("timeoutMs", limits);
+        return (await expression.evaluate(context, { ...bindings, [RUN]: run })) ?? undefined;
+      } catch (thrown) {
+        // JSONata evaluates the members of an object side by side: when one fails, the others
+        // would go on by themselves, in the time of the next document.
+        run.over = true;
+        throw explained(thrown, source, limits, functions, expression.ast(), run.last);
+      }
+    },
+  };
 }
