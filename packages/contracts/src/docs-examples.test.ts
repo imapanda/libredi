@@ -60,7 +60,7 @@ const filled = (text: string) => text.replace(/<[a-zA-Z][\w .,'/-]*>/g, "1");
 
 /** The languages of the blocks: those that a test here reads, and those that none can. */
 const CHECKED = ["bash", "sh", "json", "yaml", "ts"];
-const NOT_CHECKED = ["text", "mermaid", "cron", "sql"];
+const NOT_CHECKED = ["text", "mermaid", "cron", "sql", "csv", "jsonl", "xml"];
 
 it("has blocks to check, each of a language this test knows", () => {
   expect(shell.length).toBeGreaterThan(120);
