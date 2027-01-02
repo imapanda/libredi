@@ -42,6 +42,14 @@ describe("the bundled translator", () => {
     );
   });
 
+  it("checks a canonical output in the worker process of its bundle, which may not make code (#638)", async () => {
+    const canonical = { documentType: "invoice", schemaVersion: 1 };
+    const flow = { direction: "inbound", canonical };
+    const response = await service.run({ fields: { a: { expression: "1" } }, flow });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "CANONICAL_INVALID" });
+  });
+
   it.skipIf(!hasProcessList)(
     "runs that worker as a process of its own, with the heap limit of the settings",
     () => {

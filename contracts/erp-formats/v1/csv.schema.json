@@ -34,6 +34,22 @@
       "default": "minimal"
     },
     "decimalMark": { "$ref": "common.schema.json#/$defs/decimalMark" },
+    "thousandsSeparator": { "$ref": "common.schema.json#/$defs/thousandsSeparator" },
+    "sign": { "$ref": "common.schema.json#/$defs/sign" },
+    "datePattern": { "$ref": "common.schema.json#/$defs/datePattern" },
+    "twoDigitYearsFrom": { "$ref": "common.schema.json#/$defs/twoDigitYearsFrom" },
+    "blankLines": { "$ref": "common.schema.json#/$defs/blankLines" },
+    "shortRecords": { "$ref": "common.schema.json#/$defs/shortRecords" },
+    "trailingSeparator": {
+      "description": "Every line ends with the separator, after its last value, the header line included. A reader refuses a line that does not.",
+      "type": "boolean",
+      "default": false
+    },
+    "trimValues": {
+      "description": "Spaces at the start and the end of a value are padding: a reader drops them, and a text that has some is an error when writing.",
+      "type": "boolean",
+      "default": false
+    },
     "formulaGuard": {
       "description": "What a value of a text column becomes when a spreadsheet would read a formula in it (CSV injection): =, +, - or @, after blanks or quotes if any, at its start or after a character that a spreadsheet may split on (a comma, a semicolon, a bar, a tab or a line break), or a tab or a carriage return at its start. quote: an apostrophe is written at each of these places. reject: the document is refused, with the position of the cell. none: the value is written as it is, for an ERP that never opens the file in a spreadsheet. Columns of numbers and constant values are never changed.",
       "enum": ["quote", "reject", "none"],
@@ -63,6 +79,11 @@
         },
         "header": {
           "description": "The file starts with a line of column names. Only for a file with one record type.",
+          "type": "boolean",
+          "default": false
+        },
+        "columnsByName": {
+          "description": "Reading: find the columns by the names of the header line, in any order. A name that the format does not have is left out, such as a column the export has and nobody needs; a column that the header does not have is an error. Needs header: true.",
           "type": "boolean",
           "default": false
         },

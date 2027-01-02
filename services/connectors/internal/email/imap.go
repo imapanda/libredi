@@ -312,8 +312,7 @@ func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Re
 	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, pollLimit)
 		defer cancel()
-		var err error
-		got, err = p.poll(ctx, h)
+		err := obs.Caught(func() (err error) { got, err = p.poll(ctx, h); return err })
 		if interval > 0 {
 			wait = p.waitAfter(err, interval)
 			h.Rest(wait)
@@ -507,13 +506,21 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 			break // the others at the next poll
 		}
 		run.tried[uid] = true
-		left, err := p.process(ctx, run, client, conn, uid)
+		left := true // also after a bug
+		err := obs.Caught(func() (err error) { left, err = p.process(ctx, run, client, conn, uid); return err })
+		bug := errors.As(err, new(*obs.PanicError))
+		if bug {
+			// Nobody knows what the connection was in the middle of: the others are taken through a new
+			// one, and before this one at the next poll.
+			_ = conn.Close()
+			_ = client.Close()
+		}
 		_, later := retry.AfterOf(err)
 		if err != nil {
 			err = fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err))
 		}
 		var unmoved moveError
-		ended := gone(client) || errors.As(err, new(connectionError)) || errors.Is(err, errConnectionCut)
+		ended := bug || gone(client) || errors.As(err, new(connectionError)) || errors.Is(err, errConnectionCut)
 		if !left {
 			delete(p.failures, uid)
 			run.left = 0
@@ -835,7 +842,7 @@ func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head
 			}
 			h.raw = make([]byte, item.Literal.Size())
 			if _, err := io.ReadFull(item.Literal, h.raw); err != nil {
-				abandon(conn, fetch)
+				broken(client, conn, fetch)
 				return h, err
 			}
 		}
@@ -854,6 +861,46 @@ func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head
 func abandon(conn net.Conn, fetch *imapclient.FetchCommand) {
 	_ = conn.Close()
 	_ = fetch.Close()
+}
+
+// broken closes a connection that failed while a message was read from it. The client goes before the
+// fetch: until its reader has stopped, closing the fetch would read what is left of the message next to
+// it. (In abandon, that reader waits for a message that nobody reads: the fetch goes first.)
+func broken(client *imapclient.Client, conn net.Conn, fetch *imapclient.FetchCommand) {
+	_ = conn.Close()
+	_ = client.Close()
+	_ = fetch.Close()
+}
+
+// arriving is a message as it comes from the server. It reads nothing after the end of the message, nor
+// after a failure: the client then reads the connection itself. A message cut short, which the client
+// ends as it does a whole one, is a failure.
+type arriving struct {
+	r     io.Reader
+	left  int64
+	ended bool
+	err   error
+}
+
+func (a *arriving) Read(b []byte) (int, error) {
+	switch {
+	case a.err != nil:
+		return 0, a.err
+	case a.ended:
+		return 0, io.EOF
+	}
+	n, err := a.r.Read(b)
+	a.left -= int64(n)
+	switch {
+	case errors.Is(err, io.EOF) && a.left > 0:
+		a.err = io.ErrUnexpectedEOF
+		return n, a.err
+	case errors.Is(err, io.EOF):
+		a.ended = true
+	case err != nil:
+		a.err = err
+	}
+	return n, err
 }
 
 // connectionError is an error of reading from the server, not of what was read.
@@ -921,13 +968,20 @@ func fetchBody(client *imapclient.Client, conn net.Conn, uids imap.UIDSet, limit
 		abandon(conn, fetch)
 		return connectionError{fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)}
 	}
-	source := &failing{r: archive.AtMost(literal, limit)}
+	source := &arriving{r: archive.AtMost(literal, limit), left: literal.Size()}
+	bug := true
+	defer func() {
+		if bug {
+			abandon(conn, fetch) // or the client waits for ever for the rest of the message to be read
+		}
+	}()
 	err := read(source, literal.Size())
+	bug = false
 	if source.err == nil {
 		_, _ = io.Copy(io.Discard, source) // what the parsers did not need
 	}
 	if source.err != nil {
-		abandon(conn, fetch)
+		broken(client, conn, fetch)
 		return connectionError{source.err}
 	}
 	if closeErr := fetch.Close(); closeErr != nil {

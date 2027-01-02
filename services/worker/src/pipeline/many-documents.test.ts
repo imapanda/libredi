@@ -85,6 +85,8 @@ describe("a file of many orders", () => {
       expect(maps.length).toBeGreaterThan(50);
       expect(maps.length).toBeLessThanOrEqual(64);
       expect(translator.calls()).toBe(orders);
+      // All of them in the turn of their partner (#811): the files of the others do not wait.
+      expect(run.groups).toEqual(["test/1"]);
       expect(await csvOf(run.delivered)).toBe(expectedCsv(orders, 1));
       queuedPerOrder.push(maps.reduce((sum, job) => sum + job.bytes, 0) / orders);
     }
@@ -241,6 +243,7 @@ describe("a file of many orders", () => {
       ["message.parse", undefined],
       ["message.parse", undefined],
     ]);
+    expect(run.groups).toEqual(["test/1"]);
     // A translator that fails once: the second attempt of the job finds no room, and is an attempt.
     asked = 0;
     const calls: string[] = [];
@@ -357,8 +360,8 @@ describe("an ERP file of many documents", () => {
   };
   const erpFile = (count: number) =>
     Buffer.from(Array.from({ length: count }, (_, i) => `A${i + 1}\r\n`).join(""));
-  const run = (count: number) =>
-    runFile(erpFile(count), archive, translator, {
+  const run = (count: number, after = "") =>
+    runFile(Buffer.concat([erpFile(count), Buffer.from(after)]), archive, translator, {
       flow: () => answers,
       references: new MemoryReferences(),
       mostMessagesPerFile: 250,
@@ -381,12 +384,13 @@ describe("an ERP file of many documents", () => {
   });
 
   it("is refused past the most documents the worker processes in one file", async () => {
-    const { transitions, errors, jobs } = await run(251);
+    // What comes after the first one too many is not read: here, it is no CSV.
+    const { transitions, errors, jobs } = await run(251, '"never closed');
     expect(transitions).toEqual([
       ["parsed", null],
       ["failed", "TOO_MANY_DOCUMENTS"],
     ]);
-    expect(errors.at(-1)).toContain("holds 251 documents, and the worker processes at most 250");
+    expect(errors.at(-1)).toContain("holds more than 250 documents, the most the worker processes");
     expect(jobs).toHaveLength(1);
   });
 });

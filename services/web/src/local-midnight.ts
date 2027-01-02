@@ -12,3 +12,11 @@ export function localMidnight(day: string): string {
   midnight.setHours(0, 0, 0, 0);
   return midnight.toISOString();
 }
+
+/** The day, YYYY-MM-DD, an instant of the api falls on in the operator's time zone. */
+export function localDay(instant: string | undefined): string | undefined {
+  if (instant === undefined) return undefined;
+  const at = new Date(instant);
+  const two = (part: number) => String(part).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
 
 // tlsStep probes the certificate of target through a verified handshake.
@@ -283,10 +284,9 @@ func (t *Tester) ftp(r *run, req Request) error {
 
 // webhook checks that the receiver is reachable and its certificate valid; it posts
 // nothing, since a test request would reach the ERP as a delivery.
+// Its settings are those of the configuration: the secret may be named, and is not opened.
 func (t *Tester) webhook(r *run, req Request) error {
-	var s struct {
-		URL string `json:"url"`
-	}
+	var s webhook.Config
 	if err := decode(req.Settings, &s); err != nil {
 		return err
 	}

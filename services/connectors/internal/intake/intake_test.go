@@ -45,7 +45,8 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newClient(t *testing.T, url string, mod func(*Options)) *Client {
 	t.Helper()
 	o := Options{URL: url, Token: "secret", Environment: "test",
-		Now: func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) }}
+		Now:   func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) },
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
 	if mod != nil {
 		mod(&o)
 	}
@@ -184,6 +185,27 @@ func TestRecordClassifiesTheAnswers(t *testing.T) {
 	}
 }
 
+// What an administrator turned off in the api is no fault of the connectors: the file waits, and no
+// refusal of the caller is counted, whose alert would hide a real one.
+func TestRecordTellsWhatIsTurnedOff(t *testing.T) {
+	for code, off := range map[string]bool{"ENDPOINT_DISABLED": true, "PARTNER_INACTIVE": true, "IDEMPOTENCY_KEY_REUSED": false, "": false} {
+		srv := httptest.NewServer(&capture{status: http.StatusConflict, body: `{"type":"about:blank","title":"Conflict","status":409,"code":"` + code + `"}`})
+		_, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1})
+		srv.Close()
+		var refused *StatusError
+		if !errors.As(err, &refused) {
+			t.Fatalf("%q: got %v", code, err)
+		}
+		if refused.TurnedOff() != off || refused.RefusesTheCaller() == off || (refused.Code() == "INTAKE_TURNED_OFF") != off {
+			t.Errorf("%q: turned off %v, the caller's %v, %s", code, refused.TurnedOff(), refused.RefusesTheCaller(), refused.Code())
+		}
+		classified := Classify(err)
+		if _, later := retry.AfterOf(classified); !later || retry.IsPermanent(classified) {
+			t.Errorf("%q: the file does not wait: %v", code, classified)
+		}
+	}
+}
+
 // A file the contract has no place for never reaches the api, whose 400 would be taken for a
 // refusal of the caller and hold back every other file.
 func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
@@ -197,6 +219,7 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 		"empty":            {File{Ref: ref, RemoteName: "a.edi"}, ErrEmptyFile},
 		"a name too long":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("a", 1025)}, ErrFileName},
 		"in UTF-16 units":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("\U0001F4E6", 513)}, ErrFileName},
+		"no name":          {File{Ref: ref, Size: 1}, nil},
 		"the longest name": {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("é", 1024)}, nil},
 	} {
 		_, err := newClient(t, srv.URL, nil).Record(t.Context(), c.file)
@@ -204,8 +227,22 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", name, err, c.want)
 		}
 	}
-	if len(fake.requests) != 1 {
-		t.Errorf("%d requests, want the one of the longest name", len(fake.requests))
+	if len(fake.requests) != 2 {
+		t.Errorf("%d requests, want those of the longest name and of none", len(fake.requests))
+	}
+}
+
+// A name that a sender chose becomes one the contract takes, whatever it holds.
+func TestFileNameIsOneTheContractTakes(t *testing.T) {
+	for name, want := range map[string]string{
+		"orders.edi": "orders.edi", "orders é 2030.edi": "orders é 2030.edi",
+		"../../etc/passwd": "passwd", `C:\out\orders.edi`: "orders.edi", "a\x00b\r\n.edi": "ab.edi", "  a.edi ": "a.edi",
+		"": "none", ".": "none", "..": "none", "/": "none", "\x00\x01": "none", " ": "none", "a/": "a", "\xff\xfe.edi": ".edi",
+		strings.Repeat("a", 2000) + ".edi": strings.Repeat("a", 1020) + ".edi",
+	} {
+		if got := FileName(name, "none"); got != want {
+			t.Errorf("FileName(%.40q) = %.40q, want %.40q", name, got, want)
+		}
 	}
 }
 

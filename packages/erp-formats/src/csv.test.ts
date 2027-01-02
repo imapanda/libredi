@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { type CsvFormat, loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError } from "./errors.ts";
-import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
+import { bytes, canonicalExample, formatExample, signed, text } from "./test-support.ts";
 import type { JsonObject } from "./values.ts";
 
 const example = (name: string) => loadCsvFormat(formatExample(name));
@@ -202,9 +202,8 @@ describe("readCsv", () => {
         fc.bigInt({ min: 0n, max: 10n ** 20n }),
         fc.option(fc.stringMatching(/^[0-9]{1,6}$/)),
       )
-      .map(
-        ([negative, whole, decimals]) =>
-          `${negative ? "-" : ""}${whole}${decimals === null ? "" : `.${decimals}`}`,
+      .map(([negative, whole, decimals]) =>
+        signed(negative, `${whole}${decimals === null ? "" : `.${decimals}`}`),
       );
     const document = fc.record({
       documentNumber: value,
@@ -253,7 +252,7 @@ describe("readCsv", () => {
     expect(read('A;x;007,50\nA;;-0\nA;"q;""";\r\n')).toEqual([
       {
         documentNumber: "A",
-        lines: [{ text: "x", price: "7.50" }, { price: "-0" }, { text: 'q;"' }],
+        lines: [{ text: "x", price: "7.50" }, { price: "0" }, { text: 'q;"' }],
       },
     ]);
     expect(read("")).toEqual([]);
@@ -435,6 +434,73 @@ describe("readCsv", () => {
       spy.mockRestore();
     }
     expect(measured).toBeLessThanOrEqual(bytes.length);
+  });
+
+  /** Runs something and gives the characters whose bytes it counted, to place errors. */
+  const charactersMeasured = (run: () => void): number => {
+    let measured = 0;
+    const byteLength = Buffer.byteLength;
+    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) => {
+      if (typeof value === "string") measured += value.length;
+      return byteLength(value, encoding);
+    });
+    try {
+      run();
+    } finally {
+      spy.mockRestore();
+    }
+    return measured;
+  };
+
+  it("counts each character of a file once at most, whatever the order of its columns (#703)", () => {
+    const rows = 5_000;
+    const lines = Array.from({ length: rows }, (_, i) => `"é${i}";"b";"c\nd"`).join("\n");
+    const columns = ["c", "b", "a"].map((field) => ({ name: field, field }));
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      separator: ";",
+      files: [
+        {
+          name: "f.csv",
+          header: true,
+          columnsByName: true,
+          records: [{ name: "line", source: "lines", columns }],
+        },
+      ],
+    });
+    const file = bytes(`a;b;c\n${lines}\n`);
+    const measured = charactersMeasured(() => {
+      const [document] = readCsv(format, { "f.csv": file });
+      expect(document?.["lines"]).toHaveLength(rows);
+    });
+    expect(measured).toBeLessThanOrEqual(file.length);
+  });
+
+  it("counts each character once at most when every document says how many lines it has (#703)", () => {
+    const type = (value: string) => ({ name: "T", value });
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      files: [
+        {
+          name: "f.csv",
+          records: [
+            {
+              name: "header",
+              columns: [type("H"), { name: "N", field: "n" }, { name: "LINES", count: ["line"] }],
+            },
+            { name: "line", source: "lines", columns: [type("L"), { name: "A", field: "a" }] },
+          ],
+        },
+      ],
+    });
+    const documents = 5_000;
+    const file = bytes(Array.from({ length: documents }, (_, i) => `H,é${i},1\nL,x\n`).join(""));
+    const measured = charactersMeasured(() => {
+      expect(readCsv(format, { "f.csv": file })).toHaveLength(documents);
+    });
+    expect(measured).toBeLessThanOrEqual(file.length);
   });
 
   it("refuses the values it could not read back", () => {

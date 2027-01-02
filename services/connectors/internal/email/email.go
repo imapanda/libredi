@@ -146,6 +146,25 @@ func (c *idleConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// SetReadDeadline takes an earlier deadline than the idle timeout gives, never a later one: the IMAP
+// library sets its own, of 30 s and more, from another goroutine than the one that reads, which
+// would otherwise undo the endpoint's timeout in the middle of a read.
+func (c *idleConn) SetReadDeadline(t time.Time) error { return c.Conn.SetReadDeadline(c.atMost(t)) }
+
+// SetWriteDeadline is SetReadDeadline for writes.
+func (c *idleConn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(c.atMost(t)) }
+
+// SetDeadline is both.
+func (c *idleConn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(c.atMost(t)) }
+
+func (c *idleConn) atMost(t time.Time) time.Time {
+	latest := time.Now().Add(time.Duration(c.idle.Load()))
+	if t.IsZero() || t.After(latest) {
+		return latest
+	}
+	return t
+}
+
 func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleConn, error) {
 	conn, err := egress.Dial(ctx, "tcp", addr, timeout) // refuses internal addresses once the policy is set
 	if err != nil {

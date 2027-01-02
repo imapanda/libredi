@@ -213,10 +213,12 @@ describe("character sets", () => {
             ...bytes,
             ...new TextEncoder().encode("'UNZ+0+1'"),
           ]);
-          const { issues, issueCount, interchanges } = parseInterchanges(file);
+          const { issues, interchanges } = parseInterchanges(file);
           const bad = bytes.findIndex((b) => !allowed(b));
 
-          expect(issueCount).toBe(bad === -1 ? 0 : 1);
+          // Two letters of UNOC may look like one of UTF-8: a warning, which is not the matter here.
+          const invalid = issues.filter((issue) => issue.code !== "SUSPECT_ENCODING");
+          expect(invalid).toHaveLength(bad === -1 ? 0 : 1);
           if (bad !== -1) {
             expect(issues[0]).toMatchObject({
               code: "INVALID_CHARACTER",

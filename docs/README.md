@@ -11,6 +11,7 @@
 | [Shadow pilot](pilot.md) | The kit to run the shadow pilot on a machine of your own: where real data may be, the folders, feeding a copy of the provider's files, the comparison of each morning, stopping, and a try with fictitious data first |
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
+| [AS2](as2-gateway.md) | For the operator: switching AS2 on, adding a partner, changing a certificate without an interruption, what a receipt proves, and the limits |
 | [Permissions](permissions.md) | The role and the environments an API token needs for each operation of the api and each tool of the remote MCP server, written from the contract and checked by tests |
 | [Threat model](threat-model.md) | Draft: assets, actors, trust boundaries, the controls on `main` and in review, the threats by service (STRIDE), and what to do first, by priority |
 | [Security operations](security-operations.md) | For the operator: where each key and secret lives and who holds it, when and how to change each, and what to do when a token, a partner credential, a key or a partner account leaks |
@@ -37,6 +38,7 @@
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
 | [X12 validation errors](x12-validation-errors.md) | The catalogue of codes of the X12 validator, with what each means and what to do |
 | [Runbook](runbook.md) | One entry per alert, of Prometheus and in the app: what it means, how to confirm it, what to do, when it is resolved |
+| [Failure modes](failure-modes.md) | What the api, the worker and the translator do when the database, the archive or another service refuses, hangs or stays down: the time limits, what waits, what you see, and the test of each case |
 | [Operations](operations.md) | For the person who runs the pilot: daily checks, health and logs, alerts, queues and dead letters, failed messages, backups, upgrades, certificates, tokens, sealing keys, the daily comparison with the provider |
 | [Go-live checklist](go-live-checklist.md) | What must hold before real partner traffic reaches an installation, and `scripts/check-go-live.sh`, which checks most of it |
 | [Console](console.md) | The web console page by page: what each page is for, who sees it by role, and the usual actions |
@@ -49,4 +51,5 @@
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [Remote MCP server](mcp-remote.md) | Connecting an assistant to a running instance over HTTP with an API token: the tools that read everywhere and act in test, roles, untrusted content |
 | [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |
+| [Describing an ERP file](erp-files.md) | From a sample of a file your ERP writes or reads to its description: the draft that `libredi format propose` makes, what to settle in it, and a worked example for CSV, fixed width, XML and JSON |
 | [Mapping reference](mapping-reference.md) | One page for writing and reviewing a mapping: the keys of the file, the kinds of field, the shape of the input, a JSONata cheat sheet for EDI, the sandbox |

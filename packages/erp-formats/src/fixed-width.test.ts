@@ -7,7 +7,7 @@ import {
   readFixedWidth,
   renderFixedWidth,
 } from "./fixed-width.ts";
-import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
+import { bytes, canonicalExample, formatExample, signed, text } from "./test-support.ts";
 
 const example = () => loadFixedWidthFormat(formatExample("order.fixed-width.yaml"));
 
@@ -183,9 +183,8 @@ describe("readFixedWidth", () => {
           fc.integer({ min: 0, max: 10 ** whole - 1 }),
           fc.integer({ min: 0, max: 10 ** scale - 1 }),
         )
-        .map(
-          ([negative, w, d]) =>
-            `${negative ? "-" : ""}${w}${scale ? `.${String(d).padStart(scale, "0")}` : ""}`,
+        .map(([negative, w, d]) =>
+          signed(negative, `${w}${scale ? `.${String(d).padStart(scale, "0")}` : ""}`),
         );
     const line = fc.record(
       {
@@ -264,6 +263,67 @@ describe("readFixedWidth", () => {
   });
 });
 
+describe("constants", () => {
+  /** A file of lines, each kind with a constant in front of a value. */
+  const withConstants = (...constants: object[]) =>
+    loadFixedWidthFormat({
+      formatVersion: 1,
+      format: "fixed-width",
+      lineEnding: "lf",
+      files: [
+        {
+          name: "f.txt",
+          records: constants.map((column, index) => ({
+            name: `line${index}`,
+            source: `lines${index}`,
+            columns: [column, { name: "A", field: "a", width: 2 }],
+          })),
+        },
+      ],
+    });
+
+  it.each([
+    [{ name: "FILLER", value: " ", width: 6 }, "      x \n"],
+    [{ name: "FILLER", value: "", width: 6 }, "      x \n"],
+    [{ name: "CUR", value: "EUR ", width: 4 }, "EUR x \n"],
+    [{ name: "CUR", value: "EUR ", width: 6 }, "EUR   x \n"],
+    [{ name: "REC", value: "001", width: 3, align: "right", pad: "0" }, "001x \n"],
+    [{ name: "REC", value: "001", width: 5, align: "right", pad: "0" }, "00001x \n"],
+    [{ name: "REC", value: "00", width: 2, align: "right", pad: "0" }, "00x \n"],
+    [{ name: "REC", value: " A", width: 3, align: "right" }, "  Ax \n"],
+  ])("%j is written and read back, its own padding included", (constant, written) => {
+    const format = withConstants(constant);
+    const document = { lines0: [{ a: "x" }] };
+    const [file] = renderFixedWidth(format, [document]);
+    expect(text(file?.bytes ?? new Uint8Array())).toBe(written);
+    expect(readFixedWidth(format, { "f.txt": bytes(written) })).toEqual([document]);
+  });
+
+  it("are still checked when they are made of their padding", () => {
+    const zeros = withConstants({ name: "REC", value: "00", width: 2, align: "right", pad: "0" });
+    for (const other of ["01", "  "]) {
+      expect(fail(() => readFixedWidth(zeros, { "f.txt": bytes(`${other}x \n`) }))).toContain(
+        'found where the format expects "00"',
+      );
+    }
+    const filler = withConstants({ name: "FILLER", value: " ", width: 2 });
+    expect(fail(() => readFixedWidth(filler, { "f.txt": bytes("zzx \n") }))).toContain(
+      '"zz" found where the format expects " "',
+    );
+  });
+
+  it("tell two record types apart that differ by zeros of padding", () => {
+    const code = (value: string) => ({ name: "REC", value, width: 2, align: "right", pad: "0" });
+    const format = withConstants(code("00"), code("01"), code("10"));
+    const document = { lines0: [{ a: "x" }], lines1: [{ a: "y" }], lines2: [{ a: "z" }] };
+    const [file] = renderFixedWidth(format, [document]);
+    expect(text(file?.bytes ?? new Uint8Array())).toBe("00x \n01y \n10z \n");
+    expect(readFixedWidth(format, { "f.txt": file?.bytes ?? new Uint8Array() })).toEqual([
+      document,
+    ]);
+  });
+});
+
 describe("loadFixedWidthFormat", () => {
   it("refuses what cannot be read back", () => {
     const problems = (column: object) => {
@@ -297,10 +357,26 @@ describe("loadFixedWidthFormat", () => {
       `${at}/overflow only a string field can be truncated`,
     ]);
     expect(problems({ value: "ABCD" })).toEqual([`${at}/value is longer than the width, 3`]);
+    // 10 padded with ones would read back as 0, and -12 padded with signs as 12.
+    for (const pad of ["1", "-", "+", "."]) {
+      for (const type of ["integer", "decimal"]) {
+        expect(problems({ field: "a", type, pad })).toEqual([
+          `${at}/pad a number is padded with spaces or zeros: another character could be a part of it`,
+        ]);
+      }
+    }
+    expect(problems({ field: "a", type: "integer", pad: "0" })).toEqual([]);
+    expect(problems({ field: "a", align: "right", pad: "*" })).toEqual([]);
+    expect(problems({ field: "a", emptyAs: "-\n" })).toEqual([
+      `${at}/emptyAs holds a line break, and a record is one line`,
+    ]);
+    expect(problems({ field: "a", emptyAs: "\ud800" })).toEqual([
+      `${at}/emptyAs holds U+D800 (a lone surrogate), which utf-8 cannot write`,
+    ]);
     expect(problems({ field: "a" })).toEqual([]);
     expect(problems({ field: "a", width: 0 })).toEqual([`${at}/width must be >= 1`]);
     expect(problems({ field: "a", separator: ";" })).toEqual([
-      `${at} must NOT have unevaluated properties`,
+      `${at} must NOT have unevaluated properties (separator)`,
     ]);
   });
 });

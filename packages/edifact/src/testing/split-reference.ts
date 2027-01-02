@@ -1,4 +1,4 @@
-import { TokenKind } from "../index.ts";
+import { type CharacterSet, decodeText, TokenKind } from "../index.ts";
 import type { Separators } from "../separators.ts";
 import { referenceTokenize } from "./reference.ts";
 
@@ -10,7 +10,12 @@ import { referenceTokenize } from "./reference.ts";
  */
 
 export interface RefIssue {
-  readonly code: "INVALID_CHARACTER" | "UNSUPPORTED_CHARSET";
+  readonly code:
+    | "INVALID_CHARACTER"
+    | "UNSUPPORTED_CHARSET"
+    | "WRONG_ENCODING"
+    | "SUSPECT_ENCODING"
+    | "UNNEEDED_RELEASE_CHARACTER";
   /** Null when the model does not say (UNOW). */
   readonly offset: number | null;
   readonly line: number;
@@ -49,7 +54,8 @@ export interface RefSplit {
   readonly failed: boolean;
 }
 
-const SETS = ["UNOA", "UNOB", "UNOC", "UNOW"];
+const SETS = "ABCDEFGHIJKLW".split("").map((letter) => `UNO${letter}`);
+const LATIN = ["UNOC", "UNOK", "UNOL"];
 const LEVEL_A = " .,-()/=!\"%&*;<>'+:?";
 
 function text(bytes: Uint8Array, start: number, end: number): string {
@@ -70,8 +76,9 @@ function allowedByte(set: string, byte: number, separators: Separators): boolean
   if (set === "UNOB") {
     return byte >= 0x20 && byte <= 0x7e;
   }
-  if (set === "UNOC") {
-    return (byte >= 0x20 && byte <= 0x7e) || byte >= 0xa0;
+  if (set !== "UNOA") {
+    const char = decodeText(Uint8Array.of(byte), 0, 1, set as CharacterSet);
+    return (byte >= 0x20 && byte <= 0x7e) || (byte >= 0xa0 && char !== "\ufffd");
   }
   const service = [
     separators.component,
@@ -105,6 +112,56 @@ function badUtf8(bytes: Uint8Array, start: number, end: number): boolean {
   });
 }
 
+/** The warnings about a value without an invalid character, in the order of the file. */
+function suspects(
+  bytes: Uint8Array,
+  token: { start: number; end: number; kind: number },
+  set: string,
+  separators: Separators,
+  suspected: boolean,
+  contradicted: boolean,
+): { code: RefIssue["code"]; at: number }[] {
+  const value = text(bytes, token.start, token.end);
+  const found: { code: RefIssue["code"]; at: number }[] = [];
+  if (token.kind === TokenKind.EscapedText) {
+    const { component, element, decimalMark, release, repetition, terminator } = separators;
+    const known = [component, element, decimalMark, release, repetition, terminator]
+      .filter((byte) => byte !== null)
+      .map((byte) => String.fromCharCode(byte))
+      .concat([..."?+:'*.,"]);
+    for (let i = 0; i < value.length; i++) {
+      if (value.charCodeAt(i) === release) {
+        i++;
+        if (!known.includes(value[i] as string)) {
+          found.push({ code: "UNNEEDED_RELEASE_CHARACTER", at: token.start + i - 1 });
+          break;
+        }
+      }
+    }
+  }
+  const outside = value.search(/[\x80-\xff]/);
+  if (contradicted && /^UNO[C-L]$/.test(set) && outside >= 0) {
+    found.push({ code: "WRONG_ENCODING", at: token.start + outside });
+  } else if (!suspected && LATIN.includes(set)) {
+    const pairs = /^([^\x80-\xff]|\xc2[\xa0-\xbf]|\xc3[\xa0-\xbf])*$/.test(value);
+    const letter = value.search(/\xc2[\xa1-\xbf]|\xc3[\xa0-\xbf]/);
+    if (pairs && letter >= 0) {
+      found.push({ code: "SUSPECT_ENCODING", at: token.start + letter });
+    }
+  }
+  return found.sort((a, b) => a.at - b.at);
+}
+
+const WARNINGS: readonly string[] = ["SUSPECT_ENCODING", "UNNEEDED_RELEASE_CHARACTER"];
+
+/** The errors, then the warnings as far as there is room for them, in the order of the file. */
+function firstOf(issues: readonly RefIssue[], most: number): RefIssue[] {
+  const isWarning = ({ code }: RefIssue) => WARNINGS.includes(code);
+  const errors = issues.filter((issue) => !isWarning(issue)).slice(0, most);
+  const kept = new Set([...errors, ...issues.filter(isWarning).slice(0, most - errors.length)]);
+  return issues.filter((issue) => kept.has(issue));
+}
+
 function lineColumn(bytes: Uint8Array, offset: number): { line: number; column: number } {
   let line = 1;
   let lineStart = 0;
@@ -133,14 +190,22 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
   let segmentStart = 0;
   let open: { start: number; end: number; segments: number } | null = null;
 
-  const newFacts = (una: string | null): RefFacts => ({
-    index: interchanges++,
-    characterSet: null,
-    syntaxIdentifier: null,
-    syntaxVersion: null,
-    una,
-    unb: null,
-  });
+  /** The interchanges that come after a byte order mark, until one value has shown what it says. */
+  const marked = new Set<number>();
+  const newFacts = (una: string | null, start: number): RefFacts => {
+    const before = Array.from(bytes.subarray(Math.max(0, start - 3), start));
+    if (before.join() === "239,187,191") {
+      marked.add(interchanges);
+    }
+    return {
+      index: interchanges++,
+      characterSet: null,
+      syntaxIdentifier: null,
+      syntaxVersion: null,
+      una,
+      unb: null,
+    };
+  };
   const finish = (closed: boolean): void => {
     if (open !== null && facts !== null) {
       slices.push({
@@ -155,12 +220,11 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
     open = null;
   };
   let issueCount = 0;
+  let suspectedIn = -1;
   const report = (code: RefIssue["code"], offset: number | null, at: number): void => {
     issueCount++;
-    if (issues.length < maxIssues) {
-      const { line, column } = lineColumn(bytes, at);
-      issues.push({ code, offset, line, column, position: { segment, tag, element, component } });
-    }
+    const { line, column } = lineColumn(bytes, at);
+    issues.push({ code, offset, line, column, position: { segment, tag, element, component } });
   };
 
   tokens.forEach((token, i) => {
@@ -168,7 +232,7 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
     switch (token.kind) {
       case TokenKind.ServiceStringAdvice:
         finish(false);
-        facts = newFacts(text(bytes, token.start + 3, token.end));
+        facts = newFacts(text(bytes, token.start + 3, token.end), token.start);
         used = false;
         segment = 0;
         ung = null;
@@ -176,10 +240,10 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
       case TokenKind.SegmentTag: {
         tag = text(bytes, token.start, token.end);
         if (facts === null) {
-          facts = newFacts(null);
+          facts = newFacts(null, token.start);
         } else if (tag === "UNB" && used) {
           finish(false);
-          facts = newFacts(null);
+          facts = newFacts(null, token.start);
           segment = 0;
           ung = null;
         }
@@ -224,18 +288,41 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
           } else {
             current.syntaxVersion = iso646(bytes, token.start, token.end);
           }
-        } else if (check && current.characterSet !== null) {
+          break;
+        }
+        if (tag === "UNB" && element === 1 && component === 4 && repetitions === 0) {
+          const code = text(bytes, token.start, token.end);
           const set = current.characterSet;
-          if (set === "UNOW") {
-            if (badUtf8(bytes, token.start, token.end)) {
-              report("INVALID_CHARACTER", null, token.start);
-            }
-          } else {
-            for (let at = token.start; at < token.end; at++) {
-              if (!allowedByte(set, bytes[at] as number, separators)) {
-                report("INVALID_CHARACTER", at, at);
-                break;
-              }
+          const fits =
+            code === "1" || code === "2" || (code === "7" && /^UNO[ABW]$/.test(set ?? ""));
+          if (set !== null && !fits) {
+            current.characterSet = null;
+            report("UNSUPPORTED_CHARSET", token.start, token.start);
+          }
+        }
+        if (check && current.characterSet !== null) {
+          const set = current.characterSet;
+          if (set === "UNOW" && badUtf8(bytes, token.start, token.end)) {
+            report("INVALID_CHARACTER", null, token.start);
+            break;
+          }
+          const bad = Array.from(bytes.subarray(token.start, token.end)).findIndex(
+            (byte) => set !== "UNOW" && !allowedByte(set, byte, separators),
+          );
+          if (bad >= 0) {
+            report("INVALID_CHARACTER", token.start + bad, token.start + bad);
+            break;
+          }
+          const suspected = suspectedIn === current.index;
+          const contradicted = marked.has(current.index);
+          const found = suspects(bytes, token, set, separators, suspected, contradicted);
+          for (const { code, at } of found) {
+            report(code, at, at);
+            if (code === "SUSPECT_ENCODING") {
+              suspectedIn = current.index;
+            } else if (code === "WRONG_ENCODING") {
+              suspectedIn = current.index;
+              marked.delete(current.index);
             }
           }
         }
@@ -268,5 +355,5 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
   if (error === null) {
     finish(false);
   }
-  return { slices, issues, issueCount, failed: error !== null };
+  return { slices, issues: firstOf(issues, maxIssues), issueCount, failed: error !== null };
 }

@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"net"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -45,6 +46,8 @@ type Entry struct {
 // The Close of a reader returned by Open reports whether the transfer was complete: a
 // reader may end with io.EOF on a cut connection, and only Close tells (FTP 226 or 426).
 type Session interface {
+	// List gives the entries of a folder. With replies.ErrTooLong, it gives the first ones of a listing
+	// longer than the connectors read, unless there are none, and the session goes on.
 	List(dir string) ([]Entry, error)
 	Stat(p string) (Entry, error)
 	Open(p string) (io.ReadCloser, error)
@@ -88,6 +91,9 @@ func classify(err error) error {
 	// the partner lacks.
 	if err == nil || retry.IsPermanent(err) || errors.Is(err, archive.ErrUnavailable) {
 		return err
+	}
+	if errors.Is(err, archive.ErrUnavailable) {
+		return err // ours, not the partner's: a folder or a right that is missing here may come back
 	}
 	var sshAuth *ssh.ServerAuthError
 	var status *sftp.StatusError
@@ -152,7 +158,8 @@ func remoteSHA256(s Session, p string) (string, int64, error) {
 }
 
 // idleConn bounds every read and write: a peer that stops answering (a half-open
-// connection) makes the next read or write fail after idle, instead of blocking forever.
+// connection) makes the next read or write fail after idle, instead of blocking forever. The
+// connection is closed then: an answer that came late would be read as that of the next command.
 // Until, when set, is an absolute deadline that also applies (the handshake). What the server
 // may send is bounded too, by what the session is doing: see replies.Conn.Allow.
 type idleConn struct {
@@ -171,12 +178,19 @@ func (c *idleConn) deadline() time.Time {
 
 func (c *idleConn) Read(b []byte) (int, error) {
 	_ = c.SetReadDeadline(c.deadline())
-	return c.Conn.Read(b)
+	return c.closeLate(c.Conn.Read(b))
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.SetWriteDeadline(c.deadline())
-	return c.Conn.Write(b)
+	return c.closeLate(c.Conn.Write(b))
+}
+
+func (c *idleConn) closeLate(n int, err error) (int, error) {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		_ = c.Conn.Close()
+	}
+	return n, err
 }
 
 // dialPeer opens another connection to the host of conn.

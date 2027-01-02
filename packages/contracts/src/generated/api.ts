@@ -30,6 +30,9 @@ export type AuditAction =
   | "endpoint.test"
   | "endpoint-secret.set"
   | "endpoint-secret.delete"
+  | "certificate.add"
+  | "certificate.promote"
+  | "certificate.delete"
   | "mapping.create"
   | "mapping.run"
   | "mapping-version.create"
@@ -41,6 +44,7 @@ export type AuditAction =
   | "sample.validate"
   | "mcp.call"
   | "message.replay"
+  | "message.resend-acknowledgement"
   | "message.receive"
   | "message.bulk-replay"
   | "alert.acknowledge"
@@ -51,10 +55,12 @@ export type AuditAction =
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
- * proves who. The api records every call marked `mcp`, under its token, and allows a token
- * 300 of them a minute (429 beyond). One that is not a read and acts on a production
- * environment (named, or changed besides, as by a promotion) is refused (403), whatever its
- * role: a person changes production (ADR 8).
+ * proves who. A call marked `mcp`, and every call of a token made for an assistant
+ * (`ApiToken.assistant`), is an assistant's: the api records it under its token
+ * (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+ * its role, one that is not a read and acts on a production environment (named, or changed
+ * besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+ * person's (ADR 8).
  *
  */
 export type AuditVia = "api" | "console" | "mcp";
@@ -306,6 +312,10 @@ export interface Components {
     EndpointList: EndpointList;
     NewEndpoint: NewEndpoint;
     EndpointUpdate: EndpointUpdate;
+    As2Certificate: As2Certificate;
+    As2CertificateList: As2CertificateList;
+    As2CertificateDetail: As2CertificateDetail;
+    NewAs2Certificate: NewAs2Certificate;
     EndpointSecret: EndpointSecret;
     EndpointSecretList: EndpointSecretList;
     NewEndpointSecret: NewEndpointSecret;
@@ -313,6 +323,7 @@ export interface Components {
     MappingList: MappingList;
     NewMapping: NewMapping;
     MappingVersion: MappingVersion;
+    MappingVersionSummary: MappingVersionSummary;
     MappingVersionList: MappingVersionList;
     NewMappingVersion: NewMappingVersion;
     FlowMapping: FlowMapping;
@@ -323,6 +334,7 @@ export interface Components {
     FixtureResult: FixtureResult;
     MappingCheck: MappingCheck;
     PromotionReport: PromotionReport;
+    PromotionRequest: PromotionRequest;
     PromotionResult: PromotionResult;
     Message: Message;
     MessageCounts: MessageCounts;
@@ -331,9 +343,12 @@ export interface Components {
     MessageTransition: MessageTransition;
     MessageDocument: MessageDocument;
     MessageOutputFile: MessageOutputFile;
+    MessageReceipt: MessageReceipt;
     MessageOutput: MessageOutput;
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
+    MessageAcknowledgements: MessageAcknowledgements;
+    MessageAcknowledgement: MessageAcknowledgement;
     MessageReplay: MessageReplay;
     MessageBulkReplay: MessageBulkReplay;
     MessageBulkReplayItem: MessageBulkReplayItem;
@@ -410,6 +425,16 @@ export interface ApiToken {
    * @maxItems 2
    */
   environments: ["test" | "production"] | ["test" | "production", "test" | "production"];
+  /**
+   * Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+   * in production, and the operations without `x-libredi-assistant` that change something
+   * (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+   * secret by a variable or a file, and the first alert settings of an environment. Its
+   * calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+   * MCP server asks of a draft (a confidence and a source for each field) is asked there.
+   *
+   */
+  assistant: boolean;
   createdAt: string;
   /**
    * When the token stops working. Tokens created through the API always have one.
@@ -445,6 +470,13 @@ export interface NewApiToken {
    * @maxItems 2
    */
   environments?: ["test" | "production"] | ["test" | "production", "test" | "production"];
+  /**
+   * For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+   * keeps it. Such a token is no administrator's: it is not the one that replaces the
+   * bootstrap token, nor the last that lets an admin in.
+   *
+   */
+  assistant?: boolean;
 }
 export interface TokenRotation {
   /**
@@ -504,6 +536,10 @@ export interface Partner {
 }
 export interface PartnerList {
   items: Partner[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewPartner {
   name: string;
@@ -513,6 +549,12 @@ export interface NewPartner {
   identifiers?: PartnerIdentifier[];
 }
 export interface PartnerUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   active?: boolean;
   /**
@@ -579,6 +621,10 @@ export interface Endpoint {
 }
 export interface EndpointList {
   items: Endpoint[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewEndpoint {
   partnerId?: string | null;
@@ -590,11 +636,105 @@ export interface NewEndpoint {
   enabled?: boolean;
 }
 export interface EndpointUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
+  /**
+   * Whose files come through the endpoint; null for the ERP's.
+   *
+   */
+  partnerId?: string | null;
   settings?: {
     [k: string]: unknown;
   };
   enabled?: boolean;
+}
+export interface As2Certificate {
+  id: string;
+  environment: string;
+  /**
+   * The AS2 identifier it is for.
+   */
+  as2Id: string;
+  /**
+   * One of our identifiers; its private key is stored, sealed.
+   */
+  ours: boolean;
+  state: "next" | "current" | "previous";
+  /**
+   * SHA-256 of the certificate, to compare with the partner by another way.
+   */
+  fingerprint: string;
+  subject: string;
+  issuer: string;
+  serialNumber: string;
+  notBefore: string;
+  notAfter: string;
+  /**
+   * The sealing key the private key is sealed to; null for a partner's.
+   */
+  keyId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface As2CertificateList {
+  items: As2Certificate[];
+}
+export interface As2CertificateDetail {
+  id: string;
+  environment: string;
+  /**
+   * The AS2 identifier it is for.
+   */
+  as2Id: string;
+  /**
+   * One of our identifiers; its private key is stored, sealed.
+   */
+  ours: boolean;
+  state: "next" | "current" | "previous";
+  /**
+   * SHA-256 of the certificate, to compare with the partner by another way.
+   */
+  fingerprint: string;
+  subject: string;
+  issuer: string;
+  serialNumber: string;
+  notBefore: string;
+  notAfter: string;
+  /**
+   * The sealing key the private key is sealed to; null for a partner's.
+   */
+  keyId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /**
+   * The certificate, in PEM.
+   */
+  certificate: string;
+}
+export interface NewAs2Certificate {
+  /**
+   * The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+   * either end. Quotes, backslashes, `$` and `%` are refused (400).
+   *
+   */
+  as2Id: string;
+  /**
+   * One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.
+   */
+  certificate: string;
+  /**
+   * Its private key in PEM, for one of our identifiers.
+   */
+  privateKey?: string;
+  /**
+   * The passphrase of the private key, when it has one. It is not kept.
+   */
+  passphrase?: string;
 }
 export interface EndpointSecret {
   /**
@@ -626,6 +766,10 @@ export interface Mapping {
 }
 export interface MappingList {
   items: Mapping[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewMapping {
   name: string;
@@ -650,8 +794,29 @@ export interface MappingVersion {
   createdAt: string;
   promotedAt: string | null;
 }
+/**
+ * A version of a mapping, without its document.
+ */
+export interface MappingVersionSummary {
+  mappingId: string;
+  version: number;
+  /**
+   * As in MappingVersion.
+   */
+  status: "draft" | "promoted" | "retired";
+  /**
+   * SHA-256 of the canonical JSON text of the document.
+   */
+  sha256: string;
+  createdAt: string;
+  promotedAt: string | null;
+}
 export interface MappingVersionList {
-  items: MappingVersion[];
+  items: MappingVersionSummary[];
+  /**
+   * Where the next page starts, or null on the last page.
+   */
+  nextCursor: string | null;
 }
 export interface NewMappingVersion {
   document: {
@@ -692,6 +857,10 @@ export interface Flow {
 }
 export interface FlowList {
   items: Flow[];
+  /**
+   * With `limit`, where the next page starts, or null on the last page.
+   */
+  nextCursor?: string | null;
 }
 export interface NewFlow {
   partnerId: string;
@@ -760,6 +929,12 @@ export interface NewFlow {
       ];
 }
 export interface FlowUpdate {
+  /**
+   * The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+   * and nothing is changed. Without it, the change is made to whatever is there.
+   *
+   */
+  expectedUpdatedAt?: string;
   name?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
@@ -843,11 +1018,35 @@ export interface MappingCheck {
 }
 export interface PromotionReport {
   passed: boolean;
+  /**
+   * Names all that the promotion would put in production (the flow with its settings, the
+   * versions of its mappings, a partner production does not have) and what it meets there, as
+   * it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+   * with it.
+   *
+   */
+  digest: string;
   mappings: MappingCheck[];
   /**
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
+   *
+   */
+  warnings: string[];
+}
+/**
+ * The promotion of what a report said, and of nothing else.
+ */
+export interface PromotionRequest {
+  /**
+   * The `digest` of the report that was read (`checkFlowPromotion`).
+   */
+  reviewed: string;
 }
 export interface PromotionResult {
   flow: Flow;
@@ -891,6 +1090,25 @@ export interface Message {
    * The message this one replays, when a person replayed it (POST .../replay).
    */
   replayOf: string | null;
+  /**
+   * The message that took this one over, when it was replayed: the newest replay, or replay
+   * of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+   * nothing is left to do for this message, and replaying it again would deliver its file
+   * twice.
+   *
+   */
+  replay?: {
+    id: string;
+    state:
+      | "received"
+      | "duplicate"
+      | "parsed"
+      | "validated"
+      | "mapped"
+      | "delivered"
+      | "acknowledged"
+      | "failed";
+  } | null;
   receivedAt: string;
   /**
    * Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
@@ -1039,6 +1257,31 @@ export interface MessageOutputFile {
    * When the connectors said it was delivered.
    */
   deliveredAt: string | null;
+  /**
+   * What the partner answered when its transport has receipts; null otherwise.
+   */
+  receipt: MessageReceipt | null;
+}
+/**
+ * The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway
+ * checked its signature, and its MIC against the one of what was sent.
+ *
+ */
+export interface MessageReceipt {
+  kind: "as2-mdn";
+  /**
+   * The Message-ID of the AS2 message, which the partner has in its log.
+   */
+  messageId: string;
+  /**
+   * As the partner wrote it; a warning is a message taken.
+   */
+  disposition: string;
+  /**
+   * The digest of the content the partner received, and its algorithm.
+   */
+  mic: string;
+  at: string;
 }
 /**
  * The files a run of the mappings of a message gave.
@@ -1131,11 +1374,108 @@ export interface MessageHistory {
    * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
    */
   replayedWith: MappingVersionRef[] | null;
+  acknowledgements: MessageAcknowledgements;
+}
+/**
+ * The acknowledgements (CONTRL) of a message, both ways.
+ */
+export interface MessageAcknowledgements {
+  /**
+   * For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).
+   */
+  requested: boolean | null;
+  /**
+   * Since when the partner's acknowledgement is awaited; null when none is.
+   */
+  awaitedSince: string | null;
+  /**
+   * How many the message has.
+   */
+  count: number;
+  /**
+   * Oldest first, the last 1,000 of them.
+   */
+  items: MessageAcknowledgement[];
+}
+/**
+ * What an acknowledgement says of an interchange of the message.
+ */
+export interface MessageAcknowledgement {
+  /**
+   * `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+   */
+  direction: "sent" | "received";
+  /**
+   * The place of the interchange in the file, from 1.
+   */
+  position: number;
+  /**
+   * The control reference of the interchange it answers (UNB 0020).
+   */
+  interchange: string;
+  /**
+   * `received` says only that the partner has the interchange: its answer is still to come.
+   */
+  outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /**
+   * When it was written (sent) or read (received).
+   */
+  at: string;
+  /**
+   * The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+   */
+  file: {
+    fileName: string | null;
+    sha256: string;
+    size: number;
+  };
+  /**
+   * For one sent, its own control reference; null for one received.
+   */
+  reference: string | null;
+  /**
+   * For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way.
+   */
+  deliveredAt: string | null;
+  /**
+   * For one sent, when its delivery was given up; `error` says why.
+   */
+  failedAt: string | null;
+  error: {
+    code: string;
+    message: string;
+  } | null;
+  /**
+   * For one received, the message of the CONTRL itself; null once retention removed it.
+   */
+  messageId: string | null;
+  /**
+   * For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent.
+   */
+  applied: boolean | null;
 }
 /**
  * How a message is replayed.
  */
 export interface MessageReplay {
+  /**
+   * The flow that handles a message that had none, when several could (422,
+   * `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+   *
+   */
+  flowId?: string;
+  /**
+   * Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+   * refused (409, `DUPLICATE_TO_CONFIRM`).
+   *
+   */
+  newOrders?: boolean;
+  /**
+   * Deliver the file again, when it was delivered already or is on its way: without it, such
+   * a replay is refused (409, `WOULD_DELIVER_AGAIN`).
+   *
+   */
+  deliverAgain?: boolean;
   /**
    * The mapping versions to run, in the order they run; each must exist. Left out, the
    * versions the message's flow runs now: what sends back a message whose processing
@@ -1195,6 +1535,15 @@ export interface MessageReplay {
  * Several messages to replay with the same mapping versions, and why.
  */
 export interface MessageBulkReplay {
+  /**
+   * Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+   * is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+   * that somebody else replayed meanwhile included, and the others go on.
+   *
+   *
+   * @maxItems 100
+   */
+  deliverAgain?: string[];
   /**
    * @minItems 1
    * @maxItems 100
@@ -1269,6 +1618,10 @@ export interface MessageBulkReplayItem {
    */
   status: number | null;
   /**
+   * The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
+   */
+  code?: string | null;
+  /**
    * For a refusal, why.
    */
   detail: string | null;
@@ -1290,7 +1643,7 @@ export interface ArchivedFile {
   archiveSha256: string;
   size: number;
   /**
-   * When the connector received the file.
+   * When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
    */
   receivedAt: string;
   /**
@@ -1563,9 +1916,20 @@ export interface AlertSettingsView {
   savedAt: string | null;
 }
 export interface AlertSettingsUpdate {
+  /**
+   * The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)
+   * when someone saved others since. Without it, the settings replace whatever is there.
+   *
+   */
+  expectedSavedAt?: string | null;
   failed: boolean;
   stuckAfterMinutes: number | null;
   acknowledgementWithinMinutes: number | null;
+  /**
+   * The address of the console, which alerts link to: https, or http on the machine itself,
+   * without credentials, a query or a fragment.
+   *
+   */
   consoleUrl: string;
   /**
    * @maxItems 10
@@ -1686,8 +2050,9 @@ export interface AlertIncident {
 export interface AlertIncidentList {
   items: AlertIncident[];
   /**
-   * More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-   * (the newest are then not listed, and cannot be acknowledged until older ones end).
+   * More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+   * listing reads (its newest are then not listed, and cannot be acknowledged until older
+   * ones end).
    *
    */
   truncated: boolean;
@@ -1711,15 +2076,15 @@ export interface UsageRow {
    */
   duplicates: number;
   /**
-   * Messages delivered.
+   * Messages received that day that are delivered or acknowledged now.
    */
   delivered: number;
   /**
-   * Messages that failed.
+   * Messages received that day that are failed now.
    */
   failed: number;
   /**
-   * Bytes written to the archive; a duplicate writes none.
+   * Bytes of the files received, which the archive keeps; a duplicate adds none.
    */
   archivedBytes: number;
   /**
@@ -1782,6 +2147,36 @@ export interface Problem {
    * Identifier of the request, as in the X-Request-Id header.
    */
   requestId?: string;
+  /**
+   * The reason, for a program: it never changes once it is published, while `detail` is for a
+   * person and may be reworded. Not every problem has one, and there may be new ones.
+   *
+   * - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+   *   work of this kind. Nothing was done: send the request again after `Retry-After`.
+   * - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+   * - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+   *   before its end. What it changes may be done: check before sending it again, or send it
+   *   again with its `Idempotency-Key`.
+   * - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+   *   used now. With the first, a change may have been recorded when only its answer was
+   *   lost; with the second, nothing was.
+   * - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+   *   after `Retry-After`.
+   * - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+   *   `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+   *   of the file may send.
+   * - `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file
+   *   waits at its source.
+   * - `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`
+   *   (422): what the request names is not there.
+   * - `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.
+   * - `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.
+   * - `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.
+   * - `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay
+   *   that somebody has to confirm, or whose flow they name.
+   *
+   */
+  code?: string;
   promotion?: PromotionReport1;
   /**
    * Each part of the request that does not match the schema (status 400).
@@ -1801,9 +2196,24 @@ export interface Problem {
  */
 export interface PromotionReport1 {
   passed: boolean;
+  /**
+   * Names all that the promotion would put in production (the flow with its settings, the
+   * versions of its mappings, a partner production does not have) and what it meets there, as
+   * it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+   * with it.
+   *
+   */
+  digest: string;
   mappings: MappingCheck[];
   /**
    * What else stops the promotion, such as an endpoint missing in production.
    */
   problems: string[];
+  /**
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
+   *
+   */
+  warnings: string[];
 }

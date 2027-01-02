@@ -52,6 +52,17 @@ type resultPayload struct {
 	At            string       `json:"at"`
 	Attempt       int          `json:"attempt"`
 	Error         *resultError `json:"error,omitempty"`
+	// Receipt is what an AS2 partner answered.
+	Receipt *resultReceipt `json:"receipt,omitempty"`
+}
+
+// resultReceipt is the proof an AS2 partner gives of a delivery.
+type resultReceipt struct {
+	Kind        string `json:"kind"` // as2-mdn
+	MessageID   string `json:"messageId"`
+	Disposition string `json:"disposition"`
+	MIC         string `json:"mic"`
+	At          string `json:"at"`
 }
 
 // classify turns a delivery error into the code and generic text of the result: the codes of the
@@ -75,6 +86,8 @@ func classify(err error) *resultError {
 		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
 	case errors.Is(err, archive.ErrUnavailable):
 		return &resultError{"ARCHIVE_UNAVAILABLE", "The archive did not answer after several attempts."}
+	case as2Error(err) != nil:
+		return as2Error(err)
 	case errors.Is(err, egress.ErrForbidden):
 		return &resultError{"DESTINATION_FORBIDDEN", "The destination is not allowed for outbound connections."}
 	case errors.Is(err, email.ErrNotText):
@@ -130,6 +143,9 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 		p.Outcome, p.Error = "failed", classify(err)
 		s.log.Debug("delivery failed", append([]any{"deliveryId", job.ID, "code", p.Error.Code}, obs.ErrorDetails(err)...)...)
 	}
+	if r := s.as2.receipt(job.ID); err == nil && r != nil {
+		p.Receipt = r
+	}
 	var payload map[string]any
 	raw, _ := json.Marshal(p)
 	_ = json.Unmarshal(raw, &payload)
@@ -148,7 +164,8 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 	if marshalErr != nil {
 		return nil
 	}
-	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg)}}
+	// In the group of its delivery: the results of one endpoint do not hold back the others'.
+	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg), Group: job.Group}}
 }
 
 // omitNulls drops the null top-level properties (absent correlationId or traceparent),
