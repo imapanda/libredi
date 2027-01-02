@@ -1119,12 +1119,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           client.release();
         }
       };
-      // A few, whatever the day: the rows themselves, and maybe a version of one that is not
-      // cleaned up yet.
+      // A few, whatever the day, where reading the day gives a row for each file. Not the same few
+      // each time: while another transaction is open (autovacuum's ANALYZE is enough), the versions
+      // of the partner's row are not cleaned up, and its key has an entry for each page of them.
       await send(100);
-      expect(await read()).toBeLessThan(10);
+      expect(await read()).toBeLessThan(100);
       await send(900);
-      expect(await read()).toBeLessThan(10);
+      expect(await read()).toBeLessThan(100);
       expect(
         await new PgMessageRepository(api).partnerUsage("count", bulk, new Date(), soon()),
       ).toEqual({ files: 1000, bytes: 10_000, recentFiles: 0 });
