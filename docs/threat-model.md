@@ -192,28 +192,36 @@ On `main`:
   declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
   replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
   period (#460).
-- **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
-  header, written by the receiving server and carrying its configured authserv-id, says
-  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it; a forged header
-  lower down never lets a mail in, and one that carries the same authserv-id refuses it. The
-  authserv-id is required: a mailbox without it stays off. Turning the check off takes an explicit
-  `"requireAuthentication": "none"`, which the service warns about at start. Refused mail goes to
-  the error mailbox when the endpoint names one; without, it is marked as read and logged.
+- **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
+  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
+  `Authentication-Results` headers it writes at the top of the mail with its configured
+  authserv-id, one for all its checks or one per check, which must agree; a forged header lower down
+  does not let a mail in. This rests on that server, which has to report the check for every mail, to
+  remove the incoming headers that carry its id, and to quote what it copies from the mail;
+  signatures that hold more than plain values are refused, as not every server quotes them
+  ([connectors](connectors.md#files-in)). The authserv-id is required: a mailbox without it stays
+  off. Turning the check off takes an explicit `"requireAuthentication": "none"`, which the service
+  warns about at start. Refused mail is counted by reason, and goes to the error mailbox when the
+  endpoint names one; without, it is marked as read and logged.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
   characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
   are fuzzed with damaged files (#259). Inbound numbers follow the decimal mark of the interchange
   (#235, #387).
-- **Formulas in CSV cells** (#352): a text value written for the ERP that a spreadsheet would run
-  (starting with `=`, `+`, `-`, `@`, a tab or a carriage return) gets an apostrophe in front by
-  default (`formulaGuard: quote`), or refuses the document (`reject`); numbers are untouched.
+- **Formulas in CSV cells** (#352): a text value written for the ERP holds no start of a formula
+  (`=`, `+`, `-`, `@`) at its start or after any character that a spreadsheet may split on: each gets
+  an apostrophe in front by default (`formulaGuard: quote`), or the document is refused (`reject`);
+  numbers are untouched.
 - **Mappings run in a sandbox** ([`@libredi/mapping`](../packages/mapping/README.md)): no
-  `$eval` or clock, limits on time, depth, sequences, strings, output size as JSON (#236) and heap;
-  a mapping is compiled once per worker however often it is parsed (#330). The pool can run its
-  workers as child processes, so that memory exhaustion ends a child, never the pool (#247), and the
-  translator does so by default, stopping them after 30 s without work (#381). The api runs the
-  fixtures of a promotion and the mapping runs in test in worker threads of its own, with limits
-  on time and heap.
+  `$eval` or clock, limits on time, depth, sequences, strings, the size and nesting of the values
+  an expression builds and of the output as JSON (#236), the size of the mapping itself, and heap;
+  a mapping is compiled once per worker however often it is parsed (#330), and a document that
+  fails leaves nothing running in the worker. The pool can run its workers as child processes, so
+  that memory exhaustion ends a child, never the pool (#247), without environment, files, network or
+  code from text (the permission model of Node.js). The translator does so by default, stopping them
+  after 30 s without work (#381), and so does the api for the fixtures of a promotion, a minute for
+  a mapping at most, and for the mapping runs in test. The api also reads and checks a new mapping
+  in a process of its own, with 10 s and 256 MiB, 1 MiB of YAML at most.
 - **Queues**: jobs are taken with leases and fenced by the attempt read, poison and stuck jobs are
   given up to a dead-letter queue (#300, #312), and the chaos test kills consumers of the queue
   under load and checks that no job is lost or applied twice (#293, closing #101).
@@ -340,10 +348,10 @@ on `main` but its test partner (#342).
 | --- | --- | --- | --- |
 | T | A partner file makes the translation wrong without an error | Validation before and after conversion, positioned errors, round-trip tests, strict ERP readers fuzzed with damaged files (#259); numbers read with the interchange's decimal mark (#235, #387) | |
 | T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet | `formulaGuard` of each CSV format (#352): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet. The XML writer escapes every value, and nothing in Libredi reads XML, so there are no external entities | |
-| I | A mapping reads what it should not | Runs in the sandbox without network, file system or database; the service has no database access | |
+| I | A mapping reads what it should not | Runs in the sandbox without network, file system or database, which Node.js refuses to its process too; the service has no database access | |
 | I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (#671) |
-| D | A mapping or a file exhausts CPU or memory | Sandbox limits, output size bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381) | |
-| E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381) | |
+| D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381), whose time and whole memory are limited from outside; the service itself never reads a document; the flows take turns, and a call waits for a bounded time ([translator](translator.md#what-a-document-cannot-do)) | |
+| E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381): it has no environment, and may open no file, connection or process | |
 
 ### `mcp` and the local MCP server
 

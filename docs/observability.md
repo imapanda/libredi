@@ -88,6 +88,9 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
 
+The translator adds the ones of its workers and of the limits that documents reach
+([translator](translator.md#starting-stopping-and-failing)).
+
 The api adds gauges of the messages, counted in the database every minute while `METRICS_PORT` is
 set ([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
 
@@ -144,9 +147,10 @@ spans still waiting are sent before the service exits, for at most two seconds.
   stays inside `service-kit`.
 - **Calls to other services are not traced for you**: add `propagationHeaders()` to the headers of
   the call. There is no span for the client side of a call yet.
-- **The depth of the queues** is read in two places: the connectors export `libredi_queue_depth`
-  and `libredi_queue_oldest_message_age_seconds` for the queues they consume, and
-  `scripts/check-postgres.sh` writes the length and age of every pgmq queue for node_exporter
+- **The depth of the queues** is read in three places: the connectors and the worker export
+  `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
+  consume, and `scripts/check-postgres.sh` writes the length and age of every pgmq queue for
+  node_exporter
   ([health dashboards](health-dashboards.md)).
 - **No collector, Prometheus or Grafana in `compose.yaml`.** The dashboards, the alert rules and
   the Prometheus configuration are in `infra/observability`
