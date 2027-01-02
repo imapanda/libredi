@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
+import { type AuditLog, audited } from "../audit/log.ts";
 import { EndpointSecret, EndpointSecretList, NewEndpointSecret } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import { type EndpointSecretInfo, type EndpointSecretService, SECRET_FIELD } from "./secrets.ts";
@@ -48,14 +48,18 @@ export function registerEndpointSecretRoutes(
     },
     async (request) => {
       const { environment, id, field } = request.params;
-      const { endpointName, info } = await secrets.set(environment, id, field, request.body.value);
-      await audit(log, request, {
-        action: "endpoint-secret.set",
-        environment,
-        targetType: "endpoint",
-        targetId: id,
-        details: { name: endpointName, field, keyId: info.keyId },
-      });
+      const { info } = await audited(
+        log,
+        request,
+        () => secrets.set(environment, id, field, request.body.value),
+        ({ endpointName, info }) => ({
+          action: "endpoint-secret.set",
+          environment,
+          targetType: "endpoint",
+          targetId: id,
+          details: { name: endpointName, field, keyId: info.keyId },
+        }),
+      );
       return view(info);
     },
   );
@@ -65,14 +69,18 @@ export function registerEndpointSecretRoutes(
     { config: { access: "admin" }, schema: { params: FieldParams, response: { 204: z.null() } } },
     async (request, reply) => {
       const { environment, id, field } = request.params;
-      const name = await secrets.remove(environment, id, field);
-      await audit(log, request, {
-        action: "endpoint-secret.delete",
-        environment,
-        targetType: "endpoint",
-        targetId: id,
-        details: { name, field },
-      });
+      await audited(
+        log,
+        request,
+        () => secrets.remove(environment, id, field),
+        (name) => ({
+          action: "endpoint-secret.delete",
+          environment,
+          targetType: "endpoint",
+          targetId: id,
+          details: { name, field },
+        }),
+      );
       return reply.code(204).send(null);
     },
   );

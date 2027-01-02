@@ -499,7 +499,8 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediStorageAlmostFull
 
 - **Means**: a volume is more than 90 % full: it will be full soon, and a full database stops
-  every flow.
+  every flow. It stops the changes made in the console or with the api too, revoking a token
+  included ([when something leaks](security-operations.md#when-something-leaks)).
 - **Confirm** and **do**: as [LibrediStorageFilling](#libredistoragefilling), now.
 - **Resolved when**: under 90 %.
 
