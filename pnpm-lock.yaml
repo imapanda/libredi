@@ -991,6 +991,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 'catalog:'
         version: 0.6.4
+      '@libredi/translator':
+        specifier: workspace:*
+        version: link:../translator
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
