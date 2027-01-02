@@ -248,3 +248,27 @@ fixtures:
                   DTM:
                     - { e1: { c1: "157", c2: "20301201", c3: "102" } }
                     - { e1: { c1: "36", c2: "20301231", c3: "102" } }
+  - name: a product withdrawn in a catalogue of changes
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: changes
+      documentNumber: CAT-2030-22
+      issueDate: "2030-11-15"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          action: withdrawn
+          product: { gtin: "9520000010034" }
+          validTo: "2030-11-30"
+    expected:
+      BGM: { e1: { c1: "9" }, e2: CAT-2030-22, e3: "4" }
+      DTM: [{ e1: { c1: "137", c2: "20301115", c3: "102" } }]
+      SG2: [{ NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } } }]
+      SG6: [{ CUX: { e1: { c1: "2", c2: EUR, c3: "8" } } }]
+      SG16:
+        - PGI: { e1: "9" }
+          SG33:
+            - LIN: { e1: "1", e2: "2", e3: { c1: "9520000010034", c2: EN } }
+              DTM: [{ e1: { c1: "36", c2: "20301130", c3: "102" } }]

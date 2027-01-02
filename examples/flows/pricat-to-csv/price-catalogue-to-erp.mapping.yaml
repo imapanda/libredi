@@ -148,3 +148,25 @@ fixtures:
       prices:
         - { line: 1, kind: NET, price: "1.00" }
         - { line: 1, kind: NET, price: "0.95", fromQuantity: "120" }
+  - name: a product withdrawn in a catalogue of changes
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: changes
+      documentNumber: CAT-2030-12
+      issueDate: "2030-11-15"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          action: withdrawn
+          product: { gtin: "9520000010034" }
+          validTo: "2030-11-30"
+    expected:
+      header:
+        kind: CHANGES
+        catalogueNumber: CAT-2030-12
+        issueDate: "2030-11-15"
+        currency: EUR
+        supplierGln: "9520000000035"
+      lines: [{ action: DEL, line: 1, gtin: "9520000010034", validTo: "2030-11-30" }]

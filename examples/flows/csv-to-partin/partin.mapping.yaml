@@ -195,3 +195,23 @@ fixtures:
           SG6: [{ RFF: { e1: { c1: VA, c2: FR00000000000 } } }]
           SG7:
             - { CTA: { e1: DL, e2: { c2: DOCK 7 } }, COM: [{ e1: { c1: "0100000000", c2: TE } }] }
+  - name: a full list of one buyer
+    input:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: full
+      documentNumber: PIN-0102
+      issueDate: "2030-10-01"
+      parties: { sender: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          role: buyer
+          party: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+    expected:
+      BGM: { e1: { c1: "10" }, e2: PIN-0102, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301001", c3: "102" } }]
+      SG2:
+        - { NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } } }
+        - { NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } } }
+      UNS: { e1: D }
+      SG4: [{ NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } } }]

@@ -2,18 +2,16 @@ import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { type CsvFormat, readCsv } from "@libredi/erp-formats";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
-import Ajv2020 from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadFlow } from "./flow.ts";
 import { convertInbound, convertOutbound } from "./pipeline.ts";
+import { canonicalValidators } from "./testing.ts";
 
 /*
  * The reference flows of examples/flows: each mapping passes its own fixtures, and each fixture of
@@ -23,15 +21,7 @@ import { convertInbound, convertOutbound } from "./pipeline.ts";
 
 const flows = fileURLToPath(new URL("../../../examples/flows/", import.meta.url));
 
-/** The validators of the canonical documents (contracts/canonical/v1), by document type. */
-const canonical = (() => {
-  const ajv = new Ajv2020({ strict: true, allErrors: true });
-  addFormats(ajv);
-  ajv.addSchema(canonicalSchemas.common);
-  return Object.fromEntries(
-    Object.entries(canonicalSchemas.documents).map(([type, schema]) => [type, ajv.compile(schema)]),
-  );
-})();
+const canonical = canonicalValidators();
 const names = readdirSync(flows, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);

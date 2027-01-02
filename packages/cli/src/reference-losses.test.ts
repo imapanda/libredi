@@ -1,14 +1,18 @@
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import { compileMapping } from "@libredi/mapping";
 import { describe, expect, it } from "vitest";
 import { loadFlow } from "./flow.ts";
+import { canonicalValidators } from "./testing.ts";
 
 /*
- * What a canonical document says and the outbound mapping of a reference flow drops without a word
- * (#178). Everything its schema allows is added to the fixture of the mapping or changed in it, one
- * property at a time: the output changes, or the mapping refuses. What a mapping leaves out on
- * purpose is listed below, and its own description says so.
+ * What a canonical document says and the second mapping of a reference flow, which reads it, drops
+ * without a word (#178). Everything its schema allows is added to the fixtures of the mapping or
+ * changed in them, one property at a time, as long as the document stays valid: the output changes,
+ * or the mapping refuses with a message of its own. What a mapping leaves out on purpose is listed
+ * below, and its own description says so. The time of day is not tried: every mapping here writes
+ * dates alone, and says so.
  */
 
 type Json = Record<string, unknown>;
@@ -20,18 +24,18 @@ const EVERYWHERE = [
   /\.location\.(name|address|identifiers)/,
   /^documentFunction = original$/,
   // It says what an `other` reference is, and these mappings refuse that type.
-  /^references\.0\.label/,
+  /^references\.\d\.label/,
 ];
 const ONLY_THE_PARTIES_OF_THE_REPORT = /^parties\.(supplier|buyer) /;
-const THE_ORDER_OF_THE_LINES = /^lines\.0\.lineNumber/;
+const THE_ORDER_OF_THE_LINES = /^lines\.\d\.lineNumber/;
 const THE_NUMBER_OF_THE_BUYER = /product\.buyerItemId/;
 
 const MAPPINGS: readonly (readonly [folder: string, leftOut: readonly RegExp[]])[] = [
-  ["csv-to-recadv", [/^references\.0\.date/, /product\.description/]],
+  ["csv-to-recadv", [/^references\.\d\.date/, /product\.description/]],
   [
     "recadv-to-csv",
     [
-      /^references\.0\.date/,
+      /^references\.\d\.date/,
       /product\.description/,
       THE_NUMBER_OF_THE_BUYER,
       /^parties\.shipFrom /,
@@ -41,7 +45,7 @@ const MAPPINGS: readonly (readonly [folder: string, leftOut: readonly RegExp[]])
   ["ordchg-to-csv", [THE_NUMBER_OF_THE_BUYER]],
   ["csv-to-pricat", []],
   // The unit of the price is that of the line, which the file already has.
-  ["pricat-to-csv", [/prices\.0\.unit = PCE/]],
+  ["pricat-to-csv", [/prices\.\d\.unit = PCE/]],
   ["csv-to-invrpt", []],
   ["invrpt-to-csv", [ONLY_THE_PARTIES_OF_THE_REPORT, THE_NUMBER_OF_THE_BUYER]],
   ["csv-to-slsrpt", [THE_ORDER_OF_THE_LINES]],
@@ -53,6 +57,25 @@ const MAPPINGS: readonly (readonly [folder: string, leftOut: readonly RegExp[]])
   ["remadv-to-csv", []],
   ["csv-to-partin", [THE_ORDER_OF_THE_LINES]],
   ["partin-to-csv", [THE_ORDER_OF_THE_LINES]],
+];
+
+/** What a document is, which decides of the `action` of its lines: the fixtures have two of each. */
+const KINDS = ["changeKind", "catalogueKind", "listKind"];
+/**
+ * What a valid document cannot change alone: its kind, the one reference that a change must have to
+ * its order, and a line added with the least that every line has, where an action is asked for too.
+ */
+const NEVER_ALONE = [...KINDS, "references.type", "lines"];
+
+/** The flows that came before these types, whose losses are those of #692. */
+const OLDER = [
+  "csv-to-desadv",
+  "csv-to-invoic",
+  "csv-to-ordrsp",
+  "desadv-to-csv",
+  "invoic-to-csv",
+  "orders-to-csv",
+  "ordrsp-to-csv",
 ];
 
 /** Two values of each definition that is a text, so that one of them is not that of the fixture. */
@@ -103,7 +126,10 @@ function sample(at: Place, which: 0 | 1): unknown {
     return [sample(resolve(schema["items"] as Json, file), which)];
   }
   if (schema["type"] === "integer") return 7 + which;
-  return ["vat", "siret"][which]; // the scheme of an identifier, and an IBAN no mapping checks
+  // The two texts that have a pattern and no definition of their own: an IBAN and a scheme.
+  return String(schema["pattern"]).startsWith("^[A-Z]{2}")
+    ? ["FR0000000000000000000000000", "FR0000000000000000000000001"][which]
+    : ["vat", "siret"][which];
 }
 
 function set(document: unknown, [key, ...rest]: Path, value: unknown): unknown {
@@ -143,7 +169,7 @@ function* changes(at: Place, value: unknown, path: Path): Generator<Change> {
     }
   } else if (Array.isArray(value)) {
     const items = resolve(schema["items"] as Json, file);
-    yield* changes(items, value[0], [...path, 0]);
+    for (const [i, item] of value.entries()) yield* changes(items, item, [...path, i]);
     yield { path: [...path, value.length], value: sample(items, 1) };
   } else {
     const first = sample({ schema, file, name }, 0);
@@ -152,51 +178,86 @@ function* changes(at: Place, value: unknown, path: Path): Generator<Change> {
 }
 
 const flows = fileURLToPath(new URL("../../../examples/flows/", import.meta.url));
+const validators = canonicalValidators();
 
-describe.each(MAPPINGS)("the outbound mapping of %s", (folder, leftOut) => {
+it("covers every reference flow but the older ones", () => {
+  const folders = readdirSync(flows, { withFileTypes: true }).filter((one) => one.isDirectory());
+  const covered = [...OLDER, ...MAPPINGS.map(([folder]) => folder)];
+  expect(folders.map((one) => one.name).sort()).toEqual(covered.sort());
+});
+
+describe.each(MAPPINGS)("the canonical document in %s", (folder, leftOut) => {
   const load = async () => {
     const mapping = (await loadFlow(`${flows}${folder}/flow.yaml`)).mappings[1];
     if (mapping === undefined) throw new Error(`${folder} has no second mapping`);
-    const fixture = mapping.fixtures[0]?.input as Json;
-    const type = fixture["documentType"] as string;
+    const fixtures = mapping.fixtures.map(({ input }) => input as Json);
+    const type = String(fixtures[0]?.["documentType"]);
     const schema = canonicalSchemas.documents[type] as Json;
-    return { run: compileMapping(mapping), fixture, at: resolve(schema, schema) };
+    const valid = validators[type];
+    if (valid === undefined) throw new Error(`no schema for ${type}`);
+    return { run: compileMapping(mapping), fixtures, at: resolve(schema, schema), valid };
   };
+  /** The output as text, or the refusal. D3137 is $error: any other failure fails the test. */
   const mapped = (run: { run(input: unknown): Promise<unknown> }, document: unknown) =>
     run.run(document).then(
       (output) => JSON.stringify(output),
-      (error: Error) => `refused: ${error.message}`,
+      (error: unknown) => {
+        if (error instanceof Error && error.message.endsWith("(D3137)")) {
+          return `refused: ${error.message}`;
+        }
+        throw error;
+      },
     );
 
-  it("says or refuses everything that the canonical document may say", async () => {
-    const { run, fixture, at } = await load();
-    const before = await mapped(run, fixture);
-    const dropped: string[] = [];
-    let tried = 0;
-    for (const { path, value } of changes(at, fixture, [])) {
-      tried += 1;
-      if ((await mapped(run, set(fixture, path, value))) !== before) continue;
-      const text = typeof value === "string" ? value : JSON.stringify(value);
-      dropped.push(`${path.join(".")}${typeof value === "object" ? " " : " = "}${text}`);
+  it("is said or refused, whatever it may say", async () => {
+    const { run, fixtures, at, valid } = await load();
+    const dropped = new Set<string>();
+    const reached = new Set<string>();
+    const notReached = new Set<string>();
+    for (const fixture of fixtures) {
+      const before = await mapped(run, fixture);
+      for (const { path, value } of changes(at, fixture, [])) {
+        const document = set(fixture, path, value);
+        const property = path.filter((key) => typeof key === "string").join(".");
+        if (!valid(document)) {
+          notReached.add(property);
+          continue;
+        }
+        reached.add(property);
+        if ((await mapped(run, document)) !== before) continue;
+        const text = typeof value === "string" ? value : JSON.stringify(value);
+        dropped.add(`${path.join(".")}${typeof value === "object" ? " " : " = "}${text}`);
+      }
     }
-    expect(tried).toBeGreaterThan(30);
+    // A property that no fixture can have needs a fixture that can: a list of changes, say.
+    const missed = [...notReached].filter((property) => !reached.has(property));
+    expect(missed.filter((property) => !NEVER_ALONE.includes(property))).toEqual([]);
+    for (const kind of KINDS.filter((property) => missed.includes(property))) {
+      expect(new Set(fixtures.map((fixture) => fixture[kind])).size, kind).toBeGreaterThan(1);
+    }
+    expect(reached.size).toBeGreaterThan(20);
     const expected = [...EVERYWHERE, ...leftOut];
-    expect(dropped.filter((one) => !expected.some((left) => left.test(one)))).toEqual([]);
+    expect([...dropped].filter((one) => !expected.some((left) => left.test(one)))).toEqual([]);
     // Nothing is listed above that the mapping does say.
-    for (const left of leftOut)
+    for (const left of leftOut) {
       expect(
-        dropped.some((one) => left.test(one)),
+        [...dropped].some((one) => left.test(one)),
         `${left}`,
       ).toBe(true);
+    }
   });
 
-  it("names every product and every party, or refuses", async () => {
-    const { run, fixture } = await load();
+  it("names every product and every party, or is refused", async () => {
+    const { run, fixtures } = await load();
+    const [fixture = {}] = fixtures;
     const lines = fixture["lines"] as Json[];
     if (lines[0]?.["product"] !== undefined) {
-      for (const product of [{ buyerItemId: "ID-1" }, { description: "TEXT ONE" }]) {
+      for (const [product, said] of [
+        [{ buyerItemId: "ID-1" }, "ID-1"],
+        [{ description: "TEXT ONE" }, "TEXT ONE"],
+      ] as const) {
         const output = await mapped(run, set(fixture, ["lines", 0, "product"], product));
-        expect(output).toMatch(/^refused: |ID-1/);
+        expect(output.startsWith("refused: ") || output.includes(said), output).toBe(true);
       }
     }
     // The file of the ERP refuses by itself a party without the GLN that its column requires.

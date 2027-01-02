@@ -122,3 +122,20 @@ fixtures:
           unit: PCE
           unitPrice: "1.00"
         - { action: DEL, line: 3, gtin: "9520000010034" }
+  - name: an order cancelled as a whole
+    input:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: cancellation
+      documentNumber: POC-0101
+      issueDate: "2030-10-18"
+      parties: { buyer: { gln: "9520000000011" }, supplier: { gln: "9520000000035" } }
+      references: [{ type: order, value: PO-0101 }]
+    expected:
+      header:
+        kind: CAN
+        changeNumber: POC-0101
+        changeDate: "2030-10-18"
+        orderNumber: PO-0101
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"

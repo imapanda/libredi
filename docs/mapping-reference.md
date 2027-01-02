@@ -142,10 +142,10 @@ In the seven types that have a section here, dates are in format 102, and anothe
 in words.
 
 **What would change a quantity, an amount, a price or its dates is refused when the mapping does not
-read it**, in the same seven types: another qualifier, the same one twice, a second currency. What only adds to the document (a transport mode, a contact, a serial number of no
-use to the ERP) is not read, and nothing says so, as above. The number of a party is taken for a
-GLN, whatever agency the message names (`C082`, third component), but in a PARTIN, which is about
-the parties.
+read it**, in the same seven types: another qualifier, the same one twice, a second currency. What
+only adds to the document (a transport mode, a contact, a serial number of no use to the ERP) is not
+read, and nothing says so, as above. The number of a party is taken for a GLN, whatever agency the
+message names (`C082`, third component), but in a PARTIN, which is about the parties.
 
 ### RECADV, receiving advice
 
