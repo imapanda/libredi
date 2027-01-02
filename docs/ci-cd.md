@@ -143,6 +143,10 @@ request.
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
 
+- **An assistant** (its own job and stack, every night and by hand): `e2e/assistant.sh` puts a partner
+  in place through the tools of the MCP server alone, from its specification to orders in the ERP's
+  folder ([remote MCP server](mcp-remote.md)).
+
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
 [the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand

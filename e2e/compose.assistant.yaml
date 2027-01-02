@@ -1,0 +1,27 @@
+# What e2e/assistant.sh adds to compose.yaml, which it runs as an installation would: the api and
+# the MCP server published on 127.0.0.1 for the run, an ERP folder for the connectors, and the
+# registries of the worker given to the api too, which checks the samples with them. Fictitious data
+# only. Docker publishes no port of a service whose networks are all internal: both get one that is not.
+services:
+  api:
+    networks:
+      - assistant-run
+    ports:
+      - "127.0.0.1:${E2E_API_PORT:?}:8080"
+    environment:
+      LIBREDI_REGISTRY_DIR: /etc/libredi/registries
+    volumes:
+      - ${LIBREDI_CONFIG_PATH:?}/registries:/etc/libredi/registries:ro
+
+  mcp:
+    networks:
+      - assistant-run
+    ports:
+      - "127.0.0.1:${E2E_MCP_PORT:?}:8080"
+
+  connectors:
+    volumes:
+      - ${E2E_DIR:?}/erp:/srv/erp
+
+networks:
+  assistant-run: {}

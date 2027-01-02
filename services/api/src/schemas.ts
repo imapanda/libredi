@@ -40,6 +40,7 @@ export const ApiToken = z.strictObject({
   name: z.string(),
   role: Role,
   environments: TokenEnvironments,
+  assistant: z.boolean(),
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
@@ -63,6 +64,7 @@ export const NewApiToken = z.strictObject({
   role: Role,
   expiresInDays: z.int().min(1).max(3650).optional(),
   environments: TokenEnvironments.optional(),
+  assistant: z.boolean().optional(),
 });
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });

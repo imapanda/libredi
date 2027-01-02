@@ -593,6 +593,10 @@ export const fr: Messages = {
   "tokens.create.environments": "Environnements",
   "tokens.create.environmentsHint":
     "Ce sur quoi le jeton peut agir. Le test seul est le choix prudent\u00A0; la production est nécessaire pour promouvoir un flux. Vous ne pouvez donner que les environnements de votre propre jeton.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "Pour un assistant IA",
+  "tokens.create.assistantHint":
+    "Quel que soit son rôle, il ne change rien en production, ne promeut rien et ne gère ni jeton ni secret. Cela ne se change plus ensuite.",
   "tokens.create.noEnvironment": "Choisissez au moins un environnement.",
   "nav.samples": "Valider un échantillon",
   "samples.title": "Valider un échantillon",

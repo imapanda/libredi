@@ -12,7 +12,7 @@ import {
   WITHOUT_TOOL,
 } from "./permissions.ts";
 import { OPERATIONS, type Operation } from "./testing.ts";
-import { result, Toolbox } from "./tool.ts";
+import { result, say, Toolbox } from "./tool.ts";
 import { createTools } from "./tools.ts";
 
 /*
@@ -34,7 +34,9 @@ function roleOf(operations: readonly string[]): string {
       .map((id) => pick(byId.get(id) as Operation))
       .filter((role) => role !== undefined)
       .reduce<string | undefined>((a, b) => (rank(b) > rank(a) ? b : a), undefined);
-  return highest((operation) => operation["x-libredi-role"]) ?? "undeclared";
+  // A tool that calls nothing of the api answers any token.
+  const least = operations.length === 0 ? "viewer" : "undeclared";
+  return highest((operation) => operation["x-libredi-role"]) ?? least;
 }
 
 /** What the dry run of every tool that acts reads: said once, above the table. */
@@ -61,9 +63,11 @@ function mcpMatrix(): string {
           : tool.includes("message")
             ? "Those of the messages read"
             : "None";
-      return `| \`${tool}\` | ${ofItsOwn(tool, operations)
-        .map((id) => `\`${id}\``)
-        .join(", ")} | ${roleOf(
+      return `| \`${tool}\` | ${
+        ofItsOwn(tool, operations)
+          .map((id) => `\`${id}\``)
+          .join(", ") || "None"
+      } | ${roleOf(
         operations,
       )} | ${environments} | ${writes(operations) ? (TOOL_EFFECTS[tool] ?? "undeclared") : "No"} |`;
     }),
@@ -177,7 +181,7 @@ describe("the permissions of the remote MCP tools (#149)", () => {
       title: "Undeclared",
       description: "A tool that is not in permissions.ts.",
       input: {},
-      run: async () => result("done"),
+      run: async () => result(say`done`),
     });
     const server = new McpServer({ name: "test", version: "0.0.0" });
     expect(() => undeclared.serve(server, () => api)).toThrow(/declares no API operation/);
@@ -199,5 +203,19 @@ describe("the permissions of the remote MCP tools (#149)", () => {
       readFileSync(DOC, "utf8"),
       "docs/permissions.md is out of date: LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts",
     ).toBe(written);
+  });
+});
+
+describe("what the api lets an assistant change (x-libredi-assistant)", () => {
+  it("is what the tools do, and nothing else", () => {
+    const writes = OPERATIONS.filter((operation) => operation.method !== "GET");
+    const open = writes.filter((operation) => operation["x-libredi-assistant"] === true);
+    const used = new Set<string>(Object.values(TOOL_OPERATIONS).flat());
+    // One message is replayed by the tool that replays several.
+    used.add("replayMessage");
+    const ids = (operations: readonly Operation[]) =>
+      operations.map((operation) => operation.operationId).sort();
+    expect(ids(open)).toEqual(ids(writes.filter(({ operationId }) => used.has(operationId))));
+    expect(open.length).toBeGreaterThan(15);
   });
 });
