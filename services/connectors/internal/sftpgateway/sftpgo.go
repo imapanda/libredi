@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -172,6 +173,10 @@ func (a *API) client() *http.Client {
 // call sends one request about the files of user, whose paths are the "path" and "target" of query.
 // The caller closes the body of a 2xx answer.
 func (a *API) call(ctx context.Context, op, user, method, path string, query url.Values) (*http.Response, error) {
+	return a.callWith(ctx, op, user, method, path, query, nil)
+}
+
+func (a *API) callWith(ctx context.Context, op, user, method, path string, query url.Values, header http.Header) (*http.Response, error) {
 	account := ""
 	for _, name := range []string{"path", "target"} {
 		if !query.Has(name) {
@@ -189,6 +194,7 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(req.Header, header)
 	req.Header.Set("X-SFTPGO-API-KEY", string(a.Key)+"."+account)
 	resp, err := a.client().Do(req)
 	if err != nil {
@@ -242,6 +248,26 @@ func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, time.
 	}
 	modified, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
 	return resp.Body, modified, nil
+}
+
+// Modified returns when a file of user was written, to the second as a listing gives it; zero when
+// SFTPGo does not say. It has no call for it: the first byte is asked for, and the answer's header
+// read.
+func (a *API) Modified(ctx context.Context, user, file string) (time.Time, error) {
+	resp, err := a.callWith(ctx, "stat", user, http.MethodGet, "files", url.Values{"path": {file}}, http.Header{"Range": {"bytes=0-0"}})
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusRequestedRangeNotSatisfiable {
+		return time.Time{}, nil // an empty file has no first byte
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	_ = resp.Body.Close()
+	modified, err := http.ParseTime(resp.Header.Get("Last-Modified"))
+	if err != nil {
+		return time.Time{}, nil
+	}
+	return modified, nil
 }
 
 // Mkdir creates a folder of user and its parents.

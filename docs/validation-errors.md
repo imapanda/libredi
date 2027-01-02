@@ -686,7 +686,9 @@ interchanges among new ones, or holds the same one twice, fails with this code a
 them. The CONTRL of either rejects the interchanges received already with 26 (duplicate detected),
 and the new ones with the file, so that the partner knows. A file that failed its checks is not
 an original: the partner may send the same interchange again, corrected. One that failed later,
-at its mapping, is: once the flow is fixed, replay it. `LibrediInterchangesReceivedAgain` alerts
+at its mapping, is: once the flow is fixed, replay it. Do not replay the file of this code: all its
+interchanges would be processed, those received already a second time, so the api refuses it unless
+the request asks for a second delivery (`deliverAgain`). `LibrediInterchangesReceivedAgain` alerts
 on them ([operations](operations.md#interchanges-received-again)).
 
 Message: Some interchanges of the file were received already (interchange 1 was received already,
