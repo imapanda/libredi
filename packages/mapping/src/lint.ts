@@ -200,8 +200,9 @@ class Reader {
         const then = this.read(node["then"], context, scope);
         if (node["else"] === undefined) return then;
         const other = this.read(node["else"], context, scope);
-        // `value ?? $error(...)` gives the value.
+        // A refusal gives nothing: `value ?? $error(...)` and `wrong ? $error(...) : value` give the value.
         if (isError(node["else"])) return then;
+        if (isError(node["then"])) return other;
         return then?.kind !== undefined && then.kind === other?.kind && then.kind !== "object"
           ? plain(then.kind)
           : undefined;

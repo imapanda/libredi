@@ -347,8 +347,10 @@ describe("the lint of a mapping", () => {
 
   it("finds a name broken in any path of them, wherever it is", async () => {
     // Each `e1`, `c2`... of an inbound mapping, and each canonical name of an outbound one, one at a
-    // time: written with another letter, none is read in silence.
+    // time: written with another letter, none is read in silence, but behind a wildcard, whose names
+    // the lint does not know.
     let broken = 0;
+    const wildcards: string[] = [];
     for (const [file, name, wrong] of [
       ["orders-to-csv/orders", /\b([ec])(\d)\b/g, "$1x$2"],
       ["csv-to-invoic/invoic", /\b(documentNumber|issueDate|currency|lineAmount)\b/g, "$1x"],
@@ -359,7 +361,8 @@ describe("the lint of a mapping", () => {
         for (const node of Object.values(fields)) {
           const mutable = node as { expression?: string };
           const source = mutable.expression;
-          if (source !== undefined) {
+          if (source?.includes(".*")) wildcards.push(source);
+          else if (source !== undefined) {
             for (const match of source.matchAll(name)) {
               // Not in a text, nor the name of a property of an object.
               const before = source.slice(0, match.index);
@@ -378,7 +381,27 @@ describe("the lint of a mapping", () => {
       await visit(mapping.fields);
     }
     expect(broken).toBeGreaterThan(60);
+    expect(wildcards).toEqual(['PIA.*[c2 = "SA"].c1']);
   }, 60_000);
+
+  it("follows a value behind what refuses the document", async () => {
+    const lines = (forEach: string, expression: string) =>
+      inbound({ lines: { forEach, fields: { lineNumber: { expression } } } });
+    for (const forEach of [
+      '$count(SG25) > 99 ? $error("too long") : SG25',
+      '($n := $count(SG25); $n = 0 ? $error("none") : $n > 99 ? $error("too long") : SG25)',
+      '$count(SG25) < 99 ? SG25 : $error("too long")',
+    ]) {
+      const found = await lint(lines(forEach, "$number(LIN.E1)"));
+      expect(
+        found.map(({ rule, field }) => [rule, field]),
+        forEach,
+      ).toEqual([["unknown-path", "lines.lineNumber"]]);
+      expect(await lint(lines(forEach, "$number(LIN.e1)")), forEach).toEqual([]);
+    }
+    // Two values, and which of them is not known.
+    expect(await lint(lines("BGM.e3 = '9' ? SG25 : SG1", "$number(LIN.E1)"))).toEqual([]);
+  });
 
   it("is silent where it does not know: another syntax, no schema, no fixture", async () => {
     const fields = { a: { expression: "x.y[z = 1].w" }, b: { expression: "$toMillis(x.date)" } };
