@@ -404,7 +404,7 @@ messages recorded before the migration have no `recorded_at`: they are not in th
 counted, on the day of the upgrade only. The index is built in the migration's transaction, under
 its lock of the table: the api waits meanwhile.
 
-Since [`0999`](migrations/0999_partner_days.sql) (#853), that index counts the last minute only. What a
+Since [`0054`](migrations/0054_partner_days.sql) (#853), that index counts the last minute only. What a
 partner sent since midnight is in its row of `api.partner_days` (the day, the files, the bytes of the
 originals), which a trigger on `api.messages` keeps as they are recorded: the intake reads one row
 where it read every message of the day, twice for each file. The row is that of the last day (UTC, by

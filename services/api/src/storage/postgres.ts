@@ -137,7 +137,7 @@ type Db = pg.Pool | pg.PoolClient;
 
 /**
  * What the partner $2 sent today in the environment $1, files and bytes of the originals, from the
- * row that counts its last day (migration 0999, #853), and its files since $3, counted on the index
+ * row that counts its last day (migration 0054, #853), and its files since $3, counted on the index
  * messages_partner_recorded (migration 0027, #479): its inbound messages but replays, by the time
  * the database recorded them. Today is the day (UTC) of the database, which dates what it counts.
  * What it reads does not grow with the day, as long as $3 is a moment ago.
