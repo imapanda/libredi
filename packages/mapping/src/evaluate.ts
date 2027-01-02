@@ -158,12 +158,6 @@ const always =
   (): T =>
     value;
 
-/** Calls it once, for what is wrong with it, and gives it back: what it gave is not kept. */
-function checked<T>(make: () => T): () => T {
-  make();
-  return make;
-}
-
 /** Where the evaluation is in the input: what `$` and `$index` are, and how it got there. */
 interface Place {
   readonly context: unknown;
@@ -252,9 +246,9 @@ export function compileMapping(
     }
   };
   const link = () => compileFields(mapping.fields, "", compile);
-  // All of them now, whether they are kept or not: an expression that is wrong is refused before any
-  // document, even in a branch that none takes.
-  const rootOf = shared === undefined ? always(link()) : checked(link);
+  // All of them before the document, now or as it comes: an expression that is wrong is refused even in
+  // a branch that no document takes.
+  const rootOf = shared === undefined ? always(link()) : link;
   const lookups = frozenCopy(mapping.lookups ?? {});
 
   return {

@@ -602,6 +602,41 @@ describe.each(["thread", "process"] as const)(
   },
 );
 
+describe("expressions shared by the mappings of a worker", () => {
+  const pool = createMappingPool({ size: 1 });
+  afterAll(() => pool.close());
+
+  it("read the lookup tables and the input of the mapping that runs them", async () => {
+    const price = (currency: string): Mapping => ({
+      lookups: { currency: { code: currency } },
+      fields: { total: { expression: "amount & ' ' & $lookups.currency.code" } },
+    });
+    for (let round = 0; round < 3; round++) {
+      expect(await pool.run(price("EUR"), { amount: 1 })).toEqual({ total: "1 EUR" });
+      expect(await pool.run(price("USD"), { amount: 2 })).toEqual({ total: "2 USD" });
+    }
+    expect((await pool.kept()).map(({ expressions }) => expressions)).toEqual([1]);
+  });
+
+  it("fail with the name of the field they are in, each time", async () => {
+    const at = (name: string, expression: string): Mapping => ({
+      fields: { [name]: { expression } },
+    });
+    for (const name of ["first", "second", "first"]) {
+      // One that fails on the document, and one that does not parse.
+      for (const [expression, code] of [
+        ["$number(code)", "EXPRESSION_FAILED"],
+        ["1 +", "INVALID_EXPRESSION"],
+      ] as const) {
+        await expect(pool.run(at(name, expression), { code: "x" })).rejects.toMatchObject({
+          code,
+          field: name,
+        });
+      }
+    }
+  });
+});
+
 describe("the cache of a worker, for mappings of many fields", () => {
   it("is bounded by its expressions, so that they do not fill its heap", async () => {
     const wide = (n: number): Mapping => ({
