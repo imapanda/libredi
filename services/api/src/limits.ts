@@ -1,3 +1,4 @@
+import { holdPlace, type Refusal, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "./problem.ts";
 
@@ -9,6 +10,11 @@ declare module "fastify" {
      * gets 503; receiving the request is bounded by `requestTimeoutMs` instead.
      */
     timeoutMs?: number;
+    /**
+     * The handler reads the body itself, as it comes (`whileReading`): its time counts from the
+     * headers, and has that of receiving the request on top.
+     */
+    readsBody?: boolean;
   }
 }
 
@@ -81,6 +87,7 @@ export const LIMIT_VARIABLES = {
   LIBREDI_API_REQUEST_TIMEOUT_MS: "requestTimeoutMs",
   LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: "keepAliveTimeoutMs",
   LIBREDI_API_ROUTE_TIMEOUT_MS: "routeTimeoutMs",
+  LIBREDI_API_DOWNLOAD_TIMEOUT_MS: "downloadTimeoutMs",
 } as const satisfies Record<string, Exclude<keyof ApiLimits, "bodyBytes">>;
 
 /**
@@ -135,7 +142,11 @@ export function databaseConnectionsFromEnv(env: NodeJS.ProcessEnv): number {
  * the connection is closed; the work is not cancelled, so a change may still complete, and the
  * detail says to check before retrying. Registered in the authenticated plugin.
  */
-export function registerRouteTimeouts(scope: FastifyInstance, defaultMs: number): void {
+export function registerRouteTimeouts(
+  scope: FastifyInstance,
+  defaultMs: number,
+  requestMs: number,
+): void {
   const timers = new WeakMap<FastifyRequest, NodeJS.Timeout>();
   const clear = async (request: FastifyRequest) => {
     clearTimeout(timers.get(request));
@@ -143,13 +154,81 @@ export function registerRouteTimeouts(scope: FastifyInstance, defaultMs: number)
   };
   // preHandler: after authentication and the body, so a slow upload is the request timeout's.
   scope.addHook("preHandler", async (request, reply) => {
-    const ms = request.routeOptions.config.timeoutMs ?? defaultMs;
+    const config = request.routeOptions.config;
+    const ms = (config.timeoutMs ?? defaultMs) + (config.readsBody === true ? requestMs : 0);
     const timer = setTimeout(() => timedOut(request, reply, ms), ms);
     timer.unref();
     timers.set(request, timer);
   });
   scope.addHook("onResponse", clear);
   scope.addHook("onRequestAbort", clear);
+}
+
+/** A request that had its place back too late, or not at all: refused as at the door. */
+export class NoPlace extends Error {
+  override readonly name = "NoPlace";
+  readonly statusCode = 503;
+  readonly expose = true;
+  readonly problemCode: string;
+  readonly retryAfterSeconds: number;
+
+  constructor(reason: Refusal) {
+    const { retryAfterSeconds, code, detail } = refusalOf(reason);
+    super(detail);
+    this.problemCode = code;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/**
+ * Runs `read`, which reads the body of a request in a handler (`config.readsBody`): the request has
+ * no place meanwhile, and one again after, or a {@link NoPlace} is thrown.
+ */
+export async function whileReading<T>(request: FastifyRequest, read: () => Promise<T>): Promise<T> {
+  if (!request.raw.complete) yieldPlace(request.raw);
+  const result = await read();
+  const refusal = await retakePlace(request.raw);
+  // For a client that has left, nobody reads the answer: what it says does not matter.
+  if (refusal !== undefined) throw new NoPlace(refusal === "left" ? "closing" : refusal);
+  return result;
+}
+
+/**
+ * Makes the place of a request (admission.ts) follow the work done for it. Registered in the
+ * authenticated plugin, after the token check.
+ *
+ * - While the client sends the body, the request has no place: one that sends slowly takes nothing
+ *   from the others. It has one again, ahead of the requests that have had none, before its body is
+ *   checked and its handler runs.
+ * - The place is then kept until the handler has ended, whatever became of the client: one that gave
+ *   up, or that a route timeout answered, does not make room for another while the query it asked
+ *   for still runs.
+ * - Nothing is started for a client that has left.
+ */
+export function registerPlaces(scope: FastifyInstance): void {
+  scope.addHook("preParsing", async (request) => {
+    const reads = request.routeOptions.config.readsBody === true;
+    if (!reads && !request.raw.complete) yieldPlace(request.raw);
+  });
+  scope.addHook("preValidation", async (request, reply) => {
+    const refusal = await retakePlace(request.raw);
+    if (refusal === undefined) return;
+    if (refusal === "left") {
+      reply.hijack();
+      return;
+    }
+    throw new NoPlace(refusal);
+  });
+  scope.addHook("onRoute", (route) => {
+    const { handler } = route;
+    route.handler = function (request, reply) {
+      if (request.socket.destroyed) {
+        reply.hijack();
+        return;
+      }
+      return holdPlace(request.raw, handler.call(this, request, reply));
+    };
+  });
 }
 
 function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): void {
@@ -160,6 +239,7 @@ function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): voi
   );
   reply.header("connection", "close");
   sendProblem(request, reply, 503, {
+    code: "ROUTE_TIMEOUT",
     detail: `The request took more than ${ms / 1000} seconds. A change it asked for may still complete: check before you retry.`,
   });
 }
@@ -182,6 +262,7 @@ export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
+      code: "RATE_LIMITED",
       detail: `A token may make ${perMinute} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });
