@@ -242,12 +242,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
         await bury(DELIVER, id, { days: 400, payload: { archiveSha256: sha256 } });
       }
       const list = "SELECT fate, letters::int FROM api.dead_letters($1) ORDER BY fate";
-      expect((await owner.query(list, [DELIVER])).rows).toEqual(
-        [
-          { fate: "waits", letters: 2 },
-          { fate: "done", letters: 1 },
-        ].toSorted((a, b) => (a.fate < b.fate ? -1 : 1)),
-      );
+      expect((await owner.query(list, [DELIVER])).rows).toEqual([
+        { fate: "done", letters: 1 },
+        { fate: "waits", letters: 2 },
+      ]);
       const purge = "SELECT removed::int FROM api.purge_letters($1, interval '90 days')";
       expect((await owner.query(purge, [DELIVER])).rows).toEqual([{ removed: 1 }]);
       expect(await left()).toEqual([delivered, replayed]);
