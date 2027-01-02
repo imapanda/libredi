@@ -492,9 +492,10 @@ the memory of the service that reads it:
 | | At most |
 | --- | --- |
 | Records of a file | 200,000: split a larger export |
+| Values of a file, empty ones left out | 3,000,000 |
 | Values of a CSV line | 10,000 |
 | Characters of one value, in CSV, XML and JSON | 1,048,576 |
-| XML: characters of a text, a comment or a tag that the format does not describe | 4,194,304: leave larger attachments out of the export |
+| XML: characters of a text, a comment or a tag, as the file writes them | 4,194,304: leave larger attachments out of the export |
 | XML: attributes of an element | 1,000 |
 | JSON: names of an object | 10,000 |
 | XML and JSON: elements, objects and arrays inside one another | 100 |

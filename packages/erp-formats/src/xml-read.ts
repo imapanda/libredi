@@ -165,6 +165,7 @@ export function readXml(
     at: () => Position,
   ) => {
     if (value.length > MAX_TEXT) throw new TooLargeError("textLength", MAX_TEXT, at());
+    if (value !== "") counter.addValue(at);
     // Spaces around a number or a date are never part of it (XML Schema: whiteSpace collapse).
     const { column } = field;
     const exact = column.type === "string" && column.value === undefined && !format.trimValues;

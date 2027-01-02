@@ -195,6 +195,8 @@ class JsonReader {
             : "";
       this.#fail(`is a ${scalar.kind}, and the format reads a ${column.kind}${hint}`, start);
     }
+    this.#checkLength(scalar.text.length, start);
+    if (scalar.text !== "") this.#counter.addValue(at);
     let { text } = scalar;
     if (scalar.kind === "number") text = this.#number(column, text, start);
     else if (column.type !== "string" || this.#format.trimValues) text = trimBlanks(text);

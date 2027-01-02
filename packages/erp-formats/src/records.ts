@@ -11,6 +11,7 @@ import {
   type RecordFile,
   type RecordType,
 } from "./layout.ts";
+import { MAX_FILE_VALUES } from "./limits.ts";
 import {
   formatDecimal,
   formatInteger,
@@ -315,6 +316,8 @@ export interface ReadLimits {
    * it. Default: as many as there are records.
    */
   maxDocuments?: number;
+  /** Values in one file, empty ones left out. Default: MAX_FILE_VALUES. */
+  maxValues?: number;
 }
 
 /** How many records of some types a file says it holds, to check once they are all read. */
@@ -376,12 +379,19 @@ export class FileAssembler<C extends Column> {
   readonly #countsDocuments: boolean;
   readonly #maxRecords: number;
   readonly #maxDocuments: number;
+  readonly #maxValues: number;
   #records = 0;
+  #values = 0;
 
   constructor(
     file: RecordFile<C>,
-    { maxRecords = MAX_RECORDS, maxDocuments = Number.POSITIVE_INFINITY }: ReadLimits = {},
+    {
+      maxRecords = MAX_RECORDS,
+      maxDocuments = Number.POSITIVE_INFINITY,
+      maxValues = MAX_FILE_VALUES,
+    }: ReadLimits = {},
   ) {
+    this.#maxValues = maxValues;
     this.#maxRecords = maxRecords;
     this.#maxDocuments = maxDocuments;
     this.#countsDocuments = file.records.some(
@@ -408,6 +418,10 @@ export class FileAssembler<C extends Column> {
       const where = () => read.cellWhere(index);
       const value = parseCellAt(column, read.cells[index] ?? "", where);
       if (value === undefined) return;
+      this.#values++;
+      if (this.#values > this.#maxValues) {
+        throw new TooLargeError("maxValues", this.#maxValues, where());
+      }
       if (column.count !== undefined) {
         claims.push({ counted: column.count, value: value as number, where });
         return;

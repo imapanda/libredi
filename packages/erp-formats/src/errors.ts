@@ -64,6 +64,7 @@ export class FormatError extends Error {
 const TOO_LARGE = {
   maxRecords: (most: number) => `is record ${most + 1}, and a file may have ${most}: split it`,
   maxDocuments: (most: number) => `is document ${most + 1}, and a file may have ${most}: split it`,
+  maxValues: (most: number) => `is value ${most + 1}, and a file may have ${most}: split it`,
   textLength: (most: number) => `is a text of more than ${most} characters, the most one may have`,
   names: (most: number) => `has more than ${most} names, the most an object may have`,
 } as const;
@@ -72,8 +73,8 @@ const TOO_LARGE = {
 export type Limit = keyof typeof TOO_LARGE;
 
 /**
- * A file that may be right, and holds more than whoever reads it takes: records, documents, the
- * characters of one text or the names of one object. It is an error of its own, so that a caller
+ * A file that may be right, and holds more than whoever reads it takes: records, documents,
+ * values, the characters of one text or the names of one object. It is an error of its own, so that a caller
  * can tell it from a file that does not follow its format.
  */
 export class TooLargeError extends FormatError {

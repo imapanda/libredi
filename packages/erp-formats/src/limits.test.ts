@@ -87,6 +87,18 @@ describe("the length of one text", () => {
     },
   );
 
+  it("is the same for a number in JSON", () => {
+    const format = loadFormat({
+      formatVersion: 1,
+      format: "json",
+      fields: [{ path: "n", field: "n", type: "decimal" }],
+    });
+    const readNumber = (digits: number) =>
+      readFiles(format, { file: new TextEncoder().encode(`{"n":${"1".repeat(digits)}}`) });
+    expect(readNumber(MAX_TEXT)).toEqual([{ n: "1".repeat(MAX_TEXT) }]);
+    expect(() => readNumber(MAX_TEXT + 1)).toThrow(TooLargeError);
+  });
+
   it("has no limit in JSON for what the format leaves out, which is checked and not kept", () => {
     const attachment = "QUJD".repeat(MAX_XML_TEXT / 2);
     expect(read("json", `{"attachment":"${attachment}\\n","text":"a"}`)).toEqual([{ text: "a" }]);
@@ -119,6 +131,66 @@ describe("the length of one text", () => {
     const open = piece === start ? "" : start;
     const content = `<Doc>${open}${piece.repeat(Math.ceil((MAX_XML_TEXT + 1) / piece.length))}`;
     expect(refusal("xml", content)).toEqual(["textLength", MAX_XML_TEXT, 1, 6]);
+  });
+});
+
+describe("the values of one file", () => {
+  const limited = (format: ReturnType<typeof loadFormat>, content: string, maxValues: number) => {
+    try {
+      readFiles(format, { file: new TextEncoder().encode(content) }, { maxValues });
+    } catch (error) {
+      if (!(error instanceof TooLargeError)) throw error;
+      return [error.limit, error.most, error.position.line];
+    }
+    return "read";
+  };
+  const fields = [
+    { path: "a", field: "a" },
+    { path: "b", field: "b" },
+  ];
+  const columns = [
+    { name: "A", field: "a" },
+    { name: "B", field: "b" },
+  ];
+
+  it.each([
+    [
+      "csv",
+      { files: [{ name: "file", records: [{ name: "l", source: "lines", columns }] }] },
+      "1,2\n3,\n4,5\n",
+      3,
+    ],
+    [
+      "fixed-width",
+      {
+        files: [
+          {
+            name: "file",
+            records: [
+              { name: "l", source: "lines", columns: columns.map((c) => ({ ...c, width: 1 })) },
+            ],
+          },
+        ],
+      },
+      "12\n3 \n45\n",
+      3,
+    ],
+    [
+      "json",
+      { layout: "lines", fields },
+      '{"a":"1","b":"2"}\n{"a":"3","b":null}\n{"a":"4","b":"5"}\n',
+      3,
+    ],
+    [
+      "xml",
+      { root: "D", wrapper: "All", fields },
+      "<All><D><a>1</a><b>2</b></D>\n<D><a>3</a><b/></D>\n<D><a>4</a><b>5</b></D></All>",
+      3,
+    ],
+  ])("are counted without the empty ones: %s", (kind, config, content, line) => {
+    const format = loadFormat({ formatVersion: 1, format: kind, ...config });
+    expect(limited(format, content, 5)).toBe("read");
+    expect(limited(format, content, 4)).toEqual(["maxValues", 4, line]);
   });
 });
 

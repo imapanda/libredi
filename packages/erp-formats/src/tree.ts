@@ -10,6 +10,7 @@ import {
   normalizeColumn,
   type ValueDefaults,
 } from "./layout.ts";
+import { MAX_FILE_VALUES } from "./limits.ts";
 import {
   documentAt,
   formatCell,
@@ -389,13 +390,22 @@ export class ItemReader<F extends TreeField> {
   }
 }
 
-/** Counts the items of a file, and refuses more than it may have (see ReadLimits). */
+/** Counts the items and the values of a file, and refuses more than it may have (see ReadLimits). */
 export class ItemCounter {
   readonly #most: number;
+  readonly #mostValues: number;
   #count = 0;
+  #values = 0;
 
-  constructor({ maxRecords = MAX_RECORDS }: ReadLimits = {}) {
+  constructor({ maxRecords = MAX_RECORDS, maxValues = MAX_FILE_VALUES }: ReadLimits = {}) {
     this.#most = maxRecords;
+    this.#mostValues = maxValues;
+  }
+
+  addValue(where: () => Position): void {
+    this.#values++;
+    if (this.#values <= this.#mostValues) return;
+    throw new TooLargeError("maxValues", this.#mostValues, where());
   }
 
   add(where: () => Position): void {
