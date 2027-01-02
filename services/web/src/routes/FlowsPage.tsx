@@ -7,6 +7,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { messageTypeName, NAMED_MESSAGE_TYPES } from "../features/message-types/names.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -75,6 +76,7 @@ export function FlowsPage() {
                 <td>
                   {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
                   {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
+                  <MessageTypeName type={flow.messageType} />
                 </td>
                 <td>
                   <ol className="plain">
@@ -111,8 +113,15 @@ export function FlowsPage() {
   );
 }
 
+/** What the message of a flow is, in words, after its code: "ORDERS D.96A (order)". */
+function MessageTypeName({ type }: { type: string }) {
+  const { language } = useI18n();
+  const name = messageTypeName(type, language);
+  return name === undefined ? null : <span className="hint"> ({name})</span>;
+}
+
 function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone: () => void }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
@@ -212,8 +221,16 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
         {...set("messageType")}
         required
         pattern="[A-Z0-9]{1,6}"
+        list={`${id}-types`}
         aria-describedby={`${id}-type-hint`}
       />
+      <datalist id={`${id}-types`}>
+        {NAMED_MESSAGE_TYPES.filter((type) => type !== "CONTRL").map((type) => (
+          <option key={type} value={type}>
+            {messageTypeName(type, language)}
+          </option>
+        ))}
+      </datalist>
       <p id={`${id}-type-hint`} className="hint">
         {t("flows.field.messageTypeHint")}
       </p>
