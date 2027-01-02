@@ -890,3 +890,24 @@ func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
 		t.Fatalf("no gauge: %s", registry.Render())
 	}
 }
+
+// A mail refused for its sender is counted by reason, and logged without who sent it (#662).
+func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
+	var logs strings.Builder
+	registry := obs.NewRegistry()
+	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry)}
+	s.mailRefused("partner-mail", email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
+		From: "orders@partner.example", MessageID: "1@partner.example"})
+	s.mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
+	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",reason="not_checked"} 1`,
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",reason="sender_not_allowed"} 1`} {
+		if !strings.Contains(registry.Render(), want) {
+			t.Errorf("no %s in %s", want, registry.Render())
+		}
+	}
+	if got := logs.String(); !strings.Contains(got, `"errorCode":"SENDER_NOT_AUTHENTICATED","reason":"not_checked"`) ||
+		strings.Contains(got, ".example") {
+		t.Errorf("log: %s", got)
+	}
+	(&Service{log: s.log}).mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+}
