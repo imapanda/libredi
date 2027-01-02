@@ -14,10 +14,7 @@ import { isFunction, longerThan, type Scale } from "./weigh.ts";
 
 /** What a function of JSONata is called on: more than jsonata.d.ts says. */
 export interface Focus {
-  readonly environment: {
-    /** That of the whole evaluation. `depth` is how many of its steps have begun and not ended. */
-    readonly base: { lookup(name: string): unknown; readonly depth: number };
-  };
+  readonly environment: { readonly base: { lookup(name: string): unknown } };
   createSequence(...items: unknown[]): unknown[];
 }
 

@@ -646,6 +646,26 @@ describe("compileMapping", () => {
       }
     });
 
+    it("stops a recursion that builds an object, a list or a grouping at each level", async () => {
+      const wide = Array.from({ length: 60 }, (_, i) => `"k${i}": $n`).join(", ");
+      for (const expression of [
+        '($f := function($n){ {"a": $f($n + 1)} }; $f(0))',
+        '($f := function($n){ {"id": $n, "depth": $n + 1, "children": $f($n + 1)} }; $f(0))',
+        "($f := function($n){ [$n, $n + 1, $f($n + 1)] }; $f(0))",
+        "($f := function($n){ $n{$string($): $f($n + 1)} }; $f(0))",
+        "($f := function($n){ [1..50]{$string($): $f($n + 1)} }; $f(0))",
+        `($f := function($n){ {${wide}, "next": $f($n + 1)} }; $f(0))`,
+        '($g := x{k: {"a": k}}; $f := function($n){ 1 + $f($n + 1) }; $f(0))',
+      ]) {
+        const x = Array.from({ length: 2_000 }, (_, i) => ({ k: `k${i}` }));
+        const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+        await expect(
+          compileMapping({ fields: { a: { expression } } }, limits).run({ x }),
+          expression,
+        ).rejects.toMatchObject({ code: "TOO_DEEP", limit: "maxDepth" });
+      }
+    });
+
     it("still stops a recursion, in the value of a group and after a grouping", async () => {
       const deep = "($f := function($n){ $n = 0 ? 0 : 1 + $f($n - 1) }; $f(100000))";
       const x = Array.from({ length: 10 }, (_, i) => ({ k: `k${i}` }));
