@@ -304,7 +304,7 @@ describe("the runner the api starts with", () => {
       scripts: { build: string };
     };
     const entry = /mapping-worker=(\S+)/.exec(scripts.build)?.[1] ?? "";
-    const banner = /--banner:js=(.*)"$/.exec(scripts.build)?.[1]?.replace(/\\$/, "") ?? "";
+    const banner = /"--banner:js=([^"]*)"/.exec(scripts.build)?.[1] ?? "";
     expect(banner).toContain("createRequire");
     const folder = mkdtempSync(join(tmpdir(), "libredi-api-worker-"));
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }));

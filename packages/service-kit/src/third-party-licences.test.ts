@@ -62,6 +62,8 @@ describe("the licences of what a bundle holds", () => {
     bundle([
       `../${dirname(a)}/internal/src/x.ts`,
       `../${dirname(a)}/../node_modules/.pnpm/c@1.0.5/node_modules/c/index.js`,
+      // A source map whose paths climb out of the folder of the package.
+      "../node_modules/.pnpm/@scope+a@1.2.3/src/y.ts",
     ]);
     expect(licences()).toContain("holds code of these npm packages (1)");
     expect(licences()).toContain("@scope/a 1.2.3 (MIT)");

@@ -57,9 +57,9 @@ export function allowed(licence: string): boolean {
 export function packageFolder(file: string): string | undefined {
   const folder = /^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/.exec(file)?.[0];
   if (folder === undefined || existsSync(join(folder, "package.json"))) return folder;
-  const installed = /^(.*?\/\.pnpm\/(@?[^@/]+)@[^/]+\/node_modules)\//.exec(folder);
+  const installed = /^(.*?\/\.pnpm\/(@?[^@/]+)@[^/]+)\//.exec(file);
   const name = installed?.[2]?.replace("+", "/");
-  return name === undefined ? folder : join(installed?.[1] ?? "", name);
+  return name === undefined ? folder : join(installed?.[1] ?? "", "node_modules", name);
 }
 
 /** The files whose code is in the bundles of a folder, from their source maps. */
