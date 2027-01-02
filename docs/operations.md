@@ -698,8 +698,10 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 ```
 
 The CONTRL of a message received is delivered the same way, whatever the state of its message, which
-does not wait for it: always send its letter again, rather than replay the message (a replay
-answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
+does not wait for it: never replay the message for it, since a replay answers the partner nothing
+more (#606). The api sends its letter again
+(`POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, #684): no SQL is
+needed. The name of its file ends in `.contrl.edi`.
 
 What a delivery sent twice does depends on the endpoint:
 
@@ -714,12 +716,22 @@ What a delivery sent twice does depends on the endpoint:
   send the letter again only if it did not come. If it came, there is nothing to send: the message
   stays `failed`.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder. Partners that
-share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
-one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
-flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
-message.
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
+after their control reference) means that something else writes those names in that folder.
+Partners that share one endpoint do not: the worker adds the message id to their names. Two
+endpoints that reach one folder do, and the worker cannot tell: set `fileNames` to `per-message` in
+the settings of their flows, beside the endpoint of `acknowledgements` for the CONTRLs
+([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Then, for the file
+refused:
+
+- **an interchange**: its message is `failed`; replay it, and it leaves under a new reference;
+- **a CONTRL**: its message is the order it answers, which the ERP has. **Do not replay it: the ERP
+  would receive the order again.** Send the letter of the CONTRL again under a name that is free,
+  as the owner, in one transaction (here `12-again.contrl.edi`, for the letter 42):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+```
 
 ### A letter of the results (`worker_events_dlq`)
 

@@ -89,6 +89,7 @@ describe("a token made for an assistant", () => {
       "deleteEndpointSecret",
       "promoteFlow",
       "receiveArchivedMessage",
+      "resendAcknowledgement",
       "revokeToken",
       "rotateToken",
       "setEndpointSecret",
