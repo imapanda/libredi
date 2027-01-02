@@ -90,7 +90,7 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt); the connectors add `deferred` and `given_up` ([connectors](connectors.md)) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
-| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now |
+| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now: exact up to 10,000, then PostgreSQL's estimate of the table, so that reading it costs the same whatever waits |
 | `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job that has been ready the longest has waited to be taken: a queue that is not drained. A job between two tries is not ready |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
@@ -157,8 +157,8 @@ spans still waiting are sent before the service exits, for at most two seconds.
   the call. There is no span for the client side of a call yet.
 - **The depth of the queues** is read in three places: the connectors and the worker export
   `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
-  consume, and `scripts/check-postgres.sh` writes the length and age of every pgmq queue for
-  node_exporter
+  consume (`api.queue_state`, `packages/db`), and `scripts/check-postgres.sh` writes the length and
+  age of every pgmq queue for node_exporter
   ([health dashboards](health-dashboards.md)).
 - **No collector, Prometheus or Grafana in `compose.yaml`.** The dashboards, the alert rules and
   the Prometheus configuration are in `infra/observability`

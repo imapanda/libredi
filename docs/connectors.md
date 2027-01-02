@@ -756,10 +756,12 @@ service restarted; this check then reads the key the server presents and alerts 
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
     never all of them (two endpoints on one server that no longer answers can: give a mail server
     one endpoint, or `deliver.concurrency` more workers);
-  - a job beyond is given back without its attempts running out (`deferred` in
-    `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
-    at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
-    at most, with as much again at random;
+  - the jobs beyond stay in the queue, and the workers take those of the other endpoints, in turn
+    (#811): 100,000 deliveries that wait for one server cost the others nothing. One that is
+    taken all the same, as a slot goes at the same moment, is given back without its attempts
+    running out (`deferred` in `libredi_jobs_total`). It waits 5 to 10 seconds at first, then
+    longer the longer the endpoint has been full: a tenth of that time, a minute at most, with as
+    much again at random;
   - once no slot of the endpoint was freed for 30 minutes, the endpoint is taken as stuck: a job
     that meets it fails as any other for what may pass (next point). An endpoint that is slow but
     delivers frees its slots, so its jobs only wait, whatever their age.

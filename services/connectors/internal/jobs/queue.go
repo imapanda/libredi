@@ -38,16 +38,19 @@ type ClaimedJob struct {
 	Committed bool
 }
 
-// Stats describes a queue.
+// Stats describes a queue, at a cost that does not depend on what it holds.
 type Stats struct {
-	Depth    int64 // jobs ready to be claimed now
-	InFlight int64 // jobs claimed whose lease has not run out
+	Depth    int64 // jobs ready to be claimed now: exact below countCap, then an estimate
+	InFlight int64 // jobs claimed whose lease has not run out, countCap at most
 	// OldestAgeSeconds is how long the job that has been ready the longest has waited to be claimed;
 	// 0 when none is ready. Since it was ready, not since it was sent: a job tried again every few
 	// minutes while a partner's server is down is old, and waits for nobody.
 	OldestAgeSeconds int64
-	DeadLettered     int64 // jobs given up on
+	DeadLettered     int64 // jobs given up on, countCap at most
 }
+
+// countCap is where the counts of Stats stop, as in @libredi/queue.
+const countCap = 10_000
 
 // Outgoing is a message sent together with the end of a job: in the same transaction as
 // Complete or DeadLetter, so it is sent exactly when the job ends, never lost and never
@@ -84,6 +87,9 @@ type Queue interface {
 	// before (a retry that is due, a job whose worker died) and the others. Jobs returned with an
 	// error are taken all the same: they are the caller's to run.
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
+	// ClaimExcept is Claim without the jobs of some groups, which stay as they are: those whose
+	// server has all the deliveries it takes at once.
+	ClaimExcept(ctx context.Context, queue string, limit int, lease time.Duration, leaveOut []string) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	// Commit is Extend, and marks the job: its holder is about to do what must not be done twice. The
 	// mark goes with Release and Defer, whose caller knows that it was not done.

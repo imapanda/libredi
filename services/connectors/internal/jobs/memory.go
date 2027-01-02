@@ -79,7 +79,12 @@ func (m *Memory) Send(_ context.Context, queue string, message json.RawMessage, 
 }
 
 // Claim implements Queue.
-func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
+func (m *Memory) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
+	return m.ClaimExcept(ctx, queue, limit, lease, nil)
+}
+
+// ClaimExcept implements Queue.
+func (m *Memory) ClaimExcept(_ context.Context, queue string, limit int, lease time.Duration, leaveOut []string) ([]ClaimedJob, error) {
 	if err := CheckQueue(queue); err != nil {
 		return nil, err
 	}
@@ -90,7 +95,7 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 	var out []ClaimedJob
 	for len(out) < limit {
 		readFirst := q.at.readFirst(now)
-		e := q.next(now, readFirst)
+		e := q.next(now, readFirst, leaveOut)
 		if e == nil {
 			q.at.answered(now, readFirst, false, false, "")
 			break
@@ -108,12 +113,12 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 }
 
 // next is the ready job the claim statement would take.
-func (q *memQueue) next(now time.Time, readFirst bool) *memEntry {
+func (q *memQueue) next(now time.Time, readFirst bool, leaveOut []string) *memEntry {
 	pick := func(read bool, after string) (first *memEntry) {
 		// A group after the last one served comes before the others.
 		order := func(e *memEntry) (bool, string) { return e.group <= after, e.group }
 		for _, e := range q.entries {
-			if e.visibleAt.After(now) || e.claimed != read {
+			if e.visibleAt.After(now) || e.claimed != read || slices.Contains(leaveOut, e.group) {
 				continue
 			}
 			if first == nil {
