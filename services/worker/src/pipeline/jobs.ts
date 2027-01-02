@@ -21,6 +21,25 @@ export const DELIVER_QUEUE = "connectors_deliver";
 /** The queue the worker reads what others tell it: the results of deliveries. */
 export const EVENTS_QUEUE = "worker_events";
 
+/*
+ * Whose job it is (#811): the groups of a queue are served in turn, so that one partner's 100,000
+ * files, or one slow server, do not hold the others back.
+ */
+
+/**
+ * The group of a job of MESSAGES_QUEUE: its partner, as the api names it at the intake, or its flow
+ * when no partner is known (the api, which does not know the flow yet, names the endpoint then).
+ */
+export const partnerGroup = (message: {
+  readonly environment: string;
+  readonly partner?: string;
+  readonly flowId: string;
+}): string => `${message.environment}/${message.partner ?? `flow/${message.flowId}`}`;
+
+/** The group of a job of DELIVER_QUEUE: its endpoint, as the connectors name it (senderKey). */
+export const endpointGroup = (environment: string, endpoint: string): string =>
+  `${environment}/${endpoint}`;
+
 const sha256 = { type: "string", pattern: "^[0-9a-f]{64}$" } as const;
 
 export const pipelineJobs = new JobTypes([
