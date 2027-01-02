@@ -123,7 +123,8 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
 | `--project <name>` | The name of its Compose project, for a second installation on the same machine: `libredi` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
-| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, or the new connectors say that they would not start as they should, once you have read it |
+| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
+| `--accept-connectors` | With `--upgrade`, goes on although the new connectors say that they would not start with your configuration as they should: no file is taken until it is fixed |
 | `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
@@ -614,8 +615,9 @@ start:
 5. **The check of the backup**: restored into a throw-away database when it can be read on the
    machine (`--backup-plaintext`, or `--backup-identity` with the age private key, brought for the
    occasion: it does not live on the machine), else its checksums only, and it says so. Only then
-   does `.env` name the new version: until there, a `docker compose up` or a restart of the
-   machine runs the old images, which cannot migrate the database forward.
+   does `.env` name the new version: until there, a restart of the machine starts the containers of
+   the old version again. Run no `docker compose up` in the meantime: it would give the old images
+   the settings of the new files.
 6. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
    the jobs that waited in the queues go on.
 

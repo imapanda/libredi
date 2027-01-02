@@ -8,8 +8,8 @@
 #   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
 #                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
 #                 [--backup-recipients <file>] [--backup-sign-key <file>] [--backup-plaintext]
-#                 [--backup-identity <file>] [--accept-checks] [--allow-downgrade]
-#                 [--project <name>] [--check] [--dry-run]
+#                 [--backup-identity <file>] [--accept-checks] [--accept-connectors]
+#                 [--allow-downgrade] [--project <name>] [--check] [--dry-run]
 #
 #   --version   the release to install (default: the latest release, pre-releases excluded)
 #   --dir       where to install (default: ~/libredi)
@@ -32,6 +32,8 @@
 #               that older version (docs/upgrades.md)
 #   --accept-checks  with --upgrade, go on although the checks before an upgrade list something: you
 #               read it, and it is past or cannot be fixed (a test file received from no partner)
+#   --accept-connectors  with --upgrade, go on although the new connectors say that they would not start
+#               with your configuration as they should: no file is taken until it is fixed
 #   --project   the name of its Compose project (default libredi), for a second installation on the
 #               same machine: its containers, volumes and networks are its own
 #   --check     only check the prerequisites
@@ -67,6 +69,7 @@ backup_plaintext=""
 backup_identity=${LIBREDI_BACKUP_IDENTITY:-}
 allow_downgrade=""
 accept_checks=""
+accept_connectors=""
 project=""
 check_only=""
 dry=""
@@ -77,7 +80,7 @@ usage: sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--em
                       [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
                       [--backup-recipients <file>] [--backup-sign-key <file>]
                       [--backup-plaintext] [--backup-identity <file>] [--accept-checks]
-                      [--allow-downgrade] [--project <name>] [--check] [--dry-run]
+                      [--accept-connectors] [--allow-downgrade] [--project <name>] [--check] [--dry-run]
 See the head of this script, or docs/install.md.
 EOF
   exit 2
@@ -126,6 +129,7 @@ while [ $# -gt 0 ]; do
     --upgrade) upgrade=1; shift ;;
     --allow-downgrade) allow_downgrade=1; shift ;;
     --accept-checks) accept_checks=1; shift ;;
+    --accept-connectors) accept_connectors=1; shift ;;
     --backup-plaintext) backup_plaintext=1; shift ;;
     --check) check_only=1; shift ;;
     --dry-run) dry=1; shift ;;
@@ -414,6 +418,9 @@ rotation=$(find "$dir/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! 
 again=$(sed -n 's/^COMMAND=//p' "$dir/.rotation/$rotation" 2>/dev/null | head -n 1)
 [ -z "$rotation" ] ||
   fail "a rotation of the secrets of $dir did not end: run scripts/rotate.sh ${again:-$rotation} there again first (docs/security-operations.md#rotations)"
+# Towards the version that runs, when an upgrade that stopped half-way is given up.
+given_up=""
+[ "$label ($from)" != "$previous" ] || given_up=1
 # Towards an older release, on a database that restore.sh took back to it (docs/upgrades.md,
 # "Rolling back"): the services of the newer one do not start on it again, whatever happens.
 downgrade=""
@@ -520,9 +527,10 @@ unpack() {
 # The checks of the new version, whose files are in $1, on the data of the running one (docs/upgrades.md,
 # "Checks before an upgrade"): what it would refuse is fixed while the old version runs, before a file of
 # the installation changes, and before anything is built, pulled or stopped. Not when going back: what the
-# older version would refuse, the newer one took, and a restore has brought its own data back.
+# older version would refuse, the newer one took, and a restore has brought its own data back. Nor when an
+# upgrade that stopped half-way is given up: the data is that of the version that runs.
 check_data() {
-  [ -n "$previous" ] && [ -z "$backup_done" ] && [ -z "$downgrade" ] || return 0
+  [ -n "$previous" ] && [ -z "$backup_done" ] && [ -z "$downgrade$given_up" ] || return 0
   step "Checking the data of Libredi $previous against the $origin"
   if [ -n "$dry" ]; then
     echo "    would run the checks before an upgrade of the $origin (scripts/check-upgrade.sh) on the running stack"
@@ -618,6 +626,8 @@ if [ -z "$same" ] || [ "$from" = source ] || [ "${installed_state:-complete}" !=
   step "Getting the files of the $origin into $dir"
   install_files
   write_marker incomplete
+  # From here until .env names the new version, Compose would give the old images the new files.
+  [ -n "$downgrade$given_up" ] || still="$still (but no \`docker compose up\` in $dir until this has passed: it has the files of the new version)"
 else
   step "The files of Libredi $version are already in $dir"
 fi
@@ -749,6 +759,9 @@ compose() {
     (cd "$dir" && docker compose "$@")
   fi
 }
+# Runs a command with the version to install in place of the one of .env, which keeps the old one until
+# the backup is taken.
+with_new_version() { (LIBREDI_VERSION=$image_tag && export LIBREDI_VERSION && "$@"); }
 # An upgrade (docs/upgrades.md): the old version runs while the new images are fetched; then the
 # services that take files stop, and the backup, with the scripts of the new version, is the last
 # state of the old one. If it fails, those services start again and nothing is migrated.
@@ -758,8 +771,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     compose build || fail "the images did not build: $still"
   else
     step "Pulling the images $image_tag, while Libredi $previous runs"
-    # The new version for this command only: .env keeps the old one until the backup is taken.
-    (LIBREDI_VERSION=$image_tag && export LIBREDI_VERSION && compose pull --quiet) ||
+    with_new_version compose pull --quiet ||
       fail "cannot pull the images $image_tag: $still"
   fi
   # How long the migrations of the new version would hold the large tables, asked of its own image
@@ -770,7 +782,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   if [ -n "$dry" ]; then
     echo "    would run its migrate --plan, which changes nothing"
   else
-    plan_image=$(cd "$dir" && LIBREDI_VERSION=$image_tag docker compose config --images migrate |
+    plan_image=$(cd "$dir" && with_new_version docker compose config --images migrate |
       grep -E '(/libredi-api:[^/]*|-migrate)$' | head -n 1)
     [ -n "$plan_image" ] || fail "cannot tell the image of the migrations: $still"
     # An image from before --plan would take it for nothing, and migrate for good: never asked.
@@ -802,7 +814,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   if [ -n "$dry" ]; then
     echo "    would run their check-config, which calls no partner and changes nothing"
   else
-    asked=$(cd "$dir" && LIBREDI_VERSION=$image_tag docker compose config --images connectors |
+    asked=$(cd "$dir" && with_new_version docker compose config --images connectors |
       grep -E '(/libredi-connectors[:@][^/]*|-connectors)$' | head -n 1)
     [ -n "$asked" ] || fail "cannot tell the image of the connectors: $still"
     # Older connectors take it for nothing, and start: asked first without a configuration nor a network,
@@ -822,15 +834,15 @@ services:
     networks: !reset null
     depends_on: !reset null
 EOF
-      (cd "$dir" && LIBREDI_VERSION=$image_tag COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
+      (cd "$dir" && with_new_version env COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
         timeout -k 10 120 docker compose --project-name "$project_name-check" run --rm --no-deps -T connectors check-config) \
         >"$work/check-config" 2>"$work/check-config.err" </dev/null || true
       sed -n 's/^./    &/p' "$work/check-config"
       # By what they say: Compose ends with 1 too, when it could not ask.
       if grep -q '^The connectors would not start' "$work/check-config"; then
-        [ -n "$accept_checks" ] ||
-          fail "the connectors of the $origin would not start as they should, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#checking-a-configuration), then run this again. --accept-checks goes on all the same: partners' files then wait until it is fixed"
-        echo "    going on with what is listed above, as --accept-checks says"
+        [ -n "$accept_connectors" ] ||
+          fail "the connectors of the $origin would not start as they should, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#checking-a-configuration), then run this again. --accept-connectors goes on all the same: partners' files then wait until it is fixed"
+        echo "    going on with what is listed above, as --accept-connectors says"
       elif ! grep -q '^OK: ' "$work/check-config"; then
         echo "    they did not answer: $(grep . "$work/check-config.err" | tail -n 1 | cut -c1-200)"
       fi

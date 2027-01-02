@@ -156,7 +156,10 @@ In this order, and the old version runs until the fifth:
    ([`check-config`](connectors.md#checking-a-configuration)): a value that the old version took
    and the new one refuses, a secret that is not there. They call no partner. When they say
    something, it stops: fix it in the configuration, then run the same command again
-   (`--accept-checks` goes on here too: partners' files then wait until it is fixed).
+   (`--accept-connectors` goes on all the same: partners' files then wait until it is fixed). The
+   folder has the files of the new version by then, and the old one runs: no `docker compose up`
+   until the command has passed. To give the upgrade up, run the same command towards the version
+   that runs, with `--allow-downgrade`.
 5. It stops the services that take files, backs up and checks the backup, and starts the new version,
    whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
 

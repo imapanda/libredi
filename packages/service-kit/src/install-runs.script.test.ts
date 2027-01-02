@@ -373,11 +373,32 @@ describe("an upgrade", () => {
     expect(stopped.extra).toMatch(
       /^compose\.yaml:compose\.images\.yaml:compose\.override\.yaml:\//,
     );
-    expect(install([...args, "--accept-checks"], refused).status).toBe(0);
+    // Its folder has the new files by now, which the old images do not start with.
+    expect(stopped.err).toContain(`no \`docker compose up\` in ${dir} until this has passed`);
+    // What was accepted of the data is not what nobody has read yet of the connectors.
+    const other = install([...args, "--accept-checks"], refused);
+    expect(other.status).toBe(1);
+    expect(other.err).toContain("--accept-connectors goes on all the same");
+    expect(install([...args, "--accept-connectors"], refused).status).toBe(0);
     const good = [...fromCheckout("sha-4545454"), "--upgrade", "--backup-plaintext"];
     const fine = install(good, { STUB_KNOWS_CONFIG: "1" });
     expect(fine.status).toBe(0);
     expect(fine.out).toContain("    OK: the connectors would start, with 2 endpoints.");
+  });
+
+  // The older version's own check looked at the stack of its own folder, which is a temporary one here.
+  it("gives up an upgrade that stopped half-way, with no check of the data of the version that runs", () => {
+    installed();
+    const stopped = install(upgrade, { STUB_KNOWS_CONFIG: "1", STUB_CONFIG_SAYS: "no" });
+    expect(stopped.status).toBe(1);
+    expect(marker()).toContain("state=incomplete\nprevious=images:sha-1111111 (source)");
+    const back = [...fromCheckout("sha-1111111"), "--upgrade", "--backup-plaintext"];
+    const given = install(back, { STUB_CHECK: "2" });
+    expect([given.status, given.err]).toEqual([0, ""]);
+    expect(steps(given.calls)).not.toContain("check");
+    expect(setting("LIBREDI_VERSION")).toBe("sha-1111111");
+    expect(marker()).toContain("version=images:sha-1111111\n");
+    expect(marker()).toContain("state=complete");
   });
 
   it("goes on when the new connectors cannot say, and never asks a version that would start instead", () => {
