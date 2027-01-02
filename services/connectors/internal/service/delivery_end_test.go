@@ -37,7 +37,7 @@ import (
 // can act on, one that runs again can be told apart by its receiver, and one that runs when the
 // service stops is given back.
 
-var silent = slog.New(slog.NewTextHandler(io.Discard, nil))
+var noLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // The code of a failed delivery is what the console shows and the alerts say: each cause has its
 // own, whatever wraps it.
@@ -137,13 +137,13 @@ func TestADeliveryGivenUpFailsItsMessageOnce(t *testing.T) {
 				clock.Add(int64(2 * time.Second))
 			}
 			var sends atomic.Int32
-			s := &Service{log: silent, now: time.Now, senders: map[string]sender{
+			s := &Service{log: noLog, now: time.Now, senders: map[string]sender{
 				senderKey("test", "partner"): func(context.Context, Delivery) error {
 					sends.Add(1)
 					return errors.New("connection refused")
 				}}}
 			c, err := jobs.NewConsumer(jobs.Options{Queue: q, Queues: []string{DefaultQueue}, Handler: s.handle, Result: s.result,
-				MaxAttempts: 3, Poll: 5 * time.Millisecond, Backoff: func(int) time.Duration { return 0 }, Logger: silent})
+				MaxAttempts: 3, Poll: 5 * time.Millisecond, Backoff: func(int) time.Duration { return 0 }, Logger: noLog})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,7 @@ func running(t *testing.T, queue jobs.Queue, grace time.Duration, endpoint Endpo
 	endpoint.Environment = "test"
 	svc, err := New(t.Context(), &Config{ReplicaID: "r1", ArchiveDir: filepath.Join(t.TempDir(), "archive"),
 		Deliver: &DeliverConfig{}, Endpoints: []Endpoint{endpoint}},
-		func(string) string { return "a-secret" }, silent, Options{Queue: queue})
+		func(string) string { return "a-secret" }, noLog, Options{Queue: queue})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,11 @@ func TestTheQueueIsWatchedAgainAfterASilentDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := obs.NewRegistry()
-	s := &Service{log: silent, queue: q, queueNm: DefaultQueue, metrics: newServiceMetrics(registry)}
+	s, err := New(t.Context(), &Config{ReplicaID: "r1", ArchiveDir: t.TempDir(), Deliver: &DeliverConfig{}},
+		func(string) string { return "" }, noLog, Options{Queue: q, Metrics: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { s.watchQueue(ctx, 20*time.Millisecond); close(done) }()
