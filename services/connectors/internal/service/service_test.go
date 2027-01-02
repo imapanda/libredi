@@ -711,12 +711,13 @@ func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
 func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 	var logs strings.Builder
 	registry := obs.NewRegistry()
-	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry)}
-	s.mailRefused("partner-mail", email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
+	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry, 1)}
+	mailbox := s.endpoint("test", "partner-mail")
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
 		From: "orders@partner.example", MessageID: "1@partner.example"})
-	s.mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
-	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",reason="not_checked"} 1`,
-		`libredi_connector_mails_refused_total{endpoint="partner-mail",reason="sender_not_allowed"} 1`} {
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
+	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",code="SENDER_NOT_AUTHENTICATED",reason="not_checked"} 1`,
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",code="SENDER_NOT_ALLOWED",reason="sender_not_allowed"} 1`} {
 		if !strings.Contains(registry.Render(), want) {
 			t.Errorf("no %s in %s", want, registry.Render())
 		}
@@ -725,7 +726,8 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 		strings.Contains(got, ".example") {
 		t.Errorf("log: %s", got)
 	}
-	(&Service{log: s.log}).mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+	silent := &Service{log: s.log}
+	silent.mailRefused(silent.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
 }
 
 // A mail whose end is sent when the service stops, and that the mail server has not answered yet, is
