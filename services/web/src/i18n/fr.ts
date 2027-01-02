@@ -68,7 +68,7 @@ export const fr: Messages = {
   "messages.partner": "Identifiant du partenaire",
   "messages.from": "Reçus à partir du",
   "messages.to": "Reçus avant le",
-  "messages.search": "Nom du fichier ou identifiant du message",
+  "messages.search": "Nom du fichier, ou début de l’identifiant du message",
   "messages.apply": "Afficher",
   "messages.loading": "Chargement des messages…",
   "messages.error": "Les messages n’ont pas pu être chargés.",

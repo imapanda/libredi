@@ -99,18 +99,45 @@ export interface ReplayRecord {
   readonly at: Date;
 }
 
-/** What a list of messages is filtered on. Messages come newest first (ids are UUID v7). */
+/** What a list of messages is filtered on. They come newest first by reception, then by id. */
 export interface MessageFilter {
   readonly environment: string;
   readonly state?: MessageState | undefined;
   readonly partnerId?: string | undefined;
   readonly receivedFrom?: Date | undefined;
   readonly receivedTo?: Date | undefined;
-  /** Text found in the file name or the id, ignoring case. */
+  /** Text found in the file name, or the start of the id ({@link idsStartingWith}), ignoring case. */
   readonly text?: string | undefined;
-  /** Only messages older than this id: where the previous page stopped. */
+  /** Only what comes after the message of this id: where the previous page stopped. */
   readonly before?: string | undefined;
   readonly limit: number;
+}
+
+const NIL_ID = "00000000-0000-0000-0000-000000000000";
+
+/**
+ * The first and the last id that start with `text`: undefined when it is not the start of an id, or
+ * is shorter than its first group of 8 digits, which a part of a file name may look like.
+ */
+export function idsStartingWith(
+  text: string,
+): { readonly first: string; readonly last: string } | undefined {
+  const start = text.toLowerCase();
+  if (start.length < 8 || start.length > NIL_ID.length) return undefined;
+  for (const [index, character] of [...start].entries()) {
+    if (NIL_ID[index] === "-" ? character !== "-" : !/^[0-9a-f]$/.test(character)) {
+      return undefined;
+    }
+  }
+  const rest = NIL_ID.slice(start.length);
+  return { first: start + rest, last: start + rest.replaceAll("0", "f") };
+}
+
+/** The time in an id, when it was made: undefined when it is not a UUID of version 7. */
+export function timeOfId(id: string): Date | undefined {
+  return id[14] === "7"
+    ? new Date(Number.parseInt(id.replaceAll("-", "").slice(0, 12), 16))
+    : undefined;
 }
 
 /**
@@ -467,6 +494,19 @@ export class MemoryMessageRepository implements MessageRepository {
 
   async list(filter: MessageFilter): Promise<StoredMessage[]> {
     const text = filter.text?.toLowerCase();
+    const ids = filter.text === undefined ? undefined : idsStartingWith(filter.text);
+    /** Newest first by reception, then by id: negative when `a` comes before `b`. */
+    const order = (
+      a: Pick<StoredMessage, "id" | "receivedAt">,
+      b: Pick<StoredMessage, "id" | "receivedAt">,
+    ) =>
+      b.receivedAt.getTime() - a.receivedAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+    // As the one on PostgreSQL: the message of the cursor, or the time in its id.
+    const id = filter.before;
+    const reachedAt =
+      id === undefined ? undefined : (this.#messages.get(id)?.receivedAt ?? timeOfId(id));
+    const before =
+      id === undefined || reachedAt === undefined ? undefined : { id, receivedAt: reachedAt };
     return [...this.#messages.values()]
       .filter(
         (message) =>
@@ -475,12 +515,12 @@ export class MemoryMessageRepository implements MessageRepository {
           (filter.partnerId === undefined || message.partnerId === filter.partnerId) &&
           (filter.receivedFrom === undefined || message.receivedAt >= filter.receivedFrom) &&
           (filter.receivedTo === undefined || message.receivedAt < filter.receivedTo) &&
-          (filter.before === undefined || message.id < filter.before) &&
+          (before === undefined || order(before, message) < 0) &&
           (text === undefined ||
-            message.id.includes(text) ||
+            (ids !== undefined && message.id >= ids.first && message.id <= ids.last) ||
             (message.fileName?.toLowerCase().includes(text) ?? false)),
       )
-      .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .sort(order)
       .slice(0, filter.limit);
   }
 

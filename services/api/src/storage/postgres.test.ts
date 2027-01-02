@@ -930,6 +930,70 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect(ids(window)).toEqual([marked[1]?.id]);
       expect(await messages.list({ environment: "other", limit: 10 })).toEqual([]);
+      // The start of an id, from its first group; a part of its end is not looked for.
+      const id = marked[1]?.id as string;
+      expect(
+        ids(await messages.list({ environment: "test", text: id.toUpperCase(), limit: 10 })),
+      ).toEqual([id]);
+      expect(
+        ids(await messages.list({ environment: "test", text: id.slice(0, 13), limit: 10 })),
+      ).toContain(id);
+      expect(
+        ids(await messages.list({ environment: "test", text: id.slice(20), limit: 10 })),
+      ).toEqual([]);
+    });
+
+    it("pages in the order of reception, whatever the order the files were recorded in", async () => {
+      const messages = new PgMessageRepository(api);
+      const at = (minute: number) => new Date(Date.parse("2031-01-01T00:00:00Z") + minute * 60_000);
+      // Recorded in this order, each later than all it gives: a connector had kept some back. Two
+      // came at the same moment.
+      const recorded = [5, 1, 4, 4, 2].map((minute, n) =>
+        message({
+          id: uuidv7(Date.parse("2031-06-01T00:00:00Z") + n),
+          fileName: `late-${minute}-${n}.edi`,
+          receivedAt: at(minute),
+        }),
+      );
+      for (const value of recorded) await messages.insert(value);
+      const names: (string | null)[] = [];
+      let before: string | undefined;
+      for (let page = 0; page < 5; page += 1) {
+        const [found] = await messages.list({
+          environment: "test",
+          text: "late-",
+          limit: 1,
+          before,
+        });
+        if (found === undefined) break;
+        names.push(found.fileName);
+        before = found.id;
+      }
+      expect(names).toEqual([
+        "late-5-0.edi",
+        "late-4-3.edi",
+        "late-4-2.edi",
+        "late-2-4.edi",
+        "late-1-1.edi",
+      ]);
+      // The message the page before stopped at is gone (retention): the time in its id stands for
+      // it, and nothing received before is skipped.
+      const gone = uuidv7(at(4.5).getTime());
+      const rest = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: gone,
+        limit: 10,
+      });
+      expect(rest.map((value) => value.fileName)).toEqual(names.slice(1));
+      // An id without a time, which no message ever had: from the newest, rather than nothing.
+      const other = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: "11111111-1111-4111-8111-111111111111",
+        limit: 10,
+      });
+      expect(other.map((value) => value.fileName)).toEqual(names);
     });
   });
 
