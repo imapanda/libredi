@@ -443,6 +443,30 @@ describe("limitRequests, and clients that leave or are slow", () => {
     expect(last.socket.destroyed).toBe(false);
   });
 
+  it("no longer counts a client that left, though its request is answered afterwards", async () => {
+    const { given, port, metric, handlers } = await setup({ ...one, slowClients: 2 });
+    let answered = 0;
+    handlers.handle = ({ request: incoming, response }) => {
+      yieldPlace(incoming);
+      incoming.resume();
+      // As a framework that answers 400 to a body cut in its middle.
+      response.once("close", () => {
+        response.statusCode = 400;
+        response.end("cut");
+        setImmediate(() => answered++);
+      });
+    };
+    for (let client = 1; client <= 6; client++) {
+      const sender = await raw(port);
+      sender.socket.write("POST /files HTTP/1.1\r\nhost: x\r\ncontent-length: 1000\r\n\r\nx");
+      await given(client);
+      sender.socket.destroy();
+      await until(() => answered === client);
+    }
+    expect(metric("libredi_http_clients_at_their_pace")).toBe(0);
+    expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBeNaN();
+  });
+
   it("gives back the place of a handler that never ends, though its answer was sent", async () => {
     const { given, port, handlers } = await setup({ ...one, answerTimeoutMs: 200 });
     handlers.handle = (entry) => {

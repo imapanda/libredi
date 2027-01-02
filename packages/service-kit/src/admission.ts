@@ -417,7 +417,9 @@ export function limitRequests<Class extends string>(
     reading?.set(request, paceOf(request.socket));
     // The whole answer is handed over: what remains is for the client to read it.
     response.once("prefinish", () => {
-      if (reading !== undefined) return;
+      // An answer written to a client that has left ends all the same, after the connection: nobody
+      // reads it.
+      if (reading !== undefined || closed) return;
       clients.add(request);
       answered = true;
       settle();

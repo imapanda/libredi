@@ -3,7 +3,7 @@ import { type AddressInfo, connect } from "node:net";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it, vi } from "vitest";
-import { buildApp } from "../app.ts";
+import { type AppOptions, buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
@@ -1328,7 +1328,11 @@ describe("downloads", () => {
     return { archive, state };
   }
 
-  async function setup(archive: IntakeArchive, limits: Partial<ApiLimits> = {}) {
+  async function setup(
+    archive: IntakeArchive,
+    limits: Partial<ApiLimits> = {},
+    options: AppOptions = {},
+  ) {
     const tokens = new TokenService(new InMemoryTokenRepository());
     const secrets = await Promise.all(
       ["first", "second", "third"].map(
@@ -1337,7 +1341,7 @@ describe("downloads", () => {
     );
     const intake = new IntakeService({ archive, endpoints: PARTNERS });
     const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
-    const app = buildApp({ tokens, intake, limits });
+    const app = buildApp({ tokens, intake, limits, ...options });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const { port } = app.server.address() as AddressInfo;
     const url = `http://127.0.0.1:${port}/messages/${message.id}/content`;
@@ -1445,6 +1449,26 @@ describe("downloads", () => {
       expect(state.open).toBe(1);
       letGo();
       await vi.waitFor(() => expect(state.open).toBe(0));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("sends as many files at once as the operator says", async () => {
+    const { archive } = largeFiles(50);
+    const downloadsAtOnce = CONCURRENT_DOWNLOADS + 1;
+    const { app, get, stalled } = await setup(archive, {}, { downloadsAtOnce });
+    try {
+      const sockets = [];
+      for (let n = 0; n < downloadsAtOnce; n++) {
+        const { socket, start } = await stalled(Math.floor(n / CONCURRENT_DOWNLOADS_PER_TOKEN));
+        expect(start).toContain("HTTP/1.1 200");
+        sockets.push(socket);
+      }
+      const more = await get(2);
+      expect(more.status).toBe(503);
+      expect(((await more.json()) as { detail: string }).detail).toContain("This replica sends");
+      for (const socket of sockets) socket.destroy();
     } finally {
       await app.close();
     }

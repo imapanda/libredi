@@ -310,6 +310,8 @@ export function registerMessageRoutes(
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
   downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
+  /** Files this replica sends at once: the places of its class (admission.ts). */
+  downloadsAtOnce = CONCURRENT_DOWNLOADS,
 ): void {
   // When each partner's refusals for each reason were last noted (#398).
   const noted = new Map<string, number>();
@@ -322,7 +324,7 @@ export function registerMessageRoutes(
   // The files this replica is receiving, and those it is sending.
   const uploads = new Places(CONCURRENT_UPLOADS, CONCURRENT_UPLOADS_PER_TOKEN);
   const downloads = new Places(
-    CONCURRENT_DOWNLOADS,
+    downloadsAtOnce,
     CONCURRENT_DOWNLOADS_PER_TOKEN,
     downloadTimeoutMs,
   );
