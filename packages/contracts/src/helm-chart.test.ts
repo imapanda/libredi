@@ -505,6 +505,23 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     ).toBe("limits.cpu");
   });
 
+  it("tells the garbage collector of the connectors a limit under that of the container", () => {
+    const given = env("minimal", "connectors").filter((v) => v.name === "GOMEMLIMIT");
+    expect(given.map((v) => v.value)).toEqual([
+      compose.services["connectors"]?.environment?.["GOMEMLIMIT"],
+    ]);
+    const limit = workloads(objects("minimal")).find((w) => w.component === "connectors")?.pod
+      .containers[0]?.resources?.limits.memory;
+    expect(mebibytes(given[0]?.value?.replace("MiB", "Mi"))).toBeLessThan(mebibytes(limit));
+    // Another limit has another value, once: Kubernetes takes the last of two.
+    const own = template(["minimal.yaml"], { connectors: { env: { GOMEMLIMIT: "400MiB" } } });
+    expect(
+      workloads(own)
+        .find((w) => w.component === "connectors")
+        ?.pod.containers[0]?.env?.filter((v) => v.name === "GOMEMLIMIT"),
+    ).toEqual([{ name: "GOMEMLIMIT", value: "400MiB" }]);
+  });
+
   it("asks the api for the readiness of its database, where the database is", () => {
     const api = workloads(objects("full")).find((w) => w.component === "api");
     expect(api?.pod.containers[0]?.readinessProbe?.httpGet.path).toBe("/readyz");
@@ -875,15 +892,15 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     expect(operations).toContain("| An api replica | Up to 10,");
     expect(operations).toContain("The deliver concurrency + 4 (8 by default,");
     expect(operations).toContain(
-      "2 for the stored secrets; and one for each endpoint being polled",
+      "2 for the stored secrets; and 1 for the leases of the endpoints it polls, however many: 11 by default",
     );
   });
 
   it("refuses more replicas than PostgreSQL has connections for", () => {
-    // 200 less 3, for (n + 2) workers of 12, 4 apis of 10 and 4 connectors of 10.
+    // 200 less 3, for (n + 2) workers of 12, 4 apis of 10 and 4 connectors of 11.
     const workers = (replicas: number) => refusal({ worker: { replicas } });
     expect(workers(7)).toBe("accepted");
-    expect(workers(8)).toMatch(/take 200 connections and PostgreSQL has 197/);
+    expect(workers(8)).toMatch(/take 204 connections and PostgreSQL has 197/);
     // The most replicas of an autoscaler count, not those it starts with.
     const scaled = (values: object, maxConnections = 200) =>
       refusal({
@@ -891,10 +908,10 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
         worker: { autoscaling: { enabled: true, maxReplicas: 7 }, ...values },
       });
     expect(scaled({})).toBe("accepted");
-    expect(scaled({}, 190)).toMatch(/take 189 connections and PostgreSQL has 187/);
-    expect(scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 8 } })).toMatch(/take 225 connections/);
+    expect(scaled({}, 190)).toMatch(/take 193 connections and PostgreSQL has 187/);
+    expect(scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 8 } })).toMatch(/take 229 connections/);
     expect(
-      scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 4, LIBREDI_WORKER_NOTIFY: "off" } }, 175),
+      scaled({ env: { LIBREDI_WORKER_CONCURRENCY: 4, LIBREDI_WORKER_NOTIFY: "off" } }, 178),
     ).toBe("accepted");
     // What the chart offers fits what it asks of PostgreSQL.
     const on = { autoscaling: { enabled: true } };

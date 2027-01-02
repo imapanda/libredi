@@ -5,6 +5,12 @@
 {{ include "libredi.secretEnv" (dict "root" . "name" "CONNECTORS_API_SECRET" "optional" true) }}
 {{ include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_SEAL_PRIVATE_KEYS" "optional" true) }}
 {{ include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_SEAL_PUBLIC_KEY" "optional" true) }}
+{{- if not (hasKey .Values.connectors.env "GOMEMLIMIT") }}
+# As in compose.yaml, for the limit of memory of values.yaml: under it, so that the garbage collector
+# works harder before the container is stopped. Another limit needs another value in connectors.env.
+- name: GOMEMLIMIT
+  value: 200MiB
+{{- end }}
 {{- include "libredi.metricsEnv" . }}
 {{- include "libredi.extraEnv" .Values.connectors.env }}
 {{- end -}}

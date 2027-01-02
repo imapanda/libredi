@@ -149,6 +149,7 @@ web:
 
 connectors:
   replicas: 2
+  # LOG_LEVEL, and GOMEMLIMIT (200MiB): about 80 % of the limit of memory, when you change it.
   env: {}
   # connectors.json (docs/connectors.md), which holds no secret: they are named by file under
   # /etc/libredi/secrets, or stored sealed by the api.
@@ -168,7 +169,7 @@ connectors:
   autoscaling:
     enabled: false
     minReplicas: 2
-    maxReplicas: 4
+    maxReplicas: 3
     jobsPerReplica: 20
   resources:
     requests: { cpu: 50m, memory: 64Mi }

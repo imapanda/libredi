@@ -642,7 +642,7 @@
           "type": "object",
           "description": "Settings that are not secret. A name that is not listed here is refused.",
           "propertyNames": {
-            "enum": ["LOG_LEVEL"]
+            "enum": ["LOG_LEVEL", "GOMEMLIMIT"]
           },
           "additionalProperties": {
             "type": ["string", "number", "boolean"]

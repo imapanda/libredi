@@ -26,14 +26,12 @@ workers because jobs wait is how one gets there.
 {{- $listeners := ternary 6 8 (eq (toString (default "on" (index $worker.env "LIBREDI_WORKER_NOTIFY"))) "off") -}}
 {{- $perWorker := add (int (default 4 (index $worker.env "LIBREDI_WORKER_CONCURRENCY"))) $listeners -}}
 {{- $perApi := int (default 10 (index .Values.api.env "LIBREDI_API_DATABASE_CONNECTIONS")) -}}
-{{- $perConnectors := add (int (default 4 $deliver.concurrency)) 6 -}}
-{{- $polled := 0 -}}
-{{- range .Values.connectors.config.endpoints }}{{ if .poll }}{{ $polled = add1 $polled }}{{ end }}{{ end -}}
+{{- /* 4 for the deliveries and the files set aside, 2 for the stored secrets, 1 for the leases. */ -}}
+{{- $perConnectors := add (int (default 4 $deliver.concurrency)) 7 -}}
 {{- $needed := add
       (mul (include "libredi.peakReplicas" $worker | int) $perWorker)
       (mul (include "libredi.peakReplicas" .Values.api | int) $perApi)
       (mul (include "libredi.peakReplicas" .Values.connectors | int) $perConnectors)
-      $polled
       (ternary 5 0 .Values.sftpGateway.enabled)
       (ternary 1 0 .Values.worker.autoscaling.enabled)
       (ternary 1 0 .Values.connectors.autoscaling.enabled) -}}
