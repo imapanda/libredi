@@ -1,4 +1,5 @@
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
+import { parseMessages, readContrl } from "@libredi/edifact";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PARTNER_GLN, PostgresPipeline } from "./testing.ts";
 
@@ -41,6 +42,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the interchanges of a replayed file",
     const changed = text.replace("PO-0100", "PO-0100B");
     expect(changed).not.toBe(text);
     return new TextEncoder().encode(changed);
+  };
+  const recipientOf = (bytes: Uint8Array) => {
+    for (const { interchange } of parseMessages(bytes)) return interchange.unb?.text(3, 1) ?? "";
+    return "";
   };
   const end = async (id: string) => {
     const { rows } = await pipeline.owner.query(
@@ -98,19 +103,94 @@ describe.skipIf(TEST_DATABASE_URL === "")("the interchanges of a replayed file",
     expect(await end(await received(await corrected("IC000904")))).toEqual(["duplicate", replay]);
   });
 
+  it("are not processed by another replay either, when the first was a duplicate of a copy", async () => {
+    const first = await refused(await pipeline.order("IC000908"));
+    const copy = await received(await corrected("IC000908"));
+    expect(await end(await replayed(first))).toEqual(["duplicate", copy]);
+    // Nobody said that its orders are new: it is the original that is replayed again.
+    expect(await end(await replayed(first))).toEqual(["duplicate", copy]);
+  });
+
+  it("are answered once: a replay says nothing of what a copy holds", async () => {
+    const first = await refused(await pipeline.order("IC000909"));
+    const copy = await received(await corrected("IC000909"));
+    const replay = await replayed(first);
+    expect((await end(replay))[0]).toBe("duplicate");
+    expect([
+      await pipeline.contrls(first),
+      await pipeline.contrls(copy),
+      await pipeline.contrls(replay),
+    ]).toMatchObject([[], { length: 1 }, []]);
+  });
+
+  it("fail the replay whose file holds new ones beside one received since", async () => {
+    const both = async () => {
+      const [one, two] = await Promise.all(
+        ["IC000910", "IC000911"].map(async (reference) =>
+          new TextDecoder().decode(await pipeline.order(reference)),
+        ),
+      );
+      const [header] = /^UNA[^U]*/.exec(two as string) ?? [""];
+      return new TextEncoder().encode(`${one}${(two as string).slice(header.length)}`);
+    };
+    const first = await refused(await both());
+    const copy = await received(await corrected("IC000911"));
+    const replay = await replayed(first);
+    expect((await pipeline.message(replay)).code).toBe("INTERCHANGE_RECEIVED_ALREADY");
+    expect((await pipeline.message(copy)).state).toBe("mapped");
+    // The partner has the answer of its copy, and hears only of the other interchange.
+    const answers = (await pipeline.contrls(replay)).flatMap(
+      (contrl) => readContrl(contrl).acknowledgements,
+    );
+    expect(answers.map((a) => `${a.reference} ${a.outcome}`)).toEqual(["IC000910 rejected"]);
+  });
+
   it("are processed by both replays read at the same moment, and held by one", async () => {
     const first = await refused(await pipeline.order("IC000905"));
-    const replays = [await pipeline.replay(first), await pipeline.replay(first)];
-    await Promise.all([pipeline.run(), pipeline.run()]);
-    expect(await Promise.all(replays.map(async (id) => (await end(id))[0]))).toEqual([
-      "mapped",
-      "mapped",
-    ]);
+    // The first replay, in the hands of another replica: its interchange is claimed, not committed.
+    const one = await pipeline.replay(first, { start: false });
+    const other = await pipeline.worker.connect();
+    try {
+      await other.query("BEGIN");
+      await pipeline.store.earlierReadings(other, one);
+      await other.query("SELECT api.try_transition($1, 'received', 'parsed', 'worker')", [one]);
+      const key = {
+        sender: PARTNER_GLN,
+        senderQualifier: "14",
+        recipient: recipientOf(await pipeline.order("IC000905")),
+        recipientQualifier: "14",
+        reference: "IC000905",
+      };
+      expect(await pipeline.store.claimInterchanges(other, one, [key])).toEqual([]);
+      const second = replayed(first);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await other.query("COMMIT");
+      expect(await end(await second)).toEqual(["mapped", null]);
+      const { rows } = await pipeline.owner.query(
+        "SELECT replay FROM api.interchanges WHERE message_id = ANY ($1) ORDER BY id",
+        [[one, await second]],
+      );
+      expect(rows.map((row) => row["replay"])).toEqual([false, true]);
+    } finally {
+      other.release();
+    }
+  });
+
+  it("are claimed by a replay whose original retention removed", async () => {
+    const first = await refused(await pipeline.order("IC000912"));
+    // Without the versions chosen for it, which a replay cannot keep alone before 0041.
     const { rows } = await pipeline.owner.query(
-      "SELECT replay FROM api.interchanges WHERE message_id = ANY ($1) ORDER BY replay",
-      [replays],
+      `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of)
+        SELECT environment_id, direction, partner_id, flow_id, file_sha256, 'again', id FROM api.messages WHERE id = $1
+        RETURNING id, encode(file_sha256, 'hex') AS sha256`,
+      [first],
     );
-    expect(rows.map((row) => row["replay"])).toEqual([false, true]);
+    await pipeline.owner.query("DELETE FROM api.messages WHERE id = $1", [first]);
+    const replay = String(rows[0]?.id);
+    await pipeline.send("messages", "message.parse", replay, { fileSha256: rows[0]?.sha256 });
+    await pipeline.run();
+    expect(await end(replay)).toEqual(["mapped", null]);
+    expect(await end(await received(await corrected("IC000912")))).toEqual(["duplicate", replay]);
   });
 
   it("are processed by the replay of a duplicate, which somebody found to be new", async () => {

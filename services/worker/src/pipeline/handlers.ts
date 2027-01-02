@@ -737,7 +737,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * every interchange of it is rejected, with the messages at fault.
    *
    * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
-   * partner, which sent it once, had its CONTRL ({@link answeredBefore}).
+   * partner, which sent it once, had its CONTRL ({@link answeredBefore}). Nor does a replay answer
+   * an interchange that another message of the partner holds: that message answered it, and a CONTRL
+   * that rejects the same reference as a duplicate would seem to take the first back.
    */
   async function answer(
     job: Job,
@@ -757,9 +759,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // An interchange received already is refused with 26, duplicate detected.
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
+    const unanswered = (interchange: InterchangeSummary) =>
+      isAcknowledgement(interchange) ||
+      (message.replayOf !== undefined && repeated?.has(interchange.index + 1) === true);
     // First without numbers: only the interchanges that will be answered take one.
-    const answers = (given: Acknowledged) =>
-      given.contrl !== null && !isAcknowledgement(given.summary);
+    const answers = (given: Acknowledged) => given.contrl !== null && !unanswered(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
@@ -777,7 +781,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     let given = 0;
     const answered = acknowledge(bytes, {
       reference: (interchange) =>
-        isAcknowledgement(interchange) ? "PROVISIONAL" : (references[given++] as string),
+        unanswered(interchange) ? "PROVISIONAL" : (references[given++] as string),
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
       test: isTest(message),

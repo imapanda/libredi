@@ -98,15 +98,19 @@ export class MemoryMessageStore implements MessageStore {
    */
   readonly interchanges = new Map<string, string>();
 
-  /** A replay, of which another message of the same file holds the interchanges, or is a duplicate. */
+  /** A replay whose interchanges another message of its file holds, or that repeats a duplicate. */
   #heldByItsFile(replay: StoredMessage): boolean {
     if (replay.replayOf === undefined) return false;
+    let repeated = this.messages.get(replay.replayOf);
+    for (; repeated !== undefined; repeated = this.messages.get(repeated.replayOf ?? "")) {
+      if (repeated.state === "duplicate") return true;
+    }
     const holders = new Set(this.interchanges.values());
     return [...this.messages.values()].some(
       (other) =>
         other.id !== replay.id &&
         this.#firstOf(other) === this.#firstOf(replay) &&
-        (other.state === "duplicate" || holders.has(other.id)),
+        holders.has(other.id),
     );
   }
 

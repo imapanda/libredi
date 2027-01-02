@@ -639,10 +639,13 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   compare each with its original; replay those that are new, and ask the partner to number its
   interchanges on from where it was. The replay of a duplicate claims nothing: replay each such
   message once. A later copy from the partner is a duplicate of the first original, still.
-- **A replay of a file that failed its checks** claims its interchanges, as the file did not. If the
-  partner also sent it again, corrected, the first of the two to be read is processed, and the other
-  is its `duplicate`: one order for the ERP. A replay of a file that was processed claims nothing,
-  and is processed again, as asked.
+- **A replay of a file that failed its checks** claims its interchanges, which the file itself did
+  not do. If the partner also sent it again, corrected, the worker processes the one it reads first,
+  and the other is its `duplicate`: one order for the ERP. So look at the partner's copy before you
+  replay: it may hold a correction that the first file has not. Once a replay is processed, tell the
+  partner not to send the file again: a copy would be answered as a duplicate (26).
+- **A replay of a file that was processed**, by itself or by another replay, claims nothing and is
+  processed again, as asked: the ERP receives its orders each time.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
   only a file that reached that endpoint can claim that partner's references, and no other partner
