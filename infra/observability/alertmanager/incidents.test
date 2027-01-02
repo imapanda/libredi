@@ -13,6 +13,7 @@ incident The database is down for an hour
   holds LibrediMessagesStuck environment=production state=parsed
   holds LibrediProbeFailing
   holds LibrediEndpointNotPolled endpoint=partner-a environment=production
+  holds LibrediPitrNotChecked
 
 incident The volume of the database is full, and PostgreSQL stops
   tells LibrediStorageAlmostFull volume=database

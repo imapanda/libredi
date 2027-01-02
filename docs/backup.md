@@ -312,7 +312,10 @@ to time: the drill is the procedure of this page, written down.
 
 ## Not yet
 
-Point-in-time recovery (continuous archiving of PostgreSQL), the files partners leave in the SFTP
+The files partners leave in the SFTP
 gateway before Libredi takes them (its `sftpgo-data` volume: they are in the archive once taken),
 and an archive kept in a Docker volume rather than a folder of the host. A hosted PostgreSQL has its
 own backups.
+
+Between two backups, what came in is at risk: [point-in-time recovery](point-in-time-recovery.md)
+archives the log of PostgreSQL as it is written, and brings that down to a minute or two.

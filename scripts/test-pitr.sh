@@ -1,0 +1,531 @@
+#!/bin/sh
+# Tests point-in-time recovery (compose.pitr.yaml, scripts/pitr-*.sh) against a real PostgreSQL: an
+# installation of its own, of which only the database runs, its repository on another file system,
+# and an S3-compatible server for the bucket (versitygw, as scripts/test-archive-s3.sh). Rows are
+# written, the database is damaged, destroyed or cut from its repository, and every recovery must
+# bring back exactly the rows of its time. All of it is removed at the end.
+#
+#   scripts/test-pitr.sh            PITR_TEST_KEEP=1 keeps the installation to look at
+#
+# Needs Docker Compose, ssh-keygen and a /dev/shm of 200 MB.
+set -eu
+
+cd "$(dirname "$0")/.."
+project="libredi-pitr-test-$$"
+work=$(mktemp -d)
+dir="$work/$project"
+# In memory: another file system than the volume of the database, as the guide asks for.
+shm=$(mktemp -d "/dev/shm/$project.XXXXXX")
+repository="$shm/pitr"
+s3="$project-s3"
+network="$project-s3"
+s3_image="versity/versitygw:v1.10.0@sha256:89cad13cc981986ee284cbafea4613f9533ce6fd5f37a2c96c4c4fb8adb3a316"
+
+in_dir() { (cd "$dir" && "$@"); }
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "--- the last lines of PostgreSQL's log:" >&2
+    in_dir docker compose logs --no-color --tail 25 postgres >&2 2>/dev/null || true
+  fi
+  if [ -n "${PITR_TEST_KEEP:-}" ]; then
+    echo "Kept: $dir and $shm"
+    exit "$status"
+  fi
+  in_dir docker compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+  docker rm --force --volumes "$s3" >/dev/null 2>&1 || true
+  docker network rm "$network" >/dev/null 2>&1 || true
+  chmod -R u+rwX "$shm" 2>/dev/null || true
+  # The files that PostgreSQL wrote belong to the user of its image.
+  docker run --rm --network none --user 0:0 --volume "$shm:/shm" --entrypoint sh "${image:-libredi-postgres:db-test}" \
+    -c 'rm -rf /shm/*' >/dev/null 2>&1 || true
+  rm -rf "$shm" "$work"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+ok() { echo "ok: $*"; }
+die() {
+  echo "FAILED: $*" >&2
+  exit 1
+}
+sql() {
+  in_dir docker compose exec -T postgres psql --username=libredi --dbname=libredi --quiet \
+    --tuples-only --no-align --set ON_ERROR_STOP=1 --command "$1" </dev/null
+}
+# What a command says when it must fail: `refused <text it must say> <command...>`.
+refused() {
+  text=$1
+  shift
+  if in_dir "$@" >"$work/out" 2>&1; then
+    cat "$work/out" >&2
+    die "this should have been refused ($text): $*"
+  fi
+  grep -qF -e "$text" "$work/out" || { cat "$work/out" >&2; die "not refused for this reason: $text"; }
+}
+must() {
+  in_dir "$@" >"$work/out" 2>&1 || { cat "$work/out" >&2; die "$*"; }
+}
+up() { must docker compose up --detach --wait --no-deps postgres; }
+# Waits until a command succeeds, for 60 s at most.
+wait_for() {
+  what=$1
+  shift
+  tries=0
+  until "$@" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 120 ] || die "waited for $what"
+    sleep 0.5
+  done
+}
+write() { sql "INSERT INTO probe (id) SELECT generate_series($1, $2)"; }
+# The rows, as `count min max`: exact, whatever came back.
+rows() { sql "SELECT count(*) || ' ' || coalesce(min(id), 0) || ' ' || coalesce(max(id), 0) FROM probe"; }
+expect_rows() {
+  found=$(rows)
+  [ "$found" = "$1" ] || die "$2: the rows are '$found', not '$1'"
+  ok "$2: exactly the rows $1"
+}
+counter() { sql "SELECT c.next_value FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id WHERE c.kind = 'interchange' AND p.name = 'Sample Retail'"; }
+clock() { sql "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"; }
+archived() { [ "$(sql "SELECT coalesce(last_archived_wal, '') >= '$1' FROM pg_stat_archiver")" = t ]; }
+# Closes the file of the log that is open, and waits until it is in the repository.
+close_log() {
+  closed=$(sql "SELECT pg_walfile_name(pg_switch_wal())")
+  wait_for "$closed in the repository" test -e "$repository/$(system)/wal/$closed.zst.age"
+}
+system() { sql "SELECT system_identifier FROM pg_control_system()"; }
+
+# --- An installation, of which only the database runs ----------------------------------------------
+mkdir -p "$dir" "$repository" "$work/keys"
+cp -R compose.yaml compose.pitr.yaml .env.example scripts infra "$dir/"
+mkdir -p "$dir/services/connectors"
+cp services/connectors/connectors.compose.json "$dir/services/connectors/"
+chmod 2770 "$repository"
+must sh scripts/init-env.sh
+ssh-keygen -q -t ed25519 -N '' -C test -f "$work/keys/sign"
+ssh-keygen -q -t ed25519 -N '' -C other -f "$work/keys/other"
+cat >>"$dir/.env" <<ENV
+COMPOSE_PROJECT_NAME=$project
+COMPOSE_FILE=compose.yaml:compose.pitr.yaml
+LIBREDI_PITR_PATH=$repository
+LIBREDI_PITR_RECIPIENTS=$work/keys/recipients.txt
+LIBREDI_PITR_ARCHIVE_TIMEOUT=3
+ENV
+touch "$work/keys/recipients.txt"
+must docker compose build --quiet postgres
+image=$(in_dir docker compose config --images postgres)
+for key in identity wrong; do
+  docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$work/keys:/keys" \
+    --entrypoint age-keygen "$image" -o "/keys/$key.txt" 2>/dev/null
+done
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$work/keys:/keys:ro" \
+  --entrypoint age-keygen "$image" -y /keys/identity.txt >"$work/keys/recipients.txt"
+up
+# The schema of Libredi, for the counters of references.
+for migration in packages/db/migrations/*.sql; do
+  { echo "BEGIN;"; cat "$migration"; echo "COMMIT;"; } | in_dir docker compose exec -T postgres psql \
+    --username=libredi --dbname=libredi --quiet --set ON_ERROR_STOP=1 >/dev/null 2>"$work/out" ||
+    { cat "$work/out" >&2; die "the migration $migration"; }
+done
+sql "CREATE TABLE probe (id bigint PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), text text NOT NULL DEFAULT 'a-marker-that-must-not-be-readable')"
+sql "INSERT INTO api.environments (key, name, is_production) VALUES ('sample', 'Sample', false) ON CONFLICT DO NOTHING"
+sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Retail' FROM api.environments WHERE key = 'sample'"
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, id, 'interchange', 901, 'IC', 6 FROM api.partners"
+# A partner that will be sent interchanges, and has no counter yet.
+sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Without Counter' FROM api.environments WHERE key = 'sample'"
+sql "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) SELECT environment_id, id, 'Invoices', 'outbound', 'INVOIC', 'D.96A' FROM api.partners WHERE name = 'Sample Without Counter'"
+[ "$(sql "SELECT count(*) FROM api.reference_counters")" = 1 ] || die "the counter of the test"
+# And one whose counter has two digits.
+narrow=$(sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Narrow' FROM api.environments WHERE key = 'sample' RETURNING id")
+mkdir -p "$dir/data/archive/objects"
+
+signer="--signer $work/keys/sign.pub"
+identity="--identity $work/keys/identity.txt"
+sign="--sign-key $work/keys/sign"
+
+# --- Before the first base backup --------------------------------------------------------------------
+refused "there is no base backup" scripts/pitr-check.sh
+ok "without a base backup, the check says that nothing can be recovered"
+
+must scripts/pitr-base.sh --sign-key "$work/keys/sign"
+first_system=$(system)
+must scripts/pitr-check.sh --metrics "$work"
+grep -q '^libredi_pitr_gap 0$' "$work/libredi_pitr.prom" || die "the metrics of the check"
+ok "with one, the check is quiet"
+[ "$(find "$repository/$first_system/base" -name base.tar.zst.age | wc -l)" = 1 ] || die "one base backup"
+
+# --- A mistake, and back to the second before it -----------------------------------------------------
+write 1 100
+sql "UPDATE api.reference_counters SET next_value = 950"
+sleep 1
+before_mistake=$(clock)
+sleep 1
+write 101 200
+sql "UPDATE api.reference_counters SET next_value = 977"
+# A partner made since, which was sent interchanges: the recovery forgets it, and must say so.
+sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Later' FROM api.environments WHERE key = 'sample'"
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, id, 'interchange', 42, 'SL', 4 FROM api.partners WHERE name = 'Sample Later'"
+sql "DELETE FROM probe WHERE id <= 50"
+sleep 1
+after_mistake=$(clock)
+sleep 1
+sql "ALTER TABLE api.reference_counters RENAME TO counters_aside"
+sleep 1
+without_counters=$(clock)
+sleep 1
+sql "ALTER TABLE api.counters_aside RENAME TO reference_counters"
+# A base backup in the history that the recovery will leave.
+must scripts/pitr-base.sh --sign-key "$work/keys/sign"
+abandoned=$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
+close_log
+if grep -rqa "a-marker-that-must-not-be-readable" "$repository"; then die "the repository holds rows in the clear"; fi
+ok "nothing in the repository can be read without the private key"
+
+# shellcheck disable=SC2086 # options without spaces
+{
+  refused "a time with its zone" scripts/pitr-restore.sh --to "2030-01-01 10:00:00" $signer $identity --no-advance
+  refused "is in the future" scripts/pitr-restore.sh --to "2130-01-01T10:00:00Z" $signer $identity --no-advance
+  refused "a recovery can go back to" scripts/pitr-restore.sh --to "2026-01-01T10:00:00Z" $signer $identity --no-advance
+  refused "would be given again" scripts/pitr-restore.sh --to "$before_mistake" $signer $identity
+  refused "are in no list signed" scripts/pitr-restore.sh --to "$before_mistake" $signer $identity --no-advance
+  refused "holds no base backup of the database" scripts/pitr-restore.sh --to "$before_mistake" --signer "$work/keys/other.pub" $identity --no-advance
+  refused "nothing was changed" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering
+  expect_rows "150 51 200" "a recovery that was refused, or not confirmed, changes nothing"
+  refused "the wrong private key" scripts/pitr-restore.sh --to "$before_mistake" $signer $sign --identity "$work/keys/wrong.txt" --no-advance --yes
+  up
+  expect_rows "150 51 200" "a recovery that fails leaves the database as it was"
+  refused "the counters could not be moved" scripts/pitr-restore.sh --to "$without_counters" $signer $sign $identity --advance-numbering 5 --yes
+  up
+  expect_rows "150 51 200" "a recovery that fails at its last step leaves the database as it was"
+  [ ! -e "$repository/$first_system/timelines/00000002.history" ] || die "a recovery that failed left a history behind, which the next one would follow"
+  ok "and leaves no history behind, which the next recovery would follow"
+  must scripts/pitr-restore.sh --to "$before_mistake" $signer $sign $identity --keep-numbering --yes
+}
+cp "$work/out" "$work/said"
+expect_rows "100 1 100" "recovered to the second before the mistake"
+grep -q "(Sample Later) is not kept.*start it at SL0042" "$work/said" || { cat "$work/said" >&2; die "the counter that is lost is not said"; }
+ok "the counter of a partner made since is said, with the reference to start again from"
+[ "$(counter)" = 977 ] || die "the counter is at $(counter), not at 977, where partners know it"
+ok "the numbering goes on from what was sent (977), not from the time recovered (950)"
+[ "$(sql "SELECT timeline_id FROM pg_control_checkpoint()")" = 2 ] || die "a new timeline"
+# shellcheck disable=SC2016 # expanded in the container
+in_dir docker compose exec -T postgres sh -c 'ls -d "$PGDATA".before-pitr-*' </dev/null >/dev/null ||
+  die "the database of before is kept"
+ok "the database of before the recovery is kept beside it"
+wait_for "the history of the new timeline" test -e "$repository/$first_system/wal/00000002.history.zst.age"
+
+# What was written since the recovery, and what was there before it: each time in its own history.
+write 301 310
+close_log
+later=$(clock)
+sleep 1
+sql "SELECT pg_current_xact_id()" >/dev/null
+close_log
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$after_mistake" $signer $sign $identity --keep-numbering --yes
+expect_rows "150 51 200" "recovered to a time of the history that was left: what people saw then"
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$later" $signer $sign $identity --keep-numbering --yes
+expect_rows "110 1 310" "recovered to a time after the first recovery, from a base backup of before it"
+
+# The clean-up, with base backups of several histories: none that is kept may lose its log.
+must scripts/pitr-base.sh --sign-key "$work/keys/sign" --keep 2
+[ -d "$abandoned" ] || die "the base backup of the history that was left went before its time"
+must scripts/pitr-base.sh --prune --keep 2
+[ "$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 3 ] || die "--prune removed what --keep 2 had left, or took one more"
+write 311 320
+sleep 1
+between=$(clock)
+sleep 1
+write 321 330
+close_log
+must scripts/pitr-base.sh --sign-key "$work/keys/sign" --keep 2
+[ ! -d "$abandoned" ] || die "the base backup of the history that was left is still there"
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --to "$between" $signer $sign $identity --keep-numbering --yes
+expect_rows "120 1 320" "after the clean-up, recovered from the oldest base backup that is left"
+
+# A server that hangs, which neither answers nor stops: it must be gone before its folder is changed.
+write 331 340
+close_log
+must docker compose kill --signal STOP postgres
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance --yes
+expect_rows "130 1 340" "recovered while the database in use hung"
+[ "$(in_dir docker compose ps --quiet postgres | wc -l)" = 1 ] || die "one server, and one only"
+
+# --- The volume lost: everything but the last seconds -------------------------------------------------
+sql "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, width) SELECT environment_id, id, 'interchange', 90, 2 FROM api.partners WHERE id = $narrow"
+close_log
+: >"$work/committed"
+(
+  n=1000
+  while [ ! -e "$work/stop" ]; do
+    n=$((n + 1))
+    sql "INSERT INTO probe (id) VALUES ($n) RETURNING id || ' ' || extract(epoch FROM at)" >>"$work/committed" 2>/dev/null || break
+  done
+) &
+writer=$!
+# As from cron, but every 3 s: just after a start, PostgreSQL does not close its log by itself.
+for _ in 1 2 3 4; do
+  sleep 3
+  in_dir scripts/pitr-check.sh >/dev/null 2>&1 || true
+done
+sleep 2
+in_dir docker compose kill --signal KILL postgres >/dev/null 2>&1
+lost_at=$(date +%s.%N)
+touch "$work/stop"
+wait "$writer" || true
+must docker compose down --volumes
+up
+[ "$(system)" != "$first_system" ] || die "a new database has an identifier of its own"
+# shellcheck disable=SC2086
+refused "is not the one that is recovered" scripts/pitr-restore.sh --latest $signer $sign $identity --keep-numbering --yes
+ok "the counters of another database are not taken for those of the one that is recovered"
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --yes
+grep -q "these counters are past their width.*interchange of the partner $narrow" "$work/out" || { cat "$work/out" >&2; die "a counter past its width is not said"; }
+ok "a counter that the advance puts past its width is said"
+found=$(sql "SELECT max(id) FROM probe")
+last=$(grep -E '^[0-9]+ [0-9.]+$' "$work/committed" | tail -n 1 | cut -d' ' -f1)
+[ "$(sql "SELECT count(*) FROM probe WHERE id > 1000")" = $((found - 1000)) ] || {
+  cat "$work/out" "$work/committed" >&2
+  die "rows are missing before the last one recovered ($found)"
+}
+window=$(awk -v id="$found" -v lost="$lost_at" '$1 == id { printf "%.1f", lost - $2 }' "$work/committed")
+[ -n "$window" ] || die "the last row recovered, $found, is not one that was written"
+[ "$(awk -v w="$window" 'BEGIN { print (w < 10) }')" = 1 ] || die "the recovery ends $window s before the loss: more than the 3 s between two checks and the time to archive"
+ok "the volume destroyed while it was written to: rows up to $found of $last came back, all of them; the recovery ends $window s before the loss (a check every 3 s)"
+[ "$(counter)" = 1027 ] || die "the counter is at $(counter), not 977 + 50"
+[ "$(sql "SELECT next_value FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id WHERE p.name = 'Sample Without Counter'")" = 51 ] ||
+  die "a partner that had no counter yet starts again at 1"
+ok "the numbering moved 50 past the end of the log"
+
+# --- The bucket -------------------------------------------------------------------------------------------
+docker network create "$network" >/dev/null
+docker run --detach --name "$s3" --network "$network" --env ROOT_ACCESS_KEY=libredi \
+  --env ROOT_SECRET_KEY=libredi-secret --tmpfs /data "$s3_image" posix /data >/dev/null
+(
+  umask 077
+  cat >"$work/bucket.env" <<ENV
+LIBREDI_PITR_BUCKET=pitr/installation
+RCLONE_CONFIG_PITR_TYPE=s3
+RCLONE_CONFIG_PITR_PROVIDER=Other
+RCLONE_CONFIG_PITR_ENDPOINT=http://$s3:7070
+RCLONE_CONFIG_PITR_REGION=us-east-1
+RCLONE_CONFIG_PITR_ACCESS_KEY_ID=libredi
+RCLONE_CONFIG_PITR_SECRET_ACCESS_KEY=libredi-secret
+ENV
+)
+export LIBREDI_PITR_BUCKET_NETWORK="$network"
+# A file the gateway archives, and the same copied after it.
+object() {
+  hash=$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)
+  folder="$dir/data/archive/objects/$(echo "$hash" | cut -c1-2)/$(echo "$hash" | cut -c3-4)"
+  mkdir -p "$folder"
+  printf '%s' "$1" >"$folder/$hash"
+}
+object "a fictitious order"
+# shellcheck disable=SC2086
+refused "the copy to the bucket failed" scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
+ok "a bucket that refuses the copy is said"
+docker exec "$s3" mkdir /data/pitr
+# The run every minute opens the folders that changed, and no other, however large the archive is: one
+# that cannot be opened, and did not change since, is not in its way.
+closed=$(dirname "$(find "$dir/data/archive/objects" -type f)")
+chmod 000 "$closed"
+sleep 1
+touch "$repository/lists/.archived"
+sleep 1
+object "another fictitious order"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
+chmod 750 "$closed"
+ok "the run every minute opens only the folders of the archive that changed"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --archive ./data/archive --bucket "$work/bucket.env"
+chmod 644 "$work/bucket.env"
+refused "others can read it" scripts/pitr-copy.sh --fetch "$work" --bucket "$work/bucket.env"
+chmod 600 "$work/bucket.env"
+
+# A rule of the bucket removed what is old: the histories, which every later recovery reads, are
+# written again every day.
+bucket() { docker exec "$s3" sh -c "cd /data/pitr/installation && $1"; }
+bucket "ls $first_system/timelines/00000002.history $first_system/wal/00000002.history.zst.age >/dev/null" || die "the histories are not in the bucket"
+bucket "rm -f $first_system/timelines/* $first_system/wal/*.history.*"
+touch -d '2 days ago' "$repository/lists/.histories"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --bucket "$work/bucket.env"
+bucket "ls $first_system/timelines/00000002.history $first_system/wal/00000002.history.zst.age $first_system/wal/00000002.history.sha256 >/dev/null" ||
+  die "the histories that the bucket had removed are not written again"
+ok "the histories of the database outlive the rule of a bucket that removes what is old"
+# A large copy that is not over: the new files are listed and signed all the same.
+close_log
+lists=$(find "$repository/lists" -name '*.sums' | wc -l)
+# shellcheck disable=SC2086,SC2016 # options without spaces; expanded by the inner shell
+in_dir flock "$repository/lists/.copying" sh -c 'scripts/pitr-copy.sh "$@"' copy $sign --bucket "$work/bucket.env" >"$work/out" 2>&1 || die "a run behind a copy failed"
+[ "$(find "$repository/lists" -name '*.sums' | wc -l)" = $((lists + 1)) ] || die "nothing is signed while a copy runs"
+[ "$(find "$repository/lists" -name '*.copied' | wc -l)" = "$lists" ] || die "two copies ran at once"
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign --bucket "$work/bucket.env"
+ok "the log is signed every minute, however long a copy takes"
+
+# A lost machine: nothing but the bucket and the keys.
+mkdir "$shm/fetched"
+chmod 2770 "$shm/fetched"
+must scripts/pitr-copy.sh --fetch "$shm/fetched" --bucket "$work/bucket.env"
+expected=$(sql "SELECT count(*) || ' ' || min(id) || ' ' || max(id) FROM probe")
+must docker compose down --volumes
+rm -rf "$dir/data/archive/objects"
+mkdir -p "$dir/data/archive/objects"
+sed -i "s|^LIBREDI_PITR_PATH=.*|LIBREDI_PITR_PATH=$shm/fetched|" "$dir/.env"
+up
+chmod 0500 "$dir/data/archive/objects"
+# shellcheck disable=SC2086
+refused "the files of the archive are not all back" scripts/pitr-restore.sh --latest $signer $identity --advance-numbering 50 --archive ./data/archive --yes
+chmod 0750 "$dir/data/archive/objects"
+ok "files that cannot be put back in the archive fail the recovery, which says so"
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --latest $signer $sign $identity --advance-numbering 50 --archive ./data/archive --yes
+expect_rows "$expected" "recovered from the bucket, on a machine that has nothing else"
+[ "$(find "$dir/data/archive/objects" -type f | wc -l)" = 2 ] || die "the two files of the archive"
+ok "the files archived since the last backup came back with it"
+repository="$shm/fetched"
+
+# --- Someone else writes in the repository --------------------------------------------------------------------
+# What the server signed for another purpose (the checksums of a nightly backup) is not a base backup.
+good=$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
+forged="$repository/$first_system/base/20270101T000000Z"
+mkdir "$forged"
+cp "$good/base.tar.zst.age" "$forged/"
+sed 's/^name=.*/name=20270101T000000Z/' "$good/base.txt" >"$forged/base.txt"
+(cd "$forged" && sha256sum base.tar.zst.age base.txt >SHA256SUMS)
+ssh-keygen -q -Y sign -f "$work/keys/sign" -n libredi-backup "$forged/SHA256SUMS" 2>/dev/null
+# shellcheck disable=SC2086
+refused "left aside, not signed by the signer's key or not whole: 20270101T000000Z" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
+rm -rf "$forged"
+ok "a base backup that the server did not sign as one is left aside"
+# The end of the log: nothing more is written, and the last file is taken away. Then one before it.
+for _ in 1 2; do
+  sql "SELECT pg_current_xact_id()" >/dev/null
+  close_log
+done
+must docker compose stop postgres
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign
+# Kept on the same file system: it stays a file of PostgreSQL.
+for from_the_end in 1 2; do
+  taken=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n "$from_the_end" | head -n 1)
+  mv "$taken" "$shm/taken"
+  case "$from_the_end" in 1) reason="were signed and are not in the repository" ;; *) reason="the log has a hole: $(basename "$taken" .zst.age) is missing" ;; esac
+  # shellcheck disable=SC2086
+  refused "$reason" scripts/pitr-restore.sh --latest --system "$first_system" $signer $identity --no-advance
+  mv "$shm/taken" "$taken"
+done
+up
+ok "a file of the log that is taken away, its last one included, is missed: the recovery does not end early in silence"
+
+# --- Files that were changed --------------------------------------------------------------------------------
+# shellcheck disable=SC2086
+must scripts/pitr-copy.sh $sign
+last_file=$(find "$repository/$first_system/wal" -name '0000000?????????????????.zst.age' | sort | tail -n 1)
+name=$(basename "$last_file")
+must docker compose exec -T postgres sh -c "cd /var/lib/libredi/pitr/$first_system/wal && cp $name /tmp/whole && printf 'changed' | dd of=$name bs=1 seek=500 conv=notrunc"
+# shellcheck disable=SC2086
+refused "were changed after they were signed" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
+rows_before=$(rows)
+# shellcheck disable=SC2086
+refused "the recovery failed" scripts/pitr-restore.sh --latest --unsigned $identity --no-advance --yes
+up
+[ "$(rows)" = "$rows_before" ] || die "a recovery that fails changed the rows"
+ok "a damaged file stops a recovery, signed or not: it does not end early as if the log did"
+
+# --- The repository gone, then back ---------------------------------------------------------------------------
+must scripts/pitr-base.sh --sign-key "$work/keys/sign"
+newest=$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)
+must docker compose exec -T postgres sh -c "printf changed | dd of=/var/lib/libredi/pitr/$first_system/base/$(basename "$newest")/base.tar.zst.age bs=1 seek=5000 conv=notrunc"
+# shellcheck disable=SC2086
+refused "$(basename "$newest") is damaged: the one before it is tried" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance
+ok "a base backup that is damaged is said, and the one before it is used"
+rm -rf "$newest"
+# The log of before has the file changed above: go on from after it.
+must scripts/pitr-base.sh --sign-key "$work/keys/sign"
+# The folder that came back from the bucket belongs to the user of the host.
+broken() { chmod "$1" "$repository/$first_system/wal"; }
+broken 0550
+write 2001 2100
+sql "SELECT pg_switch_wal()" >/dev/null
+write 2101 2200
+sql "SELECT pg_switch_wal()" >/dev/null
+waiting() { sql "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"; }
+two_wait() { [ "$(waiting)" -ge 2 ]; }
+none_waits() { [ "$(waiting)" -eq 0 ]; }
+wait_for "files that wait" two_wait
+[ "$(sql "SELECT count(*) FROM probe WHERE id > 2000")" = 200 ] || die "orders are taken while the repository is gone"
+# As after 10 minutes of it. Its files belong to two users: the host's, and that of PostgreSQL.
+docker run --rm --network none --user 0:0 --volume "$repository/$first_system/wal:/wal" --entrypoint sh "$image" \
+  -c 'find /wal -name "*.zst.age" -exec touch -d "@$(($(date +%s) - 600))" {} +'
+refused "the archived log ends 6" scripts/pitr-check.sh
+ok "the check says that the log is not archived"
+ok "while the repository refuses files, the database goes on taking rows and keeps its log"
+broken 2770
+wait_for "the log that waited" none_waits
+must scripts/pitr-check.sh
+ok "once it is back, all that waited is archived, with no gap"
+
+# Short of space: given up, and said.
+echo "LIBREDI_PITR_MIN_FREE_PERCENT=99" >>"$dir/.env"
+# After a few seconds, not five minutes.
+printf 'services:\n  postgres:\n    environment:\n      LIBREDI_PITR_PATIENCE_SECONDS: "3"\n' >"$dir/compose.override.yaml"
+sed -i 's/^COMPOSE_FILE=.*/COMPOSE_FILE=compose.yaml:compose.pitr.yaml:compose.override.yaml/' "$dir/.env"
+up
+broken 0500
+write 2201 2300
+sql "SELECT pg_switch_wal()" >/dev/null
+gap() { in_dir docker compose exec -T postgres test -s /var/lib/postgresql/pitr-gap </dev/null; }
+wait_for "the gap" gap
+write 2301 2400
+[ "$(sql "SELECT count(*) FROM probe WHERE id > 2000")" = 400 ] || die "orders are taken after the log was given up"
+refused "a part of the log was given up" scripts/pitr-check.sh --metrics "$work"
+grep -q '^libredi_pitr_gap 1$' "$work/libredi_pitr.prom" || die "the metrics do not tell the gap"
+ok "short of space, the log is given up, the database goes on, and the check says so"
+# A file of the log that goes missing later is a hole too, and the folder is back.
+broken 2770
+sed -i '/^LIBREDI_PITR_MIN_FREE_PERCENT=/d' "$dir/.env"
+up
+close_log
+# shellcheck disable=SC2086
+refused "the log has a hole" scripts/pitr-restore.sh --latest $signer $sign $identity --no-advance --yes
+up
+ok "a recovery to the end of a log that has a hole is refused, rather than cut short in silence"
+must scripts/pitr-base.sh --sign-key "$work/keys/sign" --keep 1
+must scripts/pitr-check.sh
+ok "a new base backup ends the gap"
+
+# --- What is removed -----------------------------------------------------------------------------------------------
+oldest=$(find "$repository/$first_system/base" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*Z')
+[ "$(echo "$oldest" | wc -l)" = 1 ] || die "--keep 1 keeps one base backup, not: $oldest"
+from=$(sed -n 's/^start_wal=//p' "$oldest/base.txt" | cut -c9-)
+find "$repository/$first_system/wal" -name '*.zst.age' ! -name '*.history.*' | while read -r file; do
+  kept=$(basename "$file" | cut -c9-24)
+  [ "$(printf '%s\n%s\n' "$from" "$kept" | sort | head -n 1)" = "$from" ] || echo "$file"
+done >"$work/older"
+[ ! -s "$work/older" ] || die "the log older than the oldest base backup is still there: $(head -n 3 "$work/older")"
+stamp=$(basename "$oldest")
+for folder in lists files; do
+  find "$repository/$folder" -type f -name '[0-9]*Z.*' | sed 's|.*/||' | awk -v from="$stamp" 'substr($0, 1, 16) "" < from ""' | while read -r old; do
+    grep -qs '\.history' "$repository/lists/${old%%.*}.sums" || echo "$folder/$old"
+  done
+done >"$work/older"
+[ ! -s "$work/older" ] || die "lists or files older than the oldest base backup are still there: $(head -n 3 "$work/older")"
+[ "$(find "$repository/$first_system/wal" -name '*.history.zst.age' | wc -l)" -ge 4 ] || die "the histories stay"
+write 2401 2410
+close_log
+# shellcheck disable=SC2086
+must scripts/pitr-restore.sh --latest $signer $sign $identity --keep-numbering --yes
+[ "$(sql "SELECT count(*) FROM probe WHERE id > 2000")" = 410 ] || die "the rows after the cleaning"
+ok "with the older backups and their log removed, the newest recovers everything"
+
+echo "OK: point-in-time recovery"

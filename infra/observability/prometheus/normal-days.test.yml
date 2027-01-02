@@ -222,6 +222,23 @@ tests:
       - series: 'libredi_backup_last_verified_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
         values: '-507600x1739 104400x2579'
 
+      # Point-in-time recovery: the log archived, checked and copied every minute, but for the minute of the
+      # upgrade; a base backup after each backup.
+      - series: 'libredi_pitr_up{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x719 0 1x3598'
+      - series: 'libredi_pitr_checked_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0+60x4319'
+      - series: 'libredi_pitr_archived_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0+60x719 43140 43260+60x3598'
+      - series: 'libredi_pitr_gap{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0x4319'
+      - series: 'libredi_pitr_base_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-75600x179 10800x1439 97200x1439 183600x1259'
+      - series: 'libredi_pitr_copy_last_success_timestamp_seconds{job="libredi-host", instance="node-exporter:9100", bucket="yes"}'
+        values: '0+60x4319'
+      - series: 'libredi_pitr_repository_used_ratio{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0.50x4319'
+
       # PostgreSQL, checked every minute.
       - series: 'libredi_postgres_up{job="libredi-host", instance="node-exporter:9100"}'
         values: '1x719 0 1x3598'

@@ -41,6 +41,7 @@ flowchart LR
 | [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 | [`upgrade.yml`](../.github/workflows/upgrade.yml)             | migrations, weekly, on demand  | The previous release upgraded to the change   |
+| [`pitr.yml`](../.github/workflows/pitr.yml)                   | its scripts, weekly, on demand | Point-in-time recovery on a real PostgreSQL   |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -154,6 +155,14 @@ and the commit's stack starts on the same volumes and archive, after a backup. T
 archive files of before must be unchanged, every migration applied, and the job that waited
 delivered ([upgrades](upgrades.md#the-upgrade-drill)). About twenty minutes: two versions are
 built.
+
+### Point-in-time recovery
+
+[`pitr.yml`](../.github/workflows/pitr.yml) runs [`scripts/test-pitr.sh`](../scripts/test-pitr.sh)
+on a pull request that changes its scripts, its overlay or the PostgreSQL image, every week, and by
+hand. An installation of which only the database runs loses rows, its volume, its repository or its
+machine; each recovery must bring back exactly the rows of its time
+([the guide](point-in-time-recovery.md#measured)). About three minutes.
 
 ### Container images
 

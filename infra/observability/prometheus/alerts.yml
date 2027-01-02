@@ -676,3 +676,70 @@ groups:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredihostdiskfilling"
           summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
           description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
+
+  # Point-in-time recovery, where compose.pitr.yaml turns it on, from the files that
+  # scripts/pitr-check.sh and pitr-copy.sh write every minute for the textfile collector of
+  # node_exporter. An installation without it has none of these series, and no alert.
+  # See docs/point-in-time-recovery.md.
+  - name: libredi-pitr
+    rules:
+      - alert: LibrediPitrLogNotArchived
+        expr: time() - max(libredi_pitr_archived_timestamp_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrlognotarchived"
+          summary: "The write-ahead log has not been archived for {{ $value | humanizeDuration }}"
+          description: "What PostgreSQL wrote since is on its own disk only, and its log grows there: the repository is full, or gone. Orders go on. See docs/point-in-time-recovery.md#when-the-repository-is-full-or-gone."
+
+      - alert: LibrediPitrLogGivenUp
+        expr: max(libredi_pitr_gap) > 0
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrloggivenup"
+          summary: "A part of the write-ahead log was given up: no recovery can go past it"
+          description: "It could not be archived and the disk of the database was nearly full. Make room in the repository, then run scripts/pitr-base.sh: what comes after the new base backup can be recovered. See docs/point-in-time-recovery.md#when-the-repository-is-full-or-gone."
+
+      - alert: LibrediPitrBaseMissing
+        expr: time() - max(libredi_pitr_base_timestamp_seconds) > 26 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrbasemissing"
+          summary: "No base backup has succeeded for more than a day"
+          description: "Recoveries still work from the last one, and take longer every day: the log since it has to be replayed. Read what the cron job of scripts/pitr-base.sh says. See docs/point-in-time-recovery.md#base-backups."
+
+      - alert: LibrediPitrNotCopied
+        expr: >-
+          time() - max(libredi_pitr_copy_last_success_timestamp_seconds) > 900
+          or (absent(libredi_pitr_copy_last_success_timestamp_seconds) and on () (count(libredi_pitr_up) > 0))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotcopied"
+          summary: "The repository of point-in-time recovery has not been signed and copied for 15 minutes"
+          description: "With the machine lost, what it received since would be lost too. Read what the cron job of scripts/pitr-copy.sh says. See docs/point-in-time-recovery.md#off-the-machine."
+
+      - alert: LibrediPitrRepositoryFilling
+        expr: max(libredi_pitr_repository_used_ratio) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrrepositoryfilling"
+          summary: "The volume of the repository of point-in-time recovery is {{ $value | humanizePercentage }} full"
+          description: "Full, it takes no more of the log, which then grows on the disk of the database. Keep fewer base backups (scripts/pitr-base.sh --keep), or make it larger. See docs/point-in-time-recovery.md#the-size-of-the-repository."
+
+      - alert: LibrediPitrNotChecked
+        expr: max(libredi_pitr_up) == 0 or time() - max(libredi_pitr_checked_timestamp_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotchecked"
+          summary: "Nothing says whether point-in-time recovery works"
+          description: "scripts/pitr-check.sh stopped running, or PostgreSQL does not answer it or does not archive its log. Run it by hand. See docs/point-in-time-recovery.md#is-it-working."
