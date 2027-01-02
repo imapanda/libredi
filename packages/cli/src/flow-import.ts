@@ -56,6 +56,8 @@ export interface FlowImport {
     readonly name: string;
     readonly document: Readonly<Record<string, unknown>>;
   }[];
+  /** What the flow file has that is probably a mistake: see Flow. */
+  readonly warnings: readonly string[];
 }
 
 /**
@@ -103,6 +105,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
         : { overrides: flow.overrides.map(({ overrides }) => overrides) }),
     },
     mappings,
+    warnings: flow.warnings,
   };
 }
 

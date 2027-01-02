@@ -118,7 +118,7 @@ describe("the reference flows", () => {
           "field: parties.buyer.glm",
         ),
       ).toEqual([
-        "orders.csv.yaml: header.BUYER_GLN is empty in every file: a canonical order has no parties.buyer.glm; it has gln, name, address, contact",
+        "orders.csv.yaml: header.BUYER_GLN is empty in every file: a canonical order has no parties.buyer.glm; it has gln, name, address, identifiers",
       ]);
       expect(
         await warnings(
@@ -141,7 +141,7 @@ describe("the reference flows", () => {
       );
       expect(others).toEqual([]);
       expect(warning).toMatch(
-        /^goods-receipts\.csv\.yaml: GTIN .*: despatch-advice-to-erp\.mapping\.yaml has no [a-zA-Z]+\[\]\.ean; it has /,
+        /^goods-receipts\.csv\.yaml: line\.GTIN is empty in every file: despatch-advice-to-erp\.mapping\.yaml has no lines\[\]\.ean; it has line, gtin, /,
       );
     });
   });

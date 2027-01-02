@@ -37,7 +37,7 @@ files:
       - name: line
         source: lines
         columns:
-          - { name: ORDER, documentField: number, groupBy: true }
+          - { name: ORDER, field: number, groupBy: true }
           - { name: DATE, documentField: date, type: date }
           - { name: ITEM, field: item, required: true }
           - { name: QUANTITY, field: quantity, type: decimal }
@@ -110,8 +110,11 @@ files:
     const ran = await check(description, file, "--documents");
     expect(ran.status).toBe(0);
     expect(JSON.parse(ran.out)).toEqual([
-      { number: "PO-1", date: "2030-10-15", lines: [{ item: "A", quantity: "12.50", batch: "B" }] },
-      { number: "PO-2", lines: [{ item: "A", quantity: "3" }] },
+      {
+        date: "2030-10-15",
+        lines: [{ number: "PO-1", item: "A", quantity: "12.50", batch: "B" }],
+      },
+      { lines: [{ number: "PO-2", item: "A", quantity: "3" }] },
     ]);
     expect(ran.err).toContain("2 documents; written again, the same file");
     const none = await check(description, await write("none.csv", HEADER), "--documents");
@@ -155,13 +158,13 @@ files:
   - name: headers.csv
     records:
       - name: header
-        columns: [{ name: ORDER, field: number, groupBy: true }]
+        columns: [{ name: ORDER, field: number }]
   - name: lines.csv
     records:
       - name: line
         source: lines
         columns:
-          - { name: ORDER, documentField: number, groupBy: true }
+          - { name: ORDER, documentField: number }
           - { name: ITEM, field: item }
 `,
     );

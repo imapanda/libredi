@@ -60,11 +60,11 @@ describe("libredi convert", () => {
     const format = join(folder, "orders.csv.yaml");
     await writeFile(
       format,
-      (await readFile(format, "utf8")).replace("parties.buyer.name", "parties.buyer.nam"),
+      (await readFile(format, "utf8")).replace("parties.buyer.name", "parties.buyer.label"),
     );
     const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", join(folder, "flow.yaml"));
     expect(ran.status).toBe(0);
-    expect(ran.out).toContain("PO-0100");
+    expect(Buffer.from(ran.bytes).toString()).toContain("PO-0100");
     expect(ran.err).toMatch(
       /^libredi: warning: orders\.csv\.yaml: header\.BUYER_NAME is empty in every file: .*\n$/,
     );

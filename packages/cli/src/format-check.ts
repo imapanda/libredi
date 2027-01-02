@@ -84,8 +84,9 @@ type Result =
       readonly file: string;
       readonly reads: true;
       readonly documents: number;
+      /** Whether the documents written again give the same file, and where not. */
       readonly same: boolean;
-      readonly differsAtLine?: number;
+      readonly differsAtLine?: number | undefined;
     };
 
 /** One export: the bytes of its files by the names that the format gives them. */

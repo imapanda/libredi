@@ -375,6 +375,9 @@ and, outbound, the envelope it names. The direction is that of the flow.
 - The output goes to standard output, or to `--output`: a file, or, for a format of several files,
   a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
   Windows-1252 stays Windows-1252.
+- A column, a field or an element of the format whose path is neither in the canonical document nor
+  in what the ERP mapping gives (`parties.buyer.glm`) is empty in every file, and nothing fails for
+  it: `convert` and `flow import` warn of it on standard error, with the names that are there.
 
 ```bash
 # An order from a distributor to the CSV of the ERP.
