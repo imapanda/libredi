@@ -104,7 +104,8 @@ find "$folder" -mindepth 1 -maxdepth 1 -type d -name '.libredi-removing-*' >"$wo
 find "$folder" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name lost+found | sed 's|.*/||' | sort >"$work/folders"
 left() { echo "prune-backups: $1: it is left" >&2; }
 unfinished() {
-  left "$1 is being made, or did not end ($(($(du -sk "$folder/$1" 2>/dev/null | cut -f1) / 1024)) MiB; once no backup runs, remove it by hand)"
+  size=$(du -sk "$folder/$1" 2>/dev/null | cut -f1)
+  left "$1 is being made, or did not end ($((${size:-0} / 1024)) MiB; once no backup runs, remove it by hand)"
 }
 while IFS= read -r name; do
   case "$name" in

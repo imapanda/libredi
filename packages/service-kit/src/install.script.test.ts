@@ -61,6 +61,8 @@ case "$*" in
   # Images from before migrate --plan.
   "compose config --images migrate") echo ghcr.io/imapanda/libredi-api:stub ;;
   *"--entrypoint grep "*) exit 1 ;;
+  # As compose.images.yaml names it: by its digest, once that is known.
+  "compose config --images connectors") echo "ghcr.io/imapanda/libredi-connectors:$LIBREDI_VERSION\${LIBREDI_DIGEST_CONNECTORS:-}" ;;
 esac
 exit 0`,
 );
@@ -905,6 +907,10 @@ describe("scripts/install.sh", () => {
       expect(upgraded.calls).toContain(".env at the pull: LIBREDI_DIGEST_API=@sha256:old");
       expect(order(upgraded.calls, /^backup/)).toBeGreaterThan(
         order(upgraded.calls, /compose pull/),
+      );
+      // The connectors that are asked whether they would start are the new ones, not those of .env.
+      expect(upgraded.calls).toContain(
+        `docker run --rm --network none ghcr.io/imapanda/libredi-connectors:sha-2222222${digest("connectors")} check-config`,
       );
       expect(env(dir)).toMatchObject({
         LIBREDI_VERSION: "sha-2222222",

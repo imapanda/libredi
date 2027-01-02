@@ -229,16 +229,20 @@ describe("scripts/prune-backups.sh", () => {
     expect(now).toContain("notes.txt");
   });
 
-  it.skipIf(process.getuid?.() === 0)("says which folder it cannot read, and not that of a disk", () => {
-    backup(0);
-    const theirs = join(backups, backup(90, { name: "theirs" }));
-    mkdirSync(join(backups, "lost+found"), { mode: 0o000 });
-    chmodSync(theirs, 0o000);
-    const run = prune("--keep-last", "1", "--yes");
-    chmodSync(theirs, 0o700);
-    expect(run.status).toBe(0);
-    expect(run.err).toBe("prune-backups: theirs cannot be read: it is left\n");
-  });
+  it.skipIf(process.getuid?.() === 0)(
+    "says which folder it cannot read, and not that of a disk",
+    () => {
+      backup(0);
+      const theirs = join(backups, backup(90, { name: "theirs" }));
+      mkdirSync(join(backups, "lost+found"), { mode: 0o000 });
+      chmodSync(theirs, 0o000);
+      const run = prune("--keep-last", "1", "--yes");
+      chmodSync(theirs, 0o700);
+      chmodSync(join(backups, "lost+found"), 0o700);
+      expect(run.status).toBe(0);
+      expect(run.err).toBe("prune-backups: theirs cannot be read: it is left\n");
+    },
+  );
 
   it("ends the removal that a run before it had begun, and removes what is not writable", () => {
     const old = backup(90);
