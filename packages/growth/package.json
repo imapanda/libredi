@@ -1,0 +1,22 @@
+{
+  "name": "@libredi/growth",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Tests that what reads or writes a file costs time in proportion to the file, whatever its shape",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@libredi/edifact": "workspace:*",
+    "@libredi/einvoice": "workspace:*",
+    "@libredi/erp-formats": "workspace:*",
+    "@libredi/mapping": "workspace:*",
+    "@libredi/x12": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
