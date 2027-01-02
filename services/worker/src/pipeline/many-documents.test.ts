@@ -278,6 +278,60 @@ describe("a file of many orders", () => {
     expect(await csvOf(run.delivered)).toBe(expectedCsv(105, 1));
   });
 
+  it("is validated once, for its check and for the CONTRL it asks for", async () => {
+    /** The file as the archive gives it, counting the parts that are taken of it. */
+    let parts = 0;
+    class Counted extends Uint8Array {
+      static get [Symbol.species]() {
+        return Uint8Array;
+      }
+      override subarray(from?: number, to?: number) {
+        parts++;
+        return new Uint8Array(this.buffer, this.byteOffset, this.byteLength).subarray(from, to);
+      }
+    }
+    const text = new TextDecoder().decode(ordersFile(120, 20));
+    const readOf = async (request: string, mostMessagesPerFile = 10_000) => {
+      const file = new TextEncoder().encode(text.replace(/(UNB[^']*)'/, `$1${request}'`));
+      const archive = await countingArchive();
+      try {
+        parts = 0;
+        const { transitions, delivered } = await runFile(
+          file,
+          {
+            ...archive,
+            get: async (sha256) => {
+              const bytes = await archive.get(sha256);
+              return bytes.length === file.length ? new Counted(bytes) : bytes;
+            },
+          },
+          countingTranslator(archive),
+          {
+            flow: () => ({ ...ordersFlow, acknowledgements: { endpoint: "partner" } }),
+            references: new MemoryReferences(),
+            mostMessagesPerFile,
+          },
+        );
+        return { parts, files: delivered.length, code: transitions.at(-1)?.[1] };
+      } finally {
+        await archive.close();
+      }
+    };
+    const silent = await readOf("");
+    const asks = await readOf("++++1");
+    expect([silent, asks]).toMatchObject([
+      { files: 1, code: null },
+      { files: 2, code: null },
+    ]);
+    expect(silent.parts).toBeGreaterThan(5000);
+    // And for the CONTRL, one or two for each of the 120 messages: a validation takes a thousand.
+    expect(asks.parts - silent.parts).toBeLessThan(240);
+    // A file of too many messages is read until there are too many, and not validated.
+    const refused = await readOf("++++1", 20);
+    expect(refused).toMatchObject({ files: 0, code: "TOO_MANY_MESSAGES" });
+    expect(refused.parts).toBeLessThan(silent.parts / 5);
+  });
+
   /** The whole pipeline in a process of its own, whose heap is limited, and the memory it took. */
   async function inSmallHeap(orders: number, lines: number, heapMiB: number) {
     const script = `

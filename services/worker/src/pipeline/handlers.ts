@@ -21,6 +21,7 @@ import {
   SerializeError,
   TokenizeError,
   type ValidationIssue,
+  type ValidationReport,
   validate,
   writeInterchange,
 } from "@libredi/edifact";
@@ -819,14 +820,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const answered = await answeredBefore(client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
     // acknowledgement would answer for a sender the file did not come from.
-    const checked = await checkEdifact(job, client, message, flow, bytes, start);
-    if (checked === "refused" || answered) return;
+    // Validated once, for the check and the CONTRLs: it takes seconds for the largest files, in
+    // which the worker does nothing else. Not a file of too many messages, of which it would keep a
+    // record each. The summary of each interchange gives its sender (UNB).
+    const report = start.tooMany ? undefined : validate(bytes, { ...rulesOf(flow), summary: true });
+    const checked = await checkEdifact(job, client, message, flow, bytes, start, report);
+    if (checked === "refused" || answered || report === undefined) return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed. A file is processed whole or not
     // at all, so a file that failed is rejected whole, its good messages too (#540): an accepted
     // message must reach the ERP. Interchanges received already are rejected as duplicates (#556).
     const repeated = typeof checked === "object" ? checked.repeated : undefined;
-    await answer(job, client, message, flow, bytes, checked !== "validated", repeated);
+    await answer(job, client, message, flow, report, checked !== "validated", repeated);
   }
 
   /**
@@ -916,9 +921,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /**
    * The CONTRL of each interchange of the file that asks for one (UNB 0031), written from the
-   * validation with the registries of the flow, numbered, archived and sent to the flow's
-   * acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed, and
-   * every interchange of it is rejected, with the messages at fault.
+   * `report` of its validation with the registries of the flow, numbered, archived and sent to the
+   * flow's acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed,
+   * and every interchange of it is rejected, with the messages at fault.
    *
    * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
    * partner, which sent it once, had its CONTRL ({@link answeredBefore}). Nor does a replay answer
@@ -930,12 +935,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     message: StoredMessage,
     flow: InboundFlow,
-    bytes: Uint8Array,
+    report: ValidationReport,
     rejected: boolean,
     repeated?: ReadonlySet<number>,
   ) {
     if (flow.acknowledgements === undefined) return;
-    const validation = rulesOf(flow);
     // A message of another type than the flow reads is refused with 17, no agreement.
     const { type, version, release, agency } = flow.message;
     const refusedMessage = ({ identifier: id }: { identifier: readonly string[] }) =>
@@ -949,9 +953,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // First without numbers: only the interchanges that will be answered take one.
     const answers = (given: Pick<Acknowledged, "summary" | "contrl">) =>
       given.contrl !== null && !unanswered(given.summary);
-    const asked = acknowledge(bytes, {
+    const asked = acknowledge(report, {
       reference: "PROVISIONAL",
-      validate: validation,
       rejected,
       refusedMessage,
       refusedInterchange,
@@ -964,10 +967,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       references.push(await dependencies.references.allocate(client, flow, message.environment));
     }
     let given = 0;
-    const answered = acknowledge(bytes, {
+    const answered = acknowledge(report, {
       reference: (interchange) =>
         unanswered(interchange) ? "PROVISIONAL" : (references[given++] as string),
-      validate: validation,
       now: dependencies.now?.() ?? new Date(),
       test: isTest(message),
       rejected,
@@ -1092,10 +1094,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     flow: InboundFlow,
     bytes: Uint8Array,
     start: Survey,
+    report: ValidationReport | undefined,
   ): Promise<"refused" | "failed" | "validated" | { readonly repeated: ReadonlySet<number> }> {
-    // A file of too many messages is not validated, which keeps a record of each: the senders read
-    // before the count was passed are checked, then it fails, without an acknowledgement.
-    if (start.tooMany) {
+    // A file of too many messages is not validated: the senders read before the count was passed are
+    // checked, then it fails, without an acknowledgement.
+    if (report === undefined) {
       const refusal = await notFromPartner(client, message, start.senders);
       if (refusal === null) {
         await tooManyMessages(client, message);
@@ -1104,8 +1107,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
       }
       return "refused";
     }
-    // The summary of each interchange gives its sender (UNB).
-    const report = validate(bytes, { ...rulesOf(flow), summary: true });
     // Before anything else reads the file, even a file that cannot be read whole: that it comes
     // from the partner of its endpoint. Every interchange whose UNB names a sender is checked, so
     // that a damaged file from another sender gets no acknowledgement either.
