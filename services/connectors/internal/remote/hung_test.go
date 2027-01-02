@@ -408,8 +408,8 @@ type brokenArchive struct {
 
 func (a brokenArchive) Get(context.Context, archive.Ref) (io.ReadCloser, error) { return nil, a.err }
 
-// A file of the archive that cannot be opened for now is a failure that passes; one the archive does
-// not have is not (#725).
+// An archive that fails for now is a failure that passes, whatever it fails with; a file it does not
+// have is not (#725).
 func TestPushTriesAgainWhenTheArchiveFails(t *testing.T) {
 	cfg, _ := startSFTP(t)
 	dial, err := cfg.Dialer(testEnv)
@@ -420,7 +420,12 @@ func TestPushTriesAgainWhenTheArchiveFails(t *testing.T) {
 	for _, c := range []struct {
 		err       error
 		permanent bool
-	}{{&fs.PathError{Op: "open", Path: "objects", Err: errors.New("too many open files")}, false}, {archive.ErrNotFound, true}} {
+	}{
+		{fmt.Errorf("%w: too many open files", archive.ErrUnavailable), false},
+		{fmt.Errorf("%w: %w", archive.ErrUnavailable, fs.ErrNotExist), false}, // its volume is not mounted
+		{fmt.Errorf("%w: %w", archive.ErrUnavailable, fs.ErrPermission), false},
+		{archive.ErrNotFound, true},
+	} {
 		p := &Pusher{Dial: dial, Dir: "/", Archive: brokenArchive{err: c.err}, Retry: retry.Policy{MaxAttempts: 1, Initial: 1, Max: 1}}
 		if _, err := p.Push(t.Context(), "po.edi", ref); err == nil || retry.IsPermanent(err) != c.permanent || errors.Is(err, archive.ErrUnavailable) == c.permanent {
 			t.Errorf("%v: %v (permanent %v)", c.err, err, retry.IsPermanent(err))

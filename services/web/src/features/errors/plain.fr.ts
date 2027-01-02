@@ -39,4 +39,5 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   UNAVAILABLE: "Non livré\u00A0: la destination n’a pas pu prendre le fichier",
   UNREACHABLE: "Non livré\u00A0: la destination n’a pas pu être jointe",
   FILE_UNAVAILABLE: "Non livré\u00A0: le fichier manque dans l’archive",
+  ARCHIVE_UNAVAILABLE: "Non livré\u00A0: l’archive n’a pas pu être lue",
 };

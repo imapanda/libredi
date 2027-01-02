@@ -25,6 +25,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -85,7 +86,9 @@ var ErrAuthentication = errors.New("the server refused the login")
 // classify marks as permanent the errors a retry cannot fix and that could do harm if
 // repeated: a wrong password retried five times may lock the account at the partner.
 func classify(err error) error {
-	if err == nil || retry.IsPermanent(err) {
+	// The files of the archive are not the server's: its volume that is not mounted is not a folder that
+	// the partner lacks.
+	if err == nil || retry.IsPermanent(err) || errors.Is(err, archive.ErrUnavailable) {
 		return err
 	}
 	var sshAuth *ssh.ServerAuthError

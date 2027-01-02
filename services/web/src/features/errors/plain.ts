@@ -55,6 +55,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     UNAVAILABLE: "Not delivered: the destination could not take the file",
     UNREACHABLE: "Not delivered: the destination could not be reached",
     FILE_UNAVAILABLE: "Not delivered: the file is missing from the archive",
+    ARCHIVE_UNAVAILABLE: "Not delivered: the archive could not be read",
   },
   fr: WORKER_TITLES_FR,
 };

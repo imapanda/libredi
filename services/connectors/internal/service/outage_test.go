@@ -538,7 +538,7 @@ func TestAMailServerThatStaysSilentIsDown(t *testing.T) {
 type brokenArchive struct{ archive.Archive }
 
 func (brokenArchive) Get(context.Context, archive.Ref) (io.ReadCloser, error) {
-	return nil, syscall.EIO
+	return nil, fmt.Errorf("%w: %w", archive.ErrUnavailable, syscall.EIO)
 }
 
 // The archive that fails is no outage of the endpoint the file goes to.
