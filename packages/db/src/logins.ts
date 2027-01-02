@@ -193,8 +193,9 @@ async function createOrAlter(client: pg.Client, name: string, verifier: string):
 
 /**
  * Creates each login role that does not exist, as a member of its group, and sets its password,
- * attributes and share of the connections (again, for one that exists). Run as a role that may create roles: the owner of
- * the database. One transaction: either every login is ready, or none changed.
+ * attributes and share of the connections (again, for one that exists). Run as a role that may
+ * create roles: the owner of the database. One transaction: either every login is ready, or none
+ * changed.
  */
 export async function ensureLogins(
   connection: string | pg.ClientConfig,

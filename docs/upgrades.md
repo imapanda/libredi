@@ -68,9 +68,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
-- **Connections to PostgreSQL**: the login of each service may open three quarters of them, 147 with
-  the 200 of `LIBREDI_POSTGRES_MAX_CONNECTIONS` by default: 12 worker replicas with their defaults. An
-  installation that runs more raises the setting first
+- **Connections to PostgreSQL**: the login of each service may open three quarters of them, 147
+  with the 200 of `LIBREDI_POSTGRES_MAX_CONNECTIONS` by default: 12 worker replicas with their
+  defaults. An installation that runs more raises the setting first
   ([operations](operations.md#connections)).
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
