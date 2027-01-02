@@ -177,6 +177,47 @@ describe("the pipeline of the worker", () => {
     expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
+  it("runs the flow that reads the first message of the file, and asks for no other file (#679)", async () => {
+    const asked: unknown[] = [];
+    const route = store.route.bind(store);
+    store.route = (client, id, message) => {
+      asked.push(message);
+      return route(client, id, message);
+    };
+    // The intake gave every file the flow of the invoices.
+    const invoices: Flow = {
+      ...flow,
+      id: "invoices",
+      message: { ...flow.message, type: "INVOIC" },
+    };
+    store.routes.set("ORDERS", flow.id);
+    const given = async (text: string) => {
+      const id = await receiveBytes(new TextEncoder().encode(text));
+      const message = store.messages.get(id);
+      if (message !== undefined) store.messages.set(id, { ...message, flowId: invoices.id });
+      return id;
+    };
+    const orders = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const text = new TextDecoder().decode(orders);
+    const id = await given(text);
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(store.messages.get(id)).toMatchObject({ flowId: flow.id, state: "mapped" });
+    expect(asked).toEqual([
+      { type: "ORDERS", version: "D96A", association: expect.stringMatching(/^[A-Z0-9]*$/) },
+    ]);
+    // A UNH that no flow is for, and a file that holds none.
+    asked.length = 0;
+    const others = [
+      await given(text.replaceAll("IC000101", "IC000102").replace("+ORDERS:", "+orders:")),
+      await given("order;date\n1;2030-10-15\n"),
+    ];
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(asked).toEqual([]);
+    for (const other of others) {
+      expect(store.messages.get(other)).toMatchObject({ flowId: invoices.id, state: "failed" });
+    }
+  });
+
   it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
     const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.

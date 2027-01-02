@@ -354,6 +354,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       expect(await mappedWith(id)).toEqual([ids["v1"]]);
       const kept = await one("SELECT flow_id::text AS flow FROM api.messages WHERE id = $1", [id]);
       expect(kept["flow"]).toBe(ids["test flow"]);
+      // Its history names that flow from the first move on.
+      expect(
+        await one(
+          "SELECT array_agg(DISTINCT flow_id::text) AS flows FROM api.transitions WHERE message_id = $1",
+          [id],
+        ),
+      ).toEqual({ flows: [ids["test flow"]] });
     } finally {
       await owner.query("UPDATE api.flows SET enabled = false WHERE id = $1", [invoices]);
     }

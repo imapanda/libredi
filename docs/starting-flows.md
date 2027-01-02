@@ -61,10 +61,12 @@ of the partner that reads them:
 - the one of that association code, else the one that names none, else the only flow of the type and
   version;
 - when none reads it, the flow the message had at its reception, which fails it with
-  `UNEXPECTED_MESSAGE` and says what it reads instead. A file holds messages of one type: one that
-  mixes them fails whole, the same way.
+  `UNEXPECTED_MESSAGE` and says what it reads instead (`FLOW_NOT_CONFIGURED` when it had none). A
+  file holds messages of one type: one that mixes them fails whole, the same way.
 
-The message keeps that flow, in its history and for its replays.
+A file that a partner sends to the api itself, through no endpoint, may run any of its flows. The
+message keeps its flow, in its history and for its replays: a file that failed before its flow was
+there is sent again by the partner, or replayed with the flow you name when it had none.
 
 **Outbound**, an ERP file does not say which flow it is for: give each outbound flow a source
 endpoint of its own.

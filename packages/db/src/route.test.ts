@@ -22,12 +22,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
   const flow = async (
     partner: string,
     type: string,
-    fields: { version?: string; code?: string; source?: string | null; enabled?: boolean } = {},
+    fields: {
+      version?: string;
+      code?: string;
+      source?: string | null;
+      enabled?: boolean;
+      direction?: string;
+      syntax?: string;
+    } = {},
   ) =>
     (await one(
       `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
-          message_version, association_code, source_endpoint_id, enabled)
-        VALUES ($1, $2, $3, 'inbound', $3, $4, $5, $6, $7) RETURNING id::text AS id`,
+          message_version, association_code, source_endpoint_id, enabled, syntax)
+        VALUES ($1, $2, $3, $8, $3, $4, $5, $6, $7, $9) RETURNING id::text AS id`,
       [
         ids["test"],
         partner,
@@ -36,6 +43,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
         fields.code ?? "",
         fields.source === undefined ? ids["drop"] : fields.source,
         fields.enabled ?? true,
+        fields.direction ?? "inbound",
+        fields.syntax ?? "edifact",
       ],
     )) as string;
   const message = async (
@@ -123,8 +132,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
     await flow(shop, "ORDERS", { enabled: false });
     await flow(shop, "DESADV", { source: elsewhere });
     await flow(await partner("A third"), "PRICAT");
+    await flow(shop, "INVRPT", { direction: "outbound" });
+    await flow(shop, "SLSRPT", { syntax: "x12" });
     const anywhere = await flow(shop, "RECADV", { source: null });
-    for (const type of ["ORDERS", "DESADV", "PRICAT"]) {
+    for (const type of ["ORDERS", "DESADV", "PRICAT", "INVRPT", "SLSRPT"]) {
       expect(await routed(await message(shop, first), type), type).toBe(first);
     }
     expect(await routed(await message(shop, first), "RECADV")).toBe(anywhere);
@@ -148,6 +159,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
     // The only flow of a type reads it whatever its code, as before.
     const only = await flow(shop, "ORDERS", { code: "EAN008" });
     expect(await routed(await message(shop, null), "ORDERS", "D96A", "")).toBe(only);
+  });
+
+  it("stays the one the message has, of two that read it as well", async () => {
+    const shop = await partner("Shop of two spellings");
+    const flows = [await flow(shop, "ORDERS"), await flow(shop, "ORDERS", { version: "D.96A" })];
+    for (const given of flows) {
+      expect(await routed(await message(shop, given), "ORDERS")).toBe(given);
+    }
+  });
+
+  it("is given once to a job delivered twice at the same moment", async () => {
+    const shop = await partner("Shop of two workers");
+    const invoices = await flow(shop, "INVOIC");
+    const orders = await flow(shop, "ORDERS");
+    const id = await message(shop, invoices);
+    const first = await pool.connect();
+    try {
+      await first.query("BEGIN");
+      const read = { type: "ORDERS", version: "D96A", association: "" };
+      expect(await store.route(first, id, read)).toBe(orders);
+      await first.query(
+        "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, '{\"code\": \"X\"}')",
+        [id],
+      );
+      // The second waits for the first, then finds the message past its reception.
+      const second = routed(id, "INVOIC");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await first.query("COMMIT");
+      expect(await second).toBe(orders);
+    } finally {
+      first.release();
+    }
   });
 
   it("is not changed for a replay, a file of the ERP, or a message past its reception", async () => {
