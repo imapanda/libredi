@@ -152,7 +152,9 @@ func (l *ledger) Receive(_ context.Context, u Upload) (string, error) {
 	return "m-" + u.IdempotencyKey, nil
 }
 
-func (l *ledger) Recorded(context.Context, Upload, time.Time) (string, error) { return "", nil }
+func (l *ledger) Recorded(context.Context, Upload, time.Time, func(string) bool) (string, error) {
+	return "", nil
+}
 
 // of are the uploads of a user, in the order they were recorded.
 func (l *ledger) of(user string) []Upload {

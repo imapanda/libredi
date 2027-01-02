@@ -97,6 +97,42 @@ type Sweeper struct {
 	more    []string           // the users the last sweep left files of: Continue takes them up
 	failed  map[string]bool    // the users whose last sweep ended with an error: they go last
 	calls   callState
+	gave    gaveIDs
+}
+
+// gaveIDs are the messages the sweeper's own calls of the intake gave, of askedBack at least, or of the
+// last gaveAtOnce: none is the message the hook made of another file.
+type gaveIDs struct {
+	now, before map[string]bool
+	since       time.Time
+}
+
+// gaveAtOnce bounds them: two such maps, some 10 MB.
+const gaveAtOnce = 50_000
+
+func (g *gaveIDs) add(id string, at time.Time) {
+	if g.now == nil || len(g.now) >= gaveAtOnce || at.Sub(g.since) > askedBack {
+		g.now, g.before, g.since = map[string]bool{}, g.now, at
+	}
+	g.now[id] = true
+}
+
+// gives is Intake.Receive, and remembers the message.
+func (s *Sweeper) gives(ctx context.Context, u Upload) (string, error) {
+	id, err := s.Intake.Receive(ctx, u)
+	if err == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.gave.add(id, s.now())
+	}
+	return id, err
+}
+
+// given reports whether a message is one the sweeper's own calls gave.
+func (s *Sweeper) given(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gave.now[id] || s.gave.before[id]
 }
 
 // backlog is how many files of a user wait, and since when the oldest does.
@@ -109,9 +145,9 @@ type backlog struct {
 type SweepIntake interface {
 	Intake
 	// Recorded returns the id of the message the api received for the same file (its user, its
-	// path and its content) at or after since, "" when there is none. An error says nothing of
-	// whether there is one.
-	Recorded(ctx context.Context, u Upload, since time.Time) (messageID string, err error)
+	// path and its content) at or after since, and that not does not name, "" when there is none. An
+	// error says nothing of whether there is one.
+	Recorded(ctx context.Context, u Upload, since time.Time, not func(id string) bool) (messageID string, err error)
 }
 
 const (
@@ -1022,11 +1058,12 @@ func (s *Sweeper) resend(ctx context.Context, user string, f left, now time.Time
 // record gives u its message: a new one, or the one the api has for it already (earlier).
 func (s *Sweeper) record(ctx context.Context, u Upload, f left, log *slog.Logger) (id string, earlier bool, err error) {
 	if f.hooked {
-		id, err = s.Intake.Receive(ctx, u) // the hook's own key: the api knows the upload if the hook recorded it
+		id, err = s.gives(ctx, u) // the hook's own key: the api knows the upload if the hook recorded it
 		return id, false, err
 	}
-	// A message of this file, received since it was written: the hook did record it, or a sweep
-	// that could not move it. A client that keeps the times of its files gives one written months
+	// A message of this file, received since it was written: the hook did record it. Not one that a sweep
+	// gave to another upload of the same content; this file's own, when a sweep could not move it, comes
+	// back with the key it had. A client that keeps the times of its files gives one written months
 	// ago: the question goes back askedBack at most, as the api reads every message since. Without
 	// the answer, the file is recorded: a duplicate at worst, where waiting for it could be for ever.
 	since := f.LastModified
@@ -1034,7 +1071,7 @@ func (s *Sweeper) record(ctx context.Context, u Upload, f left, log *slog.Logger
 		since = oldest
 	}
 	askCtx, cancel := context.WithTimeout(ctx, askTimeout)
-	id, err = s.Intake.Recorded(askCtx, u, since)
+	id, err = s.Intake.Recorded(askCtx, u, since, s.given)
 	cancel()
 	switch {
 	case errors.Is(err, ErrUnnamedUser):
@@ -1044,7 +1081,7 @@ func (s *Sweeper) record(ctx context.Context, u Upload, f left, log *slog.Logger
 	case id != "":
 		return id, true, nil
 	}
-	id, err = s.Intake.Receive(ctx, u)
+	id, err = s.gives(ctx, u)
 	return id, false, err
 }
 

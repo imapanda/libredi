@@ -813,7 +813,9 @@ func (b *byKey) Receive(_ context.Context, u Upload) (string, error) {
 	return u.IdempotencyKey, nil
 }
 
-func (b *byKey) Recorded(context.Context, Upload, time.Time) (string, error) { return "", nil }
+func (b *byKey) Recorded(context.Context, Upload, time.Time, func(string) bool) (string, error) {
+	return "", nil
+}
 
 // serve runs h for the test and returns its URL.
 func serve(t *testing.T, h http.HandlerFunc) string {
@@ -831,4 +833,61 @@ func listed(ctx context.Context, a *API, user, dir string) ([]Entry, error) {
 		return true
 	})
 	return entries, err
+}
+
+// history is an api that answers Recorded from the messages it was given, the newest first.
+type history struct {
+	keys []string
+	of   []Upload
+}
+
+func (h *history) Receive(_ context.Context, u Upload) (string, error) {
+	i := slices.Index(h.keys, u.IdempotencyKey)
+	if i < 0 {
+		h.keys, h.of, i = append(h.keys, u.IdempotencyKey), append(h.of, u), len(h.keys)
+	}
+	return fmt.Sprintf("m-%d", i), nil
+}
+
+func (h *history) Recorded(_ context.Context, u Upload, _ time.Time, not func(string) bool) (string, error) {
+	for i, r := range slices.Backward(h.of) {
+		if id := fmt.Sprintf("m-%d", i); r.User == u.User && r.Path == u.Path && r.Ref == u.Ref && !not(id) {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
+// A file uploaded twice while nothing was taken, the second time left in /in by a gateway that stopped
+// before its hook call: the message of the first, which the sweeper has just recorded, is not the
+// second's. One the hook did record, which could not be moved, still finds its own.
+func TestSweepGivesEachOfTwoUploadsAlikeItsMessage(t *testing.T) {
+	for _, hooked := range []bool{false, true} {
+		fake, _, s, logs := sweepSetup(t)
+		quiet(fake)
+		in := &history{}
+		s.Intake = in
+		written := now.Add(-time.Hour)
+		if hooked {
+			// Recorded by the hook, whose key is of the event, not of the time the file has.
+			u := Upload{User: "retail", Path: "/in/orders.edi", FileName: "orders.edi", Ref: archive.Ref(sha256Hex("UNB+1'")), IdempotencyKey: "of the hook"}
+			if _, err := in.Receive(t.Context(), u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		first := written.Add(-time.Minute)
+		waiting(fake, fmt.Sprintf("%d-orders.edi", first.UnixNano()), "UNB+1'", first)
+		fake.files["retail"]["/in/orders.edi"] = fakeFile{body: "UNB+1'", modified: written}
+		for range 2 {
+			if _, err := s.Sweep(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(in.keys) != 2 {
+			t.Errorf("recorded by the hook before: %v; %d messages of 2 uploads\n%s", hooked, len(in.keys), logs)
+		}
+		if left := append(fake.in("retail", WaitingDir), fake.in("retail", InDir)...); slices.Contains(left, "orders.edi") || len(fake.in("retail", ProcessedDir)) != 2 {
+			t.Errorf("recorded by the hook before: %v; left %v, taken %v", hooked, left, fake.in("retail", ProcessedDir))
+		}
+	}
 }
