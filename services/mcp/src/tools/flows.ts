@@ -271,9 +271,9 @@ export function registerFlowTools(tools: Toolbox): void {
       return result(
         `${
           report.passed
-            ? "Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted."
+            ? `Ready: a person can promote it in the console (Flows, Review and promote). Nothing was promoted.${report.warnings.length > 0 ? " The warnings stop nothing: tell the user what they say." : ""}`
             : `Not ready.${low} At most ${DIFFERENCES} failures of a mapping are given, and ${DIFFERENCES} differences of each.`
-        }\n${untrusted(json({ problems: report.problems, mappings }))}`,
+        }\n${untrusted(json({ problems: report.problems, warnings: report.warnings, mappings }))}`,
       );
     },
   });

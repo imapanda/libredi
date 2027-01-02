@@ -296,6 +296,15 @@ describe("mappings and flows", () => {
     const ready = await ok(both, "check_promotion", { id });
     expect(ready).toMatch(/^Ready: a person can promote it in the console .* Nothing was promoted/);
     expect(await instance.api.configuration.listFlows("production")).toEqual([]);
+    // What stops nothing is said: production has this partner, turned off.
+    const { configuration } = instance.api;
+    const there = await configuration.createPartner("production", { name: "Sample Grocer" });
+    await configuration.updatePartner("production", there.id, { active: false });
+    const warned = await ok(both, "check_promotion", { id });
+    expect(warned).toMatch(/^Ready: .* tell the user what they say\./);
+    expect(dataOf(warned)).toMatchObject({
+      warnings: expect.arrayContaining([expect.stringMatching(/is turned off in production/)]),
+    });
     // Without production, the token cannot run the checks: a refusal, in words.
     expect(await refused(admin, "check_promotion", { id })).toMatch(/needs access to production/);
   });
