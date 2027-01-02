@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { partiesOf, type RegistryView } from "@libredi/edifact";
+import { applyOverrides, type OverridesView, partiesOf, type RegistryView } from "@libredi/edifact";
 import {
   LayoutError,
   loadCsvFormat,
@@ -10,6 +10,8 @@ import {
 } from "@libredi/erp-formats";
 import type { Mapping } from "@libredi/mapping";
 import type { SqlClient } from "@libredi/queue";
+import { checkOverrides, type Registry, validateOverrides } from "@libredi/registry";
+import { deliveryNameProblem, perMessage as perMessageName } from "../pipeline/jobs.ts";
 import {
   type ErpFormat,
   type Flow,
@@ -17,6 +19,7 @@ import {
   FlowNotConfigured,
   type FlowRequest,
   type Flows,
+  type InboundFlow,
   type OutboundFlow,
 } from "../pipeline/ports.ts";
 
@@ -31,9 +34,18 @@ import {
  *   envelope         outbound: UNB, as in a flow file (syntax, sender, recipient, lineBreak...)
  *   message          { agency }: UNH 0051, UN when not given
  *   outputName       the file name of a JSON or XML format, which names none
- *   fileNames        per-message (the default) or as-configured
- *   acknowledgements { endpoint }: where the CONTRLs of an inbound flow with acknowledgement
- *                    `contrl` go, an endpoint of the connectors
+ *   fileNames        inbound: per-message (the default) or as-configured; outbound: per-message
+ *                    adds the message id to `<reference>.edi`, as the worker does by itself when
+ *                    another partner's interchanges go to the same endpoint (#608)
+ *   acknowledgements { endpoint, fileNames }: where the CONTRLs of an inbound flow with
+ *                    acknowledgement `contrl` go, an endpoint of the connectors, and their names,
+ *                    as for outbound interchanges
+ *
+ *   overrides        what the partner changes in the directory (contracts/overrides), a list of
+ *                    documents applied in order (#711)
+ *
+ * `envelope.test` is not read: the environment of a message says whether what it sends is a test
+ * (#604).
  *
  * The ERP files go to the flow's destination endpoint. A flow that cannot run as stored fails the
  * message with FLOW_NOT_CONFIGURED and the reason (the pipeline's flowOf), never a dead letter.
@@ -65,6 +77,10 @@ export interface FlowRecord {
   readonly enabled: boolean;
   readonly destinationEndpoint: string | null;
   readonly mappings: readonly StoredVersion[];
+  /** Outbound: another partner's interchanges go to the destination endpoint too (#608). */
+  readonly destinationShared: boolean;
+  /** Inbound: another partner's CONTRLs go to the endpoint of this flow's too. */
+  readonly acknowledgementsShared: boolean;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -89,6 +105,53 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
       throw new Error("its format must be csv, fixed-width, json or xml");
   }
 }
+
+/** `D.96A (UN)`. */
+const nameOf = ({ agency, version, release }: RegistryView["directory"]) =>
+  `${version}.${release} (${agency})`;
+
+/**
+ * The partner's rules of a flow (settings.overrides), each checked against the directory as the
+ * ones before it leave it: a rule that would apply to nothing is a mistake to tell, not to ignore.
+ * Undefined with a reason when one cannot be used.
+ */
+function overridesOf(
+  value: unknown,
+  registries: readonly RegistryView[],
+  directory: RegistryView["directory"],
+): { overrides: readonly OverridesView[]; problem?: undefined } | { problem: string } {
+  if (value === undefined) return { overrides: [] };
+  if (!Array.isArray(value)) return { problem: "they are a list of documents" };
+  const overrides: OverridesView[] = [];
+  for (const [i, document] of value.entries()) {
+    const wrong = (first: { path: string; message: string }) => ({
+      problem: `document ${i + 1}, ${first.path || "/"}: ${first.message}`,
+    });
+    const [shape] = validateOverrides(document);
+    if (shape !== undefined) return wrong(shape);
+    const view = document as OverridesView;
+    if (nameOf(view.directory) !== nameOf(directory)) {
+      return {
+        problem: `document ${i + 1} is for ${nameOf(view.directory)}, and the flow's messages are of ${nameOf(directory)}: it would change nothing`,
+      };
+    }
+    const registry = registries.find((known) => nameOf(known.directory) === nameOf(directory));
+    if (registry !== undefined) {
+      const ruled = overrides.reduce(applyOverrides, registry) as Registry;
+      const [first] = checkOverrides(document, ruled);
+      if (first !== undefined) return wrong(first);
+    }
+    overrides.push(view);
+  }
+  return { overrides };
+}
+
+/** An id as long as any message's, for the length of a name that holds it. */
+const ANY_MESSAGE = "00000000-0000-4000-8000-000000000000";
+
+/** The names of what goes to a partner hold the message id: as its settings ask, or as they must. */
+const perMessage = (asked: unknown, shared: boolean): { fileNames?: "per-message" } =>
+  asked === "per-message" || shared ? { fileNames: "per-message" } : {};
 
 /** `D.96A` or `D96A`: the version and release of UNH (0052, 0054). */
 function versionAndRelease(text: string): { version: string; release: string } | undefined {
@@ -192,15 +255,22 @@ export function flowOfRecord(
   if (partiesProblem !== undefined) {
     throw problem(`its expected parties are not valid: ${partiesProblem}.`);
   }
+  const rules = overridesOf(settings["overrides"], registries, { agency, ...unh });
+  if (rules.problem !== undefined) {
+    throw problem(
+      `its partner overrides (settings.overrides, contracts/overrides) cannot be used: ${rules.problem}.`,
+    );
+  }
   const common = {
     id: record.id,
     registries,
+    ...(rules.overrides.length === 0 ? {} : { overrides: rules.overrides }),
     mappings,
     endpoint,
     ...(parties === undefined ? {} : { parties }),
   };
   if (record.direction === "inbound") {
-    let acknowledgements: { endpoint: string } | undefined;
+    let acknowledgements: InboundFlow["acknowledgements"];
     if (record.acknowledgement === "contrl") {
       const ack = isObject(settings["acknowledgements"]) ? settings["acknowledgements"] : {};
       if (typeof ack["endpoint"] !== "string") {
@@ -210,18 +280,27 @@ export function flowOfRecord(
       }
       acknowledgements = {
         endpoint: connectorsEndpoint(ack["endpoint"], "its acknowledgement endpoint"),
+        ...perMessage(ack["fileNames"], record.acknowledgementsShared),
       };
     }
     const fileNames = settings["fileNames"];
+    const outputName =
+      typeof settings["outputName"] === "string"
+        ? settings["outputName"]
+        : `output.${format.format}`;
+    // The names its files would be delivered under, before any file of the partner is accepted
+    // (#654): a name the connectors refuse would fail each message once its CONTRL is sent.
+    for (const name of "files" in format ? format.files.map((file) => file.name) : [outputName]) {
+      const delivered = fileNames === "as-configured" ? name : perMessageName(name, ANY_MESSAGE);
+      const refused = deliveryNameProblem(delivered);
+      if (refused !== undefined) throw problem(`${refused}.`);
+    }
     return {
       ...common,
       direction: "inbound",
       message: { type: record.messageType, ...unh, agency },
       format,
-      outputName:
-        typeof settings["outputName"] === "string"
-          ? settings["outputName"]
-          : `output.${format.format}`,
+      outputName,
       ...(fileNames === "per-message" || fileNames === "as-configured" ? { fileNames } : {}),
       ...(acknowledgements === undefined ? {} : { acknowledgements }),
     };
@@ -244,7 +323,7 @@ export function flowOfRecord(
       "an outbound flow needs the envelope of its interchanges (settings.envelope: syntax with its identifier and version, sender and recipient with their id).",
     );
   }
-  const { lineBreak, ...rest } = envelope;
+  const { lineBreak, test: _environmentSays, ...rest } = envelope;
   if (lineBreak !== undefined && (typeof lineBreak !== "string" || !(lineBreak in LINE_BREAKS))) {
     throw problem("settings.envelope.lineBreak is lf, crlf or none.");
   }
@@ -258,11 +337,29 @@ export function flowOfRecord(
       ...(record.associationCode === "" ? {} : { associationCode: record.associationCode }),
     },
     format,
+    ...perMessage(settings["fileNames"], record.destinationShared),
     envelope: {
       ...rest,
       ...(typeof lineBreak === "string" ? { lineBreak: LINE_BREAKS[lineBreak] } : {}),
     } as unknown as OutboundFlow["envelope"],
   };
+}
+
+/**
+ * The directory a flow's messages are of must be one the worker has (#748): without it every message
+ * would be tried for 50 minutes, and fail with an error of ours.
+ */
+function requireRegistry(flow: Flow, registries: readonly RegistryView[]): void {
+  const { agency, version, release } = flow.message;
+  const known = registries.some(
+    ({ directory }) =>
+      directory.agency === agency && directory.version === version && directory.release === release,
+  );
+  if (!known) {
+    throw new FlowNotConfigured(
+      `Flow ${flow.id}: the worker has no registry of the directory ${version}.${release} (${agency}), which its messages are checked with. Build it (docs/install.md), restart the worker, then replay the message.`,
+    );
+  }
 }
 
 type FlowRow = {
@@ -279,6 +376,8 @@ type FlowRow = {
   enabled: boolean;
   destination_endpoint: string | null;
   mappings: StoredVersion[] | null;
+  destination_shared: boolean;
+  acknowledgements_shared: boolean;
 };
 
 /** The flow as api.worker_flow gives it, with a replay's versions instead of the flow's. */
@@ -309,6 +408,8 @@ export async function readFlow(
     enabled: row.enabled,
     destinationEndpoint: row.destination_endpoint,
     mappings: row.mappings ?? [],
+    destinationShared: row.destination_shared,
+    acknowledgementsShared: row.acknowledgements_shared,
   };
 }
 
@@ -392,10 +493,10 @@ export class StoredFlows implements Flows {
       const record = await this.#read(client, id, chosen);
       let entry: Cached;
       try {
-        entry = {
-          at: now,
-          flow: record === undefined ? undefined : flowOfRecord(record, this.#registries, chosen),
-        };
+        const flow =
+          record === undefined ? undefined : flowOfRecord(record, this.#registries, chosen);
+        if (flow !== undefined) requireRegistry(flow, this.#registries);
+        entry = { at: now, flow };
       } catch (error) {
         // What the record holds is a configuration to fix, whatever went wrong with it: a retry
         // would read the same.
