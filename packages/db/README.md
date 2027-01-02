@@ -37,9 +37,10 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
   Migrations are therefore written expand then contract: add, deploy, then remove in a later
   release.
 - **Who runs them**: a role that may create schemas and roles, the owner of the database (the
-  `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). In Compose, the one-shot `migrate`
-  service runs [`src/main.ts`](src/main.ts), bundled in the api's image as `dist/migrate.js`, before
-  the services start.
+  `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). It needs not be a superuser: on a managed
+  server, `CREATEROLE`, the ownership of the database, and pgmq installed by that role are enough.
+  In Compose, the one-shot `migrate` service runs [`src/main.ts`](src/main.ts), bundled in the api's
+  image as `dist/migrate.js`, before the services start.
 
 ## Roles and schemas
 

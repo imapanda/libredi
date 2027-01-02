@@ -2,9 +2,9 @@
 
 How to run Libredi in production on **one Linux machine** with Docker Compose, the supported way
 for version 1.0: the install script, DNS and HTTPS, a first partner, backups, upgrades, and where to
-look when something goes wrong. Several machines (Kubernetes, Helm) come later
-([roadmap](roadmap.md), M10). To try Libredi on a workstation, or to work on its code, see
-[development](development.md); for the command line alone, [Command line](#command-line).
+look when something goes wrong. Several machines come later ([roadmap](roadmap.md), M10), ahead of
+which there is a [Helm chart](kubernetes.md). To try Libredi on a workstation, or to work on its code,
+see [development](development.md); for the command line alone, [Command line](#command-line).
 
 Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next to the EDI
 provider it would replace, on the same traffic, while the provider stays the one the business
@@ -699,8 +699,8 @@ Then delete the folder, after keeping what you need of `data/` (the archive) and
 ## Not in this release
 
 - **AS2** (M8), **French e-invoicing** through a *plateforme agréée* (M9), and **several machines**
-  with Kubernetes and Helm, a managed PostgreSQL or an S3 archive (M10): see the
-  [roadmap](roadmap.md). Libredi is not a *plateforme agréée* and does not act as one.
+  or an S3 archive (M10): see the [roadmap](roadmap.md), and the [Helm chart](kubernetes.md) that
+  comes ahead of it. Libredi is not a *plateforme agréée* and does not act as one.
 - **Receiving webhooks**: partners send files over SFTP, FTP or email.
 - **The SFTP gateway's users from the console**: through SFTPGo's REST API, as above.
 - **A hosted offer**: not available.

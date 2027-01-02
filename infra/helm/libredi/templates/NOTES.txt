@@ -1,0 +1,24 @@
+Libredi {{ .Chart.AppVersion }} ({{ include "libredi.fullname" . }}) is installed in {{ .Release.Namespace }}.
+
+Its console, from this machine:
+
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "libredi.fullname" . }}-proxy 8080:80
+
+then http://localhost:8080. The first API token is LIBREDI_ADMIN_TOKEN of the Secret
+{{ .Values.existingSecret }}: it lasts 24 hours, create an admin token of your own with it.
+
+{{- if not .Values.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled is false. Every pod of the cluster can reach the services, and a
+service can reach any address.
+{{- end }}
+{{- if and (not .Values.ingress.enabled) (not .Values.networkPolicy.proxy) .Values.networkPolicy.enabled }}
+
+Nothing else reaches the proxy: name your ingress controller in networkPolicy.proxy.
+{{- end }}
+{{- if eq .Values.database.sslMode "disable" }}
+
+WARNING: database.sslMode is disable. Passwords are not sent in clear (SCRAM), but the data is.
+{{- end }}
+
+The NetworkPolicies need a network plugin that applies them. docs/kubernetes.md has a check.
