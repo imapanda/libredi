@@ -1,9 +1,10 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createMappingPool } from "@libredi/mapping/pool";
 import { type CliContext, EXIT } from "./context.ts";
 import { type Flow, FlowError, loadFlow } from "./flow.ts";
+import { WriteError, writeFiles } from "./output.ts";
 import { ConvertError, type ConvertedFile, convertInbound, convertOutbound } from "./pipeline.ts";
 import { plain, reason } from "./plain.ts";
 import { fitOverrides, InputError, loadRegistries } from "./registries.ts";
@@ -232,17 +233,18 @@ export async function convert(argv: readonly string[], context: CliContext): Pro
     return EXIT.ok;
   }
   const output = resolve(cwd, args.output);
-  for (const file of outputs) {
-    // A folder for several files, which keep the names of the format (checked above).
-    const path = outputs.length === 1 ? output : join(output, file.name);
-    try {
-      await writeFile(path, file.bytes);
-    } catch (error) {
-      return fail(
-        EXIT.failed,
-        `cannot write ${outputs.length === 1 ? args.output : file.name}: ${reason(error)}`,
-      );
-    }
+  try {
+    await writeFiles(
+      // A folder for several files, which keep the names of the format (checked above).
+      outputs.map(({ name, bytes }) => ({
+        path: outputs.length === 1 ? output : join(output, name),
+        bytes,
+      })),
+    );
+  } catch (error) {
+    if (!(error instanceof WriteError)) throw error;
+    const name = outputs.length === 1 ? args.output : basename(error.path);
+    return fail(EXIT.failed, `cannot write ${name}: ${reason(error)}`);
   }
   return EXIT.ok;
 }
