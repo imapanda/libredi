@@ -197,8 +197,10 @@ again later. Where that is every morning, more workers or more replicas shorten 
 of them: several hundred partners. What takes time and memory in a mapping is its expressions, each
 parsed in 0.15 ms of a processor and kept in 18 to 90 KB by its length, and mappings of several
 partners are mostly the same expressions: a worker keeps 50 MB of them, about 2,500, by their text,
-for all its mappings. Mappings are named by the SHA-256 of their content, not by their name or
-version: a new version of a mapping is another mapping, and an old one can never answer for it.
+for all its mappings. A single mapping that weighs more than that, near the limit of 2,000 fields,
+is parsed again for each of its documents: about half a second of a processor. Mappings are named by
+the SHA-256 of their content, not by their name or version: a new version of a mapping is another
+mapping, and an old one can never answer for it.
 
 `services/translator/src/places.test.ts` checks the turns, and
 `services/translator/src/mappings.test.ts` the same through the service, with a flood, large files,
