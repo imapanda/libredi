@@ -13,6 +13,7 @@ import {
   ordersFile,
   ordersFlow,
   runFile,
+  startWorker,
 } from "./testing/orders.ts";
 
 /*
@@ -120,6 +121,24 @@ describe("a file of many orders", () => {
     ]);
     expect(translator.calls()).toBe(204);
   });
+
+  it("asks a translator that never answers for a limited time, whatever its number of orders", async () => {
+    // Three files at once on one replica, whose calls wait for each other's places as well.
+    const silent: Translator = {
+      runMapping: (_mapping, _input, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    };
+    const receive = startWorker(archive, silent, { translatingMs: 50 });
+    const ended = await Promise.allSettled(
+      [3, 120, 130].map((orders, i) => receive(ordersFile(orders, 1, `IC${i}`))),
+    );
+    for (const end of ended) {
+      // Each of its attempts failed, which the queue retries: none went on for ever.
+      expect(end).toMatchObject({ status: "rejected", reason: { name: "TimeoutError" } });
+    }
+  }, 30_000);
 
   it("is retried whole, or given up, when it fails before enough is done", async () => {
     const atFirst = countingTranslator(archive, (call) =>

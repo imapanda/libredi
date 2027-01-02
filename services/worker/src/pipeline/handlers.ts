@@ -126,6 +126,8 @@ export interface PipelineDependencies {
   readonly mappingsAtOnce?: number;
   /** How long a job maps documents: {@link MAPPING_SLICE_MS}, unless a test says less. */
   readonly mappingSliceMs?: number;
+  /** How long a job asks the translator at most: {@link TRANSLATING_MS}, unless a test says less. */
+  readonly translatingMs?: number;
 }
 
 /**
@@ -166,6 +168,13 @@ export const MAPPING_SLICE_MS = 10_000;
 const MAPPING_JOBS = 64;
 /** The longest a job goes on for its share: far from the time limit of a job (5 minutes). */
 const LONGEST_SLICE_MS = 60_000;
+/**
+ * The longest a job asks the translator for anything, its waits for a place and for a translator
+ * that is busy included: what it did is then kept, or the job is retried. Without a limit for the
+ * whole job, the waits of its calls add up when the translator is busy for long, past the time limit
+ * of a job, which ends the replica and the other jobs it runs.
+ */
+export const TRANSLATING_MS = 120_000;
 /** Before a call to the translator that failed is made again, in a message of many documents. */
 const SECOND_CALL_MS = 500;
 /** Seconds before the documents that follow such a failure are tried again. */
@@ -978,12 +987,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /** What the mappings of a flow make of a document, one after the other. */
-  async function mapDocument(flow: Flow, document: string): Promise<string> {
+  async function mapDocument(flow: Flow, document: string, signal: AbortSignal): Promise<string> {
     let current = document;
     for (const mapping of flow.mappings) {
       try {
         const input = current;
-        current = await calling(() => translator.runMapping(mapping, input));
+        current = await calling(() => translator.runMapping(mapping, input, signal), signal);
       } catch (error) {
         if (!(error instanceof MappingFailed)) throw error;
         throw new DocumentNotMapped(mapping.name, error);
@@ -1013,15 +1022,16 @@ export function createPipeline(dependencies: PipelineDependencies) {
     } = job.payload as { documents: string[]; outputs?: string[]; mappedWith?: string[] };
     const done = sameList(earlierVersions, versions) ? earlier : [];
     const many = documents.length > MOST_DOCUMENTS_CHAINED;
+    const signal = AbortSignal.timeout(dependencies.translatingMs ?? TRANSLATING_MS);
     const mapOne = async (document: string): Promise<string> => {
       try {
-        return await mapDocument(flow, document);
+        return await mapDocument(flow, document, signal);
       } catch (error) {
         const lasting = error instanceof DocumentNotMapped || error instanceof PermanentError;
-        if (!many || lasting) throw error;
+        if (!many || lasting || signal.aborted) throw error;
         // One call in thousands that fails must not stop the others.
         await sleep(SECOND_CALL_MS);
-        return mapDocument(flow, document);
+        return mapDocument(flow, document, signal);
       }
     };
     const notMapped = async ({ mapping, reason }: DocumentNotMapped): Promise<void> => {

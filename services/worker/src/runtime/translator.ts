@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError } from "@libredi/queue";
+import { unlessAborted } from "../pipeline/in-parallel.ts";
 import { MappingFailed, type Translator } from "../pipeline/ports.ts";
 
 /**
@@ -54,11 +55,11 @@ export class HttpTranslator implements Translator {
   /** Each mapping as JSON, written once: the worker keeps its flows, and sends them for each document. */
   readonly #json = new WeakMap<Mapping, string>();
 
-  async runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
+  async runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string> {
     let waited = 0;
     for (;;) {
-      while (this.#rest !== undefined) await this.#rest;
-      const given = await this.#ask(mapping, inputSha256, waited < PATIENCE_MS);
+      while (this.#rest !== undefined) await unlessAborted(this.#rest, signal);
+      const given = await this.#ask(mapping, inputSha256, waited < PATIENCE_MS, signal);
       if (typeof given === "string") return given;
       waited += given.busyFor;
       this.#rest ??= this.#pause(given.busyFor).finally(() => {
@@ -72,6 +73,7 @@ export class HttpTranslator implements Translator {
     mapping: Mapping,
     inputSha256: string,
     again: boolean,
+    signal: AbortSignal | undefined,
   ): Promise<string | { readonly busyFor: number }> {
     let json = this.#json.get(mapping);
     if (json === undefined) {
@@ -82,7 +84,10 @@ export class HttpTranslator implements Translator {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: `{"mapping":${json},"input":${JSON.stringify({ sha256: inputSha256 })}}`,
-      signal: AbortSignal.timeout(this.#timeoutMs),
+      signal:
+        signal === undefined
+          ? AbortSignal.timeout(this.#timeoutMs)
+          : AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), signal]),
     });
     const body = (await answer.json().catch(() => ({}))) as {
       output?: { sha256?: string };

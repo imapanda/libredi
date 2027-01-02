@@ -58,22 +58,64 @@ export async function inParallel<T, R>(
 }
 
 /**
- * Places shared by work that different jobs do at once: each waits for one, in the order they came.
- * It bounds together what {@link advance} bounds for each.
+ * The result of `work`, or the reason of `signal` once it is aborted, whichever comes first. The
+ * work is not stopped: it is no longer waited for.
  */
-export function places(count: number): <T>(work: () => Promise<T>) => Promise<T> {
+export async function unlessAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (signal === undefined) return work;
+  signal.throwIfAborted();
+  const stopped = new AbortController();
+  const aborted = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { signal: stopped.signal });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    stopped.abort();
+  }
+}
+
+/**
+ * Places shared by work that different jobs do at once: each waits for one, in the order they came,
+ * until its `signal` is aborted. It bounds together what {@link advance} bounds for each.
+ */
+export function places(
+  count: number,
+): <T>(work: () => Promise<T>, signal?: AbortSignal) => Promise<T> {
   let free = count;
   const waiting: (() => void)[] = [];
-  return async (work) => {
+  const giveBack = (): void => {
+    const next = waiting.shift();
+    if (next === undefined) free++;
+    else next();
+  };
+  return async (work, signal) => {
+    signal?.throwIfAborted();
     if (free > 0) free--;
-    // The place of the one that ends, handed over without being free in between.
-    else await new Promise<void>((enter) => waiting.push(enter));
+    else {
+      let enter = () => {};
+      const place = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      waiting.push(enter);
+      try {
+        // The place of the one that ends, handed over without being free in between.
+        await unlessAborted(place, signal);
+      } catch (error) {
+        // Out of the line, or the place it was just handed goes to the next.
+        const at = waiting.indexOf(enter);
+        if (at >= 0) waiting.splice(at, 1);
+        else giveBack();
+        throw error;
+      }
+    }
     try {
       return await work();
     } finally {
-      const next = waiting.shift();
-      if (next === undefined) free++;
-      else next();
+      giveBack();
     }
   };
 }

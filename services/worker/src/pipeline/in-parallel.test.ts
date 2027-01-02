@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, inParallel, places } from "./in-parallel.ts";
+import { advance, inParallel, places, unlessAborted } from "./in-parallel.ts";
 
 const pause = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -112,5 +112,50 @@ describe("places shared by several jobs", () => {
     expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(most).toBe(2);
     await expect(work(8)).resolves.toBe(8);
+  });
+
+  it("are not waited for past a signal, and none is lost to those that left", async () => {
+    const take = places(1);
+    let end = () => {};
+    const held = take(
+      () =>
+        new Promise<void>((resolve) => {
+          end = resolve;
+        }),
+    );
+    const leaves = new AbortController();
+    const ran: string[] = [];
+    const left = take(async () => void ran.push("left"), leaves.signal);
+    const stays = take(async () => void ran.push("stays"));
+    leaves.abort(new Error("the job has no more time"));
+    await expect(left).rejects.toThrow("the job has no more time");
+    // One that leaves at the moment a place is handed to it gives it to the next.
+    const late = new AbortController();
+    const handed = take(async () => void ran.push("handed"), late.signal);
+    const after = take(async () => void ran.push("after"));
+    end();
+    await held;
+    late.abort(new Error("too late"));
+    await Promise.all([stays, after, handed.catch(() => undefined)]);
+    expect(ran).toContain("stays");
+    expect(ran.at(-1)).toBe("after");
+    await expect(take(async () => "free again")).resolves.toBe("free again");
+    await expect(take(async () => "never", AbortSignal.abort(new Error("over")))).rejects.toThrow(
+      "over",
+    );
+  });
+});
+
+describe("work that is waited for until a signal", () => {
+  it("gives its result, its error, or the reason of the signal", async () => {
+    const signal = new AbortController();
+    await expect(unlessAborted(Promise.resolve(1), undefined)).resolves.toBe(1);
+    await expect(unlessAborted(Promise.resolve(1), signal.signal)).resolves.toBe(1);
+    await expect(unlessAborted(Promise.reject(new Error("failed")), signal.signal)).rejects.toThrow(
+      "failed",
+    );
+    const waiting = unlessAborted(new Promise(() => {}), signal.signal);
+    signal.abort(new Error("over"));
+    await expect(waiting).rejects.toThrow("over");
   });
 });

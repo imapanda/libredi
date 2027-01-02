@@ -98,6 +98,20 @@ describe("a backlog of files and the capacity of the translator", () => {
     expect(Math.max(...waits)).toBeLessThanOrEqual(2000);
   }, 30_000);
 
+  it("is not waited for past the signal of the job", async () => {
+    admitted = 0;
+    const job = new AbortController();
+    const forEver = () => {
+      job.abort(new Error("the job has no more time"));
+      return new Promise(() => {});
+    };
+    const client = new HttpTranslator(url, 30_000, forEver);
+    const calls = [1, 2, 3].map(() =>
+      client.runMapping({ fields: {} }, "a".repeat(64), job.signal),
+    );
+    for (const call of calls) await expect(call).rejects.toThrow("the job has no more time");
+  });
+
   it("is a failure, to be retried, when it takes no call for long", async () => {
     admitted = 0;
     waits.length = 0;
