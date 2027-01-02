@@ -220,11 +220,12 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ```
 
 - **Settings of the endpoints** (#469): more names hold a secret, and are refused with a value when
-  an endpoint is saved (`bearer`, `auth`, `hmac`, `pw`, `apikeys`, `privateKeyPem`, an address with
-  a password). What was saved before keeps working, and only administrators read it. This query
-  lists what to look at, by the name of the setting, and it may list one that holds no secret. Put
-  each secret in a [stored secret](connectors.md#stored-secrets), name it by reference, and change
-  the secret itself if others may have read it:
+  an endpoint is saved (`bearer`, `auth`, `hmac`, `pw`, `apiKeys`, `privateKeys`, `secretKeys`,
+  `accessKeys`, `privateKeyPem`, an address with a password). What was saved before keeps working,
+  and only administrators read it. This query lists what to look at, by the name of the setting, and
+  it may list one that holds no secret. Put each secret in a
+  [stored secret](connectors.md#stored-secrets), name it by reference, and change the secret itself
+  if others may have read it:
 
   ```bash
   docker compose exec -T postgres psql -U libredi -d libredi -c "
@@ -233,7 +234,7 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
       CROSS JOIN LATERAL (
         SELECT s->>'key' AS setting
           FROM jsonb_path_query(n.settings, '$.** ? (@.type() == \"object\").keyvalue()') s
-          WHERE s->>'key' ~* '((password|secret|token|credential|api[ _-]?key)s?|pass(wd|phrase)?|pwd?|key|auth(orization)?|bearer|hmac)[ _-]?(pem|base64|hex|value|text)?$'
+          WHERE s->>'key' ~* '((password|secret|token|credential|api[ _-]?key)s?|pass(wd|phrase)?|pwd?|(private|secret|access)[ _-]?keys|key|auth(orization)?|bearer|hmac)[ _-]?(pem|base64|hex|value|text)?$'
             AND NOT s->>'key' ~* '(public|host)[ _-]?key$'
             AND jsonb_typeof(s->'value') NOT IN ('null', 'boolean')
             AND NOT (jsonb_typeof(s->'value') = 'object' AND s->'value' ?| ARRAY['stored', 'env', 'file'])
