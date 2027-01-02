@@ -232,6 +232,10 @@ partners connect again.
 The limits of requests of the proxy and of the api, and the limit of connections of the proxy, are
 counted by each replica: two replicas let through up to twice as much.
 
+The proxy is checked from inside its container, as in Compose: it refuses connections from the machine
+once it has as many as it takes. So a proxy that is full is not restarted, and not taken out of the
+Service either; one that the network does not reach is not seen by Kubernetes.
+
 ### Connections
 
 Each replica holds connections to PostgreSQL ([how many](operations.md#connections)). Workers that
@@ -289,10 +293,10 @@ services stop, the database is migrated, and they start again: two versions do n
 ([why](upgrades.md#why-the-services-stop)). `maintenance` does it, with no other tool:
 
 ```bash
-# 1. With the chart and the images that run: stop the api, the worker and the connectors.
+# 1. In the copy of the repository of the version that runs: stop the api, the worker and the connectors.
 helm upgrade libredi infra/helm/libredi --namespace libredi --reuse-values --set maintenance=true --wait
 # 2. Back up (below).
-# 3. With the chart of the new version: migrate, then start everything again.
+# 3. In the one of the new version: migrate, then start everything again.
 infra/helm/image-digests.sh 1.1.0 > images.yaml
 helm upgrade libredi infra/helm/libredi --namespace libredi \
   --values images.yaml --values values.yaml --wait --timeout 35m
@@ -314,7 +318,8 @@ start again (`helm rollback libredi <revision>`, the one before `maintenance`). 
 it:
 
 - **`migrate.maxWaitSeconds`**, 60: the migrations would hold large tables for longer than that. The
-  job says how long: set it to accept that time, and upgrade again.
+  job says how long: set it to accept that time, and upgrade again. It can only say so once the
+  services are stopped: look at [what the migrations hold](upgrades.md#what-the-start-does) before.
 - **`migrate.activeDeadlineSeconds`**, 30 minutes: the job itself. Keep it above the first one, and
   `--timeout` above it.
 

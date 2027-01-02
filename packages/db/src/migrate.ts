@@ -49,14 +49,9 @@ export const MAX_WAIT_SECONDS = 60;
  * The settings of the runner's session, which a migration may change for itself only. PostgreSQL
  * stops the work of a runner that is gone: within 2 seconds when its connection is closed, and
  * after a minute without a statement when nothing says so (a machine that froze).
- *
- * The roles that a migration creates are for the runner to act as (SET ROLE libredi_owner). A
- * superuser may always; an owner with CREATEROLE only, as managed servers give, is granted that on
- * the roles it creates when it asks for it.
  */
 const SESSION = [
   `lock_timeout=${MIGRATION_LOCK_TIMEOUT_MS}`,
-  "createrole_self_grant=set,inherit",
   "client_connection_check_interval=2000",
   "idle_in_transaction_session_timeout=60000",
 ]
@@ -335,6 +330,11 @@ async function upgrade(
       running = migration;
       options.onStarted?.(migration);
       const started = performance.now();
+      // The roles that a migration creates are for the runner to act as (SET ROLE libredi_owner). A
+      // superuser may always; an owner with CREATEROLE only, as managed servers give, is granted
+      // that on the roles it creates when it asks for it. Not in SESSION, which the options of a
+      // connection string replace.
+      await client.query("SET LOCAL createrole_self_grant = 'set, inherit'");
       try {
         await client.query(migration.sql);
       } catch (error) {
