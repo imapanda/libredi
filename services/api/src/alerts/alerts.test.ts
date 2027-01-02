@@ -84,16 +84,25 @@ describe("alert settings", () => {
           url: "https://hooks.example.com/services/T0/B0/k3y",
           endpoint: "alerts-hook",
         },
+        {
+          type: "email",
+          to: ["ops@example.com", "on-call@example.com", "desk@example.org"],
+          endpoint: "alerts-mail",
+        },
       ],
     });
     // The path of a webhook is often its credential: others see where it goes, not how.
     const read = await call("GET", "/environments/test/alert-settings", undefined, viewer);
     expect(read.json().channels).toEqual([
       { type: "webhook", url: "https://hooks.example.com/…", endpoint: "alerts-hook" },
+      // Nor who is told (#469): the domains.
+      { type: "email", to: ["…@example.com", "…@example.org"], endpoint: "alerts-mail" },
     ]);
     expect(read.body).not.toContain("k3y");
+    expect(read.body).not.toMatch(/ops|on-call|desk/);
     const admin = await call("GET", "/environments/test/alert-settings");
     expect(admin.json().channels[0].url).toBe("https://hooks.example.com/services/T0/B0/k3y");
+    expect(admin.json().channels[1].to).toHaveLength(3);
   });
 
   it("need the endpoint of each channel, and take no secret: the endpoint holds it", async () => {
@@ -137,6 +146,25 @@ describe("alert settings", () => {
     expect(response.json().detail).toMatch(/channels\[0\].*channels\[1\]/s);
     const unchanged = await call("GET", "/environments/test/alert-settings");
     expect(unchanged.json().channels).toEqual([]);
+  });
+
+  it("link to a console reached over https, or on the machine itself (#634)", async () => {
+    const { call } = await setup();
+    const save = (consoleUrl: string) =>
+      call("PUT", "/environments/test/alert-settings", { ...settings, consoleUrl });
+    for (const consoleUrl of [
+      "http://libredi.example.com",
+      "https://edi:s3cret@libredi.example.com",
+    ]) {
+      const refused = await save(consoleUrl);
+      expect(refused.statusCode, consoleUrl).toBe(400);
+      expect(refused.json().detail).toMatch(/consoleUrl must/);
+      expect(refused.body).not.toContain("s3cret");
+    }
+    // The defaults can be saved as they are.
+    const { consoleUrl } = (await call("GET", "/environments/test/alert-settings")).json();
+    expect(consoleUrl).toBe("http://localhost:8080");
+    expect((await save(consoleUrl)).statusCode).toBe(200);
   });
 
   it("are changed and tested by administrators only", async () => {

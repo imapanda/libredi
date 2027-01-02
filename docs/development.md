@@ -71,6 +71,7 @@ containers have them.
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
 | `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
 | `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA, UNOB, UNOC and UNOW, the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
+| `packages/x12` | The ANSI X12 engine, of which today there is the envelope: interchanges, groups and transaction sets read one at a time with any delimiters, checked (layout of ISA, counts, control numbers, see [X12 validation errors](x12-validation-errors.md)) and written. It holds no dictionary, code list or transaction set of the X12 standard ([ADR 7](adr/0007-standards-licensing.md)): what a transaction set holds will come from schemas the user supplies. No service uses it yet. See its [README](../packages/x12/README.md). |
 | `packages/archive` | The content-addressed archive: SHA-256 addresses, atomic write-once storage, a check on every read; filesystem and S3 backends, an in-memory one for tests, and the conformance suite every backend passes. See its [README](../packages/archive/README.md). |
 | `packages/cli` | The `libredi` program: `libredi inspect <file>` shows an EDIFACT file and what is wrong with it, as text or JSON, with documented exit codes; `libredi test <mapping>` runs the fixtures of a mapping in the sandbox; `libredi recheck` runs those of every promoted version of an instance on the engine of the release; `libredi convert` converts a file through a flow; `libredi registry build` runs the registry generator. See its [README](../packages/cli/README.md). |
 | `packages/erp-formats` | The files ERPs import and export: CSV and fixed width written and read, JSON and XML written, from a format configuration (see [`contracts/erp-formats`](../contracts/erp-formats/README.md)), with positioned errors. See its [README](../packages/erp-formats/README.md). |
@@ -85,6 +86,7 @@ containers have them.
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
 | `samples/edifact` | Fictitious EDIFACT interchanges with expected results, for the tokenizer, parser and validator. See its [README](../samples/edifact/README.md). |
+| `samples/x12` | Fictitious X12 interchanges with expected results, whose segments and codes are invented. See its [README](../samples/x12/README.md). |
 | `contracts/` | OpenAPI (`openapi/`), job JSON Schemas (`jobs/`), canonical documents (`canonical/`), the mapping format (`mapping/`), the ERP file formats (`erp-formats/`), the EDIFACT registry schema (`registry/`) and the partner overrides schema (`overrides/`), written before the code. See its [README](../contracts/README.md). |
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
@@ -183,14 +185,19 @@ reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) w
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
 `CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
 `GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
-and direction (files received and duplicates, bytes archived, and later messages delivered and
-failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
-only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
-behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
-the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
-other. The other services are stubs that answer `GET /healthz` only. Business logic comes with the
-milestones of the [roadmap](roadmap.md).
+and direction (files received and duplicates, bytes archived, messages of that day delivered and
+failed so far, and later translation time), with their totals, for the cost of 1,000 messages of
+ADR 10: counters only. They are read from the messages of the database, so they survive a restart
+and are the same on every replica; a message that retention removed is no longer counted. Without a
+database, they are in memory.
+
+Whatever its route, a request is refused (400, with where) when a text of its path, its query or its
+JSON body holds U+0000 or half of a surrogate pair, which PostgreSQL does not keep, or when its JSON
+nests deeper than 200 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
+bytes, is marked with `freeText` in `schemas.ts`.
+The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
+([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
+only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 
 ### Who may send a file as a partner
 
@@ -224,6 +231,7 @@ against the partner's identifiers. So (#480):
 | `pnpm build` | Bundle every service into `dist/main.js` with esbuild, and the console into `services/web/dist` with Vite. |
 | `pnpm --filter @libredi/edifact bench` | Benchmark the EDIFACT tokenizer, parser and serializer on a generated 10 MB interchange: throughput and memory. Never part of `verify`. |
 | `pnpm --filter @libredi/edifact fuzz` | Fuzz the EDIFACT engine (`LIBREDI_FUZZ_RUNS`, `LIBREDI_FUZZ_SEED`); the tests run 300 seeded runs of each property, the CI 20,000. See [Performance](performance.md). |
+| `pnpm --filter @libredi/x12 fuzz` / `bench` | The same for the X12 engine. |
 | `scripts/bench-gate.sh <base> <checkout> <folder>` | The performance gate of the CI, by hand: the engine of two checkouts, measured alternately and compared ([Performance](performance.md#the-gate)). |
 | `scripts/staedi-oracle.sh` | Compare the EDIFACT engine with StAEDI on the corpus, the flow fixtures and the interchanges the engine builds (needs Docker; [details](../packages/edifact/README.md#staedi-as-an-oracle)). |
 | `scripts/en16931-validate.sh` | Check the UBL and CII invoices of `packages/einvoice` against the official EN 16931 validation artefacts (needs Docker; [details](../packages/einvoice/README.md#check-the-invoices-against-the-official-en-16931-rules)). |
@@ -241,7 +249,7 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
 | `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
-| `pnpm --filter @libredi/cli libredi recheck --api <url>` | Run the fixtures of every promoted mapping version of an instance on this release's engine, before upgrading it (`LIBREDI_API_TOKEN`; exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-recheck). |
+| `pnpm --filter @libredi/cli libredi recheck --api <url>` | Run the fixtures of the promoted mapping versions of an instance on this release's engine, before upgrading it (`LIBREDI_API_TOKEN`; exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-recheck). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
 | `scripts/init-env.sh` | Create `.env` from `.env.example` with a random PostgreSQL password, a first admin API token and a secret shared by the api and the connectors; an existing `.env` is never overwritten. |

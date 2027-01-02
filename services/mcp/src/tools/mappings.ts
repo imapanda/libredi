@@ -4,6 +4,9 @@ import { z } from "zod";
 import mapping from "../../../../contracts/mapping/mapping.schema.json" with { type: "json" };
 import { TOPICS } from "../reference.ts";
 import {
+  cursorInput,
+  cursorPage,
+  given,
   idempotencyKey,
   inParts,
   isConflict,
@@ -19,9 +22,9 @@ import {
   say,
   searched,
   startInput,
+  testEnvironment,
   TEXT_PART,
   type Toolbox,
-  testEnvironment,
 } from "../tool.ts";
 import { draftProblems, fieldsOf, tableChanges } from "./review.ts";
 
@@ -163,22 +166,26 @@ export function registerMappingTools(tools: Toolbox): void {
     title: "List the versions of a mapping",
     description:
       "Lists the versions of a mapping, newest first, a page at a time: number, status (`draft`, which runs in test only; `promoted`, frozen and run in production; `retired`, kept for replays), when each was created and promoted. Use it to choose the version a flow runs; it does not give the documents, get_mapping_version does.",
-    input: { mappingId: itemId("The id of the mapping, from list_mappings."), ...pageInput },
+    input: {
+      mappingId: itemId("The id of the mapping, from list_mappings."),
+      limit: pageInput.limit,
+      cursor: cursorInput,
+    },
     run: async (input, api) => {
-      const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
-      const page = pageOf(
-        items,
-        input,
-        say`versions, newest first`,
-        ({ version, status, sha256, createdAt, promotedAt }) => ({
-          version,
-          status,
-          sha256,
-          createdAt,
-          promotedAt,
-        }),
-      );
-      return result(page.said, { items: page.items });
+      const { items, nextCursor } = await api.listMappingVersions({
+        params: { id: input.mappingId },
+        query: given({ limit: String(input.limit), cursor: input.cursor }),
+      });
+      // The number of a version is its place in the list.
+      const page = items.map(({ version, status, sha256, createdAt, promotedAt }) => ({
+        id: String(version),
+        version,
+        status,
+        sha256,
+        createdAt,
+        promotedAt,
+      }));
+      return cursorPage({ items: page, nextCursor }, say`versions, newest first`);
     },
   });
 
@@ -259,7 +266,7 @@ export function registerMappingTools(tools: Toolbox): void {
     role: "admin",
     idempotent: true,
     plan: async (input, api) => {
-      const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
+      const { items } = await api.listMappingVersions(newest(input.mappingId));
       const same = await versionWith(api, items, input.document);
       const before = same === undefined ? await documentsBefore(api, items, input.document) : [];
       const problems = same === undefined ? draftProblems(input.document, before) : [];
@@ -279,7 +286,7 @@ export function registerMappingTools(tools: Toolbox): void {
     },
     run: async (input, api) => {
       const params = { id: input.mappingId };
-      const { items } = await api.listMappingVersions({ params });
+      const { items } = await api.listMappingVersions(newest(input.mappingId));
       const same = await versionWith(api, items, input.document);
       if (same !== undefined) {
         return result(
@@ -419,6 +426,9 @@ async function versionWith(
   }
   return undefined;
 }
+
+/** The newest versions of a mapping, as many as the api gives at once: enough to find a draft again. */
+export const newest = (id: string) => ({ params: { id }, query: { limit: "100" } });
 
 /** How many versions back a field is looked for that the newest one does not have. */
 const LOOKED_BACK = 10;

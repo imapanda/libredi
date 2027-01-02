@@ -149,6 +149,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
             stuckAfterMinutes: 60,
             channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
           },
+          // From before the rule on the console's address (#634): used all the same.
+          production: { consoleUrl: "http://edi.example.org", channels: [] },
         },
       }),
     );
@@ -365,6 +367,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     );
     expect(text).toContain(stuck);
     expect(logs).toContainEqual(expect.objectContaining({ msg: "alert settings loaded" }));
+    expect(logs.filter((entry) => String(entry["msg"]).startsWith("alert settings of"))).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        msg: expect.stringMatching(/^alert settings of production: consoleUrl must use https/),
+      }),
+    ]);
   }, 30_000);
 
   it("runs a new version of the flow at the next message, without a restart", async () => {

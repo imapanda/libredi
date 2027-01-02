@@ -64,14 +64,23 @@ export interface Mapping {
 
 export type MappingStatus = "draft" | "promoted" | "retired";
 
-export interface MappingVersion {
+/** A mapping and the number of its newest version, null before the first. */
+export interface ListedMapping extends Mapping {
+  readonly latestVersion: number | null;
+}
+
+/** What is known of a version without reading its document, which can take 5 MiB (#581). */
+export interface MappingVersionInfo {
   readonly mappingId: string;
   readonly version: number;
   readonly status: MappingStatus;
   readonly sha256: string;
-  readonly document: Readonly<Record<string, unknown>>;
   readonly createdAt: Date;
   readonly promotedAt: Date | null;
+}
+
+export interface MappingVersion extends MappingVersionInfo {
+  readonly document: Readonly<Record<string, unknown>>;
 }
 
 export interface FlowMapping {

@@ -3,12 +3,13 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
-import { roleAllows } from "../auth/roles.ts";
+import { roleAllows, TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
 import { DEFAULT_LIMITS } from "../limits.ts";
 import { Places } from "../places.ts";
 import { sendProblem } from "../problem.ts";
 import {
   ArchivedFile,
+  DateTimeInput,
   Message,
   MessageBulkReplay,
   type MessageBulkReplayItem,
@@ -22,8 +23,8 @@ import {
 } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService, OpenFile, ReplayPolicy } from "./intake.ts";
-import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
+import { IntakeClosed, type IntakeService, type OpenFile, type ReplayPolicy } from "./intake.ts";
+import { PartnerBusy, PartnerLimitReached, refusalCounter } from "./partner-limits.ts";
 import {
   type MessageHistory as History,
   type Processing,
@@ -166,8 +167,8 @@ const ListQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   state: States.optional(),
   partnerId: z.string().min(1).max(64).optional(),
-  receivedFrom: z.iso.datetime().optional(),
-  receivedTo: z.iso.datetime().optional(),
+  receivedFrom: DateTimeInput.optional(),
+  receivedTo: DateTimeInput.optional(),
   q: z.string().min(1).max(200).optional(),
   limit: z
     .string()
@@ -217,65 +218,116 @@ export function fromInside(request: FastifyRequest): boolean {
   return kind !== 0 && PRIVATE.check(peer, kind === 4 ? "ipv4" : "ipv6");
 }
 
-/** How often one partner's refusals for one reason are noted in the log and the audit log. */
+/** How often the refusals of one partner for one limit are noted. */
 const NOTE_EVERY_MS = 60_000;
+/** And those of what is turned off, which an administrator did and may last for days. */
+const NOTE_CLOSED_EVERY_MS = 3_600_000;
+
+/** A refusal as the log and the audit log note it: codes and ids only. */
+interface Refusal {
+  readonly code: string;
+  readonly environment: string;
+  readonly targetType: "partner" | "endpoint";
+  readonly targetId: string;
+  readonly endpointId: string | null;
+}
 
 /**
- * Runs an intake, and answers a file refused by what its partner may send (#398): 413 for a file
- * too large, 429 with Retry-After for a rate or a quota. The first refusal of a partner for a
- * reason in a minute is noted, a warning in the log and an entry in the audit log, with the codes
- * and ids only; the next ones of that minute are not, or a partner at its limit, and the connectors
- * that try its files again, would fill the audit log the limit protects.
+ * What the intake refuses for a reason that is not the file's: what its partner may send (#398), or
+ * an endpoint or a partner that an administrator turned off. Each is a problem with its code. The
+ * first refusal of a partner for a limit in a minute is noted, a warning in the log and an entry in
+ * the audit log, and that of what is turned off in an hour; the next ones are not, or a partner at
+ * its limit, and the connectors that try its files again, would fill the audit log the limit
+ * protects.
  */
-async function limited<T>(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  environment: string,
-  log: AuditLog | undefined,
-  noted: Map<string, number>,
-  work: () => Promise<T>,
-): Promise<T | FastifyReply> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof PartnerBusy) {
-      reply.header("retry-after", String(error.retryAfterSeconds));
-      return sendProblem(request, reply, 503, { detail: error.message });
-    }
-    if (!(error instanceof PartnerLimitReached)) throw error;
-    const key = JSON.stringify([environment, error.partnerId, error.code]);
-    const now = Date.now();
-    const fresh = now - (noted.get(key) ?? Number.NEGATIVE_INFINITY) >= NOTE_EVERY_MS;
-    const fields = {
-      code: error.code,
-      partnerId: error.partnerId,
-      endpointId: error.endpointId ?? null,
-      environment,
-    };
-    if (!fresh) {
-      request.log.debug(fields, "file refused: a limit of its partner");
-    } else {
-      noted.set(key, now);
-      // Forget the old ones now and then: one entry per partner and reason at most.
-      if (noted.size > 10_000) {
-        for (const [old, at] of noted) if (now - at >= NOTE_EVERY_MS) noted.delete(old);
+class Refusals {
+  readonly #log: AuditLog | undefined;
+  readonly #count = refusalCounter(TOKEN_ENVIRONMENTS);
+  /** When each was last noted: one entry per target and reason. */
+  readonly #noted = new Map<string, number>();
+
+  constructor(log: AuditLog | undefined) {
+    this.#log = log;
+  }
+
+  /**
+   * Runs an intake, and answers what it refuses: 413 for a file too large, 429 with Retry-After
+   * for a rate or a quota, 409 for what is turned off. Undefined: refused, and the answer is given.
+   */
+  async answer<T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    environment: string,
+    work: () => Promise<T>,
+  ): Promise<T | undefined> {
+    try {
+      return await work();
+    } catch (error) {
+      // Never return the reply itself: awaited, it is undefined once it is sent.
+      if (error instanceof PartnerBusy) {
+        reply.header("retry-after", String(error.retryAfterSeconds));
+        sendProblem(request, reply, 503, { detail: error.message });
+      } else if (error instanceof IntakeClosed) {
+        await this.#note(request, {
+          code: error.problemCode,
+          environment,
+          targetType: error.problemCode === "ENDPOINT_DISABLED" ? "endpoint" : "partner",
+          targetId: error.targetId,
+          endpointId: error.endpointId ?? null,
+        });
+        sendProblem(request, reply, 409, { code: error.problemCode, detail: error.message });
+      } else if (error instanceof PartnerLimitReached) {
+        this.#count(environment, error.code);
+        await this.#note(request, {
+          code: error.code,
+          environment,
+          targetType: "partner",
+          targetId: error.partnerId,
+          endpointId: error.endpointId ?? null,
+        });
+        if (error.retryAfterSeconds !== undefined) {
+          reply.header("retry-after", String(error.retryAfterSeconds));
+        }
+        sendProblem(request, reply, error.statusCode, { code: error.code, detail: error.message });
+      } else {
+        throw error;
       }
-      request.log.warn(fields, "file refused: a limit of its partner");
+      return undefined;
     }
-    if (fresh && log !== undefined) {
-      await audit(log, request, {
-        action: "message.refused",
-        environment,
-        targetType: "partner",
-        targetId: error.partnerId,
-        outcome: "refused",
-        details: { code: error.code, endpointId: error.endpointId ?? null },
-      });
+  }
+
+  async #note(request: FastifyRequest, refusal: Refusal): Promise<void> {
+    const { code, environment, targetType, targetId, endpointId } = refusal;
+    const key = JSON.stringify([environment, targetType, targetId, code]);
+    const now = Date.now();
+    const closed = code === "ENDPOINT_DISABLED" || code === "PARTNER_INACTIVE";
+    const every = closed ? NOTE_CLOSED_EVERY_MS : NOTE_EVERY_MS;
+    if (now - (this.#noted.get(key) ?? Number.NEGATIVE_INFINITY) < every) {
+      request.log.debug(refusal, "file refused");
+      return;
     }
-    if (error.retryAfterSeconds !== undefined) {
-      reply.header("retry-after", String(error.retryAfterSeconds));
+    this.#noted.set(key, now);
+    // Forget the old ones now and then.
+    if (this.#noted.size > 10_000) {
+      for (const [old, at] of this.#noted) {
+        if (now - at >= NOTE_CLOSED_EVERY_MS) this.#noted.delete(old);
+      }
     }
-    return sendProblem(request, reply, error.statusCode, { detail: error.message });
+    request.log.warn(
+      refusal,
+      closed
+        ? "file refused: its endpoint or its partner is turned off"
+        : "file refused: a limit of its partner",
+    );
+    if (this.#log === undefined) return;
+    await audit(this.#log, request, {
+      action: "message.refused",
+      environment,
+      targetType,
+      targetId,
+      outcome: "refused",
+      details: { code, endpointId },
+    });
   }
 }
 
@@ -305,8 +357,7 @@ export function registerMessageRoutes(
   log?: AuditLog,
   downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
 ): void {
-  // When each partner's refusals for each reason were last noted (#398).
-  const noted = new Map<string, number>();
+  const refusals = new Refusals(log);
   // POST /messages: files of a token in a minute, and the uploads this replica is receiving.
   const perToken = app.createRateLimit({
     max: UPLOADS_PER_MINUTE,
@@ -424,7 +475,7 @@ export function registerMessageRoutes(
             detail: "The body must be the file: it is empty.",
           });
         }
-        const result = await limited(request, reply, request.query.environment, log, noted, () =>
+        const result = await refusals.answer(request, reply, request.query.environment, () =>
           intake.receive({
             environment: request.query.environment,
             partnerId: request.query.partnerId,
@@ -434,7 +485,7 @@ export function registerMessageRoutes(
             bytes,
           }),
         );
-        if (!("message" in result)) return result;
+        if (result === undefined) return reply;
         request.log.info(
           {
             messageId: result.message.id,
@@ -474,7 +525,7 @@ export function registerMessageRoutes(
         const refused = mayNamePartner(request, file.environment);
         if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
       }
-      const result = await limited(request, reply, file.environment, log, noted, () =>
+      const result = await refusals.answer(request, reply, file.environment, () =>
         intake.receiveArchived({
           environment: file.environment,
           sha256: file.archiveSha256,
@@ -487,7 +538,7 @@ export function registerMessageRoutes(
           traceparent: traceparentOf(request.traceContext),
         }),
       );
-      if (!("message" in result)) return result;
+      if (result === undefined) return reply;
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",

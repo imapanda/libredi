@@ -73,7 +73,7 @@ them, with the reasons and the figures, so that they can be reviewed together.
 - **Decision.** The configuration decides (#326): an endpoint of a partner gives `inbound` with
   that partner, the ERP's gives `outbound`, and an unknown endpoint is refused with 422 rather than
   guessed. A partner other than the endpoint's is refused too (#331). On PostgreSQL, the endpoints
-  are read from `api.endpoints` (`PgEndpointDirectory`, #327).
+  are read from `api.endpoints` by the configuration service, the console's source too (#380).
 - **Consequences.** A connector cannot get the direction wrong. Moving an endpoint from a partner
   to the ERP changes what follows without touching the connectors.
 - **Measured.** The E2E of #325 caught an api on PostgreSQL that refused every archived file until

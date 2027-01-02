@@ -27,6 +27,7 @@ import {
 } from "../tool.ts";
 import { type Chained, chainOf, missingVersions, present, type Reader } from "./chain.ts";
 import { FORMAT_EXAMPLE, flowSettings, sameSettings, unknownSettings } from "./flow-settings.ts";
+import { newest } from "./mappings.ts";
 import { doubtsCopied, doubtsLost, type Step, tableChanges } from "./review.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
@@ -451,7 +452,7 @@ async function tablesSincePromotion(
 ): Promise<{ mappingId: string; since: number; changes: string[] }[]> {
   const changed: { mappingId: string; since: number; changes: string[] }[] = [];
   for (const { mappingId, version } of mappings) {
-    const { items } = await api.listMappingVersions({ params: { id: mappingId } });
+    const { items } = await api.listMappingVersions(newest(mappingId));
     const last = items.find((one) => one.status === "promoted" && one.version !== version);
     if (last === undefined) continue;
     const [before, after] = present(

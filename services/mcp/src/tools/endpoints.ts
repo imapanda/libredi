@@ -23,7 +23,7 @@ import {
   type Toolbox,
   testEnvironment,
 } from "../tool.ts";
-import { hasMasked, maskedSettings, unmaskedSettings } from "./masked.ts";
+import { strangeAddress } from "./masked.ts";
 
 const KINDS = [
   "sftp-folder",
@@ -93,18 +93,6 @@ export function settingsProblems(settings: unknown): string[] {
 }
 
 const UNKNOWN_ADDRESS = say`an address of the settings is a masked one that is none of the saved ones`;
-const notSaved = () =>
-  refusal(
-    "INVALID_ARGUMENTS",
-    say`Nothing was changed: an address of the settings is masked (it ends with "…"), and is none of those saved.`,
-    say`Give the whole address, or the one get_endpoint gives for this endpoint now.`,
-  );
-
-/** An endpoint as an assistant reads it. */
-const shownEndpoint = <T extends { readonly settings: Readonly<Record<string, unknown>> }>(
-  endpoint: T,
-) => ({ ...endpoint, settings: maskedSettings(endpoint.settings) });
-
 /** How files come in and go out. */
 export function registerEndpointTools(tools: Toolbox): void {
   tools.read({
@@ -156,7 +144,7 @@ export function registerEndpointTools(tools: Toolbox): void {
       });
       return inParts(
         say`Endpoint ${endpoint.id} of ${endpoint.environment}`,
-        json({ ...shownEndpoint(endpoint), storedSecrets: secrets.items }),
+        json({ ...endpoint, storedSecrets: secrets.items }),
         input.start,
       );
     },
@@ -166,7 +154,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "create_endpoint",
     title: "Create an endpoint in test",
     description:
-      "Creates an endpoint in a test environment: where files of a partner or of the ERP come from or go to. Use it when a flow needs one that list_endpoints does not show. It describes the endpoint for the flows; the connectors connect to it once a person has it in their configuration too, and its secrets are stored by a person, never through this server. The same endpoint asked again is given back.",
+      "Creates an endpoint in a test environment: where files of a partner or of the ERP come from or go to. Use it when a flow needs one that list_endpoints does not show. It describes the endpoint for the flows; the connectors connect to it once a person has it in their configuration too, and its secrets are stored by a person, never through this server. The same endpoint asked again is given back, but for one whose settings hold an address, which is not read whole.",
     input: {
       environment: testEnvironment,
       name,
@@ -199,7 +187,7 @@ export function registerEndpointTools(tools: Toolbox): void {
           ? []
           : [
               ...(settingsProblems(wanted.settings).length > 0 ? [SETTINGS_REFUSED] : []),
-              ...(hasMasked(wanted.settings) ? [UNKNOWN_ADDRESS] : []),
+              ...(strangeAddress(wanted.settings, {}) ? [UNKNOWN_ADDRESS] : []),
               ...(same === undefined ? [] : [say`endpoint ${same.id} already has this name`]),
               ...(unknown
                 ? [say`there is no partner ${wanted.partnerId ?? ""} in ${environment}`]
@@ -210,7 +198,6 @@ export function registerEndpointTools(tools: Toolbox): void {
     run: async ({ environment, ...wanted }, api) => {
       const refused = settingsProblems(wanted.settings);
       if (refused.length > 0) return notGiven(refused);
-      if (hasMasked(wanted.settings)) return notSaved();
       const params = { environment };
       try {
         const endpoint = await api.createEndpoint({ params, body: wanted });
@@ -251,17 +238,7 @@ export function registerEndpointTools(tools: Toolbox): void {
           problems: [say`there is no endpoint ${id} in ${environment}`],
         };
       }
-      const settings =
-        patch.settings === undefined
-          ? undefined
-          : unmaskedSettings(patch.settings, endpoint.settings);
-      const changes = changesOf(endpoint, { ...patch, settings });
-      if (changes["settings"] !== undefined && settings !== undefined) {
-        changes["settings"] = {
-          from: maskedSettings(endpoint.settings),
-          to: maskedSettings(settings),
-        };
-      }
+      const changes = changesOf(endpoint, patch);
       return {
         would: say`change ${namesOf(changes)} of endpoint ${id} in ${environment}`,
         details: changes,
@@ -270,22 +247,11 @@ export function registerEndpointTools(tools: Toolbox): void {
             .filter((other) => other.id !== id && other.name === patch.name)
             .map((other) => say`endpoint ${other.id} already has this name`),
           ...(settingsProblems(patch.settings).length > 0 ? [SETTINGS_REFUSED] : []),
-          ...(hasMasked(settings) ? [UNKNOWN_ADDRESS] : []),
+          ...(strangeAddress(patch.settings, endpoint.settings) ? [UNKNOWN_ADDRESS] : []),
         ],
       };
     },
-    run: async ({ environment, id, ...asked }, api) => {
-      let patch = asked;
-      if (asked.settings !== undefined && hasMasked(asked.settings)) {
-        const { items } = await api.listEndpoints({ params: { environment } });
-        const saved = items.find((known) => known.id === id);
-        if (saved === undefined) {
-          return notThere(say`endpoint ${id} in ${environment}`, "list_endpoints");
-        }
-        const settings = unmaskedSettings(asked.settings, saved.settings);
-        if (hasMasked(settings)) return notSaved();
-        patch = { ...asked, settings };
-      }
+    run: async ({ environment, id, ...patch }, api) => {
       const body = given(patch);
       const names = Object.keys(body);
       if (names.length === 0) {
@@ -302,7 +268,7 @@ export function registerEndpointTools(tools: Toolbox): void {
         body: body as Parameters<typeof api.updateEndpoint>[0]["body"],
       });
       return result(say`Endpoint ${id} of ${environment} is changed (${listed(names)}).`, {
-        value: shownEndpoint(endpoint),
+        value: endpoint,
         max: SHOWN,
       });
     },

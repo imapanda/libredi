@@ -12,7 +12,7 @@ export const openapi: { readonly [key: string]: unknown } = {
     "title": "Libredi API",
     "version": "0.0.0",
     "summary": "REST API of the Libredi EDI gateway.",
-    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher, to send a file as a partner: the 403 sweep of the api's\ncontract test checks it where the environment is in the path or the query.\n`x-libredi-role-in-production` names it for an operation that writes its refusal in\nproduction to the audit log, so checks it once the request is valid (a replay, acknowledging\nan alert): the api's permission rules test runs each one with a valid request. Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
+    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nWhatever the operation, 400 refuses a text of the path, the query or a JSON body that holds the\ncharacter U+0000 or half of a surrogate pair, neither of which can be kept as it is (the input\nof a mapping run and the content of a specification are taken as they are), and JSON that\nnests objects and arrays deeper than 200 levels. A time is RFC 3339: the service answers in UTC\n(`Z`) and takes `Z` or an offset.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher, to send a file as a partner: the 403 sweep of the api's\ncontract test checks it where the environment is in the path or the query.\n`x-libredi-role-in-production` names it for an operation that writes its refusal in\nproduction to the audit log, so checks it once the request is valid (a replay, acknowledging\nan alert): the api's permission rules test runs each one with a valid request. Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -503,6 +503,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the endpoints of an environment",
+        "description": "The settings of an endpoint hold no secret: they name them by reference. An address in\nthem (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an\nadmin only; the other roles read where it goes (`https://host/…`).\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -537,7 +538,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer\nincluded, reads its settings.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (an\nobject may say in clear the type, scheme, method, mechanism, user and realm only) or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, and before a word that says how\nit is written (`Pem`, `Base64`, `Hex`, `Value`, `Text`), at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels, and an address that holds a password\n(`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its\nsettings, but for the path and the query of their addresses, which only an admin reads.\n",
         "x-libredi-role": "admin",
         "x-libredi-assistant": true,
         "x-libredi-audit": "endpoint.create",
@@ -1278,6 +1279,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the versions of a mapping",
+        "description": "The versions of a mapping, newest first, without their documents: a document, fixtures\nincluded, can take 5 MiB, and is read on its own (`getMappingVersion`). A page holds `limit`\nversions; pass `nextCursor` as `cursor` for the next one.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "parameters": [
@@ -1288,11 +1290,29 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Versions per page, 1 to 100, 50 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page, the number of a version.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,8}$"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The versions, newest first.",
+            "description": "A page of versions.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1830,7 +1850,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "receivedFrom",
             "in": "query",
-            "description": "Received at or after this time.",
+            "description": "Received at or after this time, in UTC (`Z`) or with an offset (`+01:00`).",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -1839,7 +1859,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "receivedTo",
             "in": "query",
-            "description": "Received before this time.",
+            "description": "Received before this time, in UTC (`Z`) or with an offset (`+01:00`).",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -1896,7 +1916,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Receive a file",
-        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n- The file is the partner's `partnerId`, which must be one of the environment (422\n  otherwise): it counts against what that partner may send (413, 429), and the worker\n  checks it against the partner's identifiers. In a production environment, only an\n  administrator may send a file as a partner (403); a partner's files come through its\n  endpoints. Each file is in the audit log (`message.receive`), with its partner.\n",
+        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes, or with\n  another `partnerId`, is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n- The file is the partner's `partnerId`, which must be one of the environment (422\n  otherwise): it counts against what that partner may send (413, 429), and the worker\n  checks it against the partner's identifiers. In a production environment, only an\n  administrator may send a file as a partner (403); a partner's files come through its\n  endpoints. Each file is in the audit log (`message.receive`), with its partner.\n- A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).\n",
         "x-libredi-role": "operator",
         "x-libredi-assistant": true,
         "x-libredi-production-role": "admin",
@@ -1988,7 +2008,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Record a file already in the archive",
-        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over\nwhat that partner may send is refused, before the archive is read: 413 for its size, 429\nwith `Retry-After` for a rate or a daily quota (#398).\n\nThe route of the services of the deployment, which call the api on its private network:\na request through the reverse proxy (`X-Forwarded-For`) or from outside the private\nnetworks is 403. The request names the endpoint the file came through, or its partner\n(422 without either). Without an endpoint, the caller sends the file as that partner,\nunder the rules of `POST /messages`: a partner of the environment, an administrator in\nproduction (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to\ncome is recorded as the time the api received the file. Files of one partner that wait\nmore than 5 seconds for each other get 503 with `Retry-After`.\n",
+        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over\nwhat that partner may send is refused, before the archive is read: 413 for its size, 429\nwith `Retry-After` for a rate or a daily quota (#398).\n\nThe route of the services of the deployment, which call the api on its private network:\na request through the reverse proxy (`X-Forwarded-For`) or from outside the private\nnetworks is 403. The request names the endpoint the file came through, or its partner\n(422 without either). Without an endpoint, the caller sends the file as that partner,\nunder the rules of `POST /messages`: a partner of the environment, an administrator in\nproduction (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to\ncome is recorded as the time the api received the file. Files of one partner that wait\nmore than 5 seconds for each other get 503 with `Retry-After`.\n\nA file that came through a disabled endpoint, or an inactive partner's, is refused with 409\n(`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is\nabout the configuration, not the file, which the connectors leave at its source and send\nagain at a later poll. The `code` of a 422 says which reference is wrong.\n",
         "x-libredi-role": "operator",
         "x-libredi-production-role": "admin",
         "x-libredi-environment-scope": "The one of the body (403 when the token does not have it).",
@@ -2321,7 +2341,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, is returned to an admin only;\nthe other roles read where it goes (`https://host/…`). Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
+        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, and those of the people an email\ngoes to are returned to an admin only; the other roles read where it goes\n(`https://host/…`, `…@domain`). Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2359,7 +2379,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Save the alert settings of an environment",
-        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, an endpoint name that is not one...)\nare 400 with every problem. Saved settings without a channel turn the environment's alerts\noff, whatever the file says.\n",
+        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, for a webhook or the console, credentials in\neither address, an endpoint name that is not one...) are 400 with every problem. Saved settings without a channel turn the environment's alerts\noff, whatever the file says.\n",
         "x-libredi-role": "admin",
         "x-libredi-assistant": true,
         "x-libredi-audit": "alert-settings.save",
@@ -2574,24 +2594,26 @@ export const openapi: { readonly [key: string]: unknown } = {
           "usage"
         ],
         "summary": "Usage counters per day, environment and direction",
-        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\nThe rows and the totals are those of the environments of the token only.\n",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most.\n\nOn a database, the counters are read from the messages it keeps: they survive a restart,\nare the same on every replica, and no longer have a message that retention removed. Each\nmessage counts on the day it was received: `delivered` and `failed` say where the messages\nof that day, replays included, have got to now. Without a database they are in memory, and\nboth stay at 0. Translation time is not recorded yet: it stays at 0.\nThe rows and the totals are those of the environments of the token only.\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-scope": "The rows of the token's environments only.",
         "parameters": [
           {
             "name": "from",
             "in": "query",
+            "description": "The first day, one of the calendar (`2026-02-31` is refused).",
             "schema": {
               "type": "string",
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              "format": "date"
             }
           },
           {
             "name": "to",
             "in": "query",
+            "description": "The last day, included.",
             "schema": {
               "type": "string",
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              "format": "date"
             }
           }
         ],
@@ -3345,18 +3367,73 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "MappingVersionSummary": {
+        "type": "object",
+        "description": "A version of a mapping, without its document.",
+        "required": [
+          "mappingId",
+          "version",
+          "status",
+          "sha256",
+          "createdAt",
+          "promotedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mappingId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "description": "As in MappingVersion.",
+            "enum": [
+              "draft",
+              "promoted",
+              "retired"
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the canonical JSON text of the document."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "promotedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "MappingVersionList": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "nextCursor"
         ],
         "additionalProperties": false,
         "properties": {
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/MappingVersion"
+              "$ref": "#/components/schemas/MappingVersionSummary"
             }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the next page starts, or null on the last page."
           }
         }
       },
@@ -4606,7 +4683,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "receivedAt": {
             "type": "string",
             "format": "date-time",
-            "description": "When the connector received the file."
+            "description": "When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`)."
           },
           "idempotencyKey": {
             "type": "string",
@@ -5507,7 +5584,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "consoleUrl": {
             "type": "string",
-            "maxLength": 2000
+            "maxLength": 2000,
+            "description": "The address of the console, which alerts link to: https, or http on the machine itself,\nwithout credentials, a query or a fragment.\n"
           },
           "channels": {
             "type": "array",
@@ -5724,17 +5802,17 @@ export const openapi: { readonly [key: string]: unknown } = {
           "delivered": {
             "type": "integer",
             "minimum": 0,
-            "description": "Messages delivered."
+            "description": "Messages received that day that are delivered or acknowledged now."
           },
           "failed": {
             "type": "integer",
             "minimum": 0,
-            "description": "Messages that failed."
+            "description": "Messages received that day that are failed now."
           },
           "archivedBytes": {
             "type": "integer",
             "minimum": 0,
-            "description": "Bytes written to the archive; a duplicate writes none."
+            "description": "Bytes of the files received, which the archive keeps; a duplicate adds none."
           },
           "translationMs": {
             "type": "integer",
@@ -5843,6 +5921,11 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 400,
             "maximum": 599
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429).\n"
           },
           "detail": {
             "type": "string"

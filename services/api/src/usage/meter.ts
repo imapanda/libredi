@@ -58,14 +58,22 @@ export function addCounters(a: UsageCounters, b: Partial<UsageCounters>): UsageC
   ) as unknown as UsageCounters;
 }
 
-/** Where counters are kept: in memory until the M3 schema has a table for them. */
-export interface UsageMeter {
-  add(event: UsageEvent): Promise<void>;
-  /** The rows of the days from `from` to `to` included (`YYYY-MM-DD`), in order. */
-  report(from: string, to: string): Promise<UsageRow[]>;
+/** Where the counters are read: the messages of the database (storage/usage.ts), or a meter. */
+export interface UsageReader {
+  /** The rows of some environments, of the days from `from` to `to` included, in order. */
+  report(from: string, to: string, environments: readonly string[]): Promise<UsageRow[]>;
 }
 
+/** Counters fed as files come in, for an api without a database. */
+export interface UsageMeter extends UsageReader {
+  add(event: UsageEvent): Promise<void>;
+}
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
 export const dayOf = (at: Date) => at.toISOString().slice(0, 10);
+/** The moment a day (`YYYY-MM-DD`) starts, in UTC, and the one it ends. */
+export const dayStart = (day: string) => new Date(`${day}T00:00:00.000Z`);
+export const nextDay = (day: string) => new Date(dayStart(day).getTime() + DAY_MS);
 
 export class MemoryUsageMeter implements UsageMeter {
   readonly #rows = new Map<string, UsageRow>();
@@ -82,9 +90,9 @@ export class MemoryUsageMeter implements UsageMeter {
     this.#rows.set(key, { ...before, ...addCounters(before, event) });
   }
 
-  async report(from: string, to: string): Promise<UsageRow[]> {
+  async report(from: string, to: string, environments: readonly string[]): Promise<UsageRow[]> {
     return [...this.#rows.values()]
-      .filter((row) => row.day >= from && row.day <= to)
+      .filter((row) => row.day >= from && row.day <= to && environments.includes(row.environment))
       .sort(
         (a, b) =>
           a.day.localeCompare(b.day) ||

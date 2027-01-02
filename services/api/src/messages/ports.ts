@@ -226,10 +226,10 @@ export interface EndpointDirectory {
    */
   endpoint(environment: string, idOrName: string): Promise<KnownEndpoint | undefined>;
   /**
-   * Whether a partner of that id is one of the environment (#480). A directory without it checks
+   * The partner of that id, when it is one of the environment (#480). A directory without it checks
    * no partner: the configuration has it, so the api does.
    */
-  partner?(environment: string, id: string): Promise<boolean>;
+  partner?(environment: string, id: string): Promise<KnownPartner | undefined>;
 }
 
 /** An endpoint as the intake needs it. */
@@ -238,6 +238,14 @@ export interface KnownEndpoint {
   readonly partnerId: string | null;
   readonly kind?: string | undefined;
   readonly maxFileBytes?: number | undefined;
+  /** False: no file comes in through it. */
+  readonly enabled: boolean;
+}
+
+/** A partner as the intake needs it. */
+export interface KnownPartner {
+  /** False: no file of its comes in. */
+  readonly active: boolean;
 }
 
 /** No configuration: every endpoint is unknown. */

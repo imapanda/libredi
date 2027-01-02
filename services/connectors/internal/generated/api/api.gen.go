@@ -423,6 +423,27 @@ func (e MappingVersionStatus) Valid() bool {
 	}
 }
 
+// Defines values for MappingVersionSummaryStatus.
+const (
+	MappingVersionSummaryStatusDraft    MappingVersionSummaryStatus = "draft"
+	MappingVersionSummaryStatusPromoted MappingVersionSummaryStatus = "promoted"
+	MappingVersionSummaryStatusRetired  MappingVersionSummaryStatus = "retired"
+)
+
+// Valid indicates whether the value is a known member of the MappingVersionSummaryStatus enum.
+func (e MappingVersionSummaryStatus) Valid() bool {
+	switch e {
+	case MappingVersionSummaryStatusDraft:
+		return true
+	case MappingVersionSummaryStatusPromoted:
+		return true
+	case MappingVersionSummaryStatusRetired:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageDirection.
 const (
 	MessageDirectionInbound  MessageDirection = "inbound"
@@ -1112,7 +1133,7 @@ type ArchivedFile struct {
 	// endpoint, the partner the file comes from. It must be one of the environment (422).
 	PartnerId *string `json:"partnerId,omitempty"`
 
-	// ReceivedAt When the connector received the file.
+	// ReceivedAt When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
 	ReceivedAt time.Time `json:"receivedAt"`
 
 	// RemoteName The name of the file where the connector found it.
@@ -1427,7 +1448,10 @@ type MappingVersionStatus string
 
 // MappingVersionList defines model for MappingVersionList.
 type MappingVersionList struct {
-	Items []MappingVersion `json:"items"`
+	Items []MappingVersionSummary `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
 }
 
 // MappingVersionRef A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
@@ -1437,6 +1461,23 @@ type MappingVersionRef struct {
 	Version   int    `json:"version"`
 	VersionId string `json:"versionId"`
 }
+
+// MappingVersionSummary A version of a mapping, without its document.
+type MappingVersionSummary struct {
+	CreatedAt  time.Time  `json:"createdAt"`
+	MappingId  string     `json:"mappingId"`
+	PromotedAt *time.Time `json:"promotedAt"`
+
+	// Sha256 SHA-256 of the canonical JSON text of the document.
+	Sha256 string `json:"sha256"`
+
+	// Status As in MappingVersion.
+	Status  MappingVersionSummaryStatus `json:"status"`
+	Version int                         `json:"version"`
+}
+
+// MappingVersionSummaryStatus As in MappingVersion.
+type MappingVersionSummaryStatus string
 
 // Message defines model for Message.
 type Message struct {
@@ -1823,6 +1864,13 @@ type PartnerUpdate struct {
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
+	// Code A stable code, for programs, of a refusal they have to tell from the others of its status.
+	// The intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and
+	// `IDEMPOTENCY_KEY_REUSED` (409),
+	// `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
+	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+	// `PARTNER_DAILY_BYTES_REACHED` (429).
+	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
 	// Errors Each part of the request that does not match the schema (status 400).
@@ -2058,13 +2106,13 @@ type UsageReport struct {
 
 // UsageRow defines model for UsageRow.
 type UsageRow struct {
-	// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+	// ArchivedBytes Bytes of the files received, which the archive keeps; a duplicate adds none.
 	ArchivedBytes int `json:"archivedBytes"`
 
 	// Day The day, UTC, `YYYY-MM-DD`.
 	Day string `json:"day"`
 
-	// Delivered Messages delivered.
+	// Delivered Messages received that day that are delivered or acknowledged now.
 	Delivered int               `json:"delivered"`
 	Direction UsageRowDirection `json:"direction"`
 
@@ -2072,7 +2120,7 @@ type UsageRow struct {
 	Duplicates  int    `json:"duplicates"`
 	Environment string `json:"environment"`
 
-	// Failed Messages that failed.
+	// Failed Messages received that day that are failed now.
 	Failed int `json:"failed"`
 
 	// Received Files received (originals).
@@ -2190,6 +2238,11 @@ type ClientInterface interface {
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
 	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2212,6 +2265,11 @@ type ClientInterface interface {
 	// production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
+	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2270,6 +2328,11 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
 //
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2302,6 +2365,11 @@ func (c *Client) ReceiveArchivedMessageWithBody(ctx context.Context, contentType
 // production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
+//
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2546,6 +2614,11 @@ type ClientWithResponsesInterface interface {
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
 	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2568,6 +2641,11 @@ type ClientWithResponsesInterface interface {
 	// production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
+	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2834,6 +2912,11 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
 //
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2862,6 +2945,11 @@ func (c *ClientWithResponses) ReceiveArchivedMessageWithBodyWithResponse(ctx con
 // production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
+//
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

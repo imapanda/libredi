@@ -262,6 +262,12 @@ describe("mappings and flows", () => {
       { version: 1, status: "draft", promotedAt: null },
     ]);
     expect(versions).not.toContain("expression");
+    const newest = await ok(operator, "list_mapping_versions", { mappingId, limit: 1 });
+    expect(newest).toMatch(/^1 versions, newest first\. More follow: call again with cursor 2\./);
+    const before = { mappingId, limit: 1, cursor: "2" };
+    expect(dataOf(await ok(operator, "list_mapping_versions", before))).toMatchObject([
+      { version: 1 },
+    ]);
     const document = await ok(operator, "get_mapping_version", { mappingId, version: 2 });
     expect(dataOf(document)).toEqual(withDate("low"));
 

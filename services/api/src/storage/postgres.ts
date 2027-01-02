@@ -8,20 +8,14 @@ import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
-import {
-  endpointMaxFileBytes,
-  PartnerBusy,
-  type PartnerUsage,
-} from "../messages/partner-limits.ts";
+import { PartnerBusy, type PartnerUsage } from "../messages/partner-limits.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
   DuplicateVerdict,
-  EndpointDirectory,
   IntakeArchive,
   IntakePorts,
   IntakeUnitOfWork,
-  KnownEndpoint,
   ProcessingQueue,
 } from "../messages/ports.ts";
 import {
@@ -48,6 +42,7 @@ import type {
   StateCount as StateFigure,
 } from "../metrics.ts";
 import type { SpecificationRepository } from "../specifications/service.ts";
+import type { UsageReader } from "../usage/meter.ts";
 import {
   PgAcknowledgementStore,
   PgAlertMessageSource,
@@ -58,6 +53,8 @@ import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
+import { inTransaction } from "./transaction.ts";
+import { PgUsageReader } from "./usage.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -79,9 +76,8 @@ const REPLAY_REFUSALS: Readonly<Record<string, 404 | 409 | 422>> = {
   "22023": 422, // invalid_parameter_value: no flow or file, or versions that do not fit
 };
 
-const ROW_ID = /^[1-9][0-9]{0,18}$/;
 const rowId = (value: string | null): string | null =>
-  value !== null && ROW_ID.test(value) ? value : null;
+  value !== null && isRowId(value) ? value : null;
 
 interface MessageRow {
   id: string;
@@ -176,20 +172,7 @@ function recordedPartner(p: {
  * transaction can go on to say why.
  */
 async function atomically(db: Db, work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
-  if (db instanceof pg.Pool) {
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      await work(client);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-    return;
-  }
+  if (db instanceof pg.Pool) return inTransaction(db, work);
   await db.query("SAVEPOINT adapter_write");
   try {
     await work(db);
@@ -941,54 +924,6 @@ export class PgMessageFigures implements MessageFiguresSource {
   }
 }
 
-/**
- * The endpoints of api.endpoints, for the intake to take a file's direction and partner from the
- * endpoint it came through (#326): named as the connectors name them, or by id. A disabled endpoint
- * is unknown: a file from it is refused (422) rather than guessed.
- */
-export class PgEndpointDirectory implements EndpointDirectory {
-  readonly #pool: pg.Pool;
-
-  constructor(pool: pg.Pool) {
-    this.#pool = pool;
-  }
-
-  async endpoint(environment: string, endpointId: string): Promise<KnownEndpoint | undefined> {
-    const [row] = (
-      await this.#pool.query<{
-        id: string;
-        partner_id: string | null;
-        kind: string;
-        settings: Record<string, unknown> | null;
-      }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind, en.settings
-          FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
-          WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
-          ORDER BY en.name = $2 DESC LIMIT 1`,
-        [environment, endpointId],
-      )
-    ).rows;
-    return row === undefined
-      ? undefined
-      : {
-          id: row.id,
-          partnerId: row.partner_id,
-          kind: row.kind,
-          maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
-        };
-  }
-
-  async partner(environment: string, id: string): Promise<boolean> {
-    if (!isRowId(id)) return false;
-    const { rowCount } = await this.#pool.query(
-      `SELECT FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
-        WHERE e.key = $1 AND p.id = $2::bigint`,
-      [environment, id],
-    );
-    return (rowCount ?? 0) > 0;
-  }
-}
-
 /** Jobs to the worker: pgmq.send on the queue (api.grant_send lets the api send to `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
   readonly #pool: Db;
@@ -1038,36 +973,21 @@ export class PgTokens implements TokenRepository {
   ): Promise<StoredToken | undefined> {
     if (check === undefined)
       return (await this.#repository.revoke(id, at)) as StoredToken | undefined;
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
+    return inTransaction(this.#pool, async (client) => {
       await client.query(
         "SELECT id FROM api.tokens WHERE role = 'admin' OR id = $1 ORDER BY id FOR UPDATE",
         [id],
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (target === undefined) {
-        await client.query("COMMIT");
-        return target;
-      }
+      if (target === undefined) return target;
       // The check sees the token as it is, revoked or retiring (a rotation refuses one already
       // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
-      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
-        await client.query("COMMIT");
-        return target;
-      }
-      const revoked = await tokens.revoke(id, at);
-      await client.query("COMMIT");
-      return revoked as StoredToken | undefined;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) return target;
+      return (await tokens.revoke(id, at)) as StoredToken | undefined;
+    });
   }
 }
 
@@ -1083,22 +1003,13 @@ export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
   }
 
   async run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T> {
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work({
+    return inTransaction(this.#pool, (client) =>
+      work({
         duplicates: new PgDuplicateCheck(client),
         messages: new PgMessageRepository(client),
         queue: new PgProcessingQueue(client),
-      });
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      }),
+    );
   }
 }
 
@@ -1108,7 +1019,6 @@ export interface PostgresStorage {
   readonly duplicates: DuplicateCheck;
   readonly queue: ProcessingQueue;
   readonly archive: IntakeArchive;
-  readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
@@ -1120,6 +1030,7 @@ export interface PostgresStorage {
   readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
+  readonly usage: UsageReader;
   close(): Promise<void>;
 }
 
@@ -1131,8 +1042,7 @@ export interface PostgresStorageOptions {
   readonly statementTimeoutMs?: number;
   /**
    * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
-   * open by a fault would hold its locks. Above the longest route, since a promotion keeps its
-   * transaction open while the fixtures run. None by default.
+   * open by a fault would hold its locks. Above the longest route. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
   /**
@@ -1170,7 +1080,6 @@ export async function postgresStorage(
     messages: new PgMessageRepository(pool),
     duplicates: new PgDuplicateCheck(pool),
     queue: new PgProcessingQueue(pool),
-    endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
@@ -1181,6 +1090,7 @@ export async function postgresStorage(
     figures: new PgMessageFigures(pool),
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
+    usage: new PgUsageReader(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

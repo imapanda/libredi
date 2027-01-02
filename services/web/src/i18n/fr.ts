@@ -610,7 +610,7 @@ export const fr: Messages = {
   "usage.direction.outbound": "Sortant",
   "usage.total": "Total",
   "usage.notYet":
-    "Les livraisons, les échecs et le temps de traduction sont comptés dès que l’API enregistre les résultats du traitement\u00A0; d’ici là, ils restent à 0.",
+    "Livrés et En échec disent où en sont les messages reçus ce jour-là, rejeux compris. Le temps de traduction n’est pas encore enregistré\u00A0: il reste à 0.",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.back": "Retour au tableau de bord",

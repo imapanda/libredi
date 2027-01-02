@@ -21,6 +21,13 @@ const TOOL = /^[a-z][a-z0-9_]{0,63}$/;
 
 const throughMcp = (request: FastifyRequest) => request.headers["libredi-client"] === "mcp";
 
+/**
+ * Whether a call is one an assistant is counted and recorded for. A token that asks who it is reads
+ * nothing of the instance: the MCP server asks it for each request it gets, before the tool calls.
+ */
+const counted = (request: FastifyRequest) =>
+  byAssistant(request) && (throughMcp(request) || request.routeOptions.url !== "/auth/me");
+
 /** A call of an assistant: of the MCP server, or of a token made for an assistant, whatever calls. */
 export const byAssistant = (request: FastifyRequest): boolean =>
   request.token !== null && (request.token.assistant || throughMcp(request));
@@ -88,7 +95,7 @@ export function registerMcpAudit(
     keyGenerator: (request) => `mcp:${request.token?.id ?? ""}`,
   });
   scope.addHook("onRequest", async (request, reply) => {
-    if (!byAssistant(request)) return;
+    if (!counted(request)) return;
     const result = await limit(request);
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
@@ -130,7 +137,7 @@ export function registerMcpAudit(
   );
   scope.addHook("onResponse", async (request, reply) => {
     const route = request.routeOptions.url;
-    if (request.token === null || !byAssistant(request) || route === undefined) return;
+    if (request.token === null || !counted(request) || route === undefined) return;
     // Calls over a limit are not entries: refusing them is what keeps the log from filling up.
     if (reply.statusCode === 429) return;
     const params = shortArguments(request.params);

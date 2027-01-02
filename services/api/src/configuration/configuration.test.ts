@@ -1,3 +1,4 @@
+import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { memoryArchive, startReplica } from "@libredi/translator/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { stringify } from "yaml";
@@ -8,9 +9,8 @@ import { TokenService } from "../auth/service.ts";
 import { IntakeService } from "../messages/intake.ts";
 import { MemoryIntakeArchive, MemoryProcessingQueue } from "../messages/ports.ts";
 import {
-  canonicalJson,
   checkMappingDocument,
-  documentSha256,
+  type FixtureRunner,
   FixturesBusy,
   PooledFixtureRunner,
 } from "./mappings.ts";
@@ -130,7 +130,7 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
  */
 export function describeConfigurationService(
   name: string,
-  makeService: () => Promise<ConfigurationService>,
+  makeService: (options?: { fixtures?: FixtureRunner }) => Promise<ConfigurationService>,
 ) {
   describe(`ConfigurationService ${name}`, () => {
     it("numbers the versions of a mapping", async () => {
@@ -138,19 +138,94 @@ export function describeConfigurationService(
       const mapping = await service.createMapping({ name: "m" });
       expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(1);
       expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(2);
-      expect(await service.latestVersion(mapping.id)).toBe(2);
+      const other = await service.createMapping({ name: "none yet" });
+      expect(other.latestVersion).toBeNull();
+      expect(
+        (await service.listMappings()).map(({ name, latestVersion }) => [name, latestVersion]),
+      ).toEqual([
+        ["m", 2],
+        ["none yet", null],
+      ]);
+    });
+
+    it("lists the versions of a mapping by page, newest first, without their documents (#581)", async () => {
+      const service = await makeService();
+      const mapping = await service.createMapping({ name: "m" });
+      for (let made = 0; made < 5; made++) {
+        await service.createVersion(mapping.id, mappingDocument());
+      }
+      const first = await service.listVersions(mapping.id, { limit: 2 });
+      expect(first.items.map((version) => version.version)).toEqual([5, 4]);
+      expect(first.next).toBe(4);
+      expect(first.items[0]).toEqual({
+        mappingId: mapping.id,
+        version: 5,
+        status: "draft",
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        createdAt: expect.any(Date),
+        promotedAt: null,
+      });
+      const second = await service.listVersions(mapping.id, { limit: 2, before: 4 });
+      expect(second.items.map((version) => version.version)).toEqual([3, 2]);
+      const last = await service.listVersions(mapping.id, { limit: 2, before: 2 });
+      expect(last).toMatchObject({ items: [{ version: 1 }], next: null });
+      // A page that ends with the last version says there is none after.
+      expect((await service.listVersions(mapping.id, { limit: 5 })).next).toBeNull();
+      await expect(service.listVersions("999999", { limit: 2 })).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      expect(await service.versionInfo(mapping.id, 3)).toEqual(second.items[0]);
+      expect(await service.versionInfo(mapping.id, 6)).toBeUndefined();
+      // Past what the database counts versions with: none, without a query that fails.
+      expect(await service.versionInfo(mapping.id, 2 ** 31)).toBeUndefined();
     });
 
     it("finds no partner or endpoint for an id that can name no row (#480)", async () => {
       const service = await makeService();
       const partner = await service.createPartner("test", { name: "Sample Retail" });
-      expect(await service.partner("test", partner.id)).toBe(true);
+      expect(await service.partner("test", partner.id)).toEqual({ active: true });
       // Past a bigint, or the same number written another way: no query, no 500, and never the
       // partner under a second string (the intake locks and counts a partner by its id).
       for (const id of ["99999999999999999999", "9223372036854775808", `0${partner.id}`, "0", ""]) {
-        expect(await service.partner("test", id), id).toBe(false);
+        expect(await service.partner("test", id), id).toBeUndefined();
         expect(await service.endpoint("test", id), id).toBeUndefined();
       }
+    });
+
+    it("gives the intake an endpoint by its id, else by its name, and what is turned off", async () => {
+      const service = await makeService();
+      const partner = await service.createPartner("test", { name: "Sample Retail" });
+      const drop = await service.createEndpoint("test", {
+        name: "drop",
+        kind: "sftp-remote",
+        partnerId: partner.id,
+        settings: { maxFileBytes: 2048 },
+      });
+      const known = {
+        id: drop.id,
+        partnerId: partner.id,
+        kind: "sftp-remote",
+        enabled: true,
+        maxFileBytes: 2048,
+      };
+      expect(await service.endpoint("test", drop.id)).toEqual(known);
+      expect(await service.endpoint("test", "drop")).toEqual(known);
+      // Named like the id of another one: an id is an id first.
+      const erp = await service.createEndpoint("test", { name: drop.id, kind: "local-folder" });
+      expect((await service.endpoint("test", drop.id))?.id).toBe(drop.id);
+      expect(await service.endpoint("test", erp.id)).toMatchObject({ partnerId: null });
+      for (const [environment, name] of [
+        ["test", "nowhere"],
+        ["production", "drop"],
+        ["nowhere", "drop"],
+      ] as const) {
+        expect(await service.endpoint(environment, name), name).toBeUndefined();
+      }
+      expect(await service.partner("production", partner.id)).toBeUndefined();
+      await service.updateEndpoint("test", drop.id, { enabled: false });
+      await service.updatePartner("test", partner.id, { active: false });
+      expect(await service.endpoint("test", "drop")).toMatchObject({ enabled: false });
+      expect(await service.partner("test", partner.id)).toEqual({ active: false });
     });
 
     it("keeps a version's fields in the order written, through the store and over HTTP (#533)", async () => {
@@ -174,7 +249,6 @@ export function describeConfigurationService(
         Object.keys((found?.["fields"] ?? {}) as Record<string, unknown>),
       ];
       expect(keys((await service.getVersion(mapping.id, 1)).document)).toEqual(written);
-      expect(keys((await service.listVersions(mapping.id))[0]?.document)).toEqual(written);
       const response = await app.inject({
         url: `/mappings/${mapping.id}/versions/1`,
         headers: { authorization: `Bearer ${admin}` },
@@ -282,6 +356,78 @@ export function describeConfigurationService(
       const again = await service.promoteFlow("test", flow.id);
       expect(again.flow.id).toBe(promoted.id);
       expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+    });
+
+    it("holds up nobody while the fixtures of a promotion run (#655)", async () => {
+      // A translator that does not answer, until it is let go.
+      let letGo = () => {};
+      const answered = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      let started = () => {};
+      const running = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const service = await makeService({
+        fixtures: {
+          run: async () => {
+            started();
+            await answered;
+            return [{ name: "one line", passed: true, differences: [], error: null }];
+          },
+        },
+      });
+      const { flow } = await testFlow(service);
+      const promotion = service.promoteFlow("test", flow.id);
+      await running;
+      // Neither production's partners nor its endpoints wait for it.
+      const late = await service.createPartner("production", { name: "Registered meanwhile" });
+      await service.updatePartner("production", late.id, { active: false });
+      await service.createEndpoint("production", { name: "meanwhile", kind: "local-folder" });
+      letGo();
+      expect((await promotion).report.passed).toBe(true);
+    });
+
+    it("checks again, once the fixtures ran, what may have changed meanwhile (#655)", async () => {
+      let meanwhile = async () => {};
+      const once = (change: () => Promise<unknown>) => {
+        meanwhile = async () => {
+          meanwhile = async () => {};
+          await change();
+        };
+      };
+      const service = await makeService({
+        fixtures: {
+          run: async () => {
+            await meanwhile();
+            return [{ name: "one line", passed: true, differences: [], error: null }];
+          },
+        },
+      });
+      const { flow, mapping, partner } = await testFlow(service);
+      const taken = [{ scheme: "other" as const, qualifier: "", value: "TAKEN" }];
+      // A partner that production does not have: the promotion carries it there.
+      await service.updatePartner("test", partner.id, { name: "New", identifiers: taken });
+      // Production registers, meanwhile, another partner under the identifier of the flow's.
+      once(() => service.createPartner("production", { name: "First come", identifiers: taken }));
+      const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(PromotionRefused);
+      expect((refusal as PromotionRefused).report.problems).toEqual([
+        expect.stringContaining('already names partner "First come" in production'),
+      ]);
+      // The chain of the flow changes, meanwhile, to a version whose fixtures did not run.
+      await service.createVersion(mapping.id, mappingDocument());
+      once(() =>
+        service.updateFlow("test", flow.id, {
+          mappings: [{ mappingId: mapping.id, version: 2 }],
+        }),
+      );
+      await expect(service.promoteFlow("test", flow.id)).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringMatching(/changed while its fixtures ran/),
+      });
+      expect(await service.listFlows("production")).toEqual([]);
+      expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
     });
 
     it.each([
@@ -476,14 +622,14 @@ export function describeConfigurationService(
   });
 }
 
-describeConfigurationService("in memory", async () => new ConfigurationService());
+describeConfigurationService("in memory", async (options) => new ConfigurationService(options));
 
 describe("the promotion of a flow whose chain holds a retired version (#452)", () => {
   it("is refused: production runs no retired version", async () => {
     const repository = new InMemoryConfigurationRepository();
     const service = new ConfigurationService({ repository });
     const { flow, mapping, version } = await testFlow(service);
-    await repository.saveVersion({
+    await repository.addVersion({
       ...version,
       status: "retired",
       promotedAt: new Date("2030-10-15T08:00:00Z"),
@@ -732,6 +878,18 @@ describe("configuration over HTTP", () => {
       expect(refused.statusCode, defect).toBe(400);
       expect(refused.json().detail, defect).toMatch(reason);
     }
+    // A hundred copies of a large list, in a body of 100 KB: refused before anything walks them.
+    const large = `anchor: &a [${"0,".repeat(50_000)}0]\nlots: [${Array.from({ length: 99 }, () => "*a").join(", ")}]\n`;
+    const began = performance.now();
+    const refusedLarge = await send(`${valid}${large}`);
+    expect(refusedLarge.statusCode).toBe(400);
+    expect(refusedLarge.json().detail).toMatch(/aliases make it too large/);
+    expect(performance.now() - began).toBeLessThan(5_000);
+    // Nested deeper than a request may: said as such, by the reader or by the check of every body.
+    for (const levels of [300, 5_000]) {
+      const deep = await send(`${valid}deep: ${"[".repeat(levels)}${"]".repeat(levels)}\n`);
+      expect(deep.statusCode, `${levels} levels`).toBe(400);
+    }
     // A key is what it becomes in the value: the second of these would replace the first.
     const lookup = await send(`${valid}lookups:\n  units:\n    1: a\n    "1": b\n`);
     expect(lookup.json().detail).toMatch(/DUPLICATE_KEY\), at line \d+, column 5/);
@@ -789,7 +947,7 @@ describe("configuration over HTTP", () => {
     const deep = `{"document":{"a":${"[".repeat(levels)}${"]".repeat(levels)}}}`;
     const refused = await send("application/json", deep);
     expect(refused.statusCode).toBe(400);
-    expect(refused.json().detail).toMatch(/nests more than 200/);
+    expect(JSON.stringify(refused.json().errors)).toMatch(/nests deeper than 200 levels/);
     // A lookup table of 60,000 keys: comparing each with the others took a quarter of a minute.
     const table = Array.from({ length: 60_000 }, (_, i) => `    k${i}: v`).join("\n");
     const large = await send(

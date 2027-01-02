@@ -593,7 +593,7 @@ export const en = {
   "usage.direction.outbound": "Outbound",
   "usage.total": "Total",
   "usage.notYet":
-    "Delivered, failed and translation time are counted once the api records the results of processing; until then they stay at 0.",
+    "Delivered and failed say where the messages received that day have got to now, replays included. Translation time is not recorded yet: it stays at 0.",
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
   "error.back": "Back to the dashboard",

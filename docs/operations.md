@@ -253,8 +253,27 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   While it waits it holds a connection to the database: a replica receives 4 files at once through
   `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
   file already in the archive is checked against its size and its partner's limits before the
-  archive is read. Limits of one partner other than the default wait for a column of their own,
-  and an alert when a limit is reached for a kind of its own.
+  archive is read. Limits of one partner other than the default wait for a column of their own.
+- **To be told when a limit is reached**: with `METRICS_PORT` on the api, the counter
+  `libredi_partner_files_refused_total` (labels `environment` and `code`) counts every refusal, a
+  file that the connectors try again each time: a Prometheus rule on its increase says so. The audit
+  log says which partner.
+
+## What is turned off takes no file
+
+An administrator turns an endpoint off (`enabled: false`) or a partner (`active: false`), in the
+console or the api. From then on the api's intake refuses its files with 409 (`ENDPOINT_DISABLED`,
+`PARTNER_INACTIVE`) and records nothing of them: a file that came through the endpoint, a file
+through any endpoint of the partner, and a file sent with `POST /messages` as that partner, or by
+the ERP for it when the request names the partner. The connectors leave such a file where it is, on
+the partner's server, in the mailbox or in the gateway's `in/` folder, and try again at a later
+poll, so that it comes in once the endpoint or the partner is turned on again. The refusal is noted
+once an hour in the audit log (`message.refused`, with its code) and in the api's log.
+
+What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
+disable its flows (`enabled: false`, each message then fails with the reason until it is replayed)
+or remove its outbound endpoints from the connectors
+([a compromised partner account](security-operations.md#a-compromised-partner-account)).
 
 ## Health of the services and their logs
 
@@ -361,6 +380,12 @@ tells no one; without a file it says so at start (`no alert settings` in
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does
   not use its entry.
+
+`consoleUrl` is where the links of the alerts go: `https`, or `http` to the machine itself
+(`localhost`, `127.0.0.1`, `[::1]`), without credentials, as for webhooks. Their readers sign in
+there. Saving anything else is refused (400), also when only another setting changes. In the file,
+or saved before this rule (#634), it is still used, since a link is worth less than the alert; the
+worker says so at start for the file (`consoleUrl must use https` in `docker compose logs worker`).
 
 ```bash
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \

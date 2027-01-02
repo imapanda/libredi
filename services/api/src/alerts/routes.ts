@@ -4,6 +4,7 @@ import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { byAssistant } from "../audit/mcp.ts";
 import { roleAllows } from "../auth/roles.ts";
+import { digestedUrl, isMasked, maskedUrl } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
   AlertAcknowledge,
@@ -19,32 +20,37 @@ import type { AlertSettingsService } from "./service.ts";
 
 const Params = z.strictObject({ environment: z.enum(["test", "production"]) });
 
-/** Where a webhook goes, without its path, which is often its credential. */
-function maskedUrl(url: string): string {
-  try {
-    return `${new URL(url).origin}/…`;
-  } catch {
-    return "…";
-  }
-}
+/** The domain of an email address: who is told is for the administrators (#469). */
+const maskedAddress = (address: string) => `…${address.slice(address.lastIndexOf("@"))}`;
 
 /**
  * The settings as the api answers them: each channel with its endpoint, and no secret. Only an
- * administrator, who may change them, reads the whole address of a webhook (#149).
+ * administrator, who may change them, reads the whole address of a webhook (#149) and those of the
+ * people an email goes to (#469). An assistant reads for the model of its user: where a webhook goes,
+ * with what tells two of them apart, whatever its role (ADR 8).
  */
 export function settingsView(
   saved: { settings: AlertSettings; savedAt: Date | null },
   admin: boolean,
+  assistant = false,
 ): z.input<typeof AlertSettingsView> {
   const { settings } = saved;
   return {
     ...settings,
     channels: settings.channels.map((channel) =>
       channel.type === "email"
-        ? { type: "email" as const, to: [...channel.to], endpoint: channel.endpoint ?? "" }
+        ? {
+            type: "email" as const,
+            to: admin ? [...channel.to] : [...new Set(channel.to.map(maskedAddress))],
+            endpoint: channel.endpoint ?? "",
+          }
         : {
             type: "webhook" as const,
-            url: admin ? channel.url : maskedUrl(channel.url),
+            url: !admin
+              ? maskedUrl(channel.url)
+              : assistant
+                ? digestedUrl(channel.url)
+                : channel.url,
             endpoint: channel.endpoint ?? "",
           },
     ),
@@ -83,6 +89,7 @@ export function registerAlertRoutes(
       settingsView(
         await alerts.view(request.params.environment),
         request.token !== null && roleAllows(request.token.role, "admin"),
+        byAssistant(request),
       ),
   );
 
@@ -93,6 +100,7 @@ export function registerAlertRoutes(
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
+      let { body } = request;
       if (byAssistant(request)) {
         const now = await alerts.view(request.params.environment);
         // The first ones take the place of the worker's file, and people sign in where alerts link
@@ -103,8 +111,28 @@ export function registerAlertRoutes(
               "The first alert settings of an environment, and the address of the console that alerts link to, are a person's to save.",
           });
         }
+        // A webhook given back as it was read keeps its address, its own: each is read differently.
+        const saved = new Map(
+          now.settings.channels.flatMap((channel) =>
+            channel.type === "webhook" ? [[digestedUrl(channel.url), channel.url]] : [],
+          ),
+        );
+        body = {
+          ...body,
+          channels: body.channels.map((channel) =>
+            channel.type === "webhook"
+              ? { ...channel, url: saved.get(channel.url) ?? channel.url }
+              : channel,
+          ) as typeof body.channels,
+        };
+        if (body.channels.some((channel) => channel.type === "webhook" && isMasked(channel.url))) {
+          return sendProblem(request, reply, 400, {
+            detail:
+              "A webhook has a masked address (it ends with “…” and a digest) that is none of the saved ones: give the whole address, or the one read.",
+          });
+        }
       }
-      const result = await alerts.save(request.params.environment, request.body);
+      const result = await alerts.save(request.params.environment, body);
       const saved = result.settings;
       // JSON, never HTML: the saved settings echo what was sent.
       reply.header("content-type", "application/json; charset=utf-8");
@@ -130,7 +158,7 @@ export function registerAlertRoutes(
           consoleHost: new URL(saved.consoleUrl).host,
         },
       });
-      return settingsView(result, true);
+      return settingsView(result, true, byAssistant(request));
     },
   );
 

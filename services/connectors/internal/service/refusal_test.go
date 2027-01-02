@@ -62,6 +62,71 @@ func TestMarkRefusedFile(t *testing.T) {
 	}
 }
 
+// An administrator turns the endpoint off in the api for a while. Its files stay where they are and
+// come in once it is on again; they are counted apart from the refusals, whose alert is critical,
+// and the log warns without an error.
+func TestFilesWaitWhileTheirEndpointIsTurnedOff(t *testing.T) {
+	var off atomic.Bool
+	var recorded, refusals atomic.Int32
+	off.Store(true)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if off.Load() {
+			refusals.Add(1)
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"type":"about:blank","title":"Conflict","status":409,"code":"ENDPOINT_DISABLED"}`))
+			return
+		}
+		recorded.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"msg-1"}`))
+	}))
+	defer api.Close()
+	root := t.TempDir()
+	src := filepath.Join(root, "erp-out")
+	if err := os.MkdirAll(src, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "invoice.csv"), []byte("a;1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{ReplicaID: "r1", ArchiveDir: filepath.Join(root, "archive"),
+		Intake: &IntakeConfig{URL: api.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
+		Endpoints: []Endpoint{{Name: "erp-out", Kind: KindFolder, Folder: &dropfolder.Config{Dir: src},
+			Poll: &PollConfig{Interval: Duration(20 * time.Millisecond), MaxFailures: 2}}}}
+	if err := cfg.Endpoints[0].Folder.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	registry := obs.NewRegistry()
+	var logs bytes.Buffer
+	svc, err := New(t.Context(), cfg, func(string) string { return "tok" }, slog.New(slog.NewJSONHandler(&logs, nil)), Options{Metrics: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx, time.Second); close(done) }()
+	eventually(t, "the refusals", func() bool { return refusals.Load() >= 4 })
+	if _, err := os.Stat(filepath.Join(src, "invoice.csv")); err != nil {
+		t.Errorf("the file did not wait: %v", err)
+	}
+	off.Store(false)
+	eventually(t, "the file", func() bool { return recorded.Load() == 1 })
+	cancel()
+	<-done
+	labels := `{endpoint="erp-out",environment="test"} `
+	rendered := registry.Render()
+	if !strings.Contains(rendered, "libredi_connector_intake_refusals_total"+labels+"0\n") {
+		t.Errorf("counted as refusals of the connectors:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "libredi_connector_intake_turned_off_total"+labels+"0\n") {
+		t.Errorf("not counted as turned off:\n%s", rendered)
+	}
+	if said := logs.String(); strings.Contains(said, `"level":"ERROR"`) || !strings.Contains(said, "INTAKE_TURNED_OFF") {
+		t.Errorf("the logs say %s", said)
+	}
+}
+
 // #648: the api refuses the connectors' token for a while. The files that arrive meanwhile stay
 // where they are, the count of refusals grows, and they are recorded once the token works: none is set aside.
 func TestFilesWaitWhileTheIntakeRefusesTheToken(t *testing.T) {

@@ -11,7 +11,7 @@ depend on its **role**.
 
 | Role | In the console |
 | --- | --- |
-| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms |
+| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms. Only an administrator reads the path of a web address in an endpoint's or an alert's settings (often its credential) and the addresses an alert's email goes to |
 | **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
 | **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 

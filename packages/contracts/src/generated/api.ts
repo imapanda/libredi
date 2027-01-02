@@ -311,6 +311,7 @@ export interface Components {
     MappingList: MappingList;
     NewMapping: NewMapping;
     MappingVersion: MappingVersion;
+    MappingVersionSummary: MappingVersionSummary;
     MappingVersionList: MappingVersionList;
     NewMappingVersion: NewMappingVersion;
     FlowMapping: FlowMapping;
@@ -624,8 +625,29 @@ export interface MappingVersion {
   createdAt: string;
   promotedAt: string | null;
 }
+/**
+ * A version of a mapping, without its document.
+ */
+export interface MappingVersionSummary {
+  mappingId: string;
+  version: number;
+  /**
+   * As in MappingVersion.
+   */
+  status: "draft" | "promoted" | "retired";
+  /**
+   * SHA-256 of the canonical JSON text of the document.
+   */
+  sha256: string;
+  createdAt: string;
+  promotedAt: string | null;
+}
 export interface MappingVersionList {
-  items: MappingVersion[];
+  items: MappingVersionSummary[];
+  /**
+   * Where the next page starts, or null on the last page.
+   */
+  nextCursor: string | null;
 }
 export interface NewMappingVersion {
   document: {
@@ -1253,7 +1275,7 @@ export interface ArchivedFile {
   archiveSha256: string;
   size: number;
   /**
-   * When the connector received the file.
+   * When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
    */
   receivedAt: string;
   /**
@@ -1523,6 +1545,11 @@ export interface AlertSettingsUpdate {
   failed: boolean;
   stuckAfterMinutes: number | null;
   acknowledgementWithinMinutes: number | null;
+  /**
+   * The address of the console, which alerts link to: https, or http on the machine itself,
+   * without credentials, a query or a fragment.
+   *
+   */
   consoleUrl: string;
   /**
    * @maxItems 10
@@ -1666,15 +1693,15 @@ export interface UsageRow {
    */
   duplicates: number;
   /**
-   * Messages delivered.
+   * Messages received that day that are delivered or acknowledged now.
    */
   delivered: number;
   /**
-   * Messages that failed.
+   * Messages received that day that are failed now.
    */
   failed: number;
   /**
-   * Bytes written to the archive; a duplicate writes none.
+   * Bytes of the files received, which the archive keeps; a duplicate adds none.
    */
   archivedBytes: number;
   /**
@@ -1731,6 +1758,16 @@ export interface Problem {
   type: string;
   title: string;
   status: number;
+  /**
+   * A stable code, for programs, of a refusal they have to tell from the others of its status.
+   * The intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and
+   * `IDEMPOTENCY_KEY_REUSED` (409),
+   * `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
+   * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+   * `PARTNER_DAILY_BYTES_REACHED` (429).
+   *
+   */
+  code?: string;
   detail?: string;
   instance?: string;
   /**

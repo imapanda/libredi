@@ -12,41 +12,27 @@ import {
   say,
   type Toolbox,
 } from "../tool.ts";
-import { isMasked, maskedUrl } from "./masked.ts";
+import { isMasked } from "./masked.ts";
 
 type Saved = Awaited<ReturnType<LibrediApi["getAlertSettings"]>>;
 type Settings = Parameters<LibrediApi["saveAlertSettings"]>[0]["body"];
 
-const masked = <T extends Pick<Saved, "channels">>(settings: T): T => ({
-  ...settings,
-  channels: settings.channels.map((channel) =>
-    channel.type === "webhook" ? { ...channel, url: maskedUrl(channel.url) } : channel,
-  ),
-});
-
 /** What is saved: the settings now, with what the call gives. */
 function merged(current: Saved, patch: Partial<Settings>): Settings {
   const { environment: _, savedAt: __, ...settings } = current;
-  const channels = patch.channels as Saved["channels"] | undefined;
-  return {
-    ...settings,
-    ...given(patch),
-    // A webhook given back as it was read keeps its address, its own: each is read differently.
-    channels: (channels ?? settings.channels).map((channel) => {
-      if (channel.type !== "webhook") return channel;
-      const same = settings.channels.find(
-        (now) => now.type === "webhook" && maskedUrl(now.url) === channel.url,
-      );
-      return same?.type === "webhook" ? { ...channel, url: same.url } : channel;
-    }),
-  } as unknown as Settings;
+  return { ...settings, ...given(patch) } as unknown as Settings;
 }
 
-/** A webhook whose address is a masked one of no channel: it would be sent nowhere. */
-const unknownUrls = (settings: Settings) =>
-  (settings.channels as unknown as Saved["channels"]).some(
-    (channel) => channel.type === "webhook" && isMasked(channel.url),
+/**
+ * Whether a webhook has a masked address that none of the saved ones is read with: the api keeps the
+ * address of one given back as it was read, and refuses this one, which would go nowhere.
+ */
+function unknownUrls(settings: Settings, { channels }: Saved): boolean {
+  const read = new Set(channels.flatMap((one) => (one.type === "webhook" ? [one.url] : [])));
+  return (settings.channels as unknown as Saved["channels"]).some(
+    (channel) => channel.type === "webhook" && isMasked(channel.url) && !read.has(channel.url),
   );
+}
 const UNKNOWN_URL = say`a webhook has a masked address that is none of the saved ones`;
 
 /**
@@ -205,7 +191,7 @@ export function registerAlertTools(tools: Toolbox): void {
           ? say`never saved: these are the defaults, and the worker alerts from its file`
           : say`saved at ${settings.savedAt}`;
       return result(say`The alert settings of ${input.environment}, ${saved}.`, {
-        value: masked(settings),
+        value: settings,
       });
     },
   });
@@ -236,9 +222,9 @@ export function registerAlertTools(tools: Toolbox): void {
         wanted.channels.length === 0 ? say`, whose alerts go nowhere: no channel` : NOTHING;
       return {
         would: say`change ${namesOf(changesOf(current, wanted))} in the alert settings of ${environment}${off}`,
-        details: changesOf(masked(current), masked(wanted as unknown as Saved)),
+        details: changesOf(current, wanted),
         problems: [
-          ...(unknownUrls(wanted) ? [UNKNOWN_URL] : []),
+          ...(unknownUrls(wanted, current) ? [UNKNOWN_URL] : []),
           ...(current.savedAt === null ? [FIRST_SAVE] : []),
         ],
       };
@@ -260,7 +246,7 @@ export function registerAlertTools(tools: Toolbox): void {
           say`Ask a person to save them once, in the console (Alerts): who is alerted, and the address alerts link to.`,
         );
       }
-      if (unknownUrls(body)) {
+      if (unknownUrls(body, current)) {
         return refusal(
           "PERSON_ONLY",
           say`Nothing was saved: ${UNKNOWN_URL}.`,
@@ -270,7 +256,7 @@ export function registerAlertTools(tools: Toolbox): void {
       const saved = await api.saveAlertSettings({ params: { environment }, body });
       return result(
         say`The alert settings of ${environment} are saved. Check them with send_test_alert.`,
-        { value: masked(saved) },
+        { value: saved },
       );
     },
   });
@@ -289,7 +275,7 @@ export function registerAlertTools(tools: Toolbox): void {
       const none = settings.savedAt === null || settings.channels.length === 0;
       return {
         would: say`send a test alert to ${settings.channels.length} channels of ${input.environment}`,
-        details: masked(settings).channels,
+        details: settings.channels,
         problems: none ? [say`no saved settings have a channel: save_alert_settings first`] : [],
       };
     },

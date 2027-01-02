@@ -230,3 +230,94 @@ describe("the life of a token made for an assistant", () => {
     expect(await tokens.hasActiveAdmin()).toBe(false);
   });
 });
+
+describe("the addresses a token made for an assistant reads (#149)", () => {
+  const URL_ = "https://hooks.example.com/services/very-secret";
+  const setup = async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const app = buildApp({ tokens });
+    const all = { role: "admin", environments: ALL } as const;
+    const person = (await tokens.create({ name: "person", ...all })).secret;
+    const assistant = (await tokens.create({ name: "assistant", ...all, assistant: true })).secret;
+    const call = (secret: string, method: string, url: string, payload?: object) =>
+      app.inject({
+        method: method as "GET",
+        url,
+        headers: { authorization: `Bearer ${secret}` },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    return { person, assistant, call };
+  };
+
+  it("say where an endpoint goes, in both environments, and are kept when given back", async () => {
+    const { person, assistant, call } = await setup();
+    const hook = { name: "hook", kind: "http-webhook", settings: { url: URL_ } };
+    for (const environment of ALL) {
+      const at = `/environments/${environment}/endpoints`;
+      const made = await call(person, "POST", at, hook);
+      expect(made.json().settings.url).toBe(URL_);
+      const read = (await call(assistant, "GET", at)).json().items[0];
+      expect(read.settings.url).toBe("https://hooks.example.com/…");
+      if (environment === "production") continue;
+      const settings = { ...read.settings, timeoutSeconds: 20 };
+      const changed = await call(assistant, "PATCH", `${at}/${read.id}`, { settings });
+      expect(changed.statusCode).toBe(200);
+      expect(changed.json().settings.url).toBe("https://hooks.example.com/…");
+      // Elsewhere, it would go to whoever the assistant chose.
+      const moved = { url: "https://other.example.com/in", header: read.settings.url };
+      for (const [method, url, body] of [
+        ["PATCH", `${at}/${read.id}`, { settings: moved }],
+        ["POST", at, { ...hook, name: "other", settings: moved }],
+      ] as const) {
+        const refused = await call(assistant, method, url, body);
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().detail).toMatch(/is masked/);
+      }
+      const kept = (await call(person, "GET", at)).json().items[0];
+      expect(kept.settings).toEqual({ url: URL_, timeoutSeconds: 20 });
+    }
+  });
+
+  it("say where an alert goes, and tell two webhooks of one host apart", async () => {
+    const { person, assistant, call } = await setup();
+    const hooks = ["one", "two"].map((path) => ({
+      type: "webhook",
+      url: `https://hooks.example.com/${path}`,
+      endpoint: "alerts-hook",
+    }));
+    const settings = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.com",
+      channels: hooks,
+    };
+    for (const environment of ALL) {
+      const at = `/environments/${environment}/alert-settings`;
+      expect((await call(person, "PUT", at, settings)).json().channels).toEqual(hooks);
+      const read = (await call(assistant, "GET", at)).json();
+      const urls = read.channels.map((channel: { url: string }) => channel.url);
+      for (const url of urls) expect(url).toMatch(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/);
+      expect(new Set(urls).size).toBe(2);
+      if (environment === "production") continue;
+      const { environment: _, savedAt: __, ...given } = read;
+      // The first removed: the second keeps its own address.
+      const left = { ...given, channels: [read.channels[1]] };
+      const saved = await call(assistant, "PUT", at, left);
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json().channels).toEqual([read.channels[1]]);
+      expect((await call(person, "GET", at)).json().channels).toEqual([hooks[1]]);
+      const strange = { ...hooks[0], url: "https://hooks.example.com/…#0123456789ab" };
+      const refused = await call(assistant, "PUT", at, { ...given, channels: [strange] });
+      expect(refused.statusCode).toBe(400);
+    }
+  });
+
+  it("do not count who the token is among its calls", async () => {
+    const { assistant, call } = await setup();
+    for (let n = 0; n <= MCP_CALLS_PER_MINUTE; n++) await call(assistant, "GET", "/auth/me");
+    expect((await call(assistant, "GET", "/environments")).statusCode).toBe(200);
+    const log = await call(assistant, "GET", "/audit?action=mcp.call");
+    expect(log.json().items).toMatchObject([{ targetId: "GET /environments" }]);
+  });
+});
