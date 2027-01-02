@@ -754,7 +754,7 @@ describe("the configuration, in the details that say where and who", () => {
     expect(
       redactYaml(
         known,
-        "A: 203.0.113.5\nGLN: 3012345678901\nX_PASSWORD: 4820\ncpus: 0.5\nmem: '512m'\n",
+        "A: 203.0.113.5\nGLN: 9520000000028\nX_PASSWORD: 4820\ncpus: 0.5\nmem: '512m'\n",
       ),
     ).toBe("A: [removed]\nGLN: [removed]\nX_PASSWORD: [removed]\ncpus: 0.5\nmem: '512m'\n");
     expect(
