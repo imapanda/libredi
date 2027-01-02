@@ -239,6 +239,28 @@ func TestShadowModeReachesNoEndpoint(t *testing.T) {
 	}
 }
 
+// The way out is closed where every delivery passes, not only where the endpoints of the
+// configuration are registered: a destination that anything else adds is in the shadow folder too.
+func TestShadowModeHoldsADestinationOfAnyOrigin(t *testing.T) {
+	o := everyOutboundPath(t)
+	shadow := t.TempDir()
+	svc, queue := o.run(t, map[string]string{"INTAKE_TOKEN": "intake-token"}, Options{Shadow: shadow})
+	drained(t, queue)
+	svc.senders[senderKey("production", "added-elsewhere")] = func(context.Context, Delivery) error {
+		t.Error("the destination was reached")
+		return nil
+	}
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNH+1+ORDERS'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.send(t, queue, "production", "added-elsewhere", "orders.edi", string(ref))
+	drained(t, queue)
+	if got := deliveredUnder(t, shadow); !slices.Contains(got, "production/added-elsewhere/orders.edi") {
+		t.Errorf("the shadow folder holds %v", got)
+	}
+}
+
 // An endpoint a job names wrongly fails in shadow mode as in production: the pilot finds it.
 func TestShadowModeStillRefusesAnUnknownEndpoint(t *testing.T) {
 	o := everyOutboundPath(t)
