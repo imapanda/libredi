@@ -15,13 +15,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /*
  * scripts/check-archive.sh in a folder laid out as an installation, with a stand-in for docker: the
  * container it runs, and that a failure of Docker is never taken for an answer on the archive. The
  * check itself is tested in services/api (src/check-archive.test.ts).
  */
+
+vi.setConfig({ testTimeout: 30_000 }); // each test starts several processes
 
 const script = fileURLToPath(new URL("../../../scripts/check-archive.sh", import.meta.url));
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "libredi-check-archive-")));

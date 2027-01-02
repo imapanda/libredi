@@ -256,21 +256,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     expect(written).toMatch(/^# check \n/);
     expect(written).toContain('{part="1/1",read="false",finished="true",state="missing"} 1');
 
-    // Stopped after it: the archive goes, as it is told of.
-    const path = join(root, "objects");
-    const gone = {
-      out: (line: string) =>
-        line.startsWith("MISSING") ? rename(path, `${path}.gone`) : undefined,
+    // Stopped as it tells of it: nobody reads what it says any more.
+    const closed = {
+      out: (line: string) => {
+        if (line.startsWith("MISSING")) throw new Error("write EPIPE");
+      },
       err: () => {},
     };
-    for (let i = 0; i < 300; i++) await archive.put(Buffer.from(`a file after it ${i}`));
-    expect(await run([], env, gone)).toBe(3);
-    await rename(`${path}.gone`, path);
+    expect(await run([], env, closed)).toBe(3);
     const stopped = await readFile(file, "utf8");
     expect(stopped).toMatch(/^# check unfinished\n/);
     expect(stopped).toContain('{part="1/1",read="false",finished="false",state="missing"} 1');
 
-    // A check that could not begin, and one that is not finished for having found nothing to refer to.
+    // A check that could not begin.
     expect(await run([], { ...env, LIBREDI_ARCHIVE_DIR: join(root, "gone") }, streams)).toBe(2);
     expect(await readFile(file, "utf8")).toMatch(/^# check unfinished\n/);
 
@@ -289,9 +287,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     ]);
 
     await archive.put(Buffer.from("a file lost for the metrics"));
-    for (let i = 0; i < 300; i++) {
-      await archive.remove(createHash("sha256").update(`a file after it ${i}`).digest("hex"));
-    }
   });
 
   it("says that a file is that of more messages than it names", async () => {
