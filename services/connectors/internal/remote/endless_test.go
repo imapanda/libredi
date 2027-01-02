@@ -155,7 +155,8 @@ func endlessFTP(t *testing.T, greeting bool) FTPConfig {
 }
 
 // A server decides neither how much of its answers a session holds nor when a session ends: a
-// listing and a greeting are read up to a limit, and the connection then reads nothing more.
+// listing and a greeting are read up to a limit. The first entries of the listing are given, and the
+// session goes on.
 func TestAnAnswerWithoutAnEndIsCut(t *testing.T) {
 	tests := map[string]interface {
 		Dialer(getenv func(string) string) (Dialer, error)
@@ -175,9 +176,10 @@ func TestAnAnswerWithoutAnEndIsCut(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			s, closeSession, err := open(ctx, dial)
+			var entries []Entry
 			if err == nil {
-				_, err = s.List("/")
-				closeSession()
+				defer closeSession()
+				entries, err = s.List("/")
 			}
 			runtime.ReadMemStats(&after)
 			if !errors.Is(err, replies.ErrTooLong) {
@@ -192,6 +194,15 @@ func TestAnAnswerWithoutAnEndIsCut(t *testing.T) {
 				t.Fatalf("%d MiB allocated for an answer of %d MiB at most", used>>20, replies.Listing>>20)
 			} else {
 				t.Logf("%d MiB allocated", used>>20)
+			}
+			if s == nil {
+				return
+			}
+			if len(entries) != replies.Entries || entries[0].Name != "a" {
+				t.Errorf("%d entries given, want the first %d", len(entries), replies.Entries)
+			}
+			if again, err := s.List("/"); len(again) != len(entries) || !errors.Is(err, replies.ErrTooLong) {
+				t.Errorf("the session does not go on: %d entries, %v", len(again), err)
 			}
 		})
 	}

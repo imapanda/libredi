@@ -149,6 +149,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
             stuckAfterMinutes: 60,
             channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
           },
+          // From before the rule on the console's address (#634): used all the same.
+          production: { consoleUrl: "http://edi.example.org", channels: [] },
         },
       }),
     );
@@ -333,6 +335,39 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
   }, 30_000);
 
+  it("runs the flow that reads the message, when the partner's endpoint has one of another type (#679)", async () => {
+    // The flow of invoices is the first of the endpoint: the intake, which reads no file, gives it
+    // to every file.
+    const invoices = String(
+      (
+        await one(
+          `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+              message_version, destination_endpoint_id, settings)
+            SELECT environment_id, partner_id, 'Invoices', 'inbound', 'INVOIC', 'D.96A',
+              destination_endpoint_id, settings
+            FROM api.flows WHERE id = $1 RETURNING id`,
+          [ids["test flow"]],
+        )
+      )["id"],
+    );
+    try {
+      const id = await receive("test", invoices);
+      expect(await until(id, ["mapped", "delivered", "failed"])).toMatchObject({ error: null });
+      expect(await mappedWith(id)).toEqual([ids["v1"]]);
+      const kept = await one("SELECT flow_id::text AS flow FROM api.messages WHERE id = $1", [id]);
+      expect(kept["flow"]).toBe(ids["test flow"]);
+      // Its history names that flow from the first move on.
+      expect(
+        await one(
+          "SELECT array_agg(DISTINCT flow_id::text) AS flows FROM api.transitions WHERE message_id = $1",
+          [id],
+        ),
+      ).toEqual({ flows: [ids["test flow"]] });
+    } finally {
+      await owner.query("UPDATE api.flows SET enabled = false WHERE id = $1", [invoices]);
+    }
+  });
+
   it("alerts a message left received for two hours, through the scheduler and the sweep (#420)", async () => {
     const stuck = (
       await one(
@@ -365,6 +400,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     );
     expect(text).toContain(stuck);
     expect(logs).toContainEqual(expect.objectContaining({ msg: "alert settings loaded" }));
+    expect(logs.filter((entry) => String(entry["msg"]).startsWith("alert settings of"))).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        msg: expect.stringMatching(/^alert settings of production: consoleUrl must use https/),
+      }),
+    ]);
   }, 30_000);
 
   it("runs a new version of the flow at the next message, without a restart", async () => {

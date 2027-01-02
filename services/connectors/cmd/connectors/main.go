@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,6 +31,11 @@ import (
 // jobsGrace is how long running jobs may finish on SIGTERM before they are given back:
 // under the 20 s stop_grace_period of compose.yaml, with the HTTP drain after it.
 const jobsGrace = 8 * time.Second
+
+// testsAtOnce is how many connection tests a replica runs at once: each may take 9 seconds, and
+// opens connections to a partner's server beside those of the transfers. The api passes the
+// refusal of one more on to the operator who asked for it, with when to retry.
+const testsAtOnce = 4
 
 const name = "connectors"
 
@@ -73,6 +79,10 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		}
 		return 0
 	}
+
+	// What the libraries log by themselves goes with our lines, without what it quotes.
+	log.SetFlags(log.Lshortfile)
+	log.SetOutput(obs.LibraryLog(logger))
 
 	if len(args) > 0 && args[0] == "rewrap-secrets" {
 		return rewrapSecrets(getenv, logger)
@@ -139,7 +149,8 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	tester := &conntest.Tester{Getenv: getenv, Shadow: shadow != ""}
 	// The file of the service secret is never a secret of a test.
 	tester.RefuseFile(getenv("CONNECTORS_API_SECRET_FILE"))
-	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger})
+	mux.Handle("/v1/endpoints/test", server.NewLimiter(registry).AtOnce("tests", testsAtOnce,
+		&conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger}))
 
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
@@ -194,7 +205,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	logger.Info("listening", "service", name, "port", port)
 	// Everything else: /healthz, and SFTPGo's upload hook when the configuration names it.
 	mux.Handle("/", svc.Handler(server.New(name)))
-	err = server.Serve(ctx, listener, mux, 10*time.Second)
+	err = server.Serve(ctx, listener, server.Guarded(mux, logger), 10*time.Second)
 	<-ran // jobs given back or finished, pollers stopped
 	if err != nil {
 		logger.Error("server stopped with an error", "error", err)

@@ -64,7 +64,10 @@ describe("TokenService", () => {
     const first = await service.create({ name: "first admin", role: "admin" });
     await expect(service.revoke(first.token.id)).rejects.toBeInstanceOf(LastAdminToken);
     const second = await service.create({ name: "second admin", role: "admin", expiresInDays: 1 });
-    expect((await service.revoke(first.token.id))?.revokedAt).not.toBeNull();
+    const revoked = await service.revoke(first.token.id);
+    expect(revoked).toMatchObject({ changed: true, token: { revokedAt: expect.any(Date) } });
+    // Again: nothing is changed.
+    expect(await service.revoke(first.token.id)).toEqual({ ...revoked, changed: false });
     // An expired admin does not count: the last active one is still protected.
     const third = await service.create({ name: "third admin", role: "admin" });
     advance(DAY);

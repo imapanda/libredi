@@ -142,9 +142,10 @@ segment or message.
 
 An interchange has `index` (from 0), `reference`, `sender` and `recipient` (`id`, `qualifier`,
 `address`, or null), `syntaxIdentifier`, `syntaxVersion`, `characterSet`, `una`,
-`acknowledgementRequest` (UNB 0031 is 1), `closed` (read to its UNZ), `errorCount`, `firstError`
-(`code`, `segment`, `tag`, `element`, `component`, `offset`, or null) and `messages`. An interchange
-with no readable UNB, or none at all, has null for what it could not give.
+`acknowledgementRequest` (UNB 0031 is 1), `test` (UNB 0035 says that it is a test), `closed` (read
+to its UNZ), `errorCount`, `firstError` (`code`, `segment`, `tag`, `element`, `component`,
+`offset`, or null) and `messages`. An interchange with no readable UNB, or none at all, has null
+for what it could not give.
 
 A message has `number` (from 1 in its interchange), `reference`, `type`, `version`, `release`,
 `agency`, `associationCode` (the parts of the UNH identifier), `firstSegment`, `start`, `end`,
@@ -430,7 +431,9 @@ This command writes a flow file there, through the api, with the admin token in
   ([contracts/flow](../../contracts/flow/README.md#in-the-database)), the versions in its chain, and
   its endpoints, which must exist: `--destination` is where the worker delivers, `--source` where
   the files come from, `--acknowledgements` where the CONTRLs go. The file and the options are
-  what the flow becomes: an update replaces its settings, endpoints and acknowledgement.
+  what the flow becomes: an update replaces its settings, endpoints and acknowledgement. The
+  settings that a flow file cannot hold (`acceptTests`, `fileNames`), set through the api, stay, and
+  the command names them.
 
 Production is reached by promotion only: the api refuses an import there. The exit status is 0
 when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on

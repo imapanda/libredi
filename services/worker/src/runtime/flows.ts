@@ -42,6 +42,9 @@ import {
  *                    acknowledgement `contrl` go, an endpoint of the connectors, and their names,
  *                    as for outbound interchanges
  *
+ *   acceptTests      true for production to take what the partner marks as a test (UNB 0035) and
+ *                    fails there otherwise: the interchanges of an inbound flow (#848), the CONTRLs
+ *                    of what an outbound one sent (#919)
  *   overrides        what the partner changes in the directory (contracts/overrides), a list of
  *                    documents applied in order (#711)
  *
@@ -282,6 +285,7 @@ export function flowOfRecord(
     mappings,
     endpoint,
     ...(parties === undefined ? {} : { parties }),
+    ...(settings["acceptTests"] === true ? { acceptTests: true } : {}),
   };
   if (record.direction === "inbound") {
     let acknowledgements: InboundFlow["acknowledgements"];

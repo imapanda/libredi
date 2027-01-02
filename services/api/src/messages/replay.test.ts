@@ -62,6 +62,10 @@ async function setup() {
   await messages.insert(message({ id: PRODUCTION, environment: "production" }));
   await messages.insert(message({ id: RECEIVED, state: "received" }));
   await messages.insert(message({ id: ACKNOWLEDGED, state: "acknowledged" }));
+  // The flow that intake or the worker gave each.
+  for (const id of [FAILED, DELIVERED, PRODUCTION, RECEIVED, ACKNOWLEDGED]) {
+    messages.setFlow(id, "1");
+  }
   const queue = new MemoryProcessingQueue();
   configuration = new ConfigurationService();
   const mapping = await configuration.createMapping({ name: "orders" });
@@ -157,16 +161,131 @@ describe("replaying a message", () => {
 
   it("replays a failed, delivered or acknowledged message, and refuses one still in progress", async () => {
     const { replay, chosen, mappingId, queue } = await setup();
-    expect((await replay("test", DELIVERED, chosen)).statusCode).toBe(201);
-    expect((await replay("test", ACKNOWLEDGED, chosen)).statusCode).toBe(201);
+    const again = { ...chosen, deliverAgain: true };
+    expect((await replay("test", DELIVERED, again)).statusCode).toBe(201);
+    expect((await replay("test", ACKNOWLEDGED, again)).statusCode).toBe(201);
     const received = await replay("test", RECEIVED, chosen);
     expect(received.statusCode).toBe(409);
     expect(received.json().detail).toMatch(
-      /failed, delivered or acknowledged; this one is received/,
+      /failed, delivered, acknowledged or found a duplicate; this one is received/,
     );
     const unknown = await replay("test", FAILED, { mappings: [{ mappingId, version: 9 }] });
     expect(unknown.statusCode).toBe(422);
     expect(queue.sent).toHaveLength(2);
+  });
+
+  it("refuses to deliver a file twice, unless it is asked for (#665, #686)", async () => {
+    const { app, replay, chosen, messages, audit, admin } = await setup();
+    const PARTLY = "01900000-0000-7000-8000-000000000006";
+    await messages.insert(
+      message({
+        id: PARTLY,
+        error: { code: "INTERCHANGE_RECEIVED_ALREADY", message: "Some were." },
+      }),
+    );
+    messages.setFlow(PARTLY, "1");
+    const refused = async (id: string, why: RegExp) => {
+      const answer = await replay("test", id, chosen);
+      expect(answer.statusCode, id).toBe(409);
+      expect(answer.json()).toMatchObject({
+        code: "WOULD_DELIVER_AGAIN",
+        detail: expect.stringMatching(why),
+      });
+    };
+    await refused(DELIVERED, /The message was delivered\./);
+    await refused(ACKNOWLEDGED, /The message was acknowledged\./);
+    // One of its files reached its endpoint, and the other failed the message.
+    const IN_PART = "01900000-0000-7000-8000-000000000007";
+    await messages.insert(message({ id: IN_PART }));
+    messages.setFlow(IN_PART, "1");
+    const file = { fileName: "a.csv", sha256: "b".repeat(64), size: 1 };
+    messages.recordHistory(IN_PART, {
+      outputs: [
+        {
+          version: 1,
+          createdAt: new Date(),
+          files: [
+            { ...file, deliveredAt: new Date() },
+            { ...file, deliveredAt: null },
+          ],
+        },
+      ],
+    });
+    await refused(IN_PART, /Some of its files were delivered before it failed\./);
+    for (const [code, why] of [
+      ["CONTRL_REJECTED", /was delivered, and the partner refused it\./],
+      ["UNCONFIRMED", /did not say whether it kept it: it may have arrived\./],
+    ] as const) {
+      const id = `01900000-0000-7000-8000-${code.length.toString().padStart(12, "0")}`;
+      await messages.insert(message({ id, direction: "outbound", error: { code, message: "x" } }));
+      messages.setFlow(id, "1");
+      await refused(id, why);
+    }
+    await refused(PARTLY, /received already, in another message or twice/);
+    expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({ outcome: "refused" });
+
+    // A failed message is replayed once: while its replay is on its way, or once it went through.
+    const first = (await replay("test", FAILED, chosen)).json();
+    const shown = async (id: string) =>
+      (
+        await app.inject({
+          url: `/messages/${id}`,
+          headers: { authorization: `Bearer ${admin}` },
+        })
+      ).json().replay;
+    expect(await shown(FAILED)).toEqual({ id: first.id, state: "received" });
+    await refused(FAILED, new RegExp(`Message ${first.id}, of the same file, is received`));
+    // A replay that failed leaves the message to replay, itself or its replay.
+    const moved = async (id: string, state: StoredMessage["state"]) => {
+      const now = (await messages.findById(id)) as StoredMessage;
+      messages.remove(id);
+      await messages.insert({ ...now, state });
+    };
+    await moved(first.id, "failed");
+    expect(await shown(FAILED)).toEqual({ id: first.id, state: "failed" });
+    const second = (await replay("test", first.id, chosen)).json();
+    expect(second.replayOf).toBe(first.id);
+    await moved(second.id, "delivered");
+    // Delivered by the replay of the replay: nothing is left to do for either.
+    expect(await shown(FAILED)).toEqual({ id: second.id, state: "delivered" });
+    for (const id of [FAILED, first.id]) {
+      await refused(id, new RegExp(`Message ${second.id}, of the same file, is delivered`));
+    }
+    const wanted = await replay("test", FAILED, { ...chosen, deliverAgain: true });
+    expect(wanted.statusCode).toBe(201);
+    expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({
+      outcome: "success",
+      details: { deliverAgain: true },
+    });
+    // What a message replays is no reason to ask again: somebody wanted this one after it.
+    const resent = (await replay("test", DELIVERED, { ...chosen, deliverAgain: true })).json();
+    await moved(resent.id, "failed");
+    const third = await replay("test", resent.id, chosen);
+    expect(third.statusCode).toBe(201);
+    // Unless it was delivered since, as by its dead letter sent again.
+    await moved(third.json().id, "failed");
+    const at = new Date(Date.now() + 1_000);
+    const late = { from: "failed", to: "delivered", at, component: "worker" } as const;
+    messages.recordHistory(DELIVERED, {
+      transitions: [{ ...late, flowId: null, mappingVersions: [], error: null }],
+    });
+    await refused(
+      third.json().id,
+      new RegExp(`Message ${DELIVERED}, of the same file, is delivered`),
+    );
+    const list = await app.inject({
+      url: "/messages?environment=test",
+      headers: { authorization: `Bearer ${admin}` },
+    });
+    const replays = new Map(
+      list.json().items.map((item: { id: string; replay: unknown }) => [item.id, item.replay]),
+    );
+    expect(replays.get(FAILED)).toEqual({ id: wanted.json().id, state: "received" });
+    // Both of its replays failed, within a millisecond perhaps: one or the other.
+    expect([resent.id, third.json().id].map((id) => ({ id, state: "failed" }))).toContainEqual(
+      replays.get(DELIVERED),
+    );
+    expect(replays.get(ACKNOWLEDGED)).toBeNull();
   });
 
   it("lets only an admin of production replay there, and with promoted versions only", async () => {
@@ -197,6 +316,7 @@ describe("the replay rules of the intake", () => {
   it("replays in production with promoted versions, and record the replay and its job together", async () => {
     const messages = new MemoryMessageRepository();
     await messages.insert(message({ id: PRODUCTION, environment: "production" }));
+    messages.setFlow(PRODUCTION, "1");
     const queue = new MemoryProcessingQueue();
     const intake = new IntakeService({ messages, queue });
     const version = { mappingId: "m1", version: 2, status: "promoted" as const };
@@ -204,11 +324,13 @@ describe("the replay rules of the intake", () => {
       isProduction: () => true,
       version: async () => version,
       flowMappings: async () => undefined,
+      flowsFor: async () => [],
     };
     const request = {
       environment: "production",
       messageId: PRODUCTION,
       mappings: [{ mappingId: "m1", version: 2 }],
+      deliverAgain: true,
       tokenId: "t1",
     };
     const { message: made } = await intake.replay(request, policy);

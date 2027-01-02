@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -407,6 +409,7 @@ func TestClassifyMarksUnfixableErrorsPermanent(t *testing.T) {
 		&sftp.StatusError{Code: uint32(sftp.ErrSSHFxPermissionDenied)},
 		fmt.Errorf("ssh: handshake failed: %w", ErrHostKey),
 		fs.ErrNotExist,
+		errors.New("ssh: handshake failed: ssh: disconnect, reason 2: Too many authentication failures"),
 	}
 	for _, err := range permanent {
 		if !retry.IsPermanent(classify(err)) {
@@ -422,6 +425,137 @@ func TestClassifyMarksUnfixableErrorsPermanent(t *testing.T) {
 		t.Error("550 is not fs.ErrNotExist")
 	}
 }
+
+// Refused logins are an hour apart for all the replicas together, which would lock the partner's account
+// otherwise; and the files come in within the hour once the partner has fixed it.
+func TestReplicasShareTheTriesOfARefusedLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(map[string]string{"/in/a.edi": "UNB+1'"})
+		var logins, received atomic.Int32
+		var fixed atomic.Bool
+		leases := &lease.Memory{}
+		ctx, stop := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		for _, replica := range []string{"r1", "r2", "r3"} {
+			p := &Poller{Endpoint: "e", Dir: "/in", Archive: &archive.Memory{}, Leases: leases, Owner: replica, RefusedPause: time.Hour,
+				Dial: func(ctx context.Context) (Session, error) {
+					if !fixed.Load() {
+						logins.Add(1)
+						return nil, retry.Permanent(ErrAuthentication)
+					}
+					return f.dial(ctx)
+				},
+				Deliver: func(context.Context, Received) error { received.Add(1); return nil }}
+			wg.Go(func() {
+				if err := p.Run(ctx, 5*time.Minute, func(err error) {
+					if !retry.IsPermanent(err) {
+						t.Errorf("told of %v, want a refusal", err)
+					}
+				}); err != nil {
+					t.Errorf("Run ended: %v", err)
+				}
+			})
+		}
+		time.Sleep(10*time.Hour + 30*time.Minute)
+		// One an hour, and one for each replica that starts, within its interval.
+		if n := logins.Load(); n < 10 || n > 13 {
+			t.Errorf("%d refused logins in ten hours and a half", n)
+		}
+		fixed.Store(true)
+		time.Sleep(90 * time.Minute)
+		stop()
+		wg.Wait()
+		if received.Load() != 1 {
+			t.Errorf("%d files received once the login works", received.Load())
+		}
+	})
+}
+
+// droppingServer loses its connection in the middle of each upload while down: nothing can be removed
+// then.
+type droppingServer struct {
+	*fake
+	down bool
+}
+
+func (d *droppingServer) Create(p string) (io.WriteCloser, error) {
+	w, err := d.fake.Create(p)
+	if d.down {
+		_ = w.Close() // the partner has the file, as far as it came
+		return cutWriter{}, nil
+	}
+	return w, err
+}
+
+func (d *droppingServer) Remove(p string) error {
+	if d.down {
+		return net.ErrClosed
+	}
+	return d.fake.Remove(p)
+}
+
+type cutWriter struct{}
+
+func (cutWriter) Write([]byte) (int, error) { return 0, net.ErrClosed }
+func (cutWriter) Close() error              { return net.ErrClosed }
+
+// What the tries of an outage leave on the partner's server goes with the first one that works.
+func TestUploadsThatWereCutLeaveNothing(t *testing.T) {
+	d := &droppingServer{fake: newFake(nil), down: true}
+	a := &archive.Memory{}
+	ref, _, err := a.Put(t.Context(), strings.NewReader("UNB+1'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Pusher{Dial: func(context.Context) (Session, error) { return d, nil }, Dir: "/out", Archive: a, Retry: fastRetry}
+	for range 3 {
+		if _, err := p.Push(t.Context(), "a.edi", ref); err == nil {
+			t.Fatal("pushed to a server that drops every upload")
+		}
+	}
+	if parts, _ := d.List("/out"); len(parts) < 3 {
+		t.Fatalf("the test leaves no temporary files: %v", parts)
+	}
+	d.down = false
+	if _, err := p.Push(t.Context(), "a.edi", ref); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := d.List("/out"); len(files) != 1 || files[0].Name != "a.edi" {
+		t.Errorf("left at the partner's: %v", files)
+	}
+}
+
+// An account that may not remove files does not make every delivery ask for it again.
+func TestWhatAServerRefusesToRemoveIsForgotten(t *testing.T) {
+	for name, refusal := range map[string]error{"not allowed": fs.ErrPermission, "another failure": &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}} {
+		t.Run(name, func(t *testing.T) {
+			s := &refusingServer{fake: newFake(nil), refusal: refusal}
+			p := &Pusher{}
+			for i := range 200 {
+				p.leave(s, fmt.Sprintf("/out/.%d.part", i), 0)
+			}
+			for range 30 { // as many sessions
+				p.clear(s)
+			}
+			if len(p.left) != 0 || s.asked > 200*maxLeftTries {
+				t.Errorf("%d files still remembered after %d removals", len(p.left), s.asked)
+			}
+			before := s.asked
+			p.clear(s)
+			if s.asked != before {
+				t.Errorf("%d more removals", s.asked-before)
+			}
+		})
+	}
+}
+
+type refusingServer struct {
+	*fake
+	refusal error
+	asked   int
+}
+
+func (r *refusingServer) Remove(string) error { r.asked++; return r.refusal }
 
 func TestRunStopsOnAPermanentConnectionFailure(t *testing.T) {
 	cfg, _ := startSFTP(t)

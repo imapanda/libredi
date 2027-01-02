@@ -36,6 +36,8 @@ export interface Element extends Span {
   readonly components: Component[];
   /** Syntax 4 only: one list of components per repetition. One list otherwise. */
   readonly repetitions: Component[][];
+  /** The element uses the repetition separator: `repetitions` has more than one list. */
+  readonly repeated: boolean;
 }
 
 export interface Segment extends Span {
@@ -293,6 +295,10 @@ class ElementView implements Element {
       components.push(new ComponentView(this.#ctx, store, this.#segment, this.#element, c));
     }
     return components;
+  }
+
+  get repeated(): boolean {
+    return (this.#store.elementRepetitions[this.#element] as number) > 1;
   }
 
   get repetitions(): Component[][] {

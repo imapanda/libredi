@@ -9,6 +9,7 @@ import {
   type SegmentData,
   serializeData,
 } from "./serialize.ts";
+import { isSimpleElement } from "./service-segments.ts";
 import type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
 import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE } from "./syntax-errors.ts";
 import type { Message, Segment } from "./tree.ts";
@@ -68,13 +69,14 @@ export interface ContrlOptions {
   readonly characterSet?: CharacterSet;
   /** Syntax version of the CONTRL. Default: that of the interchange answered, 3 if unknown. */
   readonly syntaxVersion?: "3" | "4";
-  /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
-  readonly always?: boolean;
   /**
-   * Mark the CONTRL as a test (UNB 0035 = 1), as a writer that sends nothing but tests does. The
-   * CONTRL of an interchange marked as a test always is one. Default false.
+   * Mark the CONTRL as a test (UNB 0035 is 1), as a writer that sends nothing but tests does. The
+   * CONTRL of an interchange that is a test always is one, so that a partner never takes the answer
+   * to a test for a real one. Default false.
    */
   readonly test?: boolean;
+  /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
+  readonly always?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
   readonly lineBreak?: string;
   /**
@@ -133,26 +135,28 @@ const SERVICE_TAGS: ReadonlySet<string> = new Set([
   "UNT",
 ]);
 
-/** The simple data elements of the service segments: an error there has no component. */
-const SIMPLE_ELEMENTS: Readonly<Record<string, readonly number[]>> = {
-  UNB: [5],
-  UNZ: [1, 2],
-  UNG: [1, 5, 6],
-  UNE: [1, 2],
-  UNH: [1],
-  UNT: [1, 2],
-};
+/** Whether a value can be written in these service characters: it needs no release character, or there is one. */
+function writable(value: string, separators: Separators): boolean {
+  const { component, element, release, repetition, terminator } = separators;
+  return (
+    release !== null ||
+    ![component, element, repetition, terminator].some(
+      (byte) => byte !== null && value.includes(String.fromCharCode(byte)),
+    )
+  );
+}
 
 /**
  * A value taken from the interchange answered, as the CONTRL may hold it: a character that the set
  * does not allow in data, or cannot encode (a control character, a lowercase letter in UNOA, a
  * letter outside the set), is "?". The file answered may hold such a character and be rejected for
- * it; the answer must not repeat it, or the CONTRL would not be valid itself.
+ * it; the answer must not repeat it, or the CONTRL would not be valid itself. So is a service
+ * character when there is no release character to write it with.
  */
 function echoer(set: CharacterSet, separators: Separators): (value: string) => string {
   const checker = new CharacterChecker(set, separators);
   const allowed = (char: string): boolean => {
-    if (findUnencodable(char, set) !== -1) {
+    if (findUnencodable(char, set) !== -1 || !writable(char, separators)) {
       return false;
     }
     const bytes = encodeText(char, set);
@@ -181,7 +185,8 @@ function position(note: ErrorNote): ElementData | null {
   if (note.element === null) {
     return null;
   }
-  const simple = note.tag !== null && SIMPLE_ELEMENTS[note.tag]?.includes(note.element) === true;
+  // A simple data element of a service segment has no component to name, not even one too many.
+  const simple = note.tag !== null && isSimpleElement(note.tag, note.element);
   const element = String(note.element + 1);
   return note.component === null || simple ? [element] : [element, String(note.component)];
 }
@@ -210,7 +215,11 @@ function messageSegments(
   echo: (value: string) => string,
   refused: string | null = null,
 ): SegmentData[] {
-  const head: ElementData[] = [echo(summary.reference), summary.identifier.slice(0, 4).map(echo)];
+  const identifier = summary.identifier.slice(0, MOST_OF_IDENTIFIER.length);
+  const head: ElementData[] = [
+    echo(cut(summary.reference, MAX_REFERENCE)),
+    identifier.map((part, i) => echo(cut(part, MOST_OF_IDENTIFIER[i]))),
+  ];
   const bad = summary.errorCount > 0 ? summary.firstError : null;
   if (bad === null) {
     return [
@@ -237,6 +246,25 @@ function messageSegments(
   ];
 }
 
+const MAX_REFERENCE = 14;
+/**
+ * The most characters of the identification and the qualifier of S002 and S003. The internal
+ * addresses after them are never cut: a network delivers the CONTRL by them.
+ */
+const MOST_OF_PARTY = [35, 4, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+/** ... and of the first four components of S009. */
+const MOST_OF_IDENTIFIER = [6, 3, 3, 3];
+
+/**
+ * What fits of a value of the interchange answered, which the CONTRL itself must not have longer
+ * than its place. "?" stands for the rest, as it does for a character that cannot be written: the
+ * first characters alone could be the name of another interchange, and reject that one.
+ */
+function cut(text: string, most = MAX_REFERENCE): string {
+  const characters = [...text];
+  return characters.length > most ? `${characters.slice(0, most - 1).join("")}?` : text;
+}
+
 const two = (n: number): string => String(n).padStart(2, "0");
 
 function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
@@ -244,8 +272,6 @@ function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
   const date = `${version === "4" ? year : year.slice(2)}${two(now.getUTCMonth() + 1)}${two(now.getUTCDate())}`;
   return [date, `${two(now.getUTCHours())}${two(now.getUTCMinutes())}`];
 }
-
-const MAX_REFERENCE = 14;
 
 /** The options are the caller's: a reference that cannot be written, or a date that is not one, is refused. */
 function checkOptions(
@@ -258,6 +284,7 @@ function checkOptions(
     reference.length === 0 ||
     reference.length > MAX_REFERENCE ||
     findUnencodable(reference, set) !== -1 ||
+    !writable(reference, summary.separators) ||
     new CharacterChecker(set, summary.separators).find(
       encodeText(reference, set),
       0,
@@ -265,7 +292,7 @@ function checkOptions(
     ) !== -1;
   if (bad) {
     throw new RangeError(
-      `reference must be 1 to ${MAX_REFERENCE} characters that ${set} allows, not ${JSON.stringify(reference)}`,
+      `reference must be 1 to ${MAX_REFERENCE} characters that ${set} and the service characters allow, not ${JSON.stringify(reference)}`,
     );
   }
   if (options.now !== undefined && Number.isNaN(options.now.getTime())) {
@@ -295,14 +322,15 @@ export function contrlData(
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
-  const party = (parts: readonly string[]): string[] => parts.map(echo);
+  const party = (parts: readonly string[]): string[] =>
+    parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
   // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).
   const uci: SegmentData = {
     tag: "UCI",
     elements: [
-      echo(summary.reference as string),
+      echo(cut(summary.reference as string, MAX_REFERENCE)),
       party(sender),
       party(recipient),
       ...(outcome !== "rejected"
