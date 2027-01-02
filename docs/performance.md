@@ -369,10 +369,19 @@ comes in a burst.
 **The first bottleneck: two jobs of one partner that wait for each other.** 47 deadlocks in 8
 minutes. An order that asks for a CONTRL takes the queue's notification row, then the partner's
 counter of references; a despatch to the same partner takes them the other way round. PostgreSQL ends
-one after a second, and its job is tried again 4 to 6 seconds later. Nothing is lost, but this is
-where part of the wait in the worker's queue comes from
-([#699](https://github.com/imapanda/libredi/issues/699)). The rest is the two largest files: each holds
-one of the worker's four consumers for a minute. How much comes from each was not measured.
+one after a second, and its job is tried again 4 to 6 seconds later. Nothing is lost, but the other
+jobs wait ([#699](https://github.com/imapanda/libredi/issues/699)).
+
+The same load with the change that removes it
+([#851](https://github.com/imapanda/libredi/pull/851), on `main` a few hours later, the machine as
+busy): **no deadlock, no job tried again**, and within the objective in the bursts too.
+
+| 95 % of the files within | Before | With #851 |
+| --- | ---: | ---: |
+| Steady: the worker's queue | 3.9 s | 0.13 s |
+| Steady: recorded to delivered | 4.4 s | **0.73 s** |
+| In a burst: the worker's queue | 9.9 s | 2.6 s |
+| In a burst: recorded to delivered | 10.4 s | **3.0 s** |
 
 | Container | At rest | Highest | Of its limit | CPU, mean (highest) |
 | --- | ---: | ---: | ---: | ---: |
