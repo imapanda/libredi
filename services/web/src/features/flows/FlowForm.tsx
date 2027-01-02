@@ -7,6 +7,7 @@ import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { usePartners } from "../../partners.ts";
 import { useSession } from "../../session.tsx";
+import { messageTypeName, NAMED_MESSAGE_TYPES } from "../message-types/names.ts";
 import {
   type Flow,
   type FlowDraft,
@@ -148,7 +149,7 @@ export function FlowForm({
   onSaved: (name: string) => void;
   onCancel: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const ft = useFlowsText();
   const { api } = useSession();
   const queryClient = useQueryClient();
@@ -291,8 +292,16 @@ export function FlowForm({
             {...field("messageType")}
             required
             pattern="[A-Z0-9]{1,6}"
+            list={`${id}-types`}
             aria-describedby={`${id}-type-hint`}
           />
+          <datalist id={`${id}-types`}>
+            {NAMED_MESSAGE_TYPES.filter((type) => type !== "CONTRL").map((type) => (
+              <option key={type} value={type}>
+                {messageTypeName(type, language)}
+              </option>
+            ))}
+          </datalist>
           <p id={`${id}-type-hint`} className="hint">
             {t("flows.field.messageTypeHint")}
           </p>

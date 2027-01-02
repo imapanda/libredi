@@ -11,11 +11,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -417,7 +419,7 @@ func TestEndpointsOfOneNameInTwoEnvironmentsAlertApart(t *testing.T) {
 		{Endpoint: "erp-webhook", Environment: "production", Protocol: ProtoTLS, Addr: addr, RootCAs: pool},
 	}, rec, func() time.Time { return now })
 	reg := obs.NewRegistry()
-	c.Expiry = reg.Gauge("libredi_connector_certificate_days_left", "days", "endpoint", "environment")
+	c.DaysLeft = reg.Gauge("libredi_connector_certificate_days_left", "days", "endpoint", "environment")
 	if err := c.CheckOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -437,4 +439,47 @@ func TestEndpointsOfOneNameInTwoEnvironmentsAlertApart(t *testing.T) {
 			t.Fatalf("no gauge for %s:\n%s", env, text)
 		}
 	}
+}
+
+// What the alert on a certificate reads is the time it expires at: it stays right when no check
+// reaches the server any more, where a number of days left would stay at its last value. A replica
+// that finds another one checking forgets its own: the certificate may have been replaced since.
+func TestTheExpiryOfACertificateOutlivesItsChecks(t *testing.T) {
+	notAfter := time.Now().Add(5*24*time.Hour + time.Hour).Truncate(time.Second)
+	cfg, pool := pki(t, time.Now().Add(-time.Hour), notAfter)
+	target := Target{Endpoint: "erp-webhook", Protocol: ProtoTLS, Addr: tlsServer(t, cfg), RootCAs: pool}
+	c := checker([]Target{target}, &recorder{}, time.Now)
+	reg := obs.NewRegistry()
+	c.Expiry = reg.Gauge("expiry_timestamp_seconds", "when", "endpoint", "environment")
+	c.DaysLeft = reg.Gauge("days_left", "days", "endpoint", "environment")
+	told := fmt.Sprintf(`expiry_timestamp_seconds{endpoint="erp-webhook",environment="test"} %s`,
+		strconv.FormatFloat(float64(notAfter.Unix()), 'g', -1, 64))
+	check := func(when, want string) {
+		t.Helper()
+		if text := reg.Render(); !strings.Contains(text, want) || want == "" && strings.Contains(text, "erp-webhook") {
+			t.Fatalf("%s: want %q in\n%s", when, want, text)
+		}
+	}
+	if err := c.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("checked", told)
+	c.Targets[0].Addr = "127.0.0.1:1"
+	if err := c.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("the server no longer answers", told)
+	c.Targets[0].Addr = target.Addr
+	if err := lease.Hold(t.Context(), c.Leases, "certcheck", "r2", time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		return c.CheckOnce(ctx)
+	}); !errors.Is(err, lease.ErrHeld) {
+		t.Fatalf("another replica checks: %v", err)
+	}
+	check("another replica checks", "")
+	// Once expired, the time is told too.
+	c.Now = func() time.Time { return notAfter.Add(time.Hour) }
+	if err := c.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("expired", told)
 }

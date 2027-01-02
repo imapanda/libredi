@@ -48,8 +48,8 @@ Everyone taking part in Libredi's issues, pull requests and discussions follows 
    resolved.
 5. **Mark it ready for review.** A maintainer reviews it and squash-merges it.
 
-Releases are automated: merged changes accumulate in a release pull request, and merging that
-pull request publishes the version.
+Merged changes accumulate in a release pull request, which release-please keeps up to date; a
+maintainer merges it, then cuts the release ([release checklist](docs/release-checklist.md)).
 
 ## Pull requests from outside
 
@@ -103,7 +103,7 @@ rules in `CI result` ([CI/CD](docs/ci-cd.md#conventions-enforced-by-the-workflow
 | Workflows, anything in `.github/` | Every line. Actions from known publishers, pinned. The fewest permissions. No untrusted value (`github.event.*`, branch names, titles) expanded inside `run:`: only through `env:`. No new secret. A change to a check is reviewed like the check itself. |
 | Dockerfiles, `compose.yaml`, `infra/` | Base images pinned by digest. Nothing downloaded without a pinned version and a checksum. A service that runs as a non-root user, read-only or with limits keeps doing so. The image tests and the scan pass. |
 | Dependencies: `package.json`, `pnpm-lock.yaml`, `go.mod`, `go.sum` | A new dependency is explained in the pull request: what it does that the current ones do not, a licence compatible with the AGPL-3.0, who maintains it. npm versions come from the catalog of `pnpm-workspace.yaml` and are at least 7 days old, and install scripts stay refused. The lockfile changes only as the manifests do. Dependency review passes (no known vulnerability of moderate severity or more). Version bumps are left to Dependabot. |
-| Database migrations (`packages/db/migrations`) | One migration, numbered after the last one on `main`; a merged migration is never edited. No long lock or data loss on a large table. The [upgrade notes](docs/upgrades.md). |
+| Database migrations (`packages/db/migrations`) | One migration, numbered after the last one on `main`; a merged migration is never edited. No long lock or data loss on a large table: the [linter](packages/db/README.md#the-linter) passes, and each `lint: allow` gives its reason, with a measured time for a large table. The [upgrade notes](docs/upgrades.md). |
 | Secrets, tokens, roles, `scripts/` (install, environment, tokens, backups, CI gates) | A security review against the [threat model](docs/threat-model.md), updated by the pull request if it moves a trust boundary. |
 | The licence, the policies, the rules of the project | A maintainer's decision ([GOVERNANCE.md](GOVERNANCE.md)). |
 

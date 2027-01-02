@@ -9,6 +9,7 @@ import {
 import { FlowForm, FlowNeeds } from "../features/flows/FlowForm.tsx";
 import { type Flow, needsOf } from "../features/flows/flow.ts";
 import { useFlowsText } from "../features/flows/messages.ts";
+import { messageTypeName } from "../features/message-types/names.ts";
 import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
@@ -134,6 +135,7 @@ export function FlowsPage() {
                 <td>
                   {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
                   {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
+                  <MessageTypeName type={flow.messageType} />
                 </td>
                 <td>
                   <ol className="plain">
@@ -202,4 +204,11 @@ export function FlowsPage() {
       )}
     </section>
   );
+}
+
+/** What the message of a flow is, in words, after its code: "ORDERS D.96A (order)". */
+function MessageTypeName({ type }: { type: string }) {
+  const { language } = useI18n();
+  const name = messageTypeName(type, language);
+  return name === undefined ? null : <span className="hint"> ({name})</span>;
 }

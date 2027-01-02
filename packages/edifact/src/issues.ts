@@ -151,7 +151,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "A message, or a run of segments outside messages, needs more memory than the budget allows. The check stops there; the file may be valid, only too large to check as it is.",
     message:
-      "The message that starts here needs more than the memory budget of 67108864 bytes; raise memoryBudget, or check that the file has the UNH and UNT segments it should.",
+      "The message that starts here needs more than the memory budget of 16777216 bytes; raise memoryBudget, or check that the file has the UNH and UNT segments it should.",
     hint: "Raise memoryBudget if the message really is that large. If it is not, a UNT is probably missing, which makes the rest of the file one message.",
   },
   TOO_MANY_ELEMENT_REPETITIONS: {
@@ -161,6 +161,34 @@ export const ISSUE_CATALOGUE = {
     meaning: "An element has more than 65,535 repetitions. The check stops there.",
     message: "An element is repeated more than 65,535 times.",
     hint: "Look for a repetition separator used as ordinary text (write it with the release character in front), or for a missing segment terminator.",
+  },
+  SEGMENT_TOO_LONG: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "A segment is too long",
+    meaning:
+      "A segment has more than 65,536 bytes, many times the longest segment of any message. The check stops there.",
+    message:
+      "The segment that starts here has 70000 bytes, and a segment may have 65536; look for a segment terminator that is missing, or that another character stands for.",
+    hint: "Check that the segment ends with the terminator that the UNA string declares, or with an apostrophe without one: when a terminator is missing, what follows is read as the same segment.",
+  },
+  TOO_MANY_RECORDS: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file holds too many messages to be answered",
+    meaning:
+      "The file holds more interchanges and messages than are kept of one file to answer it with a CONTRL, 100,000 together, or more messages than are read of one file, 1,000,000. The check stops there.",
+    message:
+      "The file holds more than 100000 interchanges and messages, the most that one file is answered for.",
+    hint: "Ask the sender to send the messages in several files.",
+  },
+  TOO_MANY_ISSUES: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file has too many issues to go on",
+    meaning: "More than 1,000,000 issues were found. The check stops there.",
+    message: "The file has more than 1000000 issues before this point.",
+    hint: "Correct the first issues and check the file again: so many usually have one cause, such as a file that is not EDIFACT or that was written with another separator.",
   },
   UNSUPPORTED_SYNTAX_VERSION: {
     layer: "envelope",

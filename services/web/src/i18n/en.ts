@@ -214,7 +214,8 @@ export const en = {
   "flows.noMapping": "None yet",
   "flows.field.direction": "Direction",
   "flows.field.messageType": "Message type",
-  "flows.field.messageTypeHint": "In capitals, such as ORDERS or INVOIC.",
+  "flows.field.messageTypeHint":
+    "In capitals, such as ORDERS or RECADV: the list suggests the types of the reference flows.",
   "flows.field.messageVersion": "Message version",
   "flows.field.associationCode": "Association code (optional)",
   "flows.field.validation": "Validation",
