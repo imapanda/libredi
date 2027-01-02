@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
@@ -61,8 +62,9 @@ func (t *Tester) gateway(r *run, req Request) error {
 			return code
 		}
 	}) || !r.step("list", func(s *Step) string {
+		files := 0
 		for _, dir := range []string{sftpgateway.InDir, sftpgateway.OutDir} {
-			files := 0
+			files = 0
 			if err := t.Gateway.API.Walk(r.ctx, user, dir, func(e sftpgateway.Entry) bool {
 				if e.Regular() && !sftpgateway.Temporary(e.Name) {
 					files++
@@ -71,8 +73,8 @@ func (t *Tester) gateway(r *run, req Request) error {
 			}); err != nil {
 				return gatewayCode(r.ctx, err, "LIST_FAILED")
 			}
-			s.FileCount = intPtr(files) // in the end, of the files for the partner
 		}
+		s.FileCount = intPtr(files) // those of the last one, for the partner
 		return ""
 	}) || !req.Write {
 		return nil
@@ -80,11 +82,22 @@ func (t *Tester) gateway(r *run, req Request) error {
 	r.step("write", func(*Step) string {
 		name := sftpgateway.OutDir + "/" + testName()
 		w, err := session.Create(name)
-		if err == nil {
-			_, err = io.WriteString(w, "libredi connection test\n")
-			if err = errors.Join(err, w.Close()); err == nil {
-				err = session.Remove(name)
+		if err != nil {
+			return gatewayCode(r.ctx, err, "WRITE_FAILED")
+		}
+		_, err = io.WriteString(w, "libredi connection test\n")
+		err = errors.Join(err, w.Close())
+		// Removed whatever became of the write, which may have ended after its answer was lost, and for
+		// longer than the test may take, when the gateway has no room for the call.
+		removed := make(chan error, 1)
+		go func() { removed <- session.Remove(name) }()
+		select {
+		case gone := <-removed:
+			if !errors.Is(gone, fs.ErrNotExist) { // the partner took it
+				err = errors.Join(err, gone)
 			}
+		case <-r.ctx.Done():
+			return "TIMEOUT"
 		}
 		return gatewayCode(r.ctx, err, "WRITE_FAILED")
 	})
@@ -107,7 +120,7 @@ func gatewayCode(ctx context.Context, err error, fallback string) string {
 		case "SFTPGO_ADDRESS_BANNED":
 			return "GATEWAY_BANNED"
 		}
-		return "AUTHENTICATION_FAILED" // the connectors' key or account
+		return "GATEWAY_REFUSED" // the connectors' key or account
 	case errors.As(err, &silent):
 		return timeoutOr(ctx, "CONNECT_FAILED")
 	}

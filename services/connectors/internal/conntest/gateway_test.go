@@ -72,11 +72,12 @@ func TestGatewayAccount(t *testing.T) {
 		"all is there":                 {answers: folders, want: "authentication list write "},
 		"no user of the configuration": {endpoint: "globex-sftp", want: "GATEWAY_USER_UNKNOWN"},
 		"two users":                    {endpoint: "twins", want: "GATEWAY_USER_SHARED"},
-		"no out folder":                {answers: map[string]string{"GET /retail/in": `[]`}, want: "authentication FOLDER_MISSING"},
+		"a test file the partner took": {answers: with(map[string]string{"DELETE a test file": "404 gone"}), want: "authentication list write "},
+		"no out folder":                {answers: map[string]string{"GET /retail/in": orders}, want: "authentication FOLDER_MISSING"},
 		"no such user on the gateway":  {want: "authentication FOLDER_MISSING"},
 		"an account of an earlier version": {answers: with(map[string]string{"POST a test file": "403 permission denied"}),
 			want: "authentication list PERMISSION_DENIED"},
-		"a key that is refused":  {answers: map[string]string{"*": "400 the provided api key is not valid"}, want: "AUTHENTICATION_FAILED", calls: 1},
+		"a key that is refused":  {answers: map[string]string{"*": "400 the provided api key is not valid"}, want: "GATEWAY_REFUSED", calls: 1},
 		"a gateway that is full": {answers: map[string]string{"*": "403 you are not allowed to connect"}, want: "GATEWAY_FULL", calls: 1},
 		"an address it banned":   {answers: map[string]string{"*": "403 your ip address is blocked"}, want: "GATEWAY_BANNED", calls: 1},
 		"a gateway that fails":   {answers: with(map[string]string{"POST a test file": "500 disk"}), want: "authentication list WRITE_FAILED"},
@@ -110,8 +111,8 @@ func TestGatewayAccount(t *testing.T) {
 				if got != c.want || res.OK != (c.want == "authentication list write ") {
 					t.Fatalf("%q, ok %v; want %q", got, res.OK, c.want)
 				}
-				if res.OK && (res.Steps[1].FileCount == nil || *res.Steps[1].FileCount != 2) {
-					t.Errorf("files for the partner: %v, want 2", res.Steps[1].FileCount)
+				if len(res.Steps) > 1 && res.Steps[1].OK != (res.Steps[1].FileCount != nil && *res.Steps[1].FileCount == 2) {
+					t.Errorf("files for the partner: %v, want 2 once both folders are read", res.Steps[1].FileCount)
 				}
 			}
 			if c.calls > 0 && len(fake.calls) > c.calls {
@@ -122,8 +123,10 @@ func TestGatewayAccount(t *testing.T) {
 					t.Errorf("deleted: %s", call)
 				}
 			}
-			if res := strings.Count(strings.Join(fake.calls, "\n"), "DELETE a test file"); c.want == "authentication list write " && res != 2 {
-				t.Errorf("the test files are removed %d times over 2 tests", res)
+			// Whatever became of the write: its answer can be lost.
+			all := strings.Join(fake.calls, "\n")
+			if put, removed := strings.Count(all, "POST a test file"), strings.Count(all, "DELETE a test file"); put != removed {
+				t.Errorf("%d test files put, %d removed", put, removed)
 			}
 		})
 	}
@@ -182,7 +185,7 @@ func TestGatewayAccountOnSFTPGo(t *testing.T) {
 	if res := run(strings.TrimSpace(string(key)), "nobody"); res.OK || res.Steps[1].Code != "FOLDER_MISSING" {
 		t.Errorf("a user the gateway does not have: %+v", res)
 	}
-	if res := run("another.key", "retail-sftp"); res.OK || res.Steps[0].Code != "AUTHENTICATION_FAILED" {
+	if res := run("another.key", "retail-sftp"); res.OK || res.Steps[0].Code != "GATEWAY_REFUSED" {
 		t.Errorf("a key it does not have: %+v", res)
 	}
 }

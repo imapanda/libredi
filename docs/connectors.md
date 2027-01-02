@@ -715,7 +715,9 @@ gateway takes the connectors' key and account, and `sftpGateway.endpoints` gives
 `list` (its `in/` and `out/` are there, with the number of files that wait for it) and `write` (a
 `.libredi-test-*` file in `out/`). It does not say whether the partner can log in, which its own first
 connection tells. Codes of its own: `GATEWAY_NOT_SET`, `GATEWAY_USER_UNKNOWN`, `GATEWAY_USER_SHARED`,
-`GATEWAY_FULL`, `GATEWAY_BANNED`.
+`GATEWAY_FULL`, `GATEWAY_REFUSED`, `GATEWAY_BANNED`. After one of the last two, a test answers the same
+without a call until the connectors restart, or for as long as the [deliveries
+rest](sftp-gateway.md#files-for-a-partner-the-out-folder): each refused call counts against them.
 
 The request comes from the api, but the connectors do not trust the paths in it: every
 file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a

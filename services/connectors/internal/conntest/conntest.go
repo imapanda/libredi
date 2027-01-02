@@ -84,7 +84,8 @@ var messages = map[string]string{
 	"GATEWAY_USER_UNKNOWN":  "No user of the SFTP gateway has this endpoint in the connectors' configuration (sftpGateway.endpoints).",
 	"GATEWAY_USER_SHARED":   "Several users of the SFTP gateway have this endpoint: no file can be delivered to it. Give each its own.",
 	"GATEWAY_FULL":          "The SFTP gateway takes no more connections now.",
-	"GATEWAY_BANNED":        "The SFTP gateway has banned the connectors: docker compose restart sftp-gateway lifts it.",
+	"GATEWAY_BANNED":        "The SFTP gateway has banned the connectors, which leave it alone for an hour: docker compose restart sftp-gateway connectors ends both.",
+	"GATEWAY_REFUSED":       "The SFTP gateway refuses the connectors' key or account: run scripts/sftp-gateway.sh sweeper, then restart the connectors.",
 }
 
 // ErrBadRequest means the request does not describe a testable endpoint (a 400).
