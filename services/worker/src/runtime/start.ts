@@ -14,7 +14,6 @@ import {
   SCHEDULES_QUEUE,
   scheduleJobs,
 } from "../pipeline/jobs.ts";
-import { LocalTranslator } from "../pipeline/memory.ts";
 import type { MessageStore, References } from "../pipeline/ports.ts";
 import { createDeadLetterHandler } from "../pipeline/stopped.ts";
 import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
@@ -24,13 +23,14 @@ import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
+import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
 
 /**
- * The retries of the jobs of the pipeline and of the results of deliveries: an outage of the translator, of the archive's disk or of the
+ * The retries of the pipeline's jobs: an outage of the translator, of the archive's disk or of the
  * database, of up to about 50 minutes, needs no person. 16 attempts leave 15 delays: 5, 10, 20, 40,
  * 80 and 160 s (315 s), then 300 s nine times (2 700 s), 3 015 s in all, with the time each attempt
  * takes to fail on top. A job that fails on its data gives up at once (PermanentError).
@@ -40,6 +40,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
   baseDelaySeconds: 5,
   maxDelaySeconds: 300,
 };
+
+/**
+ * The retries of the results of deliveries: about three days, every 5 minutes once 5 minutes have
+ * passed. A result given up leaves a message that was delivered `mapped` for ever, as nobody else
+ * tells what became of it; and a database whose disk is full, which a night may last, refuses the
+ * dead letter too. Recording one twice changes nothing, and one that can never be recorded (a
+ * message that is not known) is given up at once (PermanentError).
+ */
+export const RESULTS_RETRY: Partial<RetryPolicy> = { ...PIPELINE_RETRY, maxAttempts: 875 };
 
 export type Log = (entry: Record<string, unknown>) => void;
 
@@ -124,13 +133,24 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const registries = await loadRegistries(config.registriesDir);
   // The flows the api stores, read with each job and kept until the configuration changes.
   const flows = new StoredFlows(registries);
-  log({ level: "info", msg: "registries loaded", registries: registries.length });
-  const translator =
+  log({
+    level: registries.length === 0 ? "warn" : "info",
+    msg:
+      registries.length === 0
+        ? "no registry (LIBREDI_REGISTRIES_DIR): every flow fails with FLOW_NOT_CONFIGURED until the directories are built and the worker is restarted (docs/install.md)"
+        : "registries loaded",
+    registries: registries.map(({ directory: d }) => `${d.version}.${d.release} (${d.agency})`),
+  });
+  const local =
     config.translatorUrl === undefined
-      ? new LocalTranslator(archive)
-      : new HttpTranslator(config.translatorUrl);
-  if (config.translatorUrl === undefined) {
-    log({ level: "warn", msg: "no LIBREDI_TRANSLATOR_URL: mappings run in the worker's process" });
+      ? new ProcessTranslator(archive, bundledMappingWorker(import.meta.url))
+      : undefined;
+  const translator = local ?? new HttpTranslator(config.translatorUrl as string);
+  if (local !== undefined) {
+    log({
+      level: "warn",
+      msg: "no LIBREDI_TRANSLATOR_URL: mappings run one at a time, in a process of this worker",
+    });
   }
 
   // The temporary files of writes that a stopped process left in the archive: every replica can
@@ -167,7 +187,14 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const onOutcome = (queue: string) => (outcome: Outcome) => {
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
   };
-  const pipeline = createPipeline({ store, archive, translator, flows, references });
+  const pipeline = createPipeline({
+    store,
+    archive,
+    translator,
+    flows,
+    references,
+    mappingsAtOnce: config.concurrency,
+  });
   const configuration = new ConfigurationListener(
     connect,
     (cause) => {
@@ -237,9 +264,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         signal: stop.signal,
         batch: config.batch,
         heartbeat,
-        // As many attempts as the pipeline: a result given up leaves a message that was delivered
-        // `mapped` for ever, as nobody else tells what became of it.
-        retry: PIPELINE_RETRY,
+        retry: RESULTS_RETRY,
         ...waitFor(EVENTS_QUEUE),
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),
@@ -304,6 +329,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await configuration.close();
+      await local?.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
       await shared.end().catch(() => undefined);
     },

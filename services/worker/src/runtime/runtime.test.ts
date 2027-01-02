@@ -9,7 +9,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { folderArchive } from "./archive.ts";
 import { readConfig } from "./config.ts";
-import { connectionsOf, PIPELINE_RETRY, type RunningWorker, startWorker } from "./start.ts";
+import {
+  connectionsOf,
+  PIPELINE_RETRY,
+  RESULTS_RETRY,
+  type RunningWorker,
+  startWorker,
+} from "./start.ts";
 
 /*
  * The worker as it runs in production, on PostgreSQL: its login role is a member of
@@ -333,7 +339,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
   }, 30_000);
 
-  it("records a delivery whose result could not be written for some minutes", async () => {
+  it("records a delivery whose result could not be written for a night", async () => {
     const id = await receive("test", ids["test flow"] as string);
     const delivery = async () =>
       (
@@ -345,8 +351,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     for (let i = 0; i < 100 && (await delivery()) === undefined; i++)
       await new Promise((r) => setTimeout(r, 100));
     const sent = await delivery();
-    // A disk that was full refused it eight times: the ninth is not one too many. Sent and counted
-    // in one transaction, so that the worker is told of it once it is as it must be.
+    // A disk that was full refused it 150 times: the next is not one too many. Sent and counted in
+    // one transaction, so that the worker is told of it once it is as it must be.
     const client = await owner.connect();
     await client.query("BEGIN");
     await client.query("SELECT pgmq.send('worker_events', $1::jsonb)", [
@@ -366,7 +372,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       }),
     ]);
     await client.query(
-      "UPDATE pgmq.q_worker_events SET read_ct = 8 WHERE message ->> 'messageId' = $1",
+      "UPDATE pgmq.q_worker_events SET read_ct = 150 WHERE message ->> 'messageId' = $1",
       [id],
     );
     await client.query("COMMIT");
@@ -694,5 +700,16 @@ describe("the retry budget of the pipeline", () => {
     }
     expect(total / 60).toBeGreaterThan(48);
     expect(total / 60).toBeLessThan(55);
+  });
+
+  it("tries the result of a delivery for three days, as often", () => {
+    const { maxAttempts = 0, baseDelaySeconds = 0, maxDelaySeconds = 0 } = RESULTS_RETRY;
+    let total = 0;
+    for (let attempt = 1; attempt < maxAttempts; attempt++) {
+      total += Math.min(maxDelaySeconds, baseDelaySeconds * 2 ** (attempt - 1));
+    }
+    expect(maxDelaySeconds).toBe(300);
+    expect(total / 86_400).toBeGreaterThan(3);
+    expect(total / 86_400).toBeLessThan(3.1);
   });
 });
