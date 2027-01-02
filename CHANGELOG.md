@@ -13,7 +13,7 @@ on a copy of the machine.
 
 ### Upgrade notes
 
-Migrations 0022 to 0040 run at the start, all in one transaction (#773). If one fails, none is applied,
+Migrations 0022 to 0041 run at the start, all in one transaction (#773). If one fails, none is applied,
 and rc.1 can be started again on the same database. Once they are applied, going back is a restore of the
 backup that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)). The services are stopped meanwhile:
 an upgrade one service at a time is not supported. With about two million messages, 0039 builds its indexes
@@ -126,6 +126,8 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
   machine and its backups**: without it, the secrets you store cannot be opened. On a machine without
   `openssl`, `LIBREDI_SEAL_PUBLIC_KEY` stays empty: set it to what
   `docker compose run --rm --no-deps connectors seal-public-key` prints.
+- If you run two deployments of the connectors on one database, one for each environment, upgrade both
+  together: each now tells the other which jobs it takes, and that of rc.1 does not (#914).
 - If it ends with "the stack did not start" and the log of the connectors names a stored secret, do
   step 1 above for that endpoint, then run the same command again: it goes on from there, without a
   second backup.
@@ -265,8 +267,10 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **worker:** only the test environment marks what it sends as a test, and a file name no one can receive is refused first (#800)
 * **erp-formats:** guard csv values after every separator, and refuse line breaks in fixed width (#741)
 * **archive:** an acknowledged file survives a power cut, and a failing disk is never a missing file (#751)
+* **connectors:** a backlog is left to the deployment that serves it, a file put back is taken, and a database restart costs no poll (#914)
 * **edifact:** bound what one file can make the engine hold and compute (#814)
 * **infra:** the proxy passes over a stopped replica, and leaves none out for requests its clients did not finish (#901)
+* **worker:** retention goes on past a replayed message, and reads only what it removes (#827)
 
 #### Performance
 
