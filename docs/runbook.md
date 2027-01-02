@@ -108,7 +108,8 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose ps <dependency>` and its logs: stopped, restarting (`OOMKilled` in
   `docker inspect`), or too busy to answer.
 - **Do**: start it again, give it more memory, or add replicas
-  (`docker compose up --detach --scale translator=2`).
+  (`docker compose up --detach --scale translator=2`). When it is the `api`, look first at what it
+  needs: [the database](operations.md#is-my-install-healthy).
 - **Resolved when**: a call has worked, or nothing has needed it for 10 minutes.
 
 ### LibrediDeadLetters
@@ -436,10 +437,12 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: a partner's interchange was read and answered, and the connectors gave up delivering the
   answer (its CONTRL) to the partner. The message itself goes on: only the partner does not know.
-- **Do**: read the error in the console's list of alerts, and fix the endpoint the flow sends its
-  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery
-  again from the dead-letter queue `connectors_deliver_dlq`
-  ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
+- **Do**: read the error in the history of the message (`GET /messages/{id}/history`,
+  `acknowledgements`, or the MCP tool `get_message`), and fix the endpoint the flow sends its
+  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send it again:
+  `POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, with the SHA-256
+  of its file (an operator in test, an admin in production). It is the same CONTRL, under the same
+  reference.
   Replaying the message does not send it again: a replay answers the partner nothing.
 - **Resolved when**: the CONTRL is delivered.
 

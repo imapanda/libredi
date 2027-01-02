@@ -59,35 +59,36 @@ func (e ApiTokenEnvironments) Valid() bool {
 
 // Defines values for AuditAction.
 const (
-	AuditActionAlertAcknowledge     AuditAction = "alert.acknowledge"
-	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
-	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
-	AuditActionEndpointCreate       AuditAction = "endpoint.create"
-	AuditActionEndpointSecretDelete AuditAction = "endpoint-secret.delete"
-	AuditActionEndpointSecretSet    AuditAction = "endpoint-secret.set"
-	AuditActionEndpointTest         AuditAction = "endpoint.test"
-	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
-	AuditActionFlowCreate           AuditAction = "flow.create"
-	AuditActionFlowPromote          AuditAction = "flow.promote"
-	AuditActionFlowUpdate           AuditAction = "flow.update"
-	AuditActionMappingCreate        AuditAction = "mapping.create"
-	AuditActionMappingRun           AuditAction = "mapping.run"
-	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
-	AuditActionMcpCall              AuditAction = "mcp.call"
-	AuditActionMessageBulkReplay    AuditAction = "message.bulk-replay"
-	AuditActionMessageReceive       AuditAction = "message.receive"
-	AuditActionMessageRefused       AuditAction = "message.refused"
-	AuditActionMessageReplay        AuditAction = "message.replay"
-	AuditActionPartnerCreate        AuditAction = "partner.create"
-	AuditActionPartnerNumbering     AuditAction = "partner.numbering"
-	AuditActionPartnerUpdate        AuditAction = "partner.update"
-	AuditActionSampleValidate       AuditAction = "sample.validate"
-	AuditActionSpecificationDelete  AuditAction = "specification.delete"
-	AuditActionSpecificationIngest  AuditAction = "specification.ingest"
-	AuditActionSpecificationRead    AuditAction = "specification.read"
-	AuditActionTokenCreate          AuditAction = "token.create"
-	AuditActionTokenRevoke          AuditAction = "token.revoke"
-	AuditActionTokenRotate          AuditAction = "token.rotate"
+	AuditActionAlertAcknowledge             AuditAction = "alert.acknowledge"
+	AuditActionAlertSettingsSave            AuditAction = "alert-settings.save"
+	AuditActionAlertSettingsTest            AuditAction = "alert-settings.test"
+	AuditActionEndpointCreate               AuditAction = "endpoint.create"
+	AuditActionEndpointSecretDelete         AuditAction = "endpoint-secret.delete"
+	AuditActionEndpointSecretSet            AuditAction = "endpoint-secret.set"
+	AuditActionEndpointTest                 AuditAction = "endpoint.test"
+	AuditActionEndpointUpdate               AuditAction = "endpoint.update"
+	AuditActionFlowCreate                   AuditAction = "flow.create"
+	AuditActionFlowPromote                  AuditAction = "flow.promote"
+	AuditActionFlowUpdate                   AuditAction = "flow.update"
+	AuditActionMappingCreate                AuditAction = "mapping.create"
+	AuditActionMappingRun                   AuditAction = "mapping.run"
+	AuditActionMappingVersionCreate         AuditAction = "mapping-version.create"
+	AuditActionMcpCall                      AuditAction = "mcp.call"
+	AuditActionMessageBulkReplay            AuditAction = "message.bulk-replay"
+	AuditActionMessageReceive               AuditAction = "message.receive"
+	AuditActionMessageRefused               AuditAction = "message.refused"
+	AuditActionMessageReplay                AuditAction = "message.replay"
+	AuditActionMessageResendAcknowledgement AuditAction = "message.resend-acknowledgement"
+	AuditActionPartnerCreate                AuditAction = "partner.create"
+	AuditActionPartnerNumbering             AuditAction = "partner.numbering"
+	AuditActionPartnerUpdate                AuditAction = "partner.update"
+	AuditActionSampleValidate               AuditAction = "sample.validate"
+	AuditActionSpecificationDelete          AuditAction = "specification.delete"
+	AuditActionSpecificationIngest          AuditAction = "specification.ingest"
+	AuditActionSpecificationRead            AuditAction = "specification.read"
+	AuditActionTokenCreate                  AuditAction = "token.create"
+	AuditActionTokenRevoke                  AuditAction = "token.revoke"
+	AuditActionTokenRotate                  AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -130,6 +131,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionMessageRefused:
 		return true
 	case AuditActionMessageReplay:
+		return true
+	case AuditActionMessageResendAcknowledgement:
 		return true
 	case AuditActionPartnerCreate:
 		return true
@@ -555,6 +558,48 @@ func (e MessageState) Valid() bool {
 	case MessageStateReceived:
 		return true
 	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageAcknowledgementDirection.
+const (
+	MessageAcknowledgementDirectionReceived MessageAcknowledgementDirection = "received"
+	MessageAcknowledgementDirectionSent     MessageAcknowledgementDirection = "sent"
+)
+
+// Valid indicates whether the value is a known member of the MessageAcknowledgementDirection enum.
+func (e MessageAcknowledgementDirection) Valid() bool {
+	switch e {
+	case MessageAcknowledgementDirectionReceived:
+		return true
+	case MessageAcknowledgementDirectionSent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageAcknowledgementOutcome.
+const (
+	MessageAcknowledgementOutcomeAccepted          MessageAcknowledgementOutcome = "accepted"
+	MessageAcknowledgementOutcomePartiallyRejected MessageAcknowledgementOutcome = "partially_rejected"
+	MessageAcknowledgementOutcomeReceived          MessageAcknowledgementOutcome = "received"
+	MessageAcknowledgementOutcomeRejected          MessageAcknowledgementOutcome = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the MessageAcknowledgementOutcome enum.
+func (e MessageAcknowledgementOutcome) Valid() bool {
+	switch e {
+	case MessageAcknowledgementOutcomeAccepted:
+		return true
+	case MessageAcknowledgementOutcomePartiallyRejected:
+		return true
+	case MessageAcknowledgementOutcomeReceived:
+		return true
+	case MessageAcknowledgementOutcomeRejected:
 		return true
 	default:
 		return false
@@ -1128,8 +1173,9 @@ type AlertIncidentKind string
 type AlertIncidentList struct {
 	Items []AlertIncident `json:"items"`
 
-	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-	// (the newest are then not listed, and cannot be acknowledged until older ones end).
+	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+	// listing reads (its newest are then not listed, and cannot be acknowledged until older
+	// ones end).
 	Truncated bool `json:"truncated"`
 }
 
@@ -1656,6 +1702,71 @@ type MessageReplayState string
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
 
+// MessageAcknowledgement What an acknowledgement says of an interchange of the message.
+type MessageAcknowledgement struct {
+	// Applied For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent.
+	Applied *bool `json:"applied"`
+
+	// At When it was written (sent) or read (received).
+	At time.Time `json:"at"`
+
+	// DeliveredAt For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way.
+	DeliveredAt *time.Time `json:"deliveredAt"`
+
+	// Direction `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+	Direction MessageAcknowledgementDirection `json:"direction"`
+	Error     *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+
+	// FailedAt For one sent, when its delivery was given up; `error` says why.
+	FailedAt *time.Time `json:"failedAt"`
+
+	// File The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+	File struct {
+		FileName *string `json:"fileName"`
+		Sha256   string  `json:"sha256"`
+		Size     int     `json:"size"`
+	} `json:"file"`
+
+	// Interchange The control reference of the interchange it answers (UNB 0020).
+	Interchange string `json:"interchange"`
+
+	// MessageId For one received, the message of the CONTRL itself; null once retention removed it.
+	MessageId *string `json:"messageId"`
+
+	// Outcome `received` says only that the partner has the interchange: its answer is still to come.
+	Outcome MessageAcknowledgementOutcome `json:"outcome"`
+
+	// Position The place of the interchange in the file, from 1.
+	Position int `json:"position"`
+
+	// Reference For one sent, its own control reference; null for one received.
+	Reference *string `json:"reference"`
+}
+
+// MessageAcknowledgementDirection `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+type MessageAcknowledgementDirection string
+
+// MessageAcknowledgementOutcome `received` says only that the partner has the interchange: its answer is still to come.
+type MessageAcknowledgementOutcome string
+
+// MessageAcknowledgements The acknowledgements (CONTRL) of a message, both ways.
+type MessageAcknowledgements struct {
+	// AwaitedSince Since when the partner's acknowledgement is awaited; null when none is.
+	AwaitedSince *time.Time `json:"awaitedSince"`
+
+	// Count How many the message has.
+	Count int `json:"count"`
+
+	// Items Oldest first, the last 1,000 of them.
+	Items []MessageAcknowledgement `json:"items"`
+
+	// Requested For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).
+	Requested *bool `json:"requested"`
+}
+
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
 	// DeliverAgain Those of `messageIds` whose file is to be delivered again, when it was delivered already or
@@ -1762,6 +1873,9 @@ type MessageErrorIssueSeverity string
 
 // MessageHistory What happened to a message since it was received.
 type MessageHistory struct {
+	// Acknowledgements The acknowledgements (CONTRL) of a message, both ways.
+	Acknowledgements MessageAcknowledgements `json:"acknowledgements"`
+
 	// Documents In the order of the file, at most 1,000.
 	Documents []MessageDocument `json:"documents"`
 
@@ -2045,11 +2159,15 @@ type Problem struct {
 	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
 	// person and may be reworded. Not every problem has one, and there may be new ones.
 	//
-	// - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-	//   done: send the request again after `Retry-After`.
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+	//   work of this kind. Nothing was done: send the request again after `Retry-After`.
 	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
-	// - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
-	//   done: check before sending it again, or send it again with its `Idempotency-Key`.
+	// - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+	//   before its end. What it changes may be done: check before sending it again, or send it
+	//   again with its `Idempotency-Key`.
+	// - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+	//   used now. With the first, a change may have been recorded when only its answer was
+	//   lost; with the second, nothing was.
 	// - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
 	//   after `Retry-After`.
 	// - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,

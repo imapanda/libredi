@@ -1147,7 +1147,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Validate a sample file in test",
-        "description": "Checks an EDIFACT file with the validator of the platform (`@libredi/edifact`): syntax and\nenvelopes, and, when the deployment has a registry of the message's directory\n(`LIBREDI_REGISTRY_DIR`), the structure, data elements and code lists, with the partner\noverrides named (`LIBREDI_OVERRIDES_DIR`). Answers the counts and the first 100 issues of\nthe catalogue. A test environment only (409 in production); nothing is stored, and the\naudit log keeps the counts, not the file. Unknown overrides or a sample that is not base64\nor over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5\nseconds or too much memory is refused (422), another waiting behind two is 503, and a token\nvalidates 10 samples a minute (429 beyond).\n",
+        "description": "Checks an EDIFACT file with the validator of the platform (`@libredi/edifact`): syntax and\nenvelopes, and, when the deployment has a registry of the message's directory\n(`LIBREDI_REGISTRY_DIR`), the structure, data elements and code lists, with the partner\noverrides named (`LIBREDI_OVERRIDES_DIR`). Answers the counts and the first 100 issues of\nthe catalogue. A test environment only (409 in production); nothing is stored, and the\naudit log keeps the counts, not the file. Unknown overrides or a sample that is not base64\nor over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5\nseconds or too much memory is refused (422), another waiting behind two is 503\n(`OVERLOADED`), and a token validates 10 samples a minute (429 beyond); the tries of one\ncall, with the same `Idempotency-Key`, count once.\n",
         "x-libredi-role": "operator",
         "x-libredi-assistant": true,
         "x-libredi-audit": "sample.validate",
@@ -1393,7 +1393,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Run a mapping version on an input in test",
-        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n503, saying so.\n",
+        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n501, saying so. A token runs 10 a minute (429 beyond); the tries of one call, with the same\n`Idempotency-Key`, count once.\n",
         "x-libredi-role": "operator",
         "x-libredi-assistant": true,
         "x-libredi-audit": "mapping.run",
@@ -2162,6 +2162,63 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend": {
+      "post": {
+        "operationId": "resendAcknowledgement",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Send an acknowledgement again",
+        "description": "Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in\nthe history of the message), once its cause is fixed: the same file, under the same name and\nreference, never a new one. Its delivery is then under way: the history says what becomes of\nit. One whose delivery was not given up, or whose job is no longer in the dead-letter queue\nof the connectors, is refused (409). Operators send again in test; in production, admins of\nproduction (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.\n",
+        "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
+        "x-libredi-audit": "message.resend-acknowledgement",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "description": "The SHA-256 of its file, as the history of the message gives it.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The acknowledgements of the message, this one on its way.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageAcknowledgements"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/messages/replays": {
       "post": {
         "operationId": "replayMessages",
@@ -2596,7 +2653,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Read what happened to a message",
-        "description": "What the worker recorded since the message was received: every move between states\n(oldest first, with the component, the flow, the mapping versions and, for a move to\n`failed`, the error as it was then), the current error with the positions in the file of\nthe first problems, the documents of the file in their two forms (the EDIFACT message as\na tree and the canonical document), the outputs and their files, and the messages that\nreplay it (newest first). A message of an environment the token does not have is not\nfound.\n",
+        "description": "What the worker recorded since the message was received: every move between states\n(oldest first, with the component, the flow, the mapping versions and, for a move to\n`failed`, the error as it was then), the current error with the positions in the file of\nthe first problems, the documents of the file in their two forms (the EDIFACT message as\na tree and the canonical document), the outputs and their files, the messages that\nreplay it (newest first), and its acknowledgements (CONTRL): those we sent for a message\nreceived, with what became of their delivery, and those a partner sent for what we sent. A\nmessage of an environment the token does not have is not\nfound.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
@@ -2633,7 +2690,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Read a document or an output file of a message",
-        "description": "The bytes of one form of a document of the message (a JSON tree or canonical document) or\nof a file of one of its outputs, from the archive, under the name it is downloaded with.\nOnly the files the history of the message names are served: any other SHA-256 is not\nfound.\n",
+        "description": "The bytes of one form of a document of the message (a JSON tree or canonical document), of\na file of one of its outputs or of one of its acknowledgements (CONTRL), from the archive,\nunder the name it is downloaded with.\nOnly the files the history of the message names are served: any other SHA-256 is not\nfound.\n",
         "x-libredi-role": "viewer",
         "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
@@ -2911,7 +2968,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "limit",
             "in": "query",
-            "description": "Incidents to list, 1 to 500, 100 by default.",
+            "description": "Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share, so that many of one kind do not hide the others.",
             "schema": {
               "type": "string",
               "pattern": "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -4995,7 +5052,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "outputs",
           "replays",
           "processedWith",
-          "replayedWith"
+          "replayedWith",
+          "acknowledgements"
         ],
         "additionalProperties": false,
         "properties": {
@@ -5127,6 +5185,184 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/MappingVersionRef"
             }
+          },
+          "acknowledgements": {
+            "$ref": "#/components/schemas/MessageAcknowledgements"
+          }
+        }
+      },
+      "MessageAcknowledgements": {
+        "type": "object",
+        "description": "The acknowledgements (CONTRL) of a message, both ways.",
+        "required": [
+          "requested",
+          "awaitedSince",
+          "count",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "requested": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded)."
+          },
+          "awaitedSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when the partner's acknowledgement is awaited; null when none is."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many the message has."
+          },
+          "items": {
+            "type": "array",
+            "description": "Oldest first, the last 1,000 of them.",
+            "items": {
+              "$ref": "#/components/schemas/MessageAcknowledgement"
+            }
+          }
+        }
+      },
+      "MessageAcknowledgement": {
+        "type": "object",
+        "description": "What an acknowledgement says of an interchange of the message.",
+        "required": [
+          "direction",
+          "position",
+          "interchange",
+          "outcome",
+          "at",
+          "file",
+          "reference",
+          "deliveredAt",
+          "failedAt",
+          "error",
+          "messageId",
+          "applied"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "received"
+            ],
+            "description": "`sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent."
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The place of the interchange in the file, from 1."
+          },
+          "interchange": {
+            "type": "string",
+            "description": "The control reference of the interchange it answers (UNB 0020)."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "partially_rejected",
+              "rejected",
+              "received"
+            ],
+            "description": "`received` says only that the partner has the interchange: its answer is still to come."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was written (sent) or read (received)."
+          },
+          "file": {
+            "type": "object",
+            "description": "The CONTRL, read with `GET /messages/{id}/files/{sha256}`.",
+            "required": [
+              "fileName",
+              "sha256",
+              "size"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "fileName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For one sent, its own control reference; null for one received."
+          },
+          "deliveredAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way."
+          },
+          "failedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For one sent, when its delivery was given up; `error` says why."
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For one received, the message of the CONTRL itself; null once retention removed it."
+          },
+          "applied": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent."
           }
         }
       },
@@ -5906,6 +6142,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "sample.validate",
           "mcp.call",
           "message.replay",
+          "message.resend-acknowledgement",
           "message.receive",
           "message.bulk-replay",
           "alert.acknowledge",
@@ -6392,7 +6629,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "truncated": {
             "type": "boolean",
-            "description": "More incidents than listed: past `limit`, or past the 5,000 messages one listing reads\n(the newest are then not listed, and cannot be acknowledged until older ones end).\n"
+            "description": "More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one\nlisting reads (its newest are then not listed, and cannot be acknowledged until older\nones end).\n"
           }
         }
       },
@@ -6582,7 +6819,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "code": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]*$",
-            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was\n  done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be\n  done: check before sending it again, or send it again with its `Idempotency-Key`.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n- `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file\n  waits at its source.\n- `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`\n  (422): what the request names is not there.\n- `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.\n- `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.\n- `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.\n- `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay\n  that somebody has to confirm, or whose flow they name.\n",
+            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle, or as much\n  work of this kind. Nothing was done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped\n  before its end. What it changes may be done: check before sending it again, or send it\n  again with its `Idempotency-Key`.\n- `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be\n  used now. With the first, a change may have been recorded when only its answer was\n  lost; with the second, nothing was.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n- `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file\n  waits at its source.\n- `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`\n  (422): what the request names is not there.\n- `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.\n- `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.\n- `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.\n- `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay\n  that somebody has to confirm, or whose flow they name.\n",
             "examples": [
               "OVERLOADED"
             ]

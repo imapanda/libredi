@@ -22,6 +22,7 @@ import {
   type Flows,
   type InterchangeKey,
   MappingFailed,
+  type MessageRead,
   type MessageStore,
   type OutputFile,
   type PartnerIdentifier,
@@ -76,6 +77,17 @@ export class MemoryMessageStore implements MessageStore {
     }[]
   >();
 
+  /** The flow that reads a message, by its type, when it is not the one the message has (tests). */
+  readonly routes = new Map<string, string>();
+
+  async route(_client: unknown, id: string, { type }: MessageRead): Promise<string> {
+    const message = this.messages.get(id);
+    if (message === undefined) return "";
+    const flowId = message.replayOf === undefined ? this.routes.get(type) : undefined;
+    if (flowId !== undefined) this.messages.set(id, { ...message, flowId });
+    return flowId ?? message.flowId;
+  }
+
   async setDocuments(
     _client: unknown,
     id: string,
@@ -109,9 +121,31 @@ export class MemoryMessageStore implements MessageStore {
    * The message of the original of each interchange claimed, by environment and UNB key. Unlike
    * PostgreSQL (api.worker_claim_interchanges), a claim is not undone when the step that made it
    * throws later, an unknown or outbound message claims nothing instead of raising, and a replay
-   * records no row.
+   * of a file whose interchanges are held records no row.
    */
   readonly interchanges = new Map<string, string>();
+
+  /** A replay whose interchanges another message of its file holds, or that repeats a duplicate. */
+  #heldByItsFile(replay: StoredMessage): boolean {
+    if (replay.replayOf === undefined) return false;
+    let repeated = this.messages.get(replay.replayOf);
+    for (; repeated !== undefined; repeated = this.messages.get(repeated.replayOf ?? "")) {
+      if (repeated.state === "duplicate") return true;
+    }
+    const holders = new Set(this.interchanges.values());
+    return [...this.messages.values()].some(
+      (other) =>
+        other.id !== replay.id &&
+        this.#firstOf(other) === this.#firstOf(replay) &&
+        holders.has(other.id),
+    );
+  }
+
+  /** The first message of a file, of which the others are replays. */
+  #firstOf(message: StoredMessage): string {
+    const repeated = this.messages.get(message.replayOf ?? "");
+    return repeated === undefined ? message.id : this.#firstOf(repeated);
+  }
 
   async claimInterchanges(
     _client: unknown,
@@ -119,7 +153,7 @@ export class MemoryMessageStore implements MessageStore {
     keys: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]> {
     const message = this.messages.get(id);
-    if (message === undefined || message.replayOf !== undefined) return [];
+    if (message === undefined || this.#heldByItsFile(message)) return [];
     const keyOf = (key: InterchangeKey) =>
       JSON.stringify([
         message.environment,
@@ -271,14 +305,10 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async earlierReadings(_client: unknown, id: string): Promise<EarlierReading[]> {
-    const firstOf = (message: StoredMessage): string => {
-      const repeated = this.messages.get(message.replayOf ?? "");
-      return repeated === undefined ? message.id : firstOf(repeated);
-    };
     const replay = this.messages.get(id);
     if (replay === undefined) return [];
     return [...this.messages.values()]
-      .filter((message) => message.id !== id && firstOf(message) === firstOf(replay))
+      .filter((message) => message.id !== id && this.#firstOf(message) === this.#firstOf(replay))
       .flatMap((message) => this.transitions.get(message.id) ?? [])
       .filter((transition) => transition.from === "received")
       .map(({ to, error }) => ({ to, ...(error === undefined ? {} : { errorCode: error.code }) }));

@@ -4,7 +4,7 @@ import { BlockList, isIP } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { ApiError, createApiClient } from "@libredi/api-client";
+import { ApiError, type Breaker, createApiClient } from "@libredi/api-client";
 import { holdPlace, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { API_TIMEOUT_MS } from "./tool.ts";
@@ -16,6 +16,11 @@ export interface McpHttpOptions {
   readonly apiUrl: string;
   /** Defaults to the global fetch; the tests give a fake api. */
   readonly fetch?: typeof fetch;
+  /**
+   * The circuit breaker of the calls to the api, for all the callers: when the api keeps failing,
+   * they are told so at once instead of each waiting for a time limit in a place of this server.
+   */
+  readonly breaker?: Breaker;
   /**
    * Hostnames a browser may call from (its `Origin` header), such as `console.example.com`.
    * Empty by default: a request with an `Origin` is refused, a request without one (a client that
@@ -453,22 +458,19 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     };
   // The client of one tool says the call comes from the MCP server, and from which tool: the api
   // records each such call in its audit log, under the caller's token.
-  const toolClient = (token: string, { address, left }: Caller) => {
-    return (tool: string) => {
-      const send = fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool });
-      return createApiClient({
+  const toolClient =
+    (token: string, { address, left }: Caller) =>
+    (tool: string) =>
+      createApiClient({
         baseUrl: options.apiUrl,
         token,
         timeoutMs: API_TIMEOUT_MS,
-        // A client that leaves is waited for by nobody: what is asked for it stops.
-        fetch: (input, init) =>
-          send(input, {
-            ...init,
-            signal: init?.signal ? AbortSignal.any([init.signal, left]) : left,
-          }),
+        fetch: fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool }),
+        // A client that leaves is waited for by nobody: what is asked for it stops, and says nothing
+        // of the api.
+        signal: left,
+        ...(options.breaker === undefined ? {} : { breaker: options.breaker }),
       });
-    };
-  };
   const handler = createMcpHandler(
     ({ authInfo }) => {
       const caller = authInfo?.extra?.["caller"];
@@ -643,21 +645,23 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // A client that leaves stops the work done for it: the check of its token first.
     const left = new AbortController();
     response.once("close", () => left.abort());
-    // The answer's Retry-After, when the api limits this client: passed on with the 429.
-    const seen: { retryAfter: string | null } = { retryAfter: null };
     try {
       await createApiClient({
         baseUrl: options.apiUrl,
         token,
-        fetch: async (input, init) => {
-          const answer = await fromClient(address)(input, { ...init, signal: left.signal });
-          seen.retryAfter = answer.headers.get("retry-after");
-          return answer;
-        },
-      }).getCurrentToken();
+        fetch: fromClient(address),
+        ...(options.breaker === undefined ? {} : { breaker: options.breaker }),
+      }).getCurrentToken({ signal: left.signal });
       refusals.accepted(token, now());
     } catch (error) {
-      const status = error instanceof ApiError ? error.status : 0;
+      const failure = error instanceof ApiError ? error : undefined;
+      const status = failure?.status ?? 0;
+      const retryAfterSeconds = failure?.retryAfterSeconds;
+      // When to come back, as the api, or its circuit breaker, says.
+      const headers = {
+        "content-type": "application/problem+json",
+        ...(retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) }),
+      };
       if (status === 401) {
         refusals.note(token, address, now());
         unauthorized();
@@ -666,17 +670,23 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           response,
           429,
           problem(429, "Too Many Requests", "The api limits this client for now. Retry later."),
-          {
-            "content-type": "application/problem+json",
-            ...(seen.retryAfter === null ? {} : { "retry-after": seen.retryAfter }),
-          },
+          headers,
         );
       } else {
         sendJson(
           response,
           503,
-          problem(503, "Service Unavailable", "The API cannot be reached to check the token."),
-          { "content-type": "application/problem+json" },
+          {
+            ...problem(
+              503,
+              "Service Unavailable",
+              status === 0
+                ? "The API cannot be reached to check the token."
+                : "The API cannot check the token for now. Retry later.",
+            ),
+            ...(failure?.code === undefined ? {} : { code: failure.code }),
+          },
+          headers,
         );
       }
       return;

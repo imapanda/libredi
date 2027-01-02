@@ -129,7 +129,21 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
         ? null
         : { flow: { id: "7", name: "Distributor orders" }, mappings: [v3], at: stamp },
       replayedWith: null,
+      acknowledgements: {
+        requested: null,
+        awaitedSince: null,
+        count: failed ? 2025 : 0,
+        items: failed
+          ? Array.from({ length: 25 }, (_, i) => ({ direction: "sent", position: i + 1 }))
+          : [],
+      },
     });
+  }
+  if (path === "/messages/later") {
+    return Response.json(
+      { type: "about:blank", title: "Service Unavailable", status: 503, detail: "Not now." },
+      { status: 503, headers: { "retry-after": "12" } },
+    );
   }
   if (path.startsWith("/messages/")) {
     const found = messages.find((m) => m.id === path.slice("/messages/".length));
@@ -467,6 +481,7 @@ describe("the mcp service over HTTP", () => {
         mappings: [{ versionId: "57", mappingId: "12", name: "orders-in", version: 3 }],
       },
       replayedWith: null,
+      acknowledgements: { requested: null, awaitedSince: null, last: null },
       replays: [],
     });
     // A failed one says why, without the issues, which quote the file.
@@ -480,6 +495,11 @@ describe("the mcp service over HTTP", () => {
       issueCount: 1,
     });
     expect(failed["processedWith"]).toBeNull();
+    // Its last acknowledgement, and how many it has: a file of many interchanges has one for each.
+    expect(failed).toMatchObject({
+      acknowledgements: { last: { position: 25 } },
+      history: { acknowledgements: 2025 },
+    });
     // A history that cannot be read now leaves the message.
     const alone = (await call(client, "get_message", { id: messages[2]?.id })).text;
     expect(alone).toMatch(/^Its history could not be read now/);
@@ -487,6 +507,12 @@ describe("the mcp service over HTTP", () => {
     const missing = await call(client, "get_message", { id: "nope" });
     expect(missing).toMatchObject({ isError: true });
     expect(missing.text).toMatch(/^Error NOT_FOUND: There is no such item\./);
+    expect(missing.text).not.toContain("Try again");
+    const later = await call(client, "get_message", { id: "later" });
+    expect(later).toMatchObject({ isError: true });
+    expect(later.text).toMatch(
+      /^Error UNAVAILABLE: The API answered 503: not now\. Next: Try again in 12 seconds\./,
+    );
     await client.close();
   });
 
@@ -761,7 +787,8 @@ describe("dry runs and idempotency keys (#141)", () => {
       idempotency_key: "run-1",
     });
     await call(client, "run_mapping", { mappingId: "m1", version: 1, input: {} });
-    expect(keys).toEqual(["try-1", "run-1", null]);
+    // Without one, the client of the api chooses one, to make the call again after a failure.
+    expect(keys).toEqual(["try-1", "run-1", expect.stringMatching(/^call-[0-9a-f]{32}$/)]);
     await client.close();
   });
 });

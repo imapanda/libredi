@@ -89,8 +89,16 @@ try {
     for (const key of environments.markedProduction) {
       say(`environment ${key} marked as production, as the api treats it`);
     }
-    await ensureLogins(url, logins);
+    const { connections, unlimited } = await ensureLogins(url, logins);
     for (const login of logins) say(`login role ${login.role} ready`);
+    for (const [role, most] of Object.entries(connections)) {
+      say(`role ${role} may open ${most} connections`);
+    }
+    if (unlimited !== undefined) {
+      say(
+        `role ${unlimited} left as it is: this role may not change it. Give it a limit by hand (docs/operations.md#connections)`,
+      );
+    }
   }
 } catch (error) {
   const after = isMigrated ? " (the migrations are applied: run this again for the rest)" : "";

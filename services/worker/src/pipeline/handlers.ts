@@ -73,6 +73,7 @@ import {
   type InboundFlow,
   MappingFailed,
   MappingInputUnreadable,
+  type MessageRead,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
@@ -301,6 +302,9 @@ function claimKey(text: string, most: number): string {
   return `#${BigInt(`0x${hash}`).toString(36).toUpperCase().slice(0, 13)}`;
 }
 
+/** The key of an interchange that names no recipient: no identifier, whose first character is not #. */
+const NO_RECIPIENT = "#";
+
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
 const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
 
@@ -422,9 +426,14 @@ interface Survey {
   readonly contrl: number | null;
   /** The first interchange that holds a message of another type; null when none was read. */
   readonly business: number | null;
+  /** The first message of another type than CONTRL (UNH); null when none was read. */
+  readonly firstMessage: MessageRead | null;
   /** The sender (UNB) of each interchange read that names one, those without messages too. */
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
+
+/** Whether a code of a UNH could be one of a flow: any text of 35 characters, such as `2.8e`. */
+const couldBe = (code: string): boolean => code.length <= 35 && !code.includes("\u0000");
 
 /**
  * Reads the start of a file, its interchanges, groups and messages counted together (UNB, UNG and
@@ -437,6 +446,7 @@ function survey(bytes: Uint8Array, most: number): Survey {
   let parts = 0;
   let contrl: number | null = null;
   let business: number | null = null;
+  let firstMessage: MessageRead | null = null;
   let last = -1;
   const senders: { index: number; sender: string[] }[] = [];
   try {
@@ -448,19 +458,23 @@ function survey(bytes: Uint8Array, most: number): Survey {
       }
       if (item.kind === "message") {
         parts += 1;
-        if (item.unh.text(2, 1) === "CONTRL") contrl ??= index;
-        else business ??= index;
+        const text = (component: number) => item.unh.text(2, component) ?? "";
+        if (text(1) === "CONTRL") contrl ??= index;
+        else {
+          business ??= index;
+          firstMessage ??= { type: text(1), version: `${text(2)}${text(3)}`, association: text(5) };
+        }
       } else {
         for (const segment of item.segments) {
           if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
         }
       }
-      if (parts > most) return { tooMany: true, contrl, business, senders };
+      if (parts > most) return { tooMany: true, contrl, business, firstMessage, senders };
     }
   } catch (error) {
     if (!cannotBeRead(error)) throw error;
   }
-  return { tooMany: false, contrl, business, senders };
+  return { tooMany: false, contrl, business, firstMessage, senders };
 }
 
 /**
@@ -806,6 +820,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
+  /** The message with the flow that reads its file: see {@link MessageStore.route}. */
+  async function routed(
+    client: SqlClient,
+    message: StoredMessage,
+    first: MessageRead | null,
+  ): Promise<StoredMessage> {
+    // A replay keeps its flow, and is not locked before its original (see answeredBefore). An ERP
+    // file holds no UNH, and one whose codes are longer than any a flow has is for none.
+    if (message.replayOf !== undefined || first === null || !Object.values(first).every(couldBe)) {
+      return message;
+    }
+    return { ...message, flowId: await store.route(client, message.id, first) };
+  }
+
   async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
@@ -819,7 +847,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (start.tooMany) return tooManyMessages(client, message);
       return receiveContrl(job, client, start);
     }
-    const flow = await flowOf(client, message);
+    const flow = await flowOf(client, await routed(client, message, start.firstMessage));
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     const answered = await answeredBefore(client, message, flow);
@@ -893,7 +921,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /**
    * Whether the partner had its CONTRL from another message of the same file, for a replay. It had
-   * none when each of them was refused unanswered. When there is none left to tell (the original was
+   * none when the original was refused unanswered, and its replays were too, or were duplicates,
+   * which a replay does not say ({@link answer}). When there is none left to tell (the original was
    * removed meanwhile), it is taken to have had it: nothing is sent twice.
    *
    * Asked before the message is moved: it locks the first message of the file, then the move locks
@@ -904,11 +933,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
   ): Promise<boolean> {
-    if (message.replayOf === undefined || flow.acknowledgements === undefined) return false;
+    if (message.replayOf === undefined) return false;
+    // Whether the flow answers or not: a replay claims what no message of its file did, and two of
+    // them read at the same moment wait for each other here, before either is moved.
     const earlier = await store.earlierReadings(client, message.id);
+    if (flow.acknowledgements === undefined) return false;
     return !(
       earlier.length > 0 &&
-      earlier.every(({ errorCode }) => errorCode !== undefined && UNANSWERED.has(errorCode))
+      // The first is the original: a message is replayed once it has left `received`.
+      earlier.every(
+        ({ to, errorCode }, i) =>
+          (i > 0 && to === "duplicate") || (errorCode !== undefined && UNANSWERED.has(errorCode)),
+      )
     );
   }
 
@@ -919,7 +955,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * every interchange of it is rejected, with the messages at fault.
    *
    * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
-   * partner, which sent it once, had its CONTRL ({@link answeredBefore}).
+   * partner, which sent it once, had its CONTRL ({@link answeredBefore}). Nor does a replay answer
+   * an interchange that another message of the partner holds: that message answered it, and a CONTRL
+   * that rejects the same reference as a duplicate would seem to take the first back.
    */
   async function answer(
     job: Job,
@@ -939,9 +977,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // An interchange received already is refused with 26, duplicate detected.
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
+    const unanswered = (interchange: InterchangeSummary) =>
+      isAcknowledgement(interchange) ||
+      (message.replayOf !== undefined && repeated?.has(interchange.index + 1) === true);
     // First without numbers: only the interchanges that will be answered take one.
     const answers = (given: Pick<Acknowledged, "summary" | "contrl">) =>
-      given.contrl !== null && !isAcknowledgement(given.summary);
+      given.contrl !== null && !unanswered(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
@@ -959,7 +1000,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     let given = 0;
     const answered = acknowledge(bytes, {
       reference: (interchange) =>
-        isAcknowledgement(interchange) ? "PROVISIONAL" : (references[given++] as string),
+        unanswered(interchange) ? "PROVISIONAL" : (references[given++] as string),
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
       test: isTest(message),
@@ -1021,27 +1062,34 @@ export function createPipeline(dependencies: PipelineDependencies) {
           id[0] === type && id[1] === version && id[2] === release && id[3] === agency,
       ),
     );
-    const keys = interchanges.map((interchange) => ({
+    // A partner's rules can let two kinds through that are not claimed (#921). One without a message
+    // holds nothing to process: claimed, it would make a duplicate of the order that comes next under
+    // its reference. One without a reference cannot be told from the next one.
+    const holding = interchanges.filter(
+      ({ messages, reference }) => messages.length > 0 && Boolean(reference),
+    );
+    if (!read || holding.length === 0) return null;
+    const keys = holding.map((interchange) => ({
       sender: claimKey(interchange.sender?.[0] ?? "", 35),
       senderQualifier: claimKey(interchange.sender?.[1] ?? "", QUALIFIER),
-      recipient: claimKey(interchange.recipient?.[0] ?? "", 35),
+      // Those rules can also let one go without a recipient: it is the partner's all the same.
+      recipient: claimKey(interchange.recipient?.[0] || NO_RECIPIENT, 35),
       recipientQualifier: claimKey(interchange.recipient?.[1] ?? "", QUALIFIER),
       reference: claimKey(interchange.reference ?? "", 14),
     }));
-    // A file that validated names its sender, its recipient and its reference: one that a partner's
-    // rules let go without them has no key to claim, and goes on unclaimed.
-    //
-    // The sender is this partner's alone: one that another partner could own too, through an
+    // The sender is this partner's alone: one without a sender was refused before, and one that another partner could own too, through an
     // identifier recorded without a qualifier, was refused before (SENDER_AMBIGUOUS). So its
     // references are claimed whatever the qualifier of the identifier that let it in (#847).
-    const claimable = keys.every((key) => key.sender && key.recipient && key.reference);
-    if (!read || !claimable) return null;
-    const repeated = await store.claimInterchanges(client, message.id, keys);
+    const repeated = (await store.claimInterchanges(client, message.id, keys)).map((repeat) => ({
+      ...repeat,
+      position: (holding[repeat.position - 1]?.index ?? 0) + 1,
+    }));
     const [first] = repeated;
     if (first === undefined) return null;
     const positions = new Set(repeated.map((repeat) => repeat.position));
+    // One without a reference is not known to be a repeat: its order is not one either.
     const duplicate =
-      repeated.length === interchanges.length &&
+      interchanges.every((i) => i.messages.length === 0 || positions.has(i.index + 1)) &&
       repeated.every((repeat) => repeat.originalMessageId !== message.id);
     if (duplicate) {
       await moved(client, message.id, "received", "duplicate", {
@@ -1122,6 +1170,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
+    // The rules of a partner can let an interchange go without what the envelope must have, but not
+    // without a sender: nothing would say that it is the partner's (#921).
+    const anonymous = report.interchanges.find((interchange) => interchange.sender === null);
+    if (report.valid && anonymous !== undefined) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: {
+          code: "SENDER_NOT_PARTNER",
+          message: `Interchange ${anonymous.index + 1} of the file names no sender (UNB), so nothing says that it comes from the partner: the file is not processed, and gets no acknowledgement.`,
+        },
+      });
+      return "refused";
+    }
     // A test is not an order: in production it goes no further, unless the flow takes them (#848).
     const test = report.interchanges.find((interchange) => interchange.testIndicator);
     if (test !== undefined && !isTest(message) && flow.acceptTests !== true) {
@@ -1130,7 +1191,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: {
           code: "TEST_IN_PRODUCTION",
-          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it; or set acceptTests in the settings of the flow and replay the message, unless a new copy came. Never both: the order would be processed twice.`,
+          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it, or set acceptTests in the settings of the flow and replay the message. Not both: a new copy under another control reference is a second order.`,
         },
       });
       return "failed";
@@ -1216,8 +1277,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     const documents = records.map((record) => record.sha256);
     if (documents.length === 0) {
-      // The validation refuses an interchange without messages (EMPTY_INTERCHANGE, #573): a guard,
-      // as the map step takes at least one document.
+      // The validation refuses an interchange without messages (EMPTY_INTERCHANGE, #573), unless the
+      // partner's rules let it: the map step takes at least one document.
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "EMPTY_INTERCHANGE", message: "The file holds no message." },
@@ -1661,6 +1722,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     return undefined;
   }
 
+  /** Whether the flow of each message takes a CONTRL marked as a test: none does by default. */
+  async function takesTests(client: SqlClient, sent: readonly StoredMessage[]): Promise<boolean> {
+    for (const flowId of new Set(sent.map((message) => message.flowId))) {
+      try {
+        if ((await flows.get(flowId, { client }))?.acceptTests !== true) return false;
+      } catch (error) {
+        // A flow that cannot run any more says nothing of its partner: the CONTRL waits for it.
+        if (!(error instanceof FlowNotConfigured)) throw error;
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * A CONTRL from a partner: matched with the interchanges sent to that partner (by reference and
    * parties), once its sender is known to be one of the partner's identifiers. An accepted one
@@ -1684,7 +1759,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     // Read whole or not at all, as any file (#651): cut in the middle, it may still name an
     // interchange it accepts, and no longer the message of it that it rejects.
-    const damage = validate(bytes).issues.filter(
+    const report = validate(bytes, { summary: true });
+    const damage = report.issues.filter(
       (issue) =>
         issue.severity === "error" && (issue.layer === "tokenizer" || issue.layer === "envelope"),
     );
@@ -1789,6 +1865,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
     );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
+    const test = report.interchanges.find((interchange) => interchange.testIndicator);
+    if (test !== undefined && !isTest(contrlMessage)) {
+      const answered = correlations.flatMap(({ sent }) =>
+        sent === null ? [] : [bySent.get(sent) as StoredMessage],
+      );
+      // Of one that answers nothing known, the match says so, below.
+      if (answered.length > 0 && !(await takesTests(client, answered))) {
+        await moved(client, contrlMessage.id, "parsed", "failed", {
+          component,
+          error: {
+            code: "TEST_IN_PRODUCTION",
+            message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production, which sends none: the CONTRL is not applied. It most likely answers an interchange of the test environment, which can have the number of one of production: ask the partner to send the CONTRLs of its tests there. If it leaves the indicator on by mistake, set acceptTests in the settings of the flow that sends to it, which must be enabled and able to run, and replay the CONTRL.`,
+          },
+        });
+        return;
+      }
+    }
     const problems: string[] = [];
     const answers: AcknowledgementReceived[] = [];
     for (const correlation of correlations) {

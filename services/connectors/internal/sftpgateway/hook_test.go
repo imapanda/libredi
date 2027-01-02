@@ -98,7 +98,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func TestUploadBecomesOneMessageEvenWhenSentAgain(t *testing.T) {
 	store := &archive.Memory{}
-	api := &fakeAPI{archive: store, byKey: map[string]string{}, fail: 1}
+	// As many times as one call is made: the api is away for longer than a moment.
+	api := &fakeAPI{archive: store, byKey: map[string]string{}, fail: intake.DefaultRetry.MaxAttempts}
 	srv := httptest.NewServer(api)
 	defer srv.Close()
 	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,

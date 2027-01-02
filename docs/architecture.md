@@ -30,7 +30,9 @@ stateDiagram-v2
     Parsed --> Validated: directory and partner rules OK
     Validated --> Mapped: canonical document built, output rendered
     Mapped --> Delivered: written to destination, confirmed
-    Delivered --> Acknowledged: CONTRL / APERAK / MDN received or sent
+    Delivered --> Acknowledged: the partner accepts it (CONTRL)
+    Delivered --> Failed: the partner rejects it (CONTRL)
+    Validated --> Acknowledged: a partner's CONTRL, once read
     Received --> Failed
     Parsed --> Failed
     Validated --> Failed
@@ -213,8 +215,9 @@ sequenceDiagram
    fenced by their attempt. What a replica still keeps in memory, and what that means for a limit,
    is listed in [Scaling](scaling.md#what-each-replica-keeps).
 3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263).
-4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
-   then exits (#284, in `@libredi/queue`); an abandoned lease expires.
+4. **Graceful shutdown.** On `SIGTERM` a replica is no longer ready, takes no more work, finishes
+   its requests and its jobs or hands them back, then exits
+   ([stopping and starting](operations.md#stopping-and-starting)); an abandoned lease expires.
 5. **Health and readiness endpoints** on every service.
 6. **Configuration by environment variables**, the same image for test and production.
 

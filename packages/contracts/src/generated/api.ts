@@ -41,6 +41,7 @@ export type AuditAction =
   | "sample.validate"
   | "mcp.call"
   | "message.replay"
+  | "message.resend-acknowledgement"
   | "message.receive"
   | "message.bulk-replay"
   | "alert.acknowledge"
@@ -338,6 +339,8 @@ export interface Components {
     MessageOutput: MessageOutput;
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
+    MessageAcknowledgements: MessageAcknowledgements;
+    MessageAcknowledgement: MessageAcknowledgement;
     MessageReplay: MessageReplay;
     MessageBulkReplay: MessageBulkReplay;
     MessageBulkReplayItem: MessageBulkReplayItem;
@@ -1255,6 +1258,85 @@ export interface MessageHistory {
    * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
    */
   replayedWith: MappingVersionRef[] | null;
+  acknowledgements: MessageAcknowledgements;
+}
+/**
+ * The acknowledgements (CONTRL) of a message, both ways.
+ */
+export interface MessageAcknowledgements {
+  /**
+   * For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).
+   */
+  requested: boolean | null;
+  /**
+   * Since when the partner's acknowledgement is awaited; null when none is.
+   */
+  awaitedSince: string | null;
+  /**
+   * How many the message has.
+   */
+  count: number;
+  /**
+   * Oldest first, the last 1,000 of them.
+   */
+  items: MessageAcknowledgement[];
+}
+/**
+ * What an acknowledgement says of an interchange of the message.
+ */
+export interface MessageAcknowledgement {
+  /**
+   * `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+   */
+  direction: "sent" | "received";
+  /**
+   * The place of the interchange in the file, from 1.
+   */
+  position: number;
+  /**
+   * The control reference of the interchange it answers (UNB 0020).
+   */
+  interchange: string;
+  /**
+   * `received` says only that the partner has the interchange: its answer is still to come.
+   */
+  outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /**
+   * When it was written (sent) or read (received).
+   */
+  at: string;
+  /**
+   * The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+   */
+  file: {
+    fileName: string | null;
+    sha256: string;
+    size: number;
+  };
+  /**
+   * For one sent, its own control reference; null for one received.
+   */
+  reference: string | null;
+  /**
+   * For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way.
+   */
+  deliveredAt: string | null;
+  /**
+   * For one sent, when its delivery was given up; `error` says why.
+   */
+  failedAt: string | null;
+  error: {
+    code: string;
+    message: string;
+  } | null;
+  /**
+   * For one received, the message of the CONTRL itself; null once retention removed it.
+   */
+  messageId: string | null;
+  /**
+   * For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent.
+   */
+  applied: boolean | null;
 }
 /**
  * How a message is replayed.
@@ -1852,8 +1934,9 @@ export interface AlertIncident {
 export interface AlertIncidentList {
   items: AlertIncident[];
   /**
-   * More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-   * (the newest are then not listed, and cannot be acknowledged until older ones end).
+   * More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+   * listing reads (its newest are then not listed, and cannot be acknowledged until older
+   * ones end).
    *
    */
   truncated: boolean;
@@ -1952,11 +2035,15 @@ export interface Problem {
    * The reason, for a program: it never changes once it is published, while `detail` is for a
    * person and may be reworded. Not every problem has one, and there may be new ones.
    *
-   * - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-   *   done: send the request again after `Retry-After`.
+   * - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+   *   work of this kind. Nothing was done: send the request again after `Retry-After`.
    * - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
-   * - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
-   *   done: check before sending it again, or send it again with its `Idempotency-Key`.
+   * - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+   *   before its end. What it changes may be done: check before sending it again, or send it
+   *   again with its `Idempotency-Key`.
+   * - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+   *   used now. With the first, a change may have been recorded when only its answer was
+   *   lost; with the second, nothing was.
    * - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
    *   after `Retry-After`.
    * - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,

@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { connectionConfig, databaseFault, inTransaction } from "./connection.ts";
+import { connectionConfig, databaseFault, databaseMayPass, inTransaction } from "./connection.ts";
 import { FakePostgres, FaultyLink } from "./testing-faults.ts";
 
 /*
@@ -71,6 +71,24 @@ describe("a connection to PostgreSQL", () => {
     await server.stop();
     const { error } = await failure(() => pool.query("SELECT 1"));
     expect(databaseFault(error)).toBe("unreachable");
+  });
+
+  it("is worth waiting for as a service starts, unless it refuses the login", async () => {
+    const refusals: [string, boolean][] = [
+      ["57P03", true], // it starts
+      ["53300", true], // no connection is free
+      ["28P01", false], // the password
+      ["28000", false], // the user, or where it comes from
+      ["3D000", false], // no such database
+    ];
+    for (const [sqlstate, mayPass] of refusals) {
+      server.behaviour = () => ({ sqlstate, fatal: true });
+      const { error } = await failure(() => pool.query("SELECT 1"));
+      expect(databaseMayPass(error), sqlstate).toBe(mayPass);
+    }
+    await server.stop();
+    const { error } = await failure(() => pool.query("SELECT 1"));
+    expect(databaseMayPass(error)).toBe(true);
   });
 
   it("gives up on a server that accepts the connection and says nothing", async () => {
