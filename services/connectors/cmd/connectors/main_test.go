@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -197,6 +198,54 @@ func TestRewrapSecretsListensOnNoPortAndFailsWhenTheDatabaseIsDown(t *testing.T)
 	}
 }
 
+// check-endpoints writes one line of four fields for each endpoint, and its exit code says whether
+// one failed; a configuration it cannot use is a line too.
+func TestCheckEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	check := func(config string) (int, []string) {
+		path := filepath.Join(dir, "connectors.json")
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		code := run([]string{"check-endpoints"}, func(key string) string {
+			if key == "CONNECTORS_CONFIG" {
+				return path
+			}
+			return ""
+		}, &out)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		slices.Sort(lines) // each comes as soon as its endpoint answers
+		for _, line := range lines {
+			if line != "" && strings.Count(line, "\t") != 3 {
+				t.Errorf("not four fields: %q", line)
+			}
+		}
+		return code, lines
+	}
+
+	if code, lines := check(`{"archiveDir": "/archive", "endpoints": []}`); code != 0 || lines[0] != "" {
+		t.Errorf("no endpoint: exit code %d, %q", code, lines)
+	}
+	folder := `{"name": "erp", "kind": "folder", "environment": "test", "folder": {"dir": "` + dir + `"}}`
+	if code, lines := check(`{"archiveDir": "/archive", "endpoints": [` + folder + `]}`); code != 0 || !strings.HasPrefix(lines[0], "pass\ttest/erp\t") {
+		t.Errorf("a folder: exit code %d, %q", code, lines)
+	}
+	missing := strings.Replace(strings.Replace(folder, `"erp"`, `"gone"`, 1), dir, dir+"/gone", 1)
+	code, lines := check(`{"archiveDir": "/archive", "endpoints": [` + folder + `,` + missing + `]}`)
+	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "fail\ttest/gone\t") {
+		t.Errorf("a missing folder: exit code %d, %q", code, lines)
+	}
+	// Every problem of the configuration, on one line.
+	code, lines = check(`{"endpoints": [{"name": "x", "kind": "folder"}]}`)
+	if code != 2 || len(lines) != 1 || !strings.HasPrefix(lines[0], "fail\tconfiguration\t") || !strings.Contains(lines[0], "archiveDir is required") {
+		t.Errorf("a bad configuration: exit code %d, %q", code, lines)
+	}
+	if code := run([]string{"check-endpoints"}, func(string) string { return "" }, io.Discard); code != 2 {
+		t.Errorf("no configuration: exit code %d, want 2", code)
+	}
+}
+
 // #159: LIBREDI_SHADOW_DIR puts the whole process in shadow mode: a connection test reaches
 // nothing, and the destination guard refuses what the configuration allows, should any other path
 // try. A folder that cannot be used stops the start: the service never runs without the mode that
@@ -267,5 +316,61 @@ func TestShadowModeOfTheProcess(t *testing.T) {
 		if code := run(nil, getenv, &out); code != 2 || !strings.Contains(out.String(), c.want) {
 			t.Errorf("%s: exit code %d, want 2; log %s", name, code, out.String())
 		}
+	}
+}
+
+// In shadow mode (docs/pilot.md), the test of the endpoints reaches no partner: not the server of a
+// folder, nor a mail relay, which the connection test of the api does not know.
+func TestTheCommandsReachNobodyInShadowMode(t *testing.T) {
+	partner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = partner.Close() }()
+	called := make(chan struct{}, 8)
+	go func() {
+		for {
+			c, err := partner.Accept()
+			if err != nil {
+				return
+			}
+			called <- struct{}{}
+			_ = c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(partner.Addr().String())
+	dir, shadow := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, "connectors.json")
+	write := func(mode string) {
+		config := `{"archiveDir": "/archive", ` + mode + `"egress": {"allow": ["127.0.0.0/8"]}, "endpoints": [
+			{"name": "in", "kind": "folder", "environment": "test", "folder": {"dir": "` + dir + `"}},
+			{"name": "relay", "kind": "smtp", "environment": "test", "smtp": {"host": "127.0.0.1", "port": ` + port + `, "tls": "none", "from": "edi@example.org", "to": ["erp@example.org"]}},
+			{"name": "partner", "kind": "sftp", "environment": "test", "push": {"dir": "/in"}, "sftp": {"host": "127.0.0.1", "port": ` + port + `, "user": "u", "password": {"env": "GONE"}, "hostKeyFingerprint": "SHA256:AAAA"}}]}`
+		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := func(key string) string {
+		return map[string]string{"CONNECTORS_CONFIG": path, service.ShadowVariable: shadow}[key]
+	}
+	t.Cleanup(egress.Reset)
+
+	write(`"shadow": true, `)
+	var out strings.Builder
+	if code := run([]string{"check-endpoints"}, env, &out); code != 0 || strings.Count(out.String(), "shadow mode: it was not reached") != 3 {
+		t.Errorf("check-endpoints: exit code %d\n%s", code, out.String())
+	}
+	// One without the other stops the start: it says so, and reaches nobody either.
+	write("")
+	for _, command := range []string{"check-endpoints"} {
+		out.Reset()
+		if code := run([]string{command}, env, &out); code == 0 || !strings.Contains(out.String(), service.ShadowVariable+" is set, and the configuration does not say") {
+			t.Errorf("%s with the mode by half: exit code %d\n%s", command, code, out.String())
+		}
+	}
+	select {
+	case <-called:
+		t.Error("the partner was called")
+	case <-time.After(50 * time.Millisecond):
 	}
 }

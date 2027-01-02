@@ -60,6 +60,7 @@ tokens ([tokens](#api-tokens)); read the release notes, and [upgrade](#upgrades)
 
 | What you see | First command | Where |
 | --- | --- | --- |
+| Something is wrong, and you do not know what | `scripts/diagnose.sh` | [Diagnose an installation](#diagnose-an-installation) |
 | An alert email or webhook: a message failed | The console, the message's problem panel | [A failed message](#a-failed-message-and-replay) |
 | An alert: a message is stuck | `scripts/check-postgres.sh --verbose`, then `docker compose ps worker` | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | An alert: no acknowledgement from a partner | The message in the console: what was sent, and when | [Alerts](#alerts): ask the partner whether it received the file |
@@ -109,6 +110,57 @@ down: the monitoring overlay (`compose.monitoring.yaml`, `docs/monitoring.md`) d
 heartbeat seen from outside. It works on the stack of its own folder,
 with its `.env` (`COMPOSE_FILE` included), and prints counts and names of queues, never a document
 value.
+
+## Diagnose an installation
+
+```bash
+scripts/diagnose.sh --backups /backups
+```
+
+Everything a command can check on the machine itself: run it at the end of an install, an upgrade
+or a restore, when something is wrong and you do not know what, and before asking for help. It runs
+`check-stack.sh` (above), [`check-postgres.sh`](#postgresql) and [`check-storage.sh`](#storage), then
+checks what they do not. It connects to the partners' servers and takes longer than
+`check-stack.sh`: seconds when all is well, and up to three minutes when hundreds of partners do not
+answer (each has 9 seconds, 32 at a time). Keep `check-stack.sh` for cron.
+
+One line for each check: `pass`, `warn` or `fail`, what was checked, what was found and, after an
+arrow, what to do:
+
+```text
+pass  images: every container runs the image of Libredi 1.0.0
+warn  settings: the settings changed since these services started: api -> docker compose up --detach --wait
+fail  endpoint production/acme-sftp: The server refused the credentials (authentication, AUTHENTICATION_FAILED) -> check the user and the secret with the partner, then store the new one and restart the connectors
+
+1 failed, 1 warnings, 24 passed
+```
+
+| Check | It fails (or warns) when |
+| --- | --- |
+| `installation` | The last `install.sh` did not end, or the files and the images of `.env` are two versions |
+| `images` | A container runs another image than the one the settings name (an image pulled since: a warning) |
+| `settings`, `restarts` | Warnings: `.env` or the Compose files changed since a container started; a container stopped by itself three times or more, or for lack of memory |
+| `networks` | A container is not on a network it needs (on one it should not be on: a warning). The networks keep the services apart: the translator must not reach PostgreSQL |
+| `services`, `database`, `queues`, `messages`, `scheduler`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
+| `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
+| `migrations` | A migration of this version is not applied, was applied with another text, or the database has one of a newer version |
+| `databases set aside` | A warning: a restore left the databases it replaced, or did not end. They take disk until you drop them |
+| `role api`, `role worker`, `role connectors` | The role of a service cannot log in with the password the service runs with, or lost its rights: a service keeps its open connections for a while after its password stopped working |
+| `role owner`, `role sftp-gateway` | `POSTGRES_PASSWORD` or `SFTPGO_DB_PASSWORD` of `.env` is not the one of the database: the next start of the stack, or of the gateway, would fail |
+| `clocks` | A container's clock is more than 2 seconds from the machine's (the machine's clock not synchronised: a warning) |
+| `proxy`, `https` | A route does not answer; the certificate of `LIBREDI_DOMAIN` is refused, or has less than a tenth of its life left (a quarter: a warning; Caddy renews at a third) |
+| `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
+| `endpoint <environment>/<name>` | The connectors cannot use one of their endpoints: name, connection, certificate or host key, login, folder. They test each with its own secrets and from their own network, and send nothing. A mailbox without `authServId`, which is not polled, fails; a certificate that ends within 30 days is a warning |
+| `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
+| `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
+
+It exits 1 when a check failed, 0 otherwise, 2 on a wrong option. A check that could not be made says
+so, as a warning or a failure, never as a pass; a call to Docker or PostgreSQL gives up after 20
+seconds (`CHECK_STACK_TIMEOUT`). `--quiet` prints only the warnings and the failures,
+`--skip-endpoints` connects to no partner, and `--json` writes one document for a program:
+`schemaVersion` (1), `at`, `version` (`LIBREDI_VERSION`), `status`, `counts`, and `checks`, each with
+`check`, `status`, `message` and `next` (null when there is nothing to do). It changes nothing, and
+prints names, versions, states and counts, never a secret.
 
 ## Before exposing the stack
 
