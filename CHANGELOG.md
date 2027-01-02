@@ -13,7 +13,7 @@ on a copy of the machine.
 
 ### Upgrade notes
 
-Migrations 0022 to 0034 run at the start. They only go forward: going back is a restore of the backup
+Migrations 0022 to 0035 run at the start. They only go forward: going back is a restore of the backup
 that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)).
 
 **Before**, while rc.1 still runs:
@@ -30,10 +30,18 @@ that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/
    headers>"` to each one in `connectors.json`, or it stays off after the start, with
    `SENDER_CHECK_NOT_CONFIGURED` in the log ([connectors](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/connectors.md#files-in)). On
    rc.1 there is no check unless you ask for it: set `"requireAuthentication": "dmarc"` as well, now,
-   if you take mail. The first notes of rc.1 said otherwise.
+   if you take mail. The first notes of rc.1 said otherwise. In the same file, `deliver.concurrency` may be
+   16 at most: the connectors do not start with more.
 3. **Get a public key from each partner that uses the SFTP gateway with a password.** The gateway
-   takes keys only (#487). For a partner that cannot use one, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in
-   `.env`, with a long password ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#against-password-guessing-and-floods)).
+   takes keys only (#487). These users have a password and no key:
+
+   ```bash
+   docker compose exec postgres psql -U libredi -d sftpgo -c \
+     "select username from users where coalesce(password, '') <> '' and coalesce(public_keys::text, '') in ('', 'null', '[]')"
+   ```
+
+   For a partner that cannot use a key, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env`, with a long password
+   ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#against-password-guessing-and-floods)).
 4. **Look at the names of the files you deliver**: the `name` of each entry of `files` in a CSV or
    fixed-width format, and the `outputName` of a flow that delivers JSON or XML. A name is now refused
    when it has one of `/ \ : * ? " < > |`, a control or invisible character, a space or a dot at the start
@@ -43,15 +51,24 @@ that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/
 5. **Check the mappings against the new engine** (jsonata 2.3.3; rc.1 had 2.2.2). rc.1 has no command for
    it: from a clone at `v1.0.0-rc.2`, after `pnpm install --frozen-lockfile`, run
    `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api http://127.0.0.1:8080/api`
-   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#running-an-upgrade)). Two things changed for mappings (#565). A
-   number of an EDIFACT element comes without its padding (`0001` reads `1`), so a comparison with the
-   zeros no longer matches. And the fixtures are checked more strictly: a version can fail for
-   `FIXTURE_INVALID` alone, as the `csv-to-desadv` example of rc.1 does. The command then says not to
-   upgrade (#652), but the mapping gives what it gave: complete its fixtures in a new version, or go on
-   knowingly.
+   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#running-an-upgrade)). It decides on the versions that your
+   flows run, and warns of the others (#728). Three things changed for mappings. A number of an EDIFACT
+   element comes without its padding (`0001` reads `1`), so a comparison with the zeros no longer matches
+   (#565). `$toMillis` refuses a date that does not exist, such as 30 February (#565). And a run now has
+   limits of time, memory and steps (#813).
 6. **If production keeps its messages for less than 6 years**, set that floor in the database after
    the upgrade, as its owner ([retention](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#retention)): until then, nothing is
    removed (#564).
+7. **If a partner sends more than 120 files a minute, or 20,000 files or 10 GiB a day**, raise its limits
+   in `.env` first (`LIBREDI_PARTNER_FILES_PER_MINUTE` and the others), or a part of its files waits (#398)
+   ([limits](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#what-a-partner-may-send)).
+8. **If programs of yours call the api**, these changes stop one written for rc.1:
+   - `POST /messages` needs `partnerId` (#480), and a replay needs an `Idempotency-Key`: 400 without;
+   - in production, only an administrator's token sends a file as a partner (`POST /messages`, or
+     `POST /messages/archived` without an endpoint): an operator's gets 403;
+   - the limits of step 7 answer 429, with `Retry-After`;
+   - the channels of `PUT .../alert-settings` name an `endpoint` of the connectors, and have no `secret`
+     (#576).
 
 **The upgrade**, with the new script. Do not run the `scripts/install.sh` of the installation: rc.1's
 replaces itself while it runs, and stops halfway.
@@ -90,16 +107,24 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
    [operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#the-sealing-keys-of-the-secrets) is empty: with the old
    key and a copy of the database, they can still be read. Then remove `LIBREDI_MASTER_KEYS` from `.env`,
    and destroy its copies.
-2. **On the SFTP gateway**, whose users and rules live in its own database, which no upgrade touches
-   (#512): create the three new actions of `infra/sftpgo/upload-rule.json` (`libredi-intake-renamed`,
-   `libredi-mkdir-processed-renamed`, `libredi-move-processed-renamed`), with the password of the hook in
-   the first, then the rule `libredi-rename-to-intake`; the actions and the rule of rc.1 stay as they are.
-   Give each user `rename_files` and `download` on `/in`, and set up the sweeper
-   ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#from-an-upload-to-a-libredi-message)). Without them, a file
-   that a client uploads under a temporary name, as WinSCP does, waits for the sweeper, or for ever
-   when there is none.
-   The gateway now bans an address for 30 minutes after repeated refusals, and takes 20 connections from
-   one address and 200 in all: tell a partner that opens more, or raise `LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`.
+2. **Bring the SFTP gateway up to date**: its rules, users and keys live in its own database, which no
+   upgrade touches. Open its administration ([install](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/install.md#first-partner-over-sftp), step 2), then, in
+   this order:
+
+   ```bash
+   scripts/sftp-gateway.sh rules          # the new rules, with the password of the hook
+   scripts/sftp-gateway.sh sweeper        # the account that sends again the files whose call failed
+   scripts/sftp-gateway.sh user <name>    # for each partner and the ERP: its rights and folders; its keys stay
+   ```
+
+   In `connectors.json`, add to `sftpGateway`, or complete, `"sweep": { "url":
+   "http://sftp-gateway:8080", "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }, "account":
+   "libredi-sweeper" }`; restart the connectors, and close the administration. Until then, files come in as
+   before, except one that a client uploads under a temporary name and renames, as WinSCP does: it waits
+   in `in/` (#512). And a partner's next file of the same name still replaces one that waits (#805).
+   The gateway also bans an address for 30 minutes after repeated refusals, and takes 20 connections from
+   one address and 200 in all: tell a partner that opens more, or raise
+   `LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`.
 3. **Import the flow folders again**, if the order of the fields of an output matters to you: rc.1 lost
    the order written in a mapping, and its versions keep running as they did (#577)
    ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#mapping-documents-as-written-migration-0033)).
@@ -110,9 +135,11 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
 ### Known limitations
 
 - **Receiving webhooks** is not wired yet: partners send files over SFTP, FTP or email.
-- **The SFTP gateway's users** are created through SFTPGo's REST API, not from the console.
+- **The SFTP gateway's users** are made with `scripts/sftp-gateway.sh`, not from the console.
 - **The private sealing keys** live in `.env`: lose `.env` and its copy, and the stored secrets have
   to be entered again.
+- **Metrics**: `libredi_acknowledgements_overdue`, which an alert of rc.1 read, is gone. Nothing ever
+  wrote it, so an alert of your own on it never fired.
 - **One machine**: no high availability, no managed PostgreSQL or S3 archive in production yet.
 
 ### What changed since 1.0.0-rc.1
@@ -144,6 +171,10 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **web:** the console in a real browser, the versions that processed a message, and what to do on a failed one (#636)
 * **web:** why a message failed in the list, counts per partner and state, and an accessibility pass (#493)
 * what waits for a person on the alerts page, and the audit log by who acted (#514)
+* **mapping:** bound every step of a mapping run, and check and run drafts outside the api's process (#813)
+* replicas share the turns of a partner's endpoint, one lease connection, and the load between them (#775)
+* **translator:** limits that no document can evade, fair turns between flows, and a readiness that means it (#750)
+* **x12:** read, check and write the envelope of an ANSI X12 file (#745)
 
 #### Bug fixes
 
@@ -176,6 +207,12 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **worker:** reject in the CONTRL the interchange of a file not taken, and read files message by message (#567)
 * **worker:** retention keeps to a floor that only the database owner sets, and the api sets legal holds for a person (#564)
 * **worker:** the alert sweep waits for a contrl only when asked, and alerts it cannot send no longer hide new incidents (#575)
+* **api:** files sent as they are read, and places that are always given back (#729)
+* **cli:** recheck decides on the mapping versions that flows run, and warns of the others (#728)
+* **connectors:** a partner's file is recorded or kept, never replaced, and the sweeper has an account of its own (#805)
+* **connectors:** limits on what a server answers and on the nesting of a mail (#749)
+* **connectors:** read the sender's verdict in every header the mail server wrote (#756)
+* **worker:** count the senders of a file in one query, and at most 50 distinct ones (#719)
 
 #### Performance
 
