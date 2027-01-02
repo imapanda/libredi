@@ -603,6 +603,8 @@ describe("configuration screens", () => {
     renderApp(api, "/flows");
     const user = await signIn(api.add("root", "admin"));
     await user.click(await screen.findByRole("button", { name: "New flow" }));
+    // Nothing reads a flow's validation mode: the form does not ask for it (#704).
+    expect(screen.queryByLabelText("Validation")).toBeNull();
     await user.type(screen.getByLabelText("Name"), "broken orders");
     await user.selectOptions(screen.getByLabelText("Partner"), "1");
     await user.selectOptions(screen.getByLabelText("Mapping"), "7");
@@ -1175,12 +1177,13 @@ describe("promotion screen", () => {
       "dateRemovedissueDatenot stated",
     ]);
     expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
-    expect(screen.getByText("2 differences with production.")).toBeTruthy();
+    expect(screen.getByText("1 differences with production.")).toBeTruthy();
     const table = screen.getByRole("table", { name: "Differences between test and production" });
     const row = (field: string) =>
       within(table).getByRole("rowheader", { name: field }).closest("tr");
     expect(row("Mappings")?.textContent).toBe("Mappingsorders in v2orders in v3Changes");
-    expect(row("Validation")?.textContent).toBe("Validationstrictlenient" + "Changes");
+    // Lenient validation never changed anything: it is no difference (#704).
+    expect(within(table).queryByRole("rowheader", { name: "Validation" })).toBeNull();
     expect(row("Name")?.textContent).toContain("Same");
 
     vi.spyOn(globalThis, "confirm").mockReturnValue(true);

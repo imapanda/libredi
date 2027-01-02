@@ -494,6 +494,105 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/partners/{id}/numbering": {
+      "get": {
+        "operationId": "getPartnerNumbering",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Say how the interchanges to a partner are numbered",
+        "description": "The reference of the next interchange (UNB 0020) that Libredi sends to this partner, its\nacknowledgements (CONTRL) included. Each environment has its own numbers: a partner of test\nand the same one in production are numbered apart.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The numbering.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterchangeNumbering"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setPartnerNumbering",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Set how the interchanges to a partner are numbered",
+        "description": "Before the first interchange, for a partner that received some from another EDI provider: give\na number after the provider's last one, written the same way. A partner refuses a reference it\nreceived already, or takes the interchange for a duplicate and drops it.\n\nUntil a number is given, it can be set again, back included. After, numbers only go forward\n(409), and the prefix and the width may still change. Without `next`, the next number stays;\nit is needed while the state is `unset` (400).\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "partner.numbering",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewInterchangeNumbering"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The numbering as set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterchangeNumbering"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/endpoints": {
       "get": {
         "operationId": "listEndpoints",
@@ -1302,7 +1401,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Add a version to a mapping",
-        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,\nonly values that JSON holds), which is read into the same document and checked the same\nway; a YAML body that cannot be read is refused (400) with its line and column only. A\nmapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too\nlong or too much memory to check is refused (422).\n",
+        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases\nand 5 MiB once they are written out, which is the limit of the JSON, only values that JSON\nholds), which is read into the same document and checked the same way; a YAML body that cannot be read is refused (400) with its line and column only. A\nmapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too\nlong or too much memory to check is refused (422).\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-scope": "None: a new version is a draft; it reaches production by promotion.",
         "x-libredi-audit": "mapping-version.create",
@@ -3030,6 +3129,77 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "InterchangeNumbering": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "width",
+          "next",
+          "nextReference",
+          "state"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{0,8}$",
+            "description": "Written before the number."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 14,
+            "description": "The digits of the number, padded with zeros; 0 for a number as it is."
+          },
+          "next": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of the next interchange."
+          },
+          "nextReference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The next reference as it will be written, such as `IC004712`. Null when the next number\ndoes not fit: no interchange leaves for this partner until it has more digits.\n"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unset",
+              "set",
+              "used"
+            ],
+            "description": "`unset`: nobody set it and no interchange was numbered, so the first one will be 1.\n`set`: an administrator set it, and no interchange was numbered since. `used`:\ninterchanges were numbered, or the counter was written in the database by hand or by a\nrestore, and the next number only goes forward.\n"
+          }
+        }
+      },
+      "NewInterchangeNumbering": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "width"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{0,8}$",
+            "description": "At most 14 characters with the number."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 14
+          },
+          "next": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99999999999999,
+            "description": "The number of the next interchange; the one it has when this is left out. Needed while the\nstate is `unset`.\n"
+          }
+        }
+      },
       "EndpointKind": {
         "type": "string",
         "enum": [
@@ -3435,6 +3605,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
+            "description": "Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).",
             "type": "string",
             "enum": [
               "strict",
@@ -3545,6 +3716,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
+            "description": "Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).",
+            "deprecated": true,
             "type": "string",
             "enum": [
               "strict",
@@ -3595,6 +3768,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
+            "description": "Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).",
+            "deprecated": true,
             "type": "string",
             "enum": [
               "strict",
@@ -5128,6 +5303,10 @@ export const openapi: { readonly [key: string]: unknown } = {
               },
               "message": {
                 "type": "string"
+              },
+              "limit": {
+                "type": "string",
+                "description": "The limit that the run reached, when that is why it stopped: `timeoutMs`,\n`maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.\n"
               }
             }
           },
@@ -5145,6 +5324,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "token.rotate",
           "partner.create",
           "partner.update",
+          "partner.numbering",
           "endpoint.create",
           "endpoint.update",
           "endpoint.test",
@@ -5824,6 +6004,14 @@ export const openapi: { readonly [key: string]: unknown } = {
           "requestId": {
             "type": "string",
             "description": "Identifier of the request, as in the X-Request-Id header."
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$",
+            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was\n  done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be\n  done: check before sending it again, or send it again with its `Idempotency-Key`.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n",
+            "examples": [
+              "OVERLOADED"
+            ]
           },
           "promotion": {
             "$ref": "#/components/schemas/PromotionReport",

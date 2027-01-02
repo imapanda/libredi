@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PORT, readPort } from "./config.ts";
+import { DEFAULT_PORT, readPort, readWholeNumber } from "./config.ts";
 
 describe("readPort", () => {
   it("defaults to 8080 when PORT is missing or empty", () => {
@@ -37,6 +37,22 @@ describe("readPort", () => {
           expect(() => readPort({ PORT: value })).toThrow(/PORT/);
         },
       ),
+    );
+  });
+});
+
+describe("readWholeNumber", () => {
+  const read = (value: string | undefined, range = { most: 100 }) =>
+    readWholeNumber(value === undefined ? {} : { PLACES: value }, "PLACES", 7, range);
+
+  it("is the fallback when the variable is unset or empty, and its value otherwise", () => {
+    expect([read(undefined), read(""), read("1"), read("100")]).toEqual([7, 7, 1, 100]);
+    expect(readWholeNumber({ PLACES: "0" }, "PLACES", 7, { least: 0, most: 5 })).toBe(0);
+  });
+
+  it.each(["0", "101", "-1", "1.5", "1e2", "010", " 5", "many"])("refuses %j", (value) => {
+    expect(() => read(value)).toThrow(
+      `PLACES must be a whole number from 1 to 100, got "${value}"`,
     );
   });
 });

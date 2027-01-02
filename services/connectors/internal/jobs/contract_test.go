@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -96,11 +98,15 @@ func TestQueueContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("claim and complete", func(t *testing.T) { contractComplete(t, h(t)) })
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
+			t.Run("commit", func(t *testing.T) { contractCommit(t, h(t)) })
 			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
 			t.Run("age of the jobs that are ready", func(t *testing.T) { contractAge(t, h(t)) })
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
+			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
+			t.Run("a deferred job keeps its turn", func(t *testing.T) { contractDeferredTurn(t, h(t)) })
+			t.Run("claimed before and new by turns", func(t *testing.T) { contractTurns(t, h(t)) })
 		})
 	}
 }
@@ -190,6 +196,49 @@ func contractFencing(t *testing.T, h harness) {
 	}
 }
 
+// Commit renews the lease and leaves a mark that the next claim sees, until the job is given back.
+func contractCommit(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	first := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, first.Claim, time.Second); !ok || err != nil || first.Committed {
+		t.Fatalf("commit: %v, %v; first claim %+v", ok, err, first)
+	}
+	if more, _ := h.q.Claim(ctx, h.queue, 5, time.Second); len(more) != 0 {
+		t.Fatalf("claimed under its lease: %v", more)
+	}
+	h.pass()
+	second := claimOne(t, h)
+	if !second.Committed || string(second.Message) != `{}` {
+		t.Fatalf("second claim %+v, want the mark", second)
+	}
+	if ok, err := h.q.Commit(ctx, first.Claim, time.Second); ok || err != nil {
+		t.Fatalf("commit by the fenced holder: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Release(ctx, second.Claim, 0); !ok || err != nil {
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	third := claimOne(t, h)
+	if third.Committed {
+		t.Fatal("the mark is still there once the job was given back")
+	}
+	if ok, err := h.q.Release(ctx, third.Claim, 0); !ok || err != nil { // without a mark to take
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	fourth := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, fourth.Claim, time.Second); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Defer(ctx, fourth.Claim, 0); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	if fifth := claimOne(t, h); fifth.Committed || fifth.Attempt != fourth.Attempt {
+		t.Fatalf("the claim after a deferral: %+v, want no mark, and the same attempt", fifth)
+	}
+}
+
 func contractRelease(t *testing.T, h harness) {
 	ctx := t.Context()
 	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{"n":2}`), 0); err != nil {
@@ -203,14 +252,15 @@ func contractRelease(t *testing.T, h harness) {
 	if again.Attempt != 2 {
 		t.Fatalf("attempt after release: %d", again.Attempt)
 	}
-	if ok, err := h.q.DeadLetter(ctx, again.Claim, "invalid message"); !ok || err != nil {
+	// The text of an error can quote anything a server answered.
+	if ok, err := h.q.DeadLetter(ctx, again.Claim, "invalid message \x00 \xff"); !ok || err != nil {
 		t.Fatalf("dead-letter: %v, %v", ok, err)
 	}
 	if s, _ := h.q.Stats(ctx, h.queue); s.Depth != 0 || s.InFlight != 0 || s.DeadLettered != 1 {
 		t.Fatalf("stats after dead-letter: %+v", s)
 	}
 	dead := h.dead(t)
-	if len(dead) != 1 || dead[0].Reason != "invalid message" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
+	if len(dead) != 1 || dead[0].Reason != "invalid message \uFFFD \uFFFD" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
 		t.Fatalf("dead letters %+v", dead)
 	}
 	if h.archived != nil && h.archived(t) != 0 {
@@ -280,6 +330,219 @@ func contractDefer(t *testing.T, h harness) {
 	}
 }
 
+// sendGroups puts jobs of these groups in the harness's queue, in this order.
+func sendGroups(t *testing.T, h harness, groups ...string) {
+	t.Helper()
+	if _, err := h.q.Send(t.Context(), h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	var out []Outgoing
+	for _, g := range groups {
+		out = append(out, Outgoing{Queue: h.queue, Message: json.RawMessage(`{"group":"` + g + `"}`), Group: g})
+	}
+	if ok, err := h.q.Complete(t.Context(), claimOne(t, h).Claim, out...); !ok || err != nil {
+		t.Fatalf("send: %v, %v", ok, err)
+	}
+}
+
+// The groups of a queue are served in turn: 3 deliveries to one endpoint do not wait for the
+// hundreds of another.
+func contractGroups(t *testing.T, h harness) {
+	groups := append(slices.Repeat([]string{"big"}, 40), "small", "small", "small")
+	sendGroups(t, h, groups...)
+	var got []string
+	for range 2 {
+		jobs, err := h.q.Claim(t.Context(), h.queue, 4, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			got = append(got, j.Group)
+			if !strings.Contains(string(j.Message), j.Group) {
+				t.Fatalf("group %q of %s", j.Group, j.Message)
+			}
+		}
+	}
+	if want := []string{"big", "small", "big", "small", "big", "small", "big", "big"}; !slices.Equal(got, want) {
+		t.Fatalf("groups %v, want %v", got, want)
+	}
+}
+
+// A job given back to be tried again does not wait for all those never claimed, nor they for
+// it: they are taken by turns.
+func contractTurns(t *testing.T, h harness) {
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 6)...)
+	first, err := h.q.Claim(t.Context(), h.queue, 3, time.Minute)
+	if err != nil || len(first) != 3 {
+		t.Fatalf("claim: %v, %v", first, err)
+	}
+	for _, j := range first {
+		if ok, _ := h.q.Release(t.Context(), j.Claim, 0); !ok {
+			t.Fatal("release")
+		}
+	}
+	h.pass() // past the second between two looks for the jobs claimed before
+	again, err := h.q.Claim(t.Context(), h.queue, 6, time.Minute)
+	if err != nil || len(again) != 6 {
+		t.Fatalf("claim: %v, %v", again, err)
+	}
+	var attempts []int
+	for _, j := range again {
+		attempts = append(attempts, j.Attempt)
+	}
+	if want := []int{2, 1, 2, 1, 2, 1}; !slices.Equal(attempts, want) {
+		t.Fatalf("attempts %v, want %v", attempts, want)
+	}
+}
+
+// A group no index or jsonb would take is refused before the job ends, which then runs again.
+func TestPostgresRefusesAGroupItCannotKeep(t *testing.T) {
+	h := postgresHarness(t)
+	sendGroups(t, h, "a")
+	j := claimOne(t, h)
+	for _, group := range []string{strings.Repeat("x", 201), "a\x00b", "a\xffb"} {
+		if ok, err := h.q.Complete(t.Context(), j.Claim, Outgoing{Queue: h.queue, Message: json.RawMessage(`{}`), Group: group}); ok || err == nil {
+			t.Errorf("complete with the group %q: %v, %v", group, ok, err)
+		}
+	}
+	if ok, err := h.q.DeadLetter(t.Context(), j.Claim, "refused"); !ok || err != nil {
+		t.Fatalf("dead-letter: %v, %v", ok, err)
+	}
+	// The letter keeps the group, for a redrive to put the job back in it.
+	letters, err := h.q.Claim(t.Context(), h.queue+DeadLetterSuffix, 1, time.Minute)
+	if err != nil || len(letters) != 1 || letters[0].Group != "a" {
+		t.Fatalf("letters %+v, %v", letters, err)
+	}
+}
+
+// After a slow claim, the next ones start where the jobs begin, for a while: a job that appears
+// before that, its sender late to commit, is taken once the claims look at all of them again.
+func TestPostgresClaimsStartWhereTheJobsBegin(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	sendGroups(t, h, "a", "a", "a")
+	c, err := p.cursorOf(h.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := p.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.at.look(t.Context(), conn, time.Now().Add(-time.Minute)) // a claim of a minute
+	conn.Release()
+	if wait := time.Until(c.at.boundedUntil); wait > longestBound || wait < longestBound/2 || c.at.freshAbove == unbounded {
+		t.Fatalf("bounded for %v above %s", wait, c.at.freshAbove)
+	}
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+c.at.table+` (vt, headers, message)
+		values (now() - interval '1 hour', '{"x-pgmq-group": "late"}', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	groups := func() (out []string) {
+		jobs, err := h.q.Claim(t.Context(), h.queue, 2, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			out = append(out, j.Group)
+		}
+		return out
+	}
+	c.at.boundedUntil = time.Now().Add(time.Hour) // whatever the machine takes
+	if got := groups(); !slices.Equal(got, []string{"a", "a"}) {
+		t.Fatalf("while bounded: %v", got)
+	}
+	c.at.boundedUntil = time.Time{}
+	if got := groups(); !slices.Equal(got, []string{"late", "a"}) {
+		t.Fatalf("once it looks at all of them: %v", got)
+	}
+}
+
+// A claim waits for the one under way no longer than it may.
+func TestPostgresClaimWaitsNoLongerThanItsContext(t *testing.T) {
+	h := postgresHarness(t)
+	c, err := h.q.(*Postgres).cursorOf(h.queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.turn <- struct{}{} // a claim under way, its database silent
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := h.q.Claim(ctx, h.queue, 1, time.Minute); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A job deferred because its endpoint was busy comes back when its delay is over: it does not go
+// behind all those sent since, though its attempt is not counted.
+func contractDeferredTurn(t *testing.T, h harness) {
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 30)...)
+	first := claimFor(t, h, 1)[0]
+	if ok, err := h.q.Defer(t.Context(), first.Claim, 500*time.Millisecond); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	h.pass() // past its delay, and past the second between two looks for the jobs claimed before
+	again := claimFor(t, h, 2)
+	if again[0].ID != first.ID || again[0].Attempt != 1 || again[1].ID == first.ID {
+		t.Fatalf("claimed %+v then %+v; want the deferred job %s first, its attempt not counted", again[0].Claim, again[1].Claim, first.ID)
+	}
+}
+
+// claimFor claims n jobs, for a minute.
+func claimFor(t *testing.T, h harness, n int) []ClaimedJob {
+	t.Helper()
+	jobs, err := h.q.Claim(t.Context(), h.queue, n, time.Minute)
+	if err != nil || len(jobs) != n {
+		t.Fatalf("claim: %v, %v", jobs, err)
+	}
+	return jobs
+}
+
+// What a claim costs does not grow with the jobs that are not ready, with the plan PostgreSQL
+// keeps for a prepared statement, as pgx uses.
+func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	table, _, _ := tables(h.queue)
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, read_ct, last_read_at, headers, message)
+		select now() + interval '1 hour', g % 2, case when g % 2 = 1 then now() end, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
+		t.Fatal(err)
+	}
+	sendGroups(t, h, "up")
+	conn, err := p.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, statement := range []string{
+		"set plan_cache_mode = force_generic_plan",
+		"prepare one_claim as " + claimStatement(table),
+	} {
+		if _, err := conn.Exec(t.Context(), statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _ = conn.Conn().Close(context.Background()) }()
+	var plan []struct {
+		Plan struct {
+			Hit  int     `json:"Shared Hit Blocks"`
+			Read int     `json:"Shared Read Blocks"`
+			Rows float64 `json:"Actual Rows"`
+		}
+	}
+	var text string
+	if err := conn.QueryRow(t.Context(), `explain (analyze, buffers, format json)
+		execute one_claim(60, '', '', '-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(text), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if got := plan[0].Plan; got.Rows != 1 || got.Hit+got.Read > 150 {
+		t.Fatalf("a claim took %v jobs and read %d pages", got.Rows, got.Hit+got.Read)
+	}
+}
+
 // The age of a queue is how long a job that is ready has waited to be claimed, not how long ago it
 // was sent: a job between two tries, or claimed, makes no queue late (LibrediQueueStuck).
 func contractAge(t *testing.T, h harness) {
@@ -307,4 +570,13 @@ func contractAge(t *testing.T, h harness) {
 	age("ready again a moment ago, and sent more than three seconds ago", 0)
 	h.pass()
 	age("nobody took it again", 1)
+	// Put off without counting the attempt, as a delivery that waits for a server that is down for hours.
+	j = claimOne(t, h)
+	if ok, err := h.q.Defer(ctx, j.Claim, time.Second); err != nil || !ok {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	age("put off for a second", 0)
+	h.pass()
+	h.pass()
+	age("ready again for a second, and sent long before", 1)
 }

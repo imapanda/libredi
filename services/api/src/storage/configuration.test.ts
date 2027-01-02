@@ -3,6 +3,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeConfigurationService } from "../configuration/configuration.test.ts";
+import { nextReference } from "../configuration/model.ts";
 import { ConfigurationService } from "../configuration/service.ts";
 import { EnvironmentMissing, PgConfigurationRepository } from "./configuration.ts";
 
@@ -88,6 +89,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("the configuration on PostgreSQL", () 
       // Each round starts again from partners without identifiers.
       await owner.query("DELETE FROM api.partner_identifiers");
     }
+  });
+
+  it("lets the numbers of a partner only go forward once the worker gave one (#784)", async () => {
+    await owner.query("TRUNCATE api.partner_identifiers, api.partners CASCADE");
+    const service = new ConfigurationService({ repository: new PgConfigurationRepository(api) });
+    const partner = await service.createPartner("test", { name: "Numbered" });
+    const give = () =>
+      owner.query(
+        "SELECT api.allocate_reference(environment_id, id, 'interchange') FROM api.partners WHERE id = $1",
+        [partner.id],
+      );
+    const form = { prefix: "", width: 4 };
+    await service.setNumbering("test", partner.id, { ...form, next: 9998 });
+    await give();
+    expect(await service.numbering("test", partner.id)).toEqual({
+      ...form,
+      next: 9999,
+      state: "used",
+    });
+    await expect(
+      service.setNumbering("test", partner.id, { ...form, next: 9998 }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("is number 9999"),
+    });
+    // The counter is full after this one: what the page says, and what widening it solves.
+    await give();
+    const full = await service.numbering("test", partner.id);
+    expect([full.next, nextReference(full)]).toEqual([10_000, null]);
+    const { numbering } = await service.setNumbering("test", partner.id, { ...form, width: 5 });
+    expect([numbering.state, nextReference(numbering)]).toEqual(["used", "10000"]);
   });
 
   it("locks the partners of an environment inside a transaction only, and of one that exists", async () => {
