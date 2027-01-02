@@ -29,14 +29,16 @@ function Receipt({ receipt }: { receipt: NonNullable<OutputFile["receipt"]> }) {
           <time dateTime={receipt.at}>{dates.format(new Date(receipt.at))}</time>
         </dd>
         <dt>{dt("detail.receipt.disposition")}</dt>
-        <dd>{receipt.disposition}</dd>
+        <dd>
+          <code className="wrap">{receipt.disposition}</code>
+        </dd>
         <dt>{dt("detail.receipt.mic")}</dt>
         <dd>
-          <code>{receipt.mic}</code>
+          <code className="wrap">{receipt.mic}</code>
         </dd>
         <dt>{dt("detail.receipt.messageId")}</dt>
         <dd>
-          <code>{receipt.messageId}</code>
+          <code className="wrap">{receipt.messageId}</code>
         </dd>
       </dl>
     </details>
@@ -79,7 +81,7 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
           ) : (
             <time dateTime={file.deliveredAt}>{dates.format(new Date(file.deliveredAt))}</time>
           )}
-          {file.receipt !== null && <Receipt receipt={file.receipt} />}
+          {file.receipt && <Receipt receipt={file.receipt} />}
         </td>
         <td className="actions">
           <button

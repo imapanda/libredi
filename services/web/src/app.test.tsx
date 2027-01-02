@@ -554,6 +554,27 @@ describe("configuration screens", () => {
     expect(api.config.endpoints).toHaveLength(1);
   });
 
+  it("sends the yes-or-no settings of an AS2 endpoint as such, and every other as text", async () => {
+    const api = fakeApi();
+    renderApp(api, "/endpoints");
+    const user = await signIn(api.add("root", "admin"));
+    const create = async (kind: string) => {
+      await user.click(await screen.findByRole("button", { name: "New endpoint" }));
+      await user.type(screen.getByLabelText("Name"), `acme-${kind}`);
+      await user.selectOptions(screen.getByLabelText("Kind"), kind);
+      await user.type(screen.getByLabelText("Setting"), "compress");
+      await user.type(screen.getByLabelText("Value"), "true");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await screen.findByText(`acme-${kind}`);
+    };
+    await create("as2");
+    await create("sftp-remote");
+    expect(api.config.endpoints.map((e) => e.settings)).toEqual([
+      { compress: true },
+      { compress: "true" },
+    ]);
+  });
+
   it("closes the new-endpoint form when the environment changes (#586)", async () => {
     const api = fakeApi();
     api.config.partners.push({

@@ -32,6 +32,15 @@ export function looksSecret(name: string): boolean {
   return /pass|secret|token|private|credential|apikey|api_key/i.test(name);
 }
 
+/**
+ * The form takes every setting as text. The api checks those of AS2, whose yes-or-no ones (`compress`,
+ * `allowHttp`) are not text: "true" and "false" are sent as what they say.
+ */
+function settingOf(kind: Kind, value: string): string | boolean {
+  if (kind !== "as2") return value;
+  return value === "true" ? true : value === "false" ? false : value;
+}
+
 interface Setting {
   readonly name: string;
   readonly value: string;
@@ -221,7 +230,9 @@ function EndpointForm({
           kind,
           partnerId: partnerId === "" ? null : partnerId,
           settings: Object.fromEntries(
-            settings.filter((s) => s.name.trim() !== "").map((s) => [s.name.trim(), s.value]),
+            settings
+              .filter((s) => s.name.trim() !== "")
+              .map((s) => [s.name.trim(), settingOf(kind, s.value)]),
           ),
         },
       }),
