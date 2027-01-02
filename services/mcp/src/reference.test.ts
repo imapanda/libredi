@@ -24,13 +24,21 @@ function canonical(file: string): string {
 const mapping = () =>
   repository("docs/mapping-reference.md").replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, "$1");
 
+/** The canonical documents of the contract by the names mappings use: `order-response`, orderResponse. */
+const documents = () =>
+  readdirSync(new URL("../../../contracts/canonical/v1/", import.meta.url))
+    .filter((file) => file.endsWith(".schema.json") && file !== "common.schema.json")
+    .map((file) => file.replace(".schema.json", ""))
+    .sort()
+    .map(
+      (file) =>
+        [file.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()), file] as const,
+    );
+
 function written(): string {
   const texts = {
     mapping: mapping(),
-    order: canonical("order"),
-    orderResponse: canonical("order-response"),
-    despatchAdvice: canonical("despatch-advice"),
-    invoice: canonical("invoice"),
+    ...Object.fromEntries(documents().map(([name, file]) => [name, canonical(file)])),
   };
   return [
     "// Made by reference.test.ts from docs/mapping-reference.md and contracts/canonical/v1:",
@@ -52,13 +60,11 @@ describe("the texts of read_reference", () => {
     ).toBe(written());
   });
 
-  it("have every canonical document", () => {
-    const folder = new URL("../../../contracts/canonical/v1/", import.meta.url);
-    const documents = readdirSync(folder)
-      .filter((file) => file.endsWith(".schema.json") && file !== "common.schema.json")
-      .map((file) => file.replace(".schema.json", ""))
-      .map((name) => name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()));
-    expect(Object.keys(REFERENCE).sort()).toEqual(["mapping", ...documents].sort());
+  it("have every canonical document, by the name a mapping gives it", () => {
+    const contract = JSON.parse(repository("contracts/mapping/mapping.schema.json"));
+    const { canonical: about } = contract.properties.flow.properties;
+    const kinds: string[] = about.properties.documentType.enum;
+    expect(Object.keys(REFERENCE).sort()).toEqual(["mapping", ...kinds].sort());
   });
 
   it("fit in a few parts of an answer, and say what they are for", () => {
