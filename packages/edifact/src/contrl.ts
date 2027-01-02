@@ -382,7 +382,7 @@ export interface AcknowledgeOptions extends Omit<ContrlOptions, "reference"> {
    * function is called only for an interchange that will be answered, once.
    */
   readonly reference: string | ((summary: InterchangeSummary) => string);
-  /** How to validate the file, when it is not a report: registries, code lists, memory budget. */
+  /** How to validate the file: registries, code lists, memory budget. Not used for a report. */
   readonly validate?: Omit<ValidateOptions, "summary">;
 }
 
@@ -398,8 +398,7 @@ export interface AcknowledgeResult {
 
 /**
  * Answers each interchange of a file: validates it, read once, a message at a time; or takes the
- * report of a validation that was made, with `summary: true`, and reads nothing again. The time of a
- * validation is that of the file, and nothing else runs in the process meanwhile.
+ * report of a validation that was made, with `summary: true`, and reads nothing again.
  */
 export function acknowledge(
   file: Uint8Array | ValidationReport,

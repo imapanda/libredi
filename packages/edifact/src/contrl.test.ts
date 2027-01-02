@@ -134,6 +134,18 @@ describe("a CONTRL written from what a validation found", () => {
       expect(answered.report, name).toBe(report);
       expect(answered, name).toEqual(acknowledge(bytes, options));
     }
+    // Of a file with errors, cut before its end, or with more issues than are kept, too.
+    const head = "UNB+UNOA:3+A:1+B:1+301015:0830+R1'UNH+1+ORDERS:D:96A:UN'";
+    for (const text of [
+      `${head}BGM+220'UNT+9+1'UNZ+1+R1'`,
+      `${head}BGM+220'UNT+3`,
+      `${head}${"BGM+a\u0001'".repeat(1200)}UNT+1202+1'UNZ+1+R1'`,
+    ]) {
+      const options = { reference: "C1", now: NOW, always: true, rejected: true };
+      const report = validate(bytesOf(text), { summary: true });
+      expect(report.valid).toBe(false);
+      expect(acknowledge(report, options)).toEqual(acknowledge(bytesOf(text), options));
+    }
     // A report that kept no interchange would answer nothing, and say nothing of it.
     const [, [where, original]] = ANSWERS[0] as (typeof ANSWERS)[number];
     expect(() =>

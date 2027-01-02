@@ -285,7 +285,7 @@ describe("a file of many orders", () => {
       }
     }
     const text = new TextDecoder().decode(ordersFile(120, 20));
-    const readOf = async (request: string) => {
+    const readOf = async (request: string, mostMessagesPerFile = 10_000) => {
       const file = new TextEncoder().encode(text.replace(/(UNB[^']*)'/, `$1${request}'`));
       const archive = await countingArchive();
       try {
@@ -303,21 +303,28 @@ describe("a file of many orders", () => {
           {
             flow: () => ({ ...ordersFlow, acknowledgements: { endpoint: "partner" } }),
             references: new MemoryReferences(),
+            mostMessagesPerFile,
           },
         );
-        expect(transitions).toEqual(DONE);
-        return { parts, files: delivered.length };
+        return { parts, files: delivered.length, code: transitions.at(-1)?.[1] };
       } finally {
         await archive.close();
       }
     };
     const silent = await readOf("");
     const asks = await readOf("++++1");
-    expect([silent.files, asks.files]).toEqual([1, 2]);
+    expect([silent, asks]).toMatchObject([
+      { files: 1, code: null },
+      { files: 2, code: null },
+    ]);
     expect(silent.parts).toBeGreaterThan(5000);
     // And no more for the CONTRL than a part for each message: a second validation takes as many as
     // the first.
     expect(asks.parts).toBeLessThan(silent.parts * 1.05);
+    // A file of too many messages is read until there are too many, and not validated.
+    const refused = await readOf("++++1", 20);
+    expect(refused).toMatchObject({ files: 0, code: "TOO_MANY_MESSAGES" });
+    expect(refused.parts).toBeLessThan(silent.parts / 5);
   });
 
   /** The whole pipeline in a process of its own, whose heap is limited, and the memory it took. */
