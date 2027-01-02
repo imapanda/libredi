@@ -1773,7 +1773,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "List messages",
-        "description": "The messages of one environment, newest first, filtered. A page holds `limit` messages;\npass `nextCursor` as `cursor` for the next one.\n",
+        "description": "The messages of one environment, newest first by reception, filtered. A page holds `limit` messages;\npass `nextCursor` as `cursor` for the next one.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -1832,7 +1832,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "q",
             "in": "query",
-            "description": "Text found in the file name or the message id.",
+            "description": "Text found in the file name, or the start of a message id (8 characters or more).",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -2434,7 +2434,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "List what waits for a person",
-        "description": "The incidents of the environment now, oldest first: messages that failed, that stay in a\nstep of processing longer than `stuckAfterMinutes`, or that were delivered and not\nacknowledged within `acknowledgementWithinMinutes`, as the alert settings of the\nenvironment say and as the worker's sweeps find them, among the messages received in the\nlast 9 days. `incident` is the identifier the alerts carry. `acknowledged` says who is on it.\n",
+        "description": "The incidents of the environment now, oldest first: messages that failed, that stay in a\nstep of processing longer than `stuckAfterMinutes`, that were delivered, asked for an\nacknowledgement and have none within `acknowledgementWithinMinutes`, as the alert settings\nof the environment say, or whose own acknowledgement could not be delivered to the partner,\nas the worker's sweeps find them, among the messages received in the last 9 days. `incident` is the identifier the alerts carry. `acknowledged` says who is on it.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -5187,7 +5187,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "console",
           "mcp"
         ],
-        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond).\n"
+        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond). One that is not a read and acts on a production\nenvironment (named, or changed besides, as by a promotion) is refused (403), whatever its\nrole: a person changes production (ADR 8).\n"
       },
       "AuditEntry": {
         "type": "object",
@@ -5523,7 +5523,8 @@ export const openapi: { readonly [key: string]: unknown } = {
         "enum": [
           "failed",
           "stuck",
-          "missing-acknowledgement"
+          "missing-acknowledgement",
+          "acknowledgement-not-delivered"
         ]
       },
       "AlertAcknowledgement": {
@@ -5597,7 +5598,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "since": {
             "type": "string",
             "format": "date-time",
-            "description": "When the message entered its state."
+            "description": "When the message entered its state; for `acknowledgement-not-delivered`, when the delivery\nof its acknowledgement was given up.\n"
           },
           "error": {
             "type": [
@@ -5617,7 +5618,7 @@ export const openapi: { readonly [key: string]: unknown } = {
                 "type": "string"
               }
             },
-            "description": "Why the message failed, when it did."
+            "description": "Why the message failed, or why its acknowledgement was not delivered."
           },
           "acknowledged": {
             "anyOf": [

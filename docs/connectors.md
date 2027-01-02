@@ -24,7 +24,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
-| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back once the deployment that serves it is gone ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `shadow` | `true` when this configuration runs in [shadow mode](#shadow-mode) only: the service then starts only with `LIBREDI_SHADOW_DIR`, and never with it otherwise |
@@ -199,19 +199,22 @@ the connectors keep them apart (#437):
   warning): a production endpoint written without its environment would serve test.
 
 One connectors deployment (with as many replicas as needed) may serve every environment of a
-database, or one deployment per environment may share it, for instance production on a machine
-of its own. They share the `connectors_deliver` queue: a deployment that has no destination (an
+database, or one deployment per environment may share it, for instance production on a machine of
+its own. They share the `connectors_deliver` queue: a deployment that has no destination (an
 endpoint it delivers to) of a job's environment gives the job back, its attempt not counted
-(`deferred` in `libredi_jobs_total`), and the deployment that serves that environment takes it.
-A job that no deployment takes for `deliver.foreignWait` (30 minutes by default) fails where it
-is, as above (`WRONG_ENVIRONMENT`, or `UNKNOWN_ENDPOINT`): set it longer than the other deployment
-may be stopped, or replay the messages it failed. A given-back job comes back after 5 to 10
-seconds at first, then after a tenth of how long it has waited (a minute at most, with as much
-again at random), and takes a worker for a moment each time. So a job of an environment no
-deployment serves, a production endpoint missing from the configuration for instance, shows as a
-dead letter only after `deliver.foreignWait`. Two deployments serving the same environment with
-different endpoints would still fail each other's jobs. The log line `connectors running` names
-the environments a deployment serves. Names are unique within an environment.
+(`deferred` in `libredi_jobs_total`), and the deployment that serves that environment takes it. The
+deployments of a queue see each other through the database: a job waits for the one that serves its
+environment as long as that one takes jobs, whatever the backlog (#872). When none has for
+`deliver.foreignWait` (30 minutes by default), the job fails where it is, as above
+(`WRONG_ENVIRONMENT`, or `UNKNOWN_ENDPOINT`): set it longer than the other deployment may be
+stopped, or replay the messages it failed. A given-back job comes back after 5 to 10 seconds at
+first, then after a tenth of how long it has waited (a minute at most, with as much again at
+random), and takes a worker for a moment each time. So a job of an environment no deployment serves,
+a production endpoint missing from the configuration for instance, shows as a dead letter only after
+`deliver.foreignWait`, which counts again from each start of the connectors. Two deployments serving
+the same environment with different endpoints would still fail each other's jobs. The log line
+`connectors running` names the environments a deployment serves. Names are unique within an
+environment.
 
 ```json
 "endpoints": [
@@ -271,11 +274,11 @@ endpoint.
   WHERE endpoint = '<endpoint>' AND name = '<file name>' AND quarantined_at IS NOT NULL;
   ```
 
-  `endpoint` is the environment and the name of an SFTP, FTP or IMAP endpoint
-  (`production/acme-sftp`), the name of a drop folder's endpoint, or the folder of a drop folder
-  without a name. A file moved aside is released by moving it back. A name PostgreSQL cannot hold
-  (not UTF-8, or over 1,024 characters) is kept as `/sha256:<hex>` of the name: no file name holds a
-  `/`.
+  `endpoint` is the environment and the name of the endpoint (`production/acme-sftp`). A name
+  PostgreSQL cannot hold (not UTF-8, or over 1,024 characters) is kept as `/sha256:<hex>` of the
+  name: no file name holds a `/`.
+- **Releasing a file moved aside:** move it back to where it was, under the name it had. It is taken
+  at the next polls, and counted from scratch too.
 - **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
   file set aside is forgotten after 90 days: still at its source then, it is tried again. An
   endpoint keeps 10,000 rows at most, the oldest go first. A poll reads the files set aside
@@ -291,7 +294,8 @@ gave none, a day at most): no file is downloaded again meanwhile. The SFTP gatew
 answered 503 and sent again by the sweeper.
 
 The wait is every replica's: none polls the endpoint before it is over. A replica that starts polls
-it once within its interval, whatever the wait.
+it once within its interval and 30 seconds, whatever the wait. So does any restart: it does not poll
+at once ([when an endpoint is due](scaling.md#who-polls-an-endpoint)).
 
 ## Files in
 
@@ -556,9 +560,9 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
-`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`,
-`WORKER_STOPPED`) and a generic text: no data from the file or the partner's answer, which
-stays in the debug logs.
+`FILE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`,
+`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or the
+partner's answer, which stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys

@@ -322,7 +322,12 @@ export function registerConfigurationRoutes(
     {
       // It reads production's endpoints and flows: production is needed to check, as to promote.
       // The fixtures run in the translator, a few seconds each.
-      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
+      config: {
+        ...write,
+        environments: ["production"],
+        timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
+        changesNothing: true,
+      },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
     },
     async (request) =>

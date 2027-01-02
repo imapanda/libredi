@@ -76,6 +76,7 @@ type Service struct {
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+	elsewhere    elsewhere // the environments other deployments serve
 	// shadow is the folder every delivery goes to in shadow mode (shadow.go); empty when it is off.
 	shadow string
 
@@ -363,6 +364,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
+		s.elsewhere.from = time.Now()
+		if leases, ok := leaser.(*lease.Postgres); ok {
+			there := &lease.Presence{Leases: leases}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				started := time.Now()
+				s.lookElsewhere(ctx, there, func() bool {
+					return s.consumer.Taking(takingWithin) || time.Since(started) < takingWithin
+				})
+			})
+		}
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -477,7 +488,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			})
 		}
 		if e.Push != nil {
-			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
+			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
 				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
@@ -488,7 +499,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
@@ -532,7 +543,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			}
 		})
 	case KindSMTP:
-		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, s.archive)
+		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, deliveries{s.archive})
 		if err != nil {
 			return err
 		}
@@ -628,29 +639,37 @@ func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner str
 	})
 }
 
-// open reads an archived file as it comes: a delivery never holds it whole. A file the archive
-// does not have will not come: its error is permanent.
+// open reads an archived file as it comes: a delivery never holds it whole.
 func (s *Service) open(ctx context.Context, ref string) (io.ReadCloser, error) {
-	r, err := s.archive.Get(ctx, archive.Ref(ref))
-	if errors.Is(err, archive.ErrNotFound) {
-		return nil, retry.Permanent(err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return corruptedIsPermanent{r}, nil
+	return deliveries{s.archive}.Get(ctx, archive.Ref(ref))
 }
 
-// corruptedIsPermanent marks the error of an archived file that no longer hashes to its
-// reference as permanent: reading it again would not change it.
-type corruptedIsPermanent struct{ io.ReadCloser }
+// deliveries is the archive as the deliveries read it: an error that reading again would not change
+// (a file the archive does not have, one that no longer hashes to its reference) is permanent, and
+// one of the archive itself is not.
+type deliveries struct{ archive.Archive }
 
-func (c corruptedIsPermanent) Read(p []byte) (int, error) {
-	n, err := c.ReadCloser.Read(p)
-	if errors.Is(err, archive.ErrCorrupted) {
-		err = retry.Permanent(err)
+func (d deliveries) Get(ctx context.Context, ref archive.Ref) (io.ReadCloser, error) {
+	r, err := d.Archive.Get(ctx, ref)
+	if err != nil {
+		return nil, lasting(err)
 	}
-	return n, err
+	return lastingErrors{r}, nil
+}
+
+type lastingErrors struct{ io.ReadCloser }
+
+func (l lastingErrors) Read(p []byte) (int, error) {
+	n, err := l.ReadCloser.Read(p)
+	return n, lasting(err)
+}
+
+// lasting marks an error of the archive as permanent when it is about the file.
+func lasting(err error) error {
+	if errors.Is(err, archive.ErrNotFound) || errors.Is(err, archive.ErrCorrupted) || errors.Is(err, archive.ErrInvalidRef) {
+		return retry.Permanent(err)
+	}
+	return err
 }
 
 // mail is the mail that delivers d through an smtp endpoint. The subject is the
@@ -673,11 +692,8 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 	if m.Subject == "" {
 		m.Subject = email.SubjectFromFileName(d.FileName)
 	}
-	r, err := s.archive.Get(ctx, archive.Ref(d.Ref))
+	r, err := s.open(ctx, d.Ref)
 	if err != nil {
-		if errors.Is(err, archive.ErrNotFound) {
-			return m, retry.Permanent(err)
-		}
 		return m, err
 	}
 	defer func() { _ = r.Close() }()
@@ -830,16 +846,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
-		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here once no deployment took it for foreignWait, or at once when the
-		// queue gives no time of sending.
+		// counted; it fails here once no deployment that takes them was there for foreignWait (#872),
+		// or at once when the queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
 			giveBackDelay(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
-		for _, other := range []string{"test", "production"} {
+		for _, other := range environments {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
