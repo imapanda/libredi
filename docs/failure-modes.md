@@ -67,7 +67,8 @@ and the command line follow (their own pages say what they do today:
 | A job | Takes longer than 5 minutes | It is told to stop, rolled back, and tried again; the other jobs of the replica go on | `"errorName":"JobTooLongError"` | `packages/queue/src/unavailable.test.ts` |
 | The worker itself | Is killed, or freezes | Its jobs are read by another replica once their lease ends; PostgreSQL ends a frozen session and its locks within 6 minutes | `LibrediServiceDown` when no replica is left | `packages/queue/src/leases.test.ts` |
 | Its configuration files | `alerts.json` or `retention.json` cannot be used | It does not start, and says which line is wrong | One `error` line with the reason | `services/worker/src/runtime/start-failure.test.ts` |
-| The clock of the machine | Jumps | Leases and delays follow the clock of PostgreSQL alone, and the circuit a clock that never jumps | Nothing | `packages/queue/src/leases.test.ts` |
+| The clock of the machine | Jumps | Leases and delays follow the clock of PostgreSQL alone, and the circuit a clock that never jumps | Nothing | `packages/queue/src/postgres.test.ts` |
+| The clock of PostgreSQL | Goes back by an hour | The jobs sent before wait for an hour, then go on; nothing is lost or repeated | The queue grows, then `LibrediQueueStuck` | `packages/queue/src/postgres.test.ts` |
 
 ## The translator
 
