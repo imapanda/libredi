@@ -110,7 +110,8 @@ services:
     environment:
       LIBREDI_AS2_EXCHANGE_DIR: /var/lib/libredi/as2
       LIBREDI_AS2_CONFIG_DIR: /run/as2
-      LIBREDI_AS2_PUBLIC_URL: ${LIBREDI_AS2_PUBLIC_URL:?Set LIBREDI_AS2_PUBLIC_URL in .env, the address partners reach this installation at}
+      # Where partners send: the address of the installation, and the path of as2.caddy.
+      LIBREDI_AS2_PUBLIC_URL: ${LIBREDI_AS2_PUBLIC_URL:?Set LIBREDI_AS2_PUBLIC_URL in .env, the address partners reach this installation at}/as2
     volumes:
       - type: volume
         source: as2-config
