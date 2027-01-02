@@ -422,7 +422,7 @@ describe("the as2 endpoints", () => {
     for (const [over, message] of [
       [{ url: undefined }, "settings.url"],
       [{ url: "http://as2.acme.example/" }, "allowHttp"],
-      [{ url: "https://user:word@as2.acme.example/" }, "without credentials"],
+      [{ url: "https://user:word@as2.acme.example/" }, "holds credentials"],
       [{ url: "https:as2.acme.example" }, "settings.url"],
       [{ url: "https://@as2.acme.example/" }, "settings.url"],
       [{ url: "https://as2.acme.example/%zz" }, "settings.url"],
