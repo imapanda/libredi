@@ -150,7 +150,7 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   the settings of its flows before you upgrade
   ([flow](../contracts/flow/README.md#in-the-database)).
 - **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
-  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  no qualifier. Those received before the
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
   references again had its new orders processed until now: they become duplicates. Ask it for
   references of its own for each interchange, and for those orders again under new ones.
@@ -166,6 +166,23 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Files of partners** (#693, #769): a file that was accepted may be refused, with a CONTRL when
+  it asks for one. Run the new version's [`libredi inspect`](../packages/cli/README.md) on a recent
+  file of each partner before you upgrade. It is refused when:
+  - a name of its envelope is too long (`VALUE_TOO_LONG`): a control reference of more than 14
+    characters, an identifier of UNB or UNG of more than 35 or its qualifier of more than 4, a
+    message type in UNH of more than 6, its version, release or agency of more than 3;
+  - a segment of the envelope has a value that it has no place for (`UNEXPECTED_ELEMENT`,
+    `UNEXPECTED_COMPONENT`, `REPETITION_NOT_ALLOWED`);
+  - the fourth component of the first element of UNB names another encoding than the character set
+    has, such as code page 850 (`UNSUPPORTED_CHARSET`);
+  - it has messages both in groups and outside them (`GROUPS_AND_MESSAGES_MIXED`);
+  - it has no interchange, or no UNB after its UNA string (`NO_INTERCHANGE`,
+    `MISSING_ENVELOPE_SEGMENT`);
+  - it starts with a UTF-8 byte order mark and says that it is in ISO 8859 (`WRONG_ENCODING`).
+
+  A warning is new too, and worth a look: `SUSPECT_ENCODING` names the partners whose accents reach
+  the ERP garbled.
 - **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
   and a partner with `active: false` still let files in. From this version on, the api takes none
   ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
@@ -460,6 +477,7 @@ say to run the script.
 | `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
 | `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
+| `partner-files` | The test mark and the names of what goes to partners (#604, #608) | Each enabled flow of production with `envelope.test` in its settings, whose interchanges leave marked as tests and would be real ones; and each with `fileNames: per-message`, for its interchanges or its CONTRLs (`acknowledgements.fileNames`), which 1.0.0-rc.1 ignored and which now adds the id of the message to their names. It does not list the partners that share an endpoint, whose names change too. | Change the flow in test, then promote it: production takes its settings from there, with everything else you changed in it. A flow still on trial: disable it, until the partner is ready for real orders; otherwise remove `envelope.test`. A flow with `fileNames`: remove it, and set it again after the upgrade, when the partner expects such names. |
 
 ## Rules for changes
 
@@ -564,6 +582,14 @@ Upgrade the api before using `libredi flow import` of this version against it: a
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### Tokens made for an AI assistant (migration 0047)
+
+The tokens of before keep what they may do: none is an assistant's. Replace the one an assistant uses
+by a token made for it ([remote MCP server](mcp-remote.md#connect)), then revoke the old one. An api
+of an earlier version does not know the difference, and gives such a token all that its role allows:
+make the first once every replica of the api is upgraded, and revoke them before an earlier api is
+started on this database, which [rolling back](#rolling-back) never does.
 
 ### PostgreSQL itself
 

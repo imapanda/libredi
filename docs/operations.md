@@ -390,14 +390,15 @@ On `main`.
 ```bash
 docker compose ps                                   # every service: running and healthy
 curl -s http://127.0.0.1:8080/api/healthz          # {"status":"ok","service":"api"}
-curl -s http://127.0.0.1:8080/api/readyz           # 503 while the database cannot be reached
+curl -s http://127.0.0.1:8080/api/readyz           # 503 while the database cannot be used
 docker compose logs --since 1h api                  # the last hour of one service
 docker compose logs -f worker connectors            # follow several
 ```
 
-- **`healthz`** says the process answers; **`readyz`** says it can work (its database is
-  reachable). The proxy routes only `/api`, `/mcp` and the console: the other services are
-  checked by Compose itself, which runs each one's health check (`docker compose ps`).
+- **`healthz`** says the process answers; **`readyz`** says it can work (its database ran a
+  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the
+  other services are checked by Compose itself, which runs each one's health check
+  (`docker compose ps`).
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 
@@ -447,6 +448,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessagesStuck` | A message has been in a step of processing for an hour: the alert names the step (received, parsed, validated, mapped) | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
+| `LibrediMessagesWaiting` (critical) | Messages wait for the translator or the archive, which cannot be used | [Failure modes](failure-modes.md#the-worker): nothing is lost; end the outage |
+| `LibrediDependencyUnavailable` (critical) | A service keeps failing its calls to another one, and leaves it alone for a while | The logs of both, by the name of the dependency |
 | `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
@@ -723,19 +726,30 @@ What a delivery sent twice does depends on the endpoint:
   send the letter again only if it did not come. If it came, there is nothing to send: the message
   stays `failed`.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder. Partners that
-share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
-one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
-flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
-message.
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
+after their control reference) means that something else writes those names in that folder.
+Partners that share one endpoint do not: the worker adds the message id to their names. Two
+endpoints that reach one folder do, and the worker cannot tell: set `fileNames` to `per-message` in
+the settings of their flows, beside the endpoint of `acknowledgements` for the CONTRLs
+([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Then, for the file
+refused:
+
+- **an interchange**: its message is `failed`; replay it, and it leaves under a new reference;
+- **a CONTRL**: its message is the order it answers, which the ERP has. **Do not replay it: the ERP
+  would receive the order again.** Send the letter of the CONTRL again under a name that is free,
+  as the owner, in one transaction (here `12-again.contrl.edi`, for the letter 42):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+```
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
-A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes
-(16 attempts, the delay doubling from 5 s up to 5 minutes), so an outage of the translator, the
-archive's disk or the database that ends within that time needs nobody (#439). When the worker
-gives a job up:
+A pipeline job (reading, mapping, writing the ERP files) that fails is tried again for about 50
+minutes (16 attempts, the delay doubling from 5 s up to 5 minutes). While the translator does not
+answer or the archive's disk is full, it waits instead, without spending its attempts, for up to
+three days: an outage needs nobody but to end it ([failure modes](failure-modes.md)). When the
+worker gives a job up:
 
 - **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
   names the step, the attempts and the reason. It is moved in the same transaction as the letter,
@@ -746,8 +760,11 @@ gives a job up:
 - **Error log lines** say so: the job's line (`"msg":"job"`, `"result":"dead"`) and
   `"msg":"message processing stopped"`, with the message id, the type of the job and the kind of
   the error (never its text, ADR 14). A retry or a lost lease is a `warn` line.
-- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 408 and
-  429), and a step that finds its message moved on by another attempt.
+- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 404, 408
+  and 429), and a step that finds its message moved on by another attempt.
+- **A file that the archive has lost** is given up at the third attempt, about 15 seconds later: the
+  message fails with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. Restore the archive from a
+  [backup](backup.md), then replay the message.
 - **The letter keeps the whole error**, to read as above with `pgmq.q_messages_dlq`.
 
 **Send such a message back by replaying it**, once the cause is fixed: from its page, or many at
@@ -848,7 +865,8 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
-  identifier has no qualifier, and those whose reference is longer than 14 characters.
+  identifier has no qualifier. One whose reference is longer than 14 characters is now refused
+  (`VALUE_TOO_LONG`).
 
 ## Backups and restore
 
@@ -1195,8 +1213,10 @@ curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/
 ```
 
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
-"expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
-revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
+"expiresInDays":…,"assistant":…}`), or on the console's *API tokens* page; `assistant` is for an [AI
+assistant](mcp-remote.md), to which the api refuses what is left to a person. The last active admin
+token cannot be revoked, and the bootstrap token of `.env` is not rotated: create a named admin
+token instead.
 
 **Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
 create your own admin token with it at once (the bootstrap token stops working when you do).

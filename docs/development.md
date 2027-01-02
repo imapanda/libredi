@@ -75,7 +75,7 @@ containers have them.
 | `packages/duplicates` | Duplicate detection at intake by content hash and by interchange reference: the rules as keys, claimed all or nothing in a store. See its [README](../packages/duplicates/README.md). |
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
 | `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
-| `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA, UNOB, UNOC and UNOW, the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
+| `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA to UNOL (ASCII and ISO 8859) and UNOW (UTF-8), the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
 | `packages/x12` | The ANSI X12 engine, of which today there is the envelope: interchanges, groups and transaction sets read one at a time with any delimiters, checked (layout of ISA, counts, control numbers, see [X12 validation errors](x12-validation-errors.md)) and written. It holds no dictionary, code list or transaction set of the X12 standard ([ADR 7](adr/0007-standards-licensing.md)): what a transaction set holds will come from schemas the user supplies. No service uses it yet. See its [README](../packages/x12/README.md). |
 | `packages/archive` | The content-addressed archive: SHA-256 addresses, atomic write-once storage, a check on every read; filesystem and S3 backends, an in-memory one for tests, and the conformance suite every backend passes. See its [README](../packages/archive/README.md). |
 | `packages/cli` | The `libredi` program: `libredi inspect <file>` shows an EDIFACT file and what is wrong with it, as text or JSON, with documented exit codes; `libredi test <mapping>` runs the fixtures of a mapping in the sandbox; `libredi recheck` runs those of every promoted version of an instance on the engine of the release; `libredi convert` converts a file through a flow; `libredi registry build` runs the registry generator. See its [README](../packages/cli/README.md). |
@@ -87,6 +87,7 @@ containers have them.
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads or processes that sandboxes it with limits on time, memory and the size of what it builds. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
+| `packages/mcp-text` | What both MCP servers say to an assistant: sentences made of their own words only, and the one envelope around text that comes from partners, users and files. See its [README](../packages/mcp-text/README.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
 | `packages/simulation` | Deterministic simulation testing of the message pipeline: the real code of the worker and of the intake, in one process, under a seeded scheduler that decides every interleaving and every fault, with what Libredi promises checked on each run. A failure gives its seed. See its [README](../packages/simulation/README.md). |
@@ -121,7 +122,10 @@ active admin token cannot be revoked. A token also has environments, `test` only
 or body) answers 403, a message of another environment is not found, and a promotion needs an
 admin token with production. A token cannot give an environment it does not have, the bootstrap
 token has both, and it is revoked only once an admin token with both exists. The last admin token
-of an environment cannot be revoked. An admin sees and revokes only the tokens whose every
+of an environment cannot be revoked. A token with `"assistant": true` is made for an AI assistant:
+it does what the tools of the [remote MCP server](mcp-remote.md) do, and nothing that is left to a
+person (`x-libredi-assistant` in the contract), whatever its role; it counts as no admin here. An
+admin sees and revokes only the tokens whose every
 environment it has, and the audit log shows a token the entries of its environments (and those
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
@@ -298,6 +302,17 @@ against the partner's identifiers. So (#480):
 | `scripts/sftp-gateway.sh` | Set up the SFTP gateway through SFTPGo's REST API, or bring it up to date: its event rules, the account of the connectors' sweeper and its key, and the users of the partners and the ERP (`rules`, `sweeper`, `user <name>`; needs `curl`, `jq`, and `docker` for `user`): see [Install](install.md#first-partner-over-sftp). |
 | `scripts/test-sftp-intake.sh` | Check what a partner's upload becomes on SFTPGo itself, in one container, with the limits of `compose.yaml` and the rules, the sweeper's account and the users that `scripts/sftp-gateway.sh` makes: recorded once, kept under a name of its own while the connectors are down, never replaced, and sent again by the sweeper whatever the partner's own limits (needs `docker`, `go`, `node`, `curl`, `jq`, `ssh-keygen`): see the [SFTP gateway](sftp-gateway.md#files-left-in-in). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
+| `e2e/assistant.sh` | A partner put in place through the tools of the MCP server alone, from its specification to two orders in the folder of the ERP, by a sequence of calls without any model ([remote MCP server](mcp-remote.md#from-a-specification-to-a-flow)); builds and removes a stack of its own. |
+
+The long runs (`long-run.test.ts`) use the loops of the worker and of the api again and again while
+everything fails at random, and fail when a message is lost or something is left behind. They take a
+few seconds; `LIBREDI_LONG_RUN` makes them as many times longer, and `LIBREDI_SEED`, which a run that
+fails prints, starts from the same draws. The one of the api needs a PostgreSQL
+(`scripts/test-database.sh` runs it):
+
+```bash
+LIBREDI_LONG_RUN=50 pnpm --filter @libredi/worker exec vitest run --silent=false src/pipeline/long-run.test.ts
+```
 
 Go, from `services/connectors`:
 

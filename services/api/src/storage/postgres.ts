@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
-import { PgTokenRepository } from "@libredi/db";
+import { connectionConfig, PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import {
   type AcknowledgementStore,
@@ -1208,15 +1208,19 @@ export interface PostgresStorage {
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
   readonly usage: UsageReader;
+  /** Answers when the database runs a statement for this api, on its own connections (/readyz). */
+  ping(): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface PostgresStorageOptions {
   /**
    * Longest a statement may run before PostgreSQL cancels it (#396): an expensive query cannot
-   * hold a connection of the pool. None by default.
+   * hold a connection of the pool. Default {@link STATEMENT_TIMEOUT_MS}.
    */
   readonly statementTimeoutMs?: number;
+  /** Longest to open a connection, or to wait for a free one. Default 10 s (@libredi/db). */
+  readonly connectTimeoutMs?: number;
   /**
    * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
    * open by a fault would hold its locks. Above the longest route. None by default.
@@ -1229,6 +1233,8 @@ export interface PostgresStorageOptions {
   readonly maxConnections?: number;
 }
 
+const STATEMENT_TIMEOUT_MS = 30_000;
+
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
 export async function postgresStorage(
   databaseUrl: string,
@@ -1236,14 +1242,15 @@ export async function postgresStorage(
   options: PostgresStorageOptions = {},
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
-    connectionString: databaseUrl,
+    // Nothing waits for ever for a database that does not answer (docs/failure-modes.md).
+    ...connectionConfig(databaseUrl, {
+      statementMs: options.statementTimeoutMs ?? STATEMENT_TIMEOUT_MS,
+      ...(options.connectTimeoutMs === undefined ? {} : { connectMs: options.connectTimeoutMs }),
+      ...(options.idleInTransactionTimeoutMs === undefined
+        ? {}
+        : { idleInTransactionMs: options.idleInTransactionTimeoutMs }),
+    }),
     max: options.maxConnections ?? 10,
-    ...(options.statementTimeoutMs === undefined
-      ? {}
-      : { statement_timeout: options.statementTimeoutMs }),
-    ...(options.idleInTransactionTimeoutMs === undefined
-      ? {}
-      : { idle_in_transaction_session_timeout: options.idleInTransactionTimeoutMs }),
   });
   // A session that PostgreSQL ends (one of the timeouts above, a restart) emits "error" on its
   // client, or on the pool when the client is idle. Unheard, the event would stop the process; the
@@ -1269,6 +1276,9 @@ export async function postgresStorage(
     alertTests: new PgAlertOutbox(pool),
     usage: new PgUsageReader(pool),
     archive: await FilesystemArchive.open(archiveDir),
+    ping: async () => {
+      await pool.query("SELECT 1");
+    },
     close: () => pool.end(),
   };
 }
