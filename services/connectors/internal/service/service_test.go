@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -665,6 +666,95 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	}
 	if e := cfg.SFTPGateway.Endpoints; e["retail"] == e["globex"] || e["globex"] == e["erp"] || e["retail"] == e["erp"] {
 		t.Fatalf("endpoints %v: two users share one", e)
+	}
+}
+
+// A file for a partner whose endpoint is its account on the SFTP gateway goes to its out folder there,
+// in the environment of the account, and nowhere else; an endpoint of the configuration with the same
+// name keeps what is its own.
+func TestDeliveriesToTheGatewaysOutFolders(t *testing.T) {
+	var mu sync.Mutex
+	files := map[string]string{}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		p := r.URL.Query().Get("path")
+		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v2/user/") {
+		case "GET files":
+			body, ok := files[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(body)))
+			_, _ = io.WriteString(w, body)
+		case "POST files/upload":
+			body, _ := io.ReadAll(r.Body)
+			files[p] = string(body)
+		case "POST file-actions/move":
+			files[r.URL.Query().Get("target")] = files[p]
+			delete(files, p)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	}))
+	defer gateway.Close()
+	erp := t.TempDir()
+	cfg := &Config{
+		ArchiveDir:       t.TempDir(),
+		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		CertificateCheck: &CertCheckConfig{Off: true},
+		Endpoints:        []Endpoint{{Name: "erp-sftp", Kind: KindFolder, Folder: &dropfolder.Config{Dir: erp}}},
+		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "HOOK_PASSWORD"},
+			Endpoints: map[string]string{"retail": "retail-sftp", "globex": "globex-sftp", "erp": "erp-sftp",
+				"twin-a": "twins", "twin-b": "twins"},
+			Environments: map[string]string{"globex": "production"},
+			Sweep:        &SweepConfig{URL: gateway.URL, APIKey: secret.Ref{Env: "API_KEY"}, Account: "libredi-sweeper", Interval: Duration(time.Hour)}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-password", "API_KEY": "id.key"}
+	var logs strings.Builder
+	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.NewJSONHandler(&logs, nil)), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNB+DESPATCH'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(environment, endpoint string) error {
+		send := svc.senders[senderKey(environment, endpoint)]
+		if send == nil {
+			return errUnknownEndpoint
+		}
+		return send(t.Context(), Delivery{Endpoint: endpoint, FileName: "despatch.edi", Ref: string(ref)})
+	}
+	if err := errors.Join(deliver("test", "retail-sftp"), deliver("production", "globex-sftp"), deliver("test", "erp-sftp")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"/retail/out/despatch.edi": "UNB+DESPATCH'", "/globex/out/despatch.edi": "UNB+DESPATCH'"}
+	mu.Lock()
+	if !maps.Equal(files, want) {
+		t.Errorf("on the gateway: %v", files)
+	}
+	mu.Unlock()
+	if _, err := os.Stat(filepath.Join(erp, "despatch.edi")); err != nil {
+		t.Errorf("the endpoint of the configuration: %v", err)
+	}
+	for _, c := range [][2]string{{"production", "retail-sftp"}, {"test", "globex-sftp"}, {"test", "twins"}} {
+		if err := deliver(c[0], c[1]); !errors.Is(err, errUnknownEndpoint) {
+			t.Errorf("%s in %s: %v, want no destination", c[1], c[0], err)
+		}
+	}
+	// Production's other deliveries stay with the deployment that has its endpoints (#437).
+	if !maps.Equal(svc.serves, map[string]bool{"test": true}) {
+		t.Errorf("serves %v, want the environment of its own endpoints only", svc.serves)
+	}
+	if !strings.Contains(logs.String(), `"users":"twin-a, twin-b"`) {
+		t.Errorf("nothing says that two users share an endpoint: %s", logs.String())
 	}
 }
 

@@ -2,15 +2,18 @@
 # Sets up the SFTP gateway (SFTPGo) for Libredi through its REST API (docs/install.md, "First partner
 # over SFTP"; docs/sftp-gateway.md). Each command can be run again: it updates what is there.
 #
-#   scripts/sftp-gateway.sh rules [--hook <URL>] [--keep-processed <days>]
+#   scripts/sftp-gateway.sh rules [--hook <URL>] [--keep-processed <days>] [--keep-out <days>]
 #       The event rules of infra/sftpgo/upload-rule.json, which hand each file uploaded into an in/
 #       folder to the connectors, with the password of config/secrets/sftpgo-hook-password. --hook is
 #       the connectors' hook as the gateway reaches it, when it is not Compose's. --keep-processed
 #       adds a rule that deletes, every night, the files of in/.processed uploaded more days ago:
-#       copies of what the archive holds, which otherwise stay for ever. With 0, the rule goes.
+#       copies of what the archive holds, which otherwise stay for ever; and counts again what each
+#       user holds, for its quota. --keep-out does the same for the files of out/, which a partner
+#       deletes once it took them: those left after so many days, taken or not. With 0, the rule goes.
 #   scripts/sftp-gateway.sh sweeper [--new-key]
-#       The account of the connectors' sweeper, libredi-sweeper, which sends again the files whose
-#       call failed: it reaches the in/ folders only, with an API key only. Its key goes to
+#       The account of the connectors, libredi-sweeper, which sends again the files whose call failed
+#       and delivers the files for a user into its out/ folder: it reaches the in/ and out/ folders
+#       only, with an API key only. Its key goes to
 #       config/secrets/sftpgo-api-key, unless the file holds a key of the account already. Another
 #       key is made when the file holds none, or one that is not the account's, and with --new-key: the
 #       key that was there, and every other key of the account, are then deleted from the gateway.
@@ -18,9 +21,9 @@
 #       [--quota <GB>] [--disable | --enable]
 #       The user of a partner, or of the ERP: it logs in with the public keys of the file (one a
 #       line), from the addresses given, with at most n sessions at once (2); it puts files in in/ and
-#       renames them there, overwrites none, and takes files from out/. No file is over the 50 MiB that
-#       the connectors take, and all of its files, those of in/.processed included, hold in the quota
-#       (0 for none).
+#       renames them there, overwrites none, and takes files from out/, and deletes them there. No
+#       file is over the 50 MiB that the connectors take, and all of its files, those of in/.processed
+#       and out/ included, hold in the quota (0 for none).
 #       A user that exists keeps what is not given. Disabled, or given other keys, its open sessions
 #       are closed. One that has a password and no key keeps its password login while
 #       LIBREDI_SFTP_PASSWORD_LOGIN is true, until it is given a key. While the sweeper has no account
@@ -35,7 +38,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 usage() {
-  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] [--keep-processed <days>] | sweeper [--new-key] | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>] [--quota <GB>] [--disable | --enable]" >&2
+  echo "Usage: scripts/sftp-gateway.sh rules [--hook <URL>] [--keep-processed <days>] [--keep-out <days>] | sweeper [--new-key] | user <name> [--key <file>] [--address <CIDR>]... [--sessions <n>] [--quota <GB>] [--disable | --enable]" >&2
   exit 2
 }
 fail() { echo "sftp-gateway: $*" >&2; exit 1; }
@@ -125,15 +128,18 @@ put() {
 }
 
 rules() {
-  hook="" keep=""
+  hook="" keep="" keep_out=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --hook) [ $# -ge 2 ] || usage; hook=$2; shift 2 ;;
       --keep-processed) [ $# -ge 2 ] || usage; keep=$2; shift 2 ;;
+      --keep-out) [ $# -ge 2 ] || usage; keep_out=$2; shift 2 ;;
       *) usage ;;
     esac
   done
-  case "$keep" in *[!0-9]* | 0?* | ??????*) fail "--keep-processed is a number of days, or 0 to keep them all" ;; esac
+  for days in "$keep" "$keep_out"; do
+    case "$days" in *[!0-9]* | 0?* | ??????*) fail "--keep-processed and --keep-out are a number of days, or 0 to keep the files" ;; esac
+  done
   file=infra/sftpgo/upload-rule.json
   [ -s "$secrets/sftpgo-hook-password" ] || fail "no $secrets/sftpgo-hook-password: make it first (docs/install.md#first-partner-over-sftp, step 4)"
   login
@@ -160,27 +166,41 @@ rules() {
     rm -f "$work/objects"
   done
   rm -f "$work/body"
-  cleaning=libredi-clean-processed
-  if [ "$keep" = 0 ]; then
+  # Out of step: the files of out/ first, then those of in/.processed, and the count of what is left.
+  clean out 2 /out "$keep_out"
+  clean processed 3 /in/.processed "$keep"
+  echo "The rules $(jq -r '[.event_rules[].name] | join(" and ")' "$file") are set."
+}
+
+# Sets, or removes, the rule libredi-clean-$1 that deletes, every night at $2 (UTC), the files of the
+# folder $3 written more than $4 days ago; does nothing when $4 is not given.
+clean() {
+  cleaning=libredi-clean-$1 counting=libredi-count-files
+  folder=${3#/}
+  if [ "$4" = 0 ]; then
     for object in "eventrules/$cleaning" "eventactions/$cleaning"; do
       ! exists "$object" || must DELETE "$object" "delete $object"
     done
-    echo "The files of in/.processed stay for ever."
-  elif [ -n "$keep" ]; then
-    jq -n --arg name "$cleaning" --argjson days "$keep" '{name: $name, type: 8,
-      description: "Delete the files of in/.processed uploaded more than \($days) days ago",
-      options: {retention_config: {folders: [{path: "/in/.processed", retention: ($days * 24)}]}}}' >"$work/body"
+    echo "The files of $folder stay until they are deleted."
+  elif [ -n "$4" ]; then
+    jq -n --arg name "$cleaning" --arg path "$3" --argjson days "$4" '{name: $name, type: 8,
+      description: "Delete the files of \($path) written more than \($days) days ago",
+      options: {retention_config: {folders: [{path: $path, retention: ($days * 24)}]}}}' >"$work/body"
     put eventactions "$cleaning"
-    # Every user but the account of the sweeper, at 3 in the morning.
-    jq -n --arg name "$cleaning" --arg account "$account" '{name: $name, status: 1, trigger: 3,
-      description: "Every night, delete the old files of in/.processed: copies of what the archive holds",
-      conditions: {schedules: [{hour: "3", day_of_week: "*", day_of_month: "*", month: "*"}],
+    # SFTPGo takes off a user what it deletes, and does not add what the connectors write in its out/:
+    # a user would end with a quota without end. So it counts again.
+    jq -n --arg name "$counting" '{name: $name, type: 5,
+      description: "Count again the files of each user, for its quota"}' >"$work/body"
+    put eventactions "$counting"
+    # Every user but the account of the sweeper.
+    jq -n --arg name "$cleaning" --arg count "$counting" --arg hour "$2" --arg path "$3" --arg account "$account" '{
+      name: $name, status: 1, trigger: 3, description: "Every night, delete the old files of \($path)",
+      conditions: {schedules: [{hour: $hour, day_of_week: "*", day_of_month: "*", month: "*"}],
         options: {names: [{pattern: $account, inverse_match: true}]}},
-      actions: [{name: $name, order: 1}]}' >"$work/body"
+      actions: [{name: $name, order: 1}, {name: $count, order: 2}]}' >"$work/body"
     put eventrules "$cleaning"
-    echo "The files of in/.processed are deleted $keep days after their upload."
+    echo "The files of $folder are deleted $4 days after they were written."
   fi
-  echo "The rules $(jq -r '[.event_rules[].name] | join(" and ")' "$file") are set."
 }
 
 # Leaves the sweeper the key $1 only: the key $2, which was in the file, goes, with the others of the
@@ -210,8 +230,9 @@ sweeper() {
   ! exists "users/$account" || jq -c '.filters.allowed_ip // []' "$work/answer" >"$work/account"
   jq -n --arg name "$account" --arg home "$home" --slurpfile addresses "$work/account" '{
     username: $name, status: 1, home_dir: $home,
-    description: "The sweeper of the Libredi connectors: sends again the files whose hook call failed",
-    permissions: {"/": ["list"], "/*/in": ["list", "download", "rename_files", "create_dirs"]},
+    description: "The Libredi connectors: send again the files whose hook call failed, deliver into out/",
+    permissions: {"/": ["list"], "/*/in": ["list", "download", "rename_files", "create_dirs"],
+      "/*/out": ["list", "download", "upload", "rename_files", "delete_files"]},
     filters: {
       allow_api_key_auth: true,
       denied_protocols: ["SSH", "FTP", "DAV"],
@@ -300,7 +321,7 @@ user() {
   # from them as the user (#854).
   jq --rawfile keys "$work/keys" --rawfile addresses "$work/addresses" --arg sessions "$sessions" --arg state "$state" --arg acts "$acts" --arg quota "$quota" --arg password "$password" '
     def lines: split("\n") | map(select(. != ""));
-    .permissions = {"/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"], "/out": ["list", "download"]}
+    .permissions = {"/": ["list"], "/in": ["list", "upload", "rename_files"], "/in/*": ["list"], "/out": ["list", "download", "delete_files"]}
     | .filters = (.filters // {}) + {allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"]}
     | if $acts == "" then . else

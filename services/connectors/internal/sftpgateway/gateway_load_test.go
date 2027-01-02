@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 )
 
 /*
@@ -321,4 +324,94 @@ func (b *countedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.n.Add(int64(n))
 	return n, err
+}
+
+// The deliveries of a busy hour: thousands for a partner that never takes its files, and a few for each
+// of the others, which take theirs and delete them as they come. Each file is taken once, whole, and the
+// folder that fills slows nobody down.
+func TestGatewayLoadDeliveries(t *testing.T) {
+	g := testGateway(t)
+	partners, files, patience := load(t)
+	const each, atOnce = 5, 8
+	users := g.crowd(t, "r", partners)
+	store := &archive.Memory{}
+	type delivery struct{ user, name string }
+	todo := make(chan delivery)
+	content := func(user, name string) string { return "UNB+" + user + "+" + name + "'" }
+
+	var partnersDone, deliveries sync.WaitGroup
+	began := time.Now()
+	for _, user := range users {
+		partnersDone.Go(func() {
+			c, err := g.dialPatiently(user)
+			if err != nil {
+				t.Errorf("%s logs in: %v", user, err)
+				return
+			}
+			defer func() { _ = c.Close() }()
+			taken := map[string]bool{}
+			for deadline := time.Now().Add(patience); len(taken) < each; time.Sleep(200 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Errorf("%s has %d files, want %d", user, len(taken), each)
+					return
+				}
+				entries, err := c.ReadDir(OutDir)
+				if err != nil {
+					t.Errorf("%s: %v", user, err)
+					return
+				}
+				for _, e := range entries {
+					if !Recordable(InDir + "/" + e.Name()) { // a name that is not final
+						continue
+					}
+					name := path.Join(OutDir, e.Name())
+					f, err := c.Open(name)
+					if err != nil {
+						t.Errorf("%s takes %s: %v", user, name, err)
+						return
+					}
+					got, err := io.ReadAll(f)
+					_ = f.Close()
+					if err != nil || string(got) != content(user, e.Name()) || taken[e.Name()] {
+						t.Errorf("%s took %s: %q, %v; taken before: %v", user, name, got, err, taken[e.Name()])
+					}
+					taken[e.Name()] = true
+					if err := c.Remove(name); err != nil {
+						t.Errorf("%s deletes %s: %v", user, name, err)
+					}
+				}
+			}
+		})
+	}
+	for range atOnce {
+		deliveries.Go(func() {
+			for d := range todo {
+				ref, _, err := store.Put(t.Context(), strings.NewReader(content(d.user, d.name)))
+				if err == nil {
+					_, err = g.outbox(d.user, store).Push(t.Context(), d.name, ref)
+				}
+				if err != nil {
+					t.Errorf("%s for %s: %v", d.name, d.user, err)
+				}
+			}
+		})
+	}
+	for i := range files {
+		todo <- delivery{"never-collects", fmt.Sprintf("%05d.edi", i)}
+		if n := i / 2; i%2 == 0 && n < each*partners {
+			todo <- delivery{users[n%partners], fmt.Sprintf("%05d.edi", n)}
+		}
+	}
+	for n := files/2 + files%2; n < each*partners; n++ {
+		todo <- delivery{users[n%partners], fmt.Sprintf("%05d.edi", n)}
+	}
+	close(todo)
+	deliveries.Wait()
+	took := time.Since(began)
+	partnersDone.Wait()
+	if left := names(t, g.login(t, "never-collects"), OutDir); len(left) != files {
+		t.Errorf("%d files wait for the partner that takes none, want %d", len(left), files)
+	}
+	t.Logf("%d deliveries, %d at once, in %v; each of %d partners took its %d files once, and %d wait for one that takes none",
+		files+each*partners, atOnce, took.Round(time.Second/10), partners, each, files)
 }

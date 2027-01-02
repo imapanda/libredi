@@ -52,7 +52,7 @@ cannot open what it stores (#509).
 | Backup signing key | When the server is rebuilt or may be compromised | Below |
 | `CONNECTORS_API_SECRET`, database passwords | When someone who had `.env` leaves | Below (the owner's and the gateway's in the database first) |
 | Partners' SSH keys | When the partner renews its key | `scripts/sftp-gateway.sh user <username> --key <file>`, with the gateway's administrator ([install](install.md#first-partner-over-sftp), steps 2 and 5) |
-| The sweeper's API key | At once when someone who could read `config/secrets/` leaves, or it may have leaked: it reads the files of every partner's `in/` | `scripts/sftp-gateway.sh sweeper --new-key`, then `docker compose restart connectors`: every earlier key of the account is deleted |
+| The sweeper's API key | At once when someone who could read `config/secrets/` leaves, or it may have leaked: it reads the files of every partner's `in/` and `out/`, and puts and deletes files in `out/` | `scripts/sftp-gateway.sh sweeper --new-key`, then `docker compose restart connectors`: every earlier key of the account is deleted |
 | Gateway host keys | Only when they may be compromised | New keys, and the new fingerprint to every partner first |
 
 Every week, list the tokens that expire within 30 days ([API tokens](operations.md#api-tokens) has

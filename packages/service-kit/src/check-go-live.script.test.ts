@@ -40,6 +40,7 @@ case "$*" in
     [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1
     case "$query" in
       *libredi-clean-processed*) rows "\${STUB_SFTP_CLEANING:-1}" ;;
+      *libredi-clean-out*) rows "\${STUB_SFTP_CLEANING_OUT:-1}" ;;
       *events_rules*) rows "\${STUB_SFTP_RULES:-2}" ;;
       *) rows "\${STUB_SFTP_USERS:-}" ;;
     esac ;;
@@ -108,7 +109,7 @@ const READY: Record<string, string> = {
 };
 /** The users of the gateway: the sweeper's account, and the partners given, without their folders. */
 function gatewayUsers(...partners: string[]) {
-  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0", ...partners.map(homed)]
+  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0|", ...partners.map(homed)]
     .map((row) => `${row}\n`)
     .join("");
 }
@@ -116,7 +117,7 @@ function gatewayUsers(...partners: string[]) {
 function homed(row: string) {
   const cells = row.split("|");
   const [risky = "", quota = "1", size = "1"] = cells.slice(10);
-  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size].join("|");
+  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size, ""].join("|");
 }
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
@@ -597,6 +598,10 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
   });
 
   it("names what is wrong with the sweeper's account, its users' folders and its last sweep", () => {
+    const earlier = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||0|0|", "/srv/sftpgo||0|0|upload,delete_files")}`;
+    expect(problems(check({ STUB_SFTP_USERS: earlier }).out)).toEqual([
+      "the account libredi-sweeper lacks upload,delete_files in the out/ folders: no file for a partner can be put there (scripts/sftp-gateway.sh sweeper)",
+    ]);
     const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||", "/srv/sftpgo|*|")}`;
     expect(problems(check({ STUB_SFTP_USERS: wide }).out)).toEqual([
       "the sweeper's account libredi-sweeper may *, which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)",
@@ -644,8 +649,13 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
         "wholesale|0|2|4|1|0|1||0|0||0|1",
       ),
       STUB_SFTP_CLEANING: "0",
+      STUB_SFTP_CLEANING_OUT: "0",
     });
     expect(problems(unlimited.out)).toEqual([]);
+    expect(unlimited.out).toContain(
+      "note     the files for a user that it does not delete from out/ stay on the gateway for ever",
+    );
+    expect(run.out).not.toContain("does not delete from out/");
     expect(unlimited.out).toContain(
       "note     the files of in/.processed stay on the gateway for ever",
     );

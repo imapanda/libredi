@@ -345,9 +345,11 @@ that hold in 5 GB in all (`--quota`), so that it cannot fill the disk of the mac
 its files go after 30 days (`--keep-processed`), which frees its quota
 ([the gateway's disk](sftp-gateway.md#the-gateways-disk)). It uploads into `in/`, made for
 it, where it may rename its files (a client that uploads under a temporary name, `.filepart` or
-`.tmp`, then renames), and takes files from `out/`; it may do nothing else. It may not overwrite a
-file that is still in `in/`: it is there for a fraction of a second, and its client gets an error
-rather than replacing an order that nobody took yet
+`.tmp`, then renames), and takes files from `out/`, where a flow whose destination is its endpoint
+puts them, and deletes them once taken ([files for a
+partner](sftp-gateway.md#files-for-a-partner-the-out-folder)); it may do nothing else. It may not
+overwrite a file that is still in `in/`: it is there for a fraction of a second, and its client gets
+an error rather than replacing an order that nobody took yet
 ([why](sftp-gateway.md#partners-kept-apart)). Run the command again with what changes, another key
 or address: the rest stays. The gateway takes keys only, bans an address whose logins fail, and caps
 connections ([details](sftp-gateway.md#against-password-guessing-and-floods)); tell the partner to
@@ -377,7 +379,7 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
    ```
 
 2. In SFTPGo: a user for each, with the admin back: `scripts/sftp-gateway.sh user globex --key …`,
-   and the same for `erp`.
+   and the same for `erp`. A flow delivers to each in its `out/`, with its endpoint as the destination.
 3. In `config/connectors/connectors.json`, the user's endpoint, and a partner's id:
 
    ```json

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -64,6 +65,25 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+user+" "+p)
 	f.headers = append(f.headers, key)
 	switch r.Method + " " + r.URL.Path {
+	case "POST /api/v2/user/files/upload": // as v2.8.0: whole or not at all, and no overwrite
+		body, err := io.ReadAll(r.Body)
+		switch _, exists := files[p]; {
+		case err != nil:
+			w.WriteHeader(http.StatusInternalServerError)
+		case !files[path.Dir(p)].dir:
+			w.WriteHeader(http.StatusNotFound)
+		case exists:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			files[p] = fakeFile{body: string(body), modified: now}
+			w.WriteHeader(http.StatusCreated)
+		}
+	case "DELETE /api/v2/user/files":
+		if _, ok := files[p]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(files, p)
 	case "GET /api/v2/user/dirs":
 		if d, ok := files[p]; !ok || !d.dir {
 			w.WriteHeader(http.StatusNotFound)
@@ -97,6 +117,16 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Last-Modified", file.modified.UTC().Format(http.TimeFormat))
+		if r.Header.Get("Range") == "bytes=0-0" {
+			if file.body == "" {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(file.body)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, file.body[:1])
+			return
+		}
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
@@ -117,6 +147,10 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		file, ok := files[p]
 		if _, dirOK := files[path.Dir(target)]; !ok || !dirOK {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, exists := files[target]; exists {
+			w.WriteHeader(http.StatusForbidden) // no overwrite
 			return
 		}
 		delete(files, p)

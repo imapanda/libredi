@@ -295,6 +295,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.startRefusals(cfg)
 	}
 
+	var gateway *sftpgateway.API // the SFTP gateway's, for the sweeper and the out folders
 	if g := cfg.SFTPGateway; g != nil && in != nil {
 		password, err := g.Password.Resolve(getenv)
 		if err != nil {
@@ -326,9 +327,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			},
 		}
 		if sw := g.Sweep; sw != nil {
-			if err := s.addSweeper(cfg.Intake.Environment, g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
+			if gateway, err = gatewayAPI(sw, getenv); err != nil {
 				return nil, err
 			}
+			s.addSweeper(cfg.Intake.Environment, g, sw, gateway, gatewayIntake, leaser, owner)
 		}
 	}
 
@@ -352,6 +354,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	for key := range s.senders {
 		env, _, _ := strings.Cut(key, "/")
 		s.serves[env] = true
+	}
+	// After serves: one production user on the gateway of a test deployment does not make it the one
+	// that fails production's other deliveries.
+	if gateway != nil {
+		s.addOutboxes(cfg, gateway)
 	}
 	if err := errors.Join(errs...); err != nil {
 		s.Close()
@@ -1065,16 +1072,52 @@ func sweepLease(environment string, sw *SweepConfig) string {
 	return "sftp-gateway-sweep:" + environment + ":" + sw.URL
 }
 
-// addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
-func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.SweepIntake, getenv func(string) string, leaser lease.Leaser, owner string) error {
+// gatewayAPI is SFTPGo's API as the connectors call it. It is on the private network, like the api: not
+// a partner's destination.
+func gatewayAPI(sw *SweepConfig, getenv func(string) string) (*sftpgateway.API, error) {
 	key, err := sw.APIKey.Resolve(getenv)
 	if err != nil {
-		return fmt.Errorf("sftpGateway.sweep: %w", err)
+		return nil, fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
 	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
+	return &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()}, nil
+}
+
+// addOutboxes makes the out folder of each user of the SFTP gateway a destination, under the name of the
+// api endpoint its uploads are recorded through: an endpoint is the partner's account on the gateway,
+// where its files come from and where those for it go. It takes the connectors' own account there.
+func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API) {
+	if api.Account == "" {
+		return // said when the sweeper starts
+	}
+	users := map[string][]string{}
+	for user, endpoint := range cfg.SFTPGateway.Endpoints {
+		key := senderKey(cfg.GatewayEnvironment(user), endpoint)
+		users[key] = append(users[key], user)
+	}
+	for key, of := range users {
+		if s.senders[key] != nil {
+			continue // an endpoint of this configuration has the name: it is the destination
+		}
+		if len(of) > 1 {
+			slices.Sort(of)
+			s.log.Warn("users of the SFTP gateway share an api endpoint, so no file can be delivered to it: give each its own",
+				"endpoint", key, "users", strings.Join(of, ", "))
+			continue
+		}
+		pusher := &remote.Pusher{Dial: api.Outbox(of[0]), Dir: sftpgateway.OutDir, Archive: s.archive,
+			Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
+		s.senders[key] = func(ctx context.Context, d Delivery) error {
+			_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
+			return err
+		}
+	}
+}
+
+// addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
+func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *SweepConfig, api *sftpgateway.API, in sftpgateway.SweepIntake, leaser lease.Leaser, owner string) {
 	sweeper := &sftpgateway.Sweeper{
-		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
+		API:     api,
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
@@ -1126,7 +1169,6 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 	s.pollers = append(s.pollers, func(ctx context.Context) {
 		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", sweep)
 	})
-	return nil
 }
 
 // swept counts what a sweep did, and says what still waits.
