@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 )
 
 // Protocols a Target can be probed with.
@@ -126,6 +127,7 @@ func handshake(ctx context.Context, t Target, cfg *tls.Config) error {
 	if err != nil {
 		return err
 	}
+	conn = replies.Limit(conn, replies.Reply)
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	defer func() { _ = conn.Close() }()
