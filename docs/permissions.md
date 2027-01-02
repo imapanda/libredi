@@ -30,7 +30,9 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
   the token has one only; by a token of several, only an admin of every environment sees it.
 - **Alert settings**: anyone signed in reads them, without a secret (each channel names the
   endpoint that holds it); only an admin reads the whole address of a webhook, others where it
-  goes (`https://host/…`), and only an admin saves them or sends a test.
+  goes (`https://host/…`), and only an admin saves them or sends a test. So do the settings of the
+  endpoints: every address in them (`https://…`, `sftp://…`, `//…`) is whole for an admin only, and
+  the host, the user and the folder that have a setting of their own are read by everyone.
 - **The archive** is shared by the environments (a file is stored once, by its hash). Its content
   is read through a message of the token's environments; recording a file by its hash does not
   say the size of one it does not find. That route, `POST /messages/archived`, is for the services

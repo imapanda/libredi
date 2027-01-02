@@ -80,10 +80,14 @@ async function seed(environment: "test" | "production", n: number): Promise<Seed
     mappings: [{ mappingId, version: 1 }],
   };
   // Production gets its flow as it always does: by the promotion of the one of test.
+  const promoted = async (id: string) => {
+    const { digest: reviewed } = await api.configuration.checkPromotion("test", id);
+    return (await api.configuration.promoteFlow("test", id, { reviewed })).flow.id;
+  };
   const flowId =
     environment === "test"
       ? (await api.configuration.createFlow("test", input)).id
-      : (await api.configuration.promoteFlow("test", seeded.test.flowId)).flow.id;
+      : await promoted(seeded.test.flowId);
   return {
     partnerId: partner.id,
     endpointId: endpoint.id,
@@ -118,6 +122,8 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   message_statistics: () => ({}),
   replay_messages: (of, n) => ({
     messageIds: [of.messageId],
+    // Each token replays the same one.
+    deliverAgain: [of.messageId],
     mappings: [{ mappingId, version: 1 }],
     idempotency_key: `key-${n}`,
   }),

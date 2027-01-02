@@ -80,6 +80,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the audit log on PostgreSQL", () => {
     }
   });
 
+  it("does not tell a reader that an entry it cannot see is there, by its cursor", async () => {
+    const log = new PgAuditLog(api);
+    const seen = await log.record(entry());
+    const hidden = await log.record(entry({ environment: "production" }));
+    const visibleEnvironments = ["test"] as const;
+    await log.list({ limit: 2, cursor: seen.id, visibleEnvironments });
+    await log.list({ limit: 2, cursor: hidden.id });
+    await expect(log.list({ limit: 2, cursor: hidden.id, visibleEnvironments })).rejects.toThrow(
+      UnknownAuditCursor,
+    );
+  });
+
   it("filters by action, token, environment and channel", async () => {
     const log = new PgAuditLog(api);
     await log.record(entry());

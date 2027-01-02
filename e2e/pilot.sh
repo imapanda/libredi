@@ -294,12 +294,18 @@ pilot_refused() {
   echo "The operator replays it from the console..."
   # A token of their own: an operator of test, through the proxy, as the console sends it.
   pilot_operator=$(post tokens '{"name":"e2e-operator","role":"operator","environments":["test"],"expiresInDays":1}' | field secret)
+  # pilot_ask <message id> <idempotency key> <body>: what the api answers.
+  pilot_ask() {
+    printf 'Authorization: Bearer %s\n' "$pilot_operator" | curl --silent --show-error --header @- \
+      --header 'content-type: application/json' --header "Idempotency-Key: $2" --data "$3" \
+      "$pilot_console/environments/test/messages/$1/replay"
+  }
+  # The partner has the file, although it refused it: the api sends it again only when it is asked to.
+  pilot_ask "$pilot_refused_id" pilot-replay-0 '{"reason":"Corrected with the partner"}' | grep -q '"code":"WOULD_DELIVER_AGAIN"' ||
+    pilot_fail "A file the partner has was sent again without asking"
   # pilot_replay <message id> <idempotency key>: the new message's id.
   pilot_replay() {
-    printf 'Authorization: Bearer %s\n' "$pilot_operator" | curl --silent --show-error --fail-with-body --header @- \
-      --header 'content-type: application/json' --header "Idempotency-Key: $2" \
-      --data '{"reason":"Corrected with the partner"}' \
-      "$pilot_console/environments/test/messages/$1/replay" | field id
+    pilot_ask "$1" "$2" '{"reason":"Corrected with the partner","deliverAgain":true}' | field id
   }
   pilot_id=$(pilot_replay "$pilot_refused_id" pilot-replay-1)
   [ "$(pilot_replay "$pilot_refused_id" pilot-replay-1)" = "$pilot_id" ] ||
@@ -470,7 +476,9 @@ pilot_production() {
   pilot_endpoint production erp-pilot-orders local-folder
   pilot_endpoint production erp-pilot-despatch local-folder
   for pilot_flow_id in $(query "SELECT id FROM api.flows WHERE environment_id = 1 AND partner_id = $pilot_partner ORDER BY id"); do
-    [ "$(post "environments/test/flows/$pilot_flow_id/promotion" '{}' | field flow.partnerId)" = "$pilot_production_partner" ] ||
+    # The promotion names the report it follows, by its digest.
+    pilot_reviewed=$(post "environments/test/flows/$pilot_flow_id/promotion/check" '{}' | field digest)
+    [ "$(post "environments/test/flows/$pilot_flow_id/promotion" "{\"reviewed\":\"$pilot_reviewed\"}" | field flow.partnerId)" = "$pilot_production_partner" ] ||
       pilot_fail "The promoted flow is not of the production partner"
   done
   pilot_test_before=$(pilot_count "m.environment_id = 1")
