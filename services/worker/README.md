@@ -200,8 +200,7 @@ in the transaction that ends the delivery job. `createEventHandler` applies it:
 ## Acknowledgements (CONTRL)
 
 What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
-messages). A CONTRL from a partner is a message of its own, which the intake sends with a
-`message.parse` job, as any file: the worker knows it by its UNH.
+messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
 
 - it answers for its own partner: the partner of the message, as the intake gave it (that of the
   endpoint it came through). The sender (UNB) of each of its interchanges must be one of that

@@ -254,7 +254,8 @@ throughput against the number of replicas is the work of the scaling and failure
 - The archive is a directory, read and written with the `FilesystemArchive` of
   [`@libredi/archive`](../packages/archive/README.md) (`services/translator/src/archive.ts`
   opens it at the first call), so that one volume serves the translator, the api, the worker and the
-  connectors. The S3 backend of the package cannot be chosen here yet.
+  connectors. The S3 backend of the package cannot be chosen here yet, and Compose does not give
+  the translator its volume yet.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
 - A volume that hangs is answered with a 503 after `TRANSLATOR_ARCHIVE_TIMEOUT_MS`, but Node.js
   cannot give up a call to a disk: it counts in `TRANSLATOR_MAX_IN_FLIGHT` until it ends, calls

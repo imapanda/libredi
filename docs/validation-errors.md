@@ -460,7 +460,7 @@ partner says which of them it uses.
 ## Refused before the checks
 
 The worker gives these codes to a file it refuses before it processes it. The message fails at
-`received` or `parsed`, and nothing of the file is mapped.
+`received` and nothing reads its documents.
 
 ### `SENDER_NOT_PARTNER`
 

@@ -103,7 +103,7 @@ envelope, which is checked without a registry). \`expected\` and \`found\` are s
 const PIPELINE = `## Refused before the checks
 
 The worker gives these codes to a file it refuses before it processes it. The message fails at
-\`received\` or \`parsed\`, and nothing of the file is mapped.
+\`received\` and nothing reads its documents.
 
 ### \`SENDER_NOT_PARTNER\`
 
