@@ -86,6 +86,8 @@ updates:
       - /infra/postgres
       - /infra/caddy
       - /infra/as2-gateway
+      # The images that run in the builds of images.yml: BuildKit, the SBOM scanner, cosign.
+      - /.github/build-tools
     schedule:
       interval: weekly
       day: monday

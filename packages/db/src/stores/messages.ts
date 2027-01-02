@@ -1,5 +1,5 @@
 import { bigintId, type SqlClient } from "./client.ts";
-import { recordableError } from "./errors.ts";
+import { recordable, recordableError } from "./errors.ts";
 
 /*
  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
@@ -79,6 +79,27 @@ export interface InterchangeKey {
 export interface RepeatedInterchange {
   readonly position: number;
   readonly originalMessageId: string;
+}
+
+/** An acknowledgement (CONTRL) written for an interchange received, as it goes to the connectors. */
+export interface AcknowledgementSentRecord {
+  readonly sha256: string;
+  readonly size: number;
+  readonly name: string;
+  /** The interchange answered: its place in the file, from 1, and its reference (UNB 0020). */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected";
+  /** The control reference of the CONTRL itself. */
+  readonly reference: string;
+}
+
+/** What a partner's CONTRL says of an outbound message it was matched with. */
+export interface AcknowledgementReceivedRecord {
+  readonly messageId: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /** False when it says the contrary of the answer the message has, which stays. */
+  readonly applied: boolean;
 }
 
 export interface SentInterchangeRecord {
@@ -333,14 +354,88 @@ export class PgMessageStore {
     }));
   }
 
-  async setSent(client: SqlClient, id: string, sent: SentInterchangeRecord): Promise<void> {
-    await client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6)", [
+  /**
+   * The interchange an outbound message sent, and whether it asked its partner for a CONTRL
+   * (undefined: not known, and a person is told when none comes).
+   */
+  async setSent(
+    client: SqlClient,
+    id: string,
+    sent: SentInterchangeRecord,
+    acknowledgementRequested?: boolean,
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6, $7)", [
       id,
       sent.sender,
       sent.senderQualifier ?? "",
       sent.recipient,
       sent.recipientQualifier ?? "",
       sent.reference,
+      acknowledgementRequested ?? null,
+    ]);
+  }
+
+  /** The CONTRLs written for an inbound message, recorded as they are handed to the connectors. */
+  async recordAcknowledgementsSent(
+    client: SqlClient,
+    id: string,
+    acknowledgements: readonly AcknowledgementSentRecord[],
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_acknowledgements_sent($1, $2::jsonb)", [
+      id,
+      JSON.stringify(
+        acknowledgements.map((given) => ({
+          sha256: given.sha256,
+          size: given.size,
+          fileName: given.name,
+          position: given.position,
+          // As the file gives it, which may be refused for it: cut and cleaned, as an error is.
+          interchangeReference: recordable(given.interchange, 35),
+          outcome: given.outcome,
+          controlReference: given.reference,
+        })),
+      ),
+    ]);
+  }
+
+  /**
+   * What the connectors say of the delivery of a file that is not an output of the message: false
+   * when it is not one of its acknowledgements either.
+   */
+  async acknowledgementResult(
+    client: SqlClient,
+    id: string,
+    result: {
+      readonly sha256: string;
+      readonly at: Date;
+      /** Why it was not delivered; undefined: it was. */
+      readonly error?: { readonly code: string; readonly message: string };
+    },
+  ): Promise<boolean> {
+    const [row] = (
+      await client.query<{ known: boolean }>(
+        "SELECT api.worker_acknowledgement_result($1, $2, $3, $4, $5::jsonb) AS known",
+        [
+          id,
+          result.sha256,
+          result.error === undefined,
+          result.at,
+          result.error === undefined ? null : JSON.stringify(recordableError(result.error)),
+        ],
+      )
+    ).rows;
+    return row?.known === true;
+  }
+
+  /** What the CONTRL of the message `contrlId` says of the outbound messages it was matched with. */
+  async recordAcknowledgementsReceived(
+    client: SqlClient,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceivedRecord[],
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_acknowledgements_received($1, $2::jsonb)", [
+      contrlId,
+      JSON.stringify(acknowledgements),
     ]);
   }
 

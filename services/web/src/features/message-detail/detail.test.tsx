@@ -202,7 +202,7 @@ describe("the detail page of a message", () => {
     await user.click(screen.getByRole("tab", { name: "Documents" }));
     const panel = screen.getByRole("tabpanel", { name: "Documents" });
     // One document: open at once.
-    expect(within(panel).getByText("Document 1 (ORDERS D.96A, reference 1)")).toBeTruthy();
+    expect(within(panel).getByText("Document 1 (order, ORDERS D.96A, reference 1)")).toBeTruthy();
     const edifact = await within(panel).findByRole("region", {
       name: "EDIFACT message, read from the file",
     });

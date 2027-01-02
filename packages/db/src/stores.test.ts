@@ -696,6 +696,130 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       ).toEqual([]);
     });
 
+    it("keeps since when the CONTRL an interchange asked for is awaited, while it is (#653)", async () => {
+      const since = async (id: string) =>
+        (
+          await pool.query(
+            "SELECT acknowledgement_requested AS asked, acknowledgement_awaited_since AS since FROM api.interchanges WHERE message_id = $1",
+            [id],
+          )
+        ).rows[0] as { asked: boolean | null; since: Date | null };
+      const sent = async (reference: string, asks?: boolean) => {
+        const id = await message("outbound");
+        await as("libredi_worker", async (client) => {
+          const parties = { sender: "9520000000035", recipient: "9520000000011" };
+          for (const [from, to] of [
+            ["received", "parsed"],
+            ["parsed", "validated"],
+            ["validated", "mapped"],
+          ] as const) {
+            await store.record(client, id, move(from, to));
+          }
+          await store.setSent(client, id, { reference, ...parties }, asks);
+        });
+        expect(await since(id)).toEqual({ asked: asks ?? null, since: null });
+        await as("libredi_worker", (client) =>
+          store.record(client, id, move("mapped", "delivered")),
+        );
+        return id;
+      };
+      const asked = await sent("IC000971", true);
+      const { rows } = await pool.query(
+        "SELECT max(at) AS at FROM api.transitions WHERE message_id = $1",
+        [asked],
+      );
+      expect((await since(asked)).since).toEqual(rows[0]?.at);
+      const error = { code: "CONTRL_REJECTED", message: "no" };
+      await as("libredi_worker", (client) =>
+        store.record(client, asked, { ...move("delivered", "failed"), error }),
+      );
+      expect((await since(asked)).since).toBeNull();
+      // A late delivery, from the dead-letter queue: awaited again.
+      await as("libredi_worker", (client) =>
+        store.record(client, asked, move("failed", "delivered")),
+      );
+      expect((await since(asked)).since).not.toBeNull();
+      await as("libredi_worker", (client) =>
+        store.record(client, asked, move("delivered", "acknowledged")),
+      );
+      expect((await since(asked)).since).toBeNull();
+      expect((await since(await sent("IC000972", false))).since).toBeNull();
+      // A worker of the previous version, during a rolling upgrade, gives six arguments.
+      const older = await message("outbound");
+      await as("libredi_worker", (client) =>
+        client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6)", [
+          older,
+          "9520000000035",
+          "",
+          "9520000000011",
+          "",
+          "IC000973",
+        ]),
+      );
+      expect(await since(older)).toEqual({ asked: null, since: null });
+    });
+
+    it("records an acknowledgement received for the messages of its partner only", async () => {
+      const sent = await message("outbound");
+      await as("libredi_worker", (client) =>
+        store.setSent(
+          client,
+          sent,
+          { reference: "IC000981", sender: "9520000000035", recipient: "9520000000011" },
+          true,
+        ),
+      );
+      const contrl = await message("inbound");
+      const record = (from: string, to: string) =>
+        as("libredi_worker", (client) =>
+          store.recordAcknowledgementsReceived(client, from, [
+            { messageId: to, outcome: "accepted", applied: true },
+          ]),
+        );
+      await record(contrl, sent);
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Retail of another CONTRL') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      const { rows } = await pool.query(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+          SELECT environment_id, 'inbound', $2, file_sha256 FROM api.messages WHERE id = $1 RETURNING id`,
+        [contrl, other],
+      );
+      await expect(record(rows[0]?.id, sent)).rejects.toThrow("was not sent to its partner");
+      // Nor for a message received, nor by a message that was sent.
+      await expect(record(contrl, contrl)).rejects.toThrow("was not sent to its partner");
+      await expect(record(sent, sent)).rejects.toThrow("was not sent to its partner");
+      await expect(
+        as("libredi_worker", (client) =>
+          store.recordAcknowledgementsSent(client, sent, [
+            {
+              sha256: hex("a contrl"),
+              size: 1,
+              name: "1.contrl.edi",
+              position: 1,
+              interchange: "IC000981",
+              outcome: "accepted",
+              reference: "1",
+            },
+          ]),
+        ),
+      ).rejects.toThrow(`no inbound message ${sent}`);
+      const count = await one(
+        "SELECT count(*)::int AS id FROM api.acknowledgements WHERE message_id = $1",
+        [sent],
+      );
+      expect(count.id).toBe(1);
+      // The worker reads and writes the table through its functions only.
+      await expect(
+        as("libredi_worker", (client) => client.query("SELECT 1 FROM api.acknowledgements")),
+      ).rejects.toThrow(/permission denied/);
+    });
+
     it("finds only the interchanges a CONTRL of a partner names, sent to that partner, in one query (#426)", async () => {
       // A second partner, with its own flow.
       const other = Number(

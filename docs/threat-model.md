@@ -273,9 +273,10 @@ On `main`:
   allowed, actions pinned by commit, signed commits and DCO, required checks and linear history on
   `main`, secret scanning with push protection, review rules for pull requests from outside
   (#438). The published images are built on native runners, signed with cosign (keyless) and
-  attested with their provenance and an SBOM per architecture (#429); an installation pulls those
-  of a release by its version (#434, [install](install.md)), and `cosign verify` or
-  `gh attestation verify` check them ([CI/CD](ci-cd.md)).
+  attested with their provenance and an SBOM per architecture (#429), by a BuildKit and an SBOM
+  scanner pinned by digest (#601); an installation checks the signature of the files and of every
+  image of a release, and runs the digests it checked (#434, #603,
+  [install](install.md#signatures)).
 - **No real partner data in the repository**: fictitious samples only, by rule and by review, and a
   guard in CI that keeps UN/EDIFACT directories and registries out of Git (ADR 7).
 
@@ -385,7 +386,7 @@ without a gap has none known today. What is said of AS2 holds when it is switche
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429) | `install.sh` checks the signature of the release's files, not of the images it runs (#603): check them by hand ([verifying an image](ci-cd.md#verifying-an-image)); the images are built with a BuildKit and an SBOM scanner taken by tag (#601) |
+| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429), and checked by `install.sh`, which runs them by digest (#603) | |
 | T | A third-party component of a gateway is weak or abandoned | SFTPGo pinned by digest; OpenAS2 in its own container, without a database nor a way out, our own image built from a tagged commit and run against four other implementations at each change, the AS2 test partner as a fallback (ADR 13). If a message took the AS2 gateway over: no database, no Internet, no volume but the two it shares, where the connectors read files only, follow no link and check the digest of each content; the relay sends to the address of an endpoint and nowhere else | It would have the AS2 private keys in use, could forge receipts and received files, and reaches the proxies and the metrics of the connectors. There it can choose the address it is counted under while `LIBREDI_TRUSTED_PROXIES` holds private ranges, the default |
 | T | A malicious pull request | Required checks, DCO, signed commits, zizmor and `check-workflows.sh` on the workflows, no `pull_request_target`, the review rules for pull requests from outside and the sensitive paths in `CODEOWNERS` (#403) | A second maintainer, so that a code owner's approval can be required |
 | I | Secrets or real partner data committed | Fictitious samples only, derived-data guard, secret scanning with push protection | |
