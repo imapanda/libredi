@@ -19,7 +19,7 @@ described by [`retention.schema.json`](retention.schema.json) (JSON Schema 2020-
 | --- | --- |
 | `environments` | One entry per environment, by name (`production`, `test`...) |
 | `default` | The retention of a file whose document type is not listed, or that has none (an acknowledgement, a file that could not be read) |
-| `documents` | The retention by canonical document type: `order`, `orderResponse`, `despatchAdvice`, `invoice` |
+| `documents` | The retention by canonical document type, such as `invoice` ([all of them](#the-messages-of-each-document-type)) |
 
 A duration is an ISO 8601 duration in whole years, months or days (`P10Y`, `P18M`, `P90D`),
 counted on the calendar in UTC from the moment the file was archived.
@@ -41,12 +41,27 @@ counted on the calendar in UTC from the moment the file was archived.
   its retention until `LIBREDI_RETENTION_APPLY=on`
   ([operations](../../docs/operations.md#retention)).
 - **What goes is the message.** A record is a message: its retention counts from when it was
-  received, by the type of its messages (`ORDERS` and `850` are `order`, `ORDRSP` and `855`
-  `orderResponse`, `DESADV` and `856` `despatchAdvice`, `INVOIC` and `810` `invoice`), the longest
-  when it has several. A message past its retention goes from the database with its history, and
-  its files go when no other message refers to them. A message on legal hold
+  received, by the [document type of its messages](#the-messages-of-each-document-type), the
+  longest when it has several. A message past its retention goes from the database with its
+  history, and its files go when no other message refers to them. A message on legal hold
   (`api.messages.legal_hold`) stays, and so does one still in progress; a failed or delivered one
   goes 30 days after its retention. The audit log stays.
 - **A floor in the database**, which only its owner sets (`api.retention_floors`): a retention
   under it is refused, whatever the policy says. Without one, 6 years in a production environment,
   a day elsewhere.
+
+## The messages of each document type
+
+The database knows the type of a message, in EDIFACT or in X12; a policy names the
+[canonical document](../canonical/README.md) it stands for.
+
+| Document type | EDIFACT | X12 |
+| --- | --- | --- |
+| `order` | `ORDERS` | `850` |
+| `orderResponse` | `ORDRSP` | `855` |
+| `despatchAdvice` | `DESADV` | `856` |
+| `invoice` | `INVOIC` | `810` |
+| `receivingAdvice` | `RECADV` | `861` |
+| `orderChange` | `ORDCHG` | `860` |
+
+The worker warns of a document type that is not in this table: its messages take the default.
