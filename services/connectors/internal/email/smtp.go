@@ -35,7 +35,7 @@ func (c SMTPConfig) Validate() error {
 	if addressErr := CheckAddress(c.From); addressErr != nil {
 		err = errors.Join(err, fmt.Errorf("smtp %s: from: %w", c.Host, addressErr))
 	}
-	if c.User != "" && c.Password.IsZero() {
+	if c.User != "" && c.Password.IsZero() && c.OAuth2 == nil {
 		err = errors.Join(err, fmt.Errorf("smtp %s: user needs a password", c.Host))
 	}
 	return err
@@ -98,6 +98,7 @@ type Sender struct {
 	Archive  archive.Archive
 	Retry    retry.Policy // zero value means retry.Default
 	password string
+	tokens   *tokens       // instead of the password, with OAuth2
 	answer   time.Duration // the wait for the answer to the end of a mail; finalAnswer when zero
 }
 
@@ -124,6 +125,12 @@ func NewSender(c SMTPConfig, getenv func(string) string, a archive.Archive) (*Se
 			return nil, err
 		}
 		s.password = string(pw)
+	}
+	if c.OAuth2 != nil {
+		var err error
+		if s.tokens, err = newTokens(*c.OAuth2, getenv); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -303,7 +310,7 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	defer untilTheEnd()
 	// What the server says is held whole, and one mail takes a few replies. The limit is around conn,
 	// whose waits and failed writes are looked at below.
-	client, err := s.connect(replies.Limit(conn, replies.Reply))
+	client, err := s.connect(tries, replies.Limit(conn, replies.Reply))
 	if err != nil {
 		_ = conn.Close()
 		return err
@@ -373,7 +380,7 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 }
 
 // connect greets the server, starts TLS and logs in, as the configuration says.
-func (s *Sender) connect(conn net.Conn) (*smtp.Client, error) {
+func (s *Sender) connect(ctx context.Context, conn net.Conn) (*smtp.Client, error) {
 	c := s.Config
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
@@ -401,7 +408,19 @@ func (s *Sender) connect(conn net.Conn) (*smtp.Client, error) {
 		return nil, retry.Permanent(fmt.Errorf("%w: it offers none", ErrLogin))
 	}
 	var login sasl.Client
+	var token string
+	fresh := true
 	switch {
+	case s.tokens != nil && !client.SupportsAuth(mechanismXOAUTH2):
+		return nil, retry.Permanent(fmt.Errorf("%w: it takes no token (XOAUTH2)", ErrLogin))
+	case s.tokens != nil:
+		if token, fresh, err = s.tokens.get(ctx); err != nil {
+			if errors.As(err, new(tokenRefused)) {
+				return nil, retry.Permanent(fmt.Errorf("%w: %w", ErrLogin, err))
+			}
+			return nil, err
+		}
+		login = xoauth2{c.User, token}
 	case client.SupportsAuth(sasl.Plain):
 		login = sasl.NewPlainClient("", c.User, s.password)
 	case client.SupportsAuth(sasl.Login): // all that some servers offer
@@ -413,6 +432,13 @@ func (s *Sender) connect(conn net.Conn) (*smtp.Client, error) {
 		var refused *smtp.SMTPError
 		// RFC 4954, section 6: the user or the password, or this way to give them.
 		if errors.As(err, &refused) && (refused.Code == 535 || refused.Code == 534 || refused.Code == 538) {
+			if token != "" {
+				s.tokens.forget(token)
+			}
+			if !fresh {
+				// A token can be taken back before its end: the next try has a new one.
+				return nil, errors.New("the mail server refused a token it took before")
+			}
 			return nil, fmt.Errorf("%w: %w", ErrLogin, err)
 		}
 		return nil, err

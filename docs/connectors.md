@@ -350,7 +350,9 @@ The check relies on that server, which must do four things:
   signature), as the RFC asks. OpenDKIM does not for `header.i`, so Libredi refuses a mail whose
   signatures hold anything but plain addresses, domains and names;
 - write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
-  `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
+  `AuthservIDWithJobID`). For a server that writes no id at all, as Microsoft 365, set
+  `"authServId": "none"`: its headers are then the ones without an id at the top of the mail. Set it
+  for no other reason.
 
 Either of the first two keeps out the headers a sender wrote; a server that does neither for some
 mail lets one of them be the topmost. Check both: each protects when the other fails, for example
@@ -563,6 +565,57 @@ mail server had just taken it.
 
 A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
 `REJECTED` for the rest.
+
+### Mail servers that take a token instead of a password
+
+Microsoft 365 takes no password over IMAP any more, in any tenant, and plans to stop taking one over
+SMTP
+([Microsoft](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online)).
+An `imap` or `smtp` endpoint has `oauth2` instead of `password` for such a server. The connectors ask
+for a token in their own name, without a person (the client credentials grant of OAuth 2.0), and give
+it to the mail server with XOAUTH2:
+
+```json
+{
+  "name": "partner-mail",
+  "kind": "imap",
+  "imap": {
+    "host": "outlook.office365.com",
+    "user": "edi@company.example",
+    "oauth2": {
+      "tokenUrl": "https://login.microsoftonline.com/<tenant id>/oauth2/v2.0/token",
+      "clientId": "<application id>",
+      "clientSecret": { "file": "/run/secrets/mail_client_secret" },
+      "scope": "https://outlook.office365.com/.default"
+    },
+    "allowedSenders": ["@partner.example"],
+    "authServId": "none",
+    "errorMailbox": "Errors"
+  },
+  "poll": { "interval": "1m" }
+}
+```
+
+To send, the same `oauth2` goes in the `smtp` section, with `smtp.office365.com` and the address of
+the mailbox as `user` and in `from`. On the side of Microsoft 365, as
+[its documentation](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
+describes:
+
+1. Register an application in Microsoft Entra, with a client secret, and give it the application
+   permissions of Office 365 Exchange Online that it needs, `IMAP.AccessAsApp` to read and
+   `SMTP.SendAsApp` to send; an administrator consents to them.
+2. In Exchange Online PowerShell, register its service principal (`New-ServicePrincipal`, with the
+   object id of the *enterprise application*), and give it that one mailbox
+   (`Add-MailboxPermission -AccessRights FullAccess`, and `Add-RecipientPermission` to send as it).
+   Without this step the login is refused; given more mailboxes, the secret opens them all.
+3. Note the day the client secret ends: the connectors read it at start, so put the new one in place
+   and restart them before.
+
+A token is kept until five minutes before its end, and asked for again when the mail server refuses
+it. When the token server refuses the client (`invalid_client`, `unauthorized_client`), a mailbox says
+so at each poll and goes on trying, less and less often, up to once an hour; a delivery fails with
+`AUTHENTICATION_FAILED`. The token server is a destination like the others
+([below](#outbound-destinations)). The connection test does not know `oauth2` yet (#944).
 
 ## Outbound destinations
 

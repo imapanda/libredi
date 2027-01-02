@@ -49,7 +49,8 @@ type IMAPConfig struct {
 	// off and takes the From header as it is, for a mailbox that only a trusted relay
 	// writes to; the service warns about it when it starts.
 	RequireAuthentication string `json:"requireAuthentication,omitempty"`
-	// AuthServID is the authserv-id the receiving mail server writes at the start of its
+	// AuthServID is NoAuthServID for a server that writes none. Otherwise it is the authserv-id the
+	// receiving mail server writes at the start of its
 	// Authentication-Results headers (often its host name); required unless
 	// RequireAuthentication is "none". Only its own headers at the top of the mail count
 	// (Authenticated says which): the receiving server must report the check for every mail,
@@ -211,6 +212,7 @@ type Poller struct {
 	Leases   lease.Leaser
 	Owner    string
 	password string
+	tokens   *tokens // instead of the password, with OAuth2
 
 	// What is remembered of messages from one poll to the next, by their UIDs, which hold while the
 	// mailbox keeps its UIDVALIDITY. PollOnce is not called concurrently (Run calls it in turn).
@@ -246,11 +248,34 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 	if err := errors.Join(c.Validate(), c.SenderCheck()); err != nil {
 		return nil, err
 	}
+	p := &Poller{Endpoint: endpoint, Config: c}
+	if c.OAuth2 != nil {
+		var err error
+		p.tokens, err = newTokens(*c.OAuth2, getenv)
+		return p, err
+	}
 	pw, err := c.Password.Resolve(getenv)
 	if err != nil {
 		return nil, err
 	}
-	return &Poller{Endpoint: endpoint, Config: c, password: string(pw)}, nil
+	p.password = string(pw)
+	return p, nil
+}
+
+// login gives the server the password, or a token. A token refused is not kept: another is asked for at
+// the next poll.
+func (p *Poller) login(ctx context.Context, client *imapclient.Client) error {
+	if p.tokens == nil {
+		return client.Login(p.Config.User, p.password).Wait()
+	}
+	token, _, err := p.tokens.get(ctx)
+	if err != nil {
+		return err
+	}
+	if err = client.Authenticate(xoauth2{p.Config.User, token}); err != nil {
+		p.tokens.forget(token)
+	}
+	return err
 }
 
 // PollOnce processes the unseen messages under the mailbox lease. It returns
@@ -408,10 +433,14 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		_ = conn.Close()
 		_ = client.Close()
 	}()
-	switch err := client.Login(c.User, p.password).Wait(); {
+	switch err := p.login(ctx, client); {
 	case err != nil && run.loggedIn:
 		// The password is good: the server has enough of our connections.
 		return false, loginFailed{fmt.Errorf("imap %s: login again: %w", c.Host, err)}
+	case err != nil && p.tokens != nil:
+		// No account is locked by a token refused, and the next one may be good: the mailbox is tried
+		// again, less and less often (loginBackoff), while every poll says what is wrong.
+		return false, loginFailed{fmt.Errorf("imap %s: login: %w", c.Host, err)}
 	case err != nil:
 		return false, loginError(c.Host, err)
 	}

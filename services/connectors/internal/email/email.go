@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
@@ -37,6 +38,7 @@ type Server struct {
 	Port     int             `json:"port,omitempty"` // default of the protocol and mode when zero
 	User     string          `json:"user,omitempty"`
 	Password secret.Ref      `json:"password,omitzero"`
+	OAuth2   *OAuth2         `json:"oauth2,omitempty"` // instead of a password, for a server that takes none
 	TLS      string          `json:"tls,omitempty"`    // implicit (IMAP default), starttls (SMTP default) or none
 	CAFile   string          `json:"caFile,omitempty"` // PEM bundle for a private CA; system roots otherwise
 	Timeout  config.Duration `json:"timeout,omitempty"`
@@ -53,14 +55,23 @@ func (s Server) validate(protocol string, needUser bool) error {
 	switch s.TLS {
 	case "", TLSImplicit, TLSStartTLS:
 	case TLSNone:
-		if !s.Password.IsZero() {
+		if !s.Password.IsZero() || s.OAuth2 != nil {
 			errs = append(errs, errors.New("a password needs TLS"))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("tls must be implicit, starttls or none, got %q", s.TLS))
 	}
-	if needUser && (s.User == "" || s.Password.IsZero()) {
-		errs = append(errs, errors.New("user and password are required"))
+	if needUser && (s.User == "" || s.Password.IsZero() && s.OAuth2 == nil) {
+		errs = append(errs, errors.New("user and password are required (or oauth2 instead of the password)"))
+	}
+	if s.OAuth2 != nil {
+		if !s.Password.IsZero() {
+			errs = append(errs, errors.New("password and oauth2 are two ways to log in: give one"))
+		}
+		if s.User == "" || strings.ContainsFunc(s.User, unicode.IsControl) {
+			errs = append(errs, errors.New("oauth2 needs user, the address of the mailbox"))
+		}
+		errs = append(errs, s.OAuth2.validate())
 	}
 	if !s.Password.IsZero() {
 		errs = append(errs, s.Password.Validate())
