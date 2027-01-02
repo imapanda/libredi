@@ -387,10 +387,8 @@ const fixturesOf = (document: Document): number =>
   Array.isArray(document["fixtures"]) ? document["fixtures"].length : 0;
 
 /** A version as the list gives it: what it has of its document is its SHA-256. */
-type Version = Pick<
-  Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number],
-  "mappingId" | "version" | "status" | "sha256"
->;
+type Listed = Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number];
+type Version = Pick<Listed, "mappingId" | "version" | "status" | "sha256">;
 type Reader = Pick<LibrediApi, "getMappingVersion">;
 
 /** A document can take 5 MiB: each is read on its own, when it is needed. */

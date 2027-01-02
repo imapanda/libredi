@@ -182,7 +182,7 @@ export function registerAlertTools(tools: Toolbox): void {
     name: "get_alert_settings",
     title: "Read the alert settings",
     description:
-      "Gives what alerts in one environment (failed messages, messages stuck in a step, missing acknowledgements, with their delays) and where alerts go. Use it to explain why an alert came or did not. No secret is given, and of a webhook only where it goes. `savedAt` is null when nothing was saved: the worker then alerts from its file.",
+      "Gives what alerts in one environment (failed messages, messages stuck in a step, missing acknowledgements, with their delays) and where alerts go. Use it to explain why an alert came or did not. No secret is given, of a webhook only where it goes, and the addresses of the mails to an admin only. `savedAt` is null when nothing was saved: the worker then alerts from its file.",
     input: { environment },
     run: async (input, api) => {
       const settings = await api.getAlertSettings({ params: { environment: input.environment } });

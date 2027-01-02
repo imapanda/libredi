@@ -252,7 +252,7 @@ endpoint.
   - the endpoint or its partner turned off in the api by an administrator
     ([operations](operations.md#what-is-turned-off-takes-no-file)): the log warns with
     `INTAKE_TURNED_OFF`, `libredi_connector_intake_turned_off_total` counts them, and nothing
-    alerts;
+    alerts: a poll that meets nothing else counts as a clean one;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
