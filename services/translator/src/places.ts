@@ -4,7 +4,7 @@ export interface Ask {
   readonly key: string;
   /** What it is expected to cost, in milliseconds of a worker. */
   readonly cost: number;
-  /** It may hold a worker for long: such documents never have every worker at once. */
+  /** It may hold a worker for long: such documents never have every worker while small ones come. */
   readonly large: boolean;
 }
 

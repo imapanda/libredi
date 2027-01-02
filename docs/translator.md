@@ -191,6 +191,7 @@ again later. Where that is every morning, more workers or more replicas shorten 
 | A small document waits at most for | With 2 workers and the default limits |
 | --- | --- |
 | the documents that had their place before it: one in each worker, one behind it | about 3 s if all of them run to the time limit, a few milliseconds otherwise |
+| the first large one to end, when it is the first small one for 10 s | its time, which follows its size: 2.6 s for 20,000 lines, 8 s for 8 MiB |
 
 **What is kept between calls.** Each worker keeps the mappings it used last, two million characters
 of them: several hundred partners. What takes time and memory in a mapping is its expressions, each
