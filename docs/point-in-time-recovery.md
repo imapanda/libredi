@@ -46,7 +46,11 @@ These are measured, on the [figures](#measured) below; they hold while the three
   the new files. A recovery replays only what the signer's key vouches for, checks each file as it
   reads it, and says when a signed file is missing. The folder itself is trusted as the machine is:
   whoever can write in it is taken for PostgreSQL. So it is a disk of this machine, or a network
-  folder that only this machine can write in; the bucket is where others may write.
+  folder that only this machine can write in; the bucket is where others may write. And a signature
+  says that this server wrote a file, not that the server was sound when it did: after an intrusion,
+  recover to before it.
+- **In clear in the repository**: names and dates, positions in the log, the hash of each file before
+  it was encrypted. Nothing of the database: these are signed, not secret.
 
 ## Turn it on
 
@@ -282,7 +286,12 @@ The script writes a report, `recovery-<date>.txt`, beside `.env`. Read it before
 services:
 
 1. **What was rolled back**, from the audit log: who changed what since. Do again what you want to
-   keep. An API client that was given a token since needs another one.
+   keep, first of all what closed a door:
+   - a partner or an endpoint that was turned off since is **on again**;
+   - the secret of an endpoint that was replaced since is the one of before. If it is sealed to a key
+     that is no longer in `.env`, the connectors do not start: store the secret again, or give back
+     the key for the time of it;
+   - an API client that was given a token since needs another one.
 2. **What needs a person**: messages whose partner was made since, and is gone; messages that are back
    and may have been processed; a file that was deleted, and sent again since.
 3. **[Files that no message names](#files-that-no-message-names)**.
