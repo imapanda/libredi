@@ -10,6 +10,7 @@ import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
+import { PartnerNumbering } from "./PartnerNumbering.tsx";
 
 type Partner = Components["schemas"]["Partner"];
 type Identifier = Components["schemas"]["PartnerIdentifier"];
@@ -69,6 +70,9 @@ export function PartnersPage() {
           partner={editing === "new" ? undefined : editing}
           onDone={() => setEditing(undefined)}
         />
+      )}
+      {admin && editing !== undefined && editing !== "new" && (
+        <PartnerNumbering key={editing.id} environment={environment} partner={editing} />
       )}
       {partners.isPending ? (
         <p role="status">{t("partners.loading")}</p>
