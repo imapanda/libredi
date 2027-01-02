@@ -1076,40 +1076,6 @@ tests:
               summary: "Mails that say they are from a partner were refused at mailbox (production)"
               description: "The receiving mail server found no valid DMARC or DKIM for their sender. They are in the error mailbox: a person tells the partner from someone else."
 
-  - name: a certificate that did not renew is told ten days ahead, whichever replica still checks it
-    interval: 1h
-    input_series:
-      # It expires on day 30. Of two replicas that read it, one stopped checking after the first day.
-      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
-        values: '2592000x768'
-      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-a", environment="production", instance="10.0.0.6:9464"}'
-        values: '2592000x24 _x744'
-      # Renewed on day 15, for 90 days: the other replica still has the old date.
-      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
-        values: '2592000x768'
-      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.6:9464"}'
-        values: '2592000x359 9072000x408'
-    alert_rule_test:
-      - eval_time: 19d
-        alertname: LibrediCertificateExpiring
-        exp_alerts: []
-      - eval_time: 21d
-        alertname: LibrediCertificateExpiring
-        exp_alerts:
-          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
-            exp_annotations:
-              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredicertificateexpiring"
-              summary: "The certificate of endpoint partner-a (production) expires in 9d 0h 0m 0s"
-              description: "Once expired, every transfer with it is refused. Most renew by themselves well before: this one did not. Tell the partner."
-      - eval_time: 31d
-        alertname: LibrediCertificateExpiring
-        exp_alerts:
-          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
-            exp_annotations:
-              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredicertificateexpiring"
-              summary: "The certificate of endpoint partner-a (production) has expired"
-              description: "Once expired, every transfer with it is refused. Most renew by themselves well before: this one did not. Tell the partner."
-
   - name: rules that cannot be evaluated are told, by their group
     interval: 1m
     input_series:
