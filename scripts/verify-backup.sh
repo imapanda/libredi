@@ -257,7 +257,7 @@ fi
 # Partners pin them: a server restored without them is refused by every one.
 case "${users:-0}" in
   0) ;;
-  *) has sftpgo-keys.tar || fail "the backup has the users of the SFTP gateway ($users), and not its host keys: partners would refuse the restored server" ;;
+  *) has sftpgo-keys.tar || fail "the backup has the users of the SFTP gateway ($users), and not its host keys: partners would refuse the restored server (docs/backup.md#back-up)" ;;
 esac
 if has sftpgo-keys.tar; then
   open_file sftpgo-keys.tar | docker exec --interactive "$container" tar -tv -f - >"$work/keys" ||
@@ -346,6 +346,8 @@ if [ -n "$archived" ]; then
   # More is well: what was archived between the count and the copy.
   [ "$objects" -ge "${counted:-0}" ] ||
     fail "backup.txt counts $counted objects of the archive, and the backup has $objects: it was not copied whole"
+  [ "$objects" -eq 0 ] || [ "$referenced" -gt 0 ] ||
+    fail "the backup has $objects objects of the archive, and its database refers to none: is it the database of this archive, or one that was emptied?"
   archive_line="$objects objects, every one intact, and all $referenced the database refers to"
   verdict="the backup restores, and its archive matches its database"
 elif [ "$referenced" -eq 0 ]; then

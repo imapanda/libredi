@@ -86,7 +86,7 @@ One command, which changes nothing, for what needs a person now. For each part, 
 
 | Part | A problem when |
 | --- | --- |
-| Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
+| Services | A service of the stack is not started, or a replica is not running and healthy; one runs with a profile that `.env` does not name; `migrate` did not exit 0 |
 | Database | PostgreSQL does not answer, or no migration was applied |
 | Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
 | Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |

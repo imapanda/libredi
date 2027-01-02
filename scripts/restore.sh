@@ -344,12 +344,19 @@ admin_sql() {
 }
 # A database in use cannot be renamed, and what a service writes during a restore would stay in the
 # database that is set aside. Asked again just before the restored one takes its place.
+# A few times: a check of cron that reads the database for a second is not a service that uses it.
 nobody_connected() {
-  connected=$(admin_sql --command="SELECT coalesce(string_agg(DISTINCT usename, ', '), '') FROM pg_catalog.pg_stat_activity
-    WHERE datname IN ('libredi', 'sftpgo') AND usename IS NOT NULL AND pid <> pg_backend_pid()" </dev/null) ||
-    fail "the database does not answer: start PostgreSQL first (docker compose up --detach --wait postgres)"
-  [ -z "$connected" ] ||
-    fail "the database is in use ($connected): stop the services first (docker compose stop api worker connectors sftp-gateway)${1:-}"
+  tries=0
+  while :; do
+    connected=$(admin_sql --command="SELECT coalesce(string_agg(DISTINCT usename, ', '), '') FROM pg_catalog.pg_stat_activity
+      WHERE datname IN ('libredi', 'sftpgo') AND usename IS NOT NULL AND pid <> pg_backend_pid()" </dev/null) ||
+      fail "the database does not answer: start PostgreSQL first (docker compose up --detach --wait postgres)"
+    [ -n "$connected" ] || return 0
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || break
+    sleep 1
+  done
+  fail "the database is in use ($connected): stop the services first (docker compose stop api worker connectors sftp-gateway)${1:-}"
 }
 nobody_connected
 # A run that stopped once the databases were in place (a volume, a folder it could not write) is

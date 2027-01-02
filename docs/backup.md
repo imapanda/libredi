@@ -122,6 +122,14 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
 
+**A gateway that was tried, then given up**: when its volumes are gone and its database is not, every
+backup is made and says what it lacks, and `verify-backup.sh` refuses it as long as that database has
+partners' accounts. Drop it, if you do not run the gateway any more:
+
+```bash
+docker compose exec postgres dropdb --username=libredi sftpgo
+```
+
 ## Verify
 
 ```bash

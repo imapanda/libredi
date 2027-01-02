@@ -122,7 +122,8 @@ that only you read, [restore](backup.md#restore), and then:
 | Its file | After the restore |
 | --- | --- |
 | `database-passwords` | Nothing to do, on a new volume: PostgreSQL starts with the passwords of `.env` |
-| `connectors-token` | The backup does not know the new token. Put the old one, after `# old SECRET=`, back in the file of the connectors' token (`intake.token.file` of `connectors.json`), and restart the connectors |
+| `connectors-token` | A backup made before the rotation does not know the new token. Put the old one, after `# old SECRET=`, back in the file of the connectors' token (`intake.token.file` of `connectors.json`), and restart the connectors. `scripts/diagnose.sh` says whether the api takes it: if not, the backup was made during the rotation, and knows the new one, after `SECRET=` |
+| `sftp-host-keys` | When the gateway's volume was restored too, nothing is prepared in it any more: begin again with `--prepare`. Otherwise, as the others |
 | `sealing-keys-finish` | What is stored is sealed to the old keys again. Put those you kept back in `LIBREDI_SEAL_PRIVATE_KEYS`, after the one in use, before you start the services |
 | The others | Move the file back, and run the same command again: it goes on |
 

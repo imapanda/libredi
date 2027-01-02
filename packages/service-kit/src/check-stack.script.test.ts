@@ -175,10 +175,10 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     const gateway = (state: string) => ({ STUB_PS: `${HEALTHY["STUB_PS"]}\n${state}` });
     const well = check([], gateway("sftp-gateway|running|healthy|0"));
     expect(well.out).toContain(
-      "note     sftp-gateway was started with the profile sftp, which .env does not name",
+      "PROBLEM  sftp-gateway was started with the profile sftp, which .env does not name",
     );
     expect(well.out).toContain("ok       sftp-gateway: 1 running, healthy");
-    expect(well.status).toBe(0);
+    expect(well.status).toBe(1);
     const stopped = check(["--quiet"], gateway("sftp-gateway|exited||0"));
     expect(stopped.status).toBe(1);
     expect(stopped.out).toContain(

@@ -121,7 +121,7 @@ for service in $(printf '%s\n' "$states" | cut -d'|' -f1 | sort -u); do
   ! printf '%s\n' "$services" | grep -qxF -e "$service" || continue
   case "$service" in sftp-gateway) profile=sftp ;; proxy-tls) profile=tls ;; *) profile="" ;; esac
   if [ -n "$profile" ]; then
-    note "$service was started with the profile $profile, which .env does not name: \`docker compose up\` and an upgrade leave it as it is. Set COMPOSE_PROFILES in .env"
+    problem "$service was started with the profile $profile, which .env does not name: \`docker compose up\` and an upgrade leave it as it is. Set COMPOSE_PROFILES in .env"
     services="$services
 $service"
   else

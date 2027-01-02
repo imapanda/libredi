@@ -133,7 +133,11 @@ case "$*" in
   *"FROM api_keys"*|*"FROM admins"*) ;;
   # Asked twice: before anything changes, and before the restored database takes its place.
   *--command*pg_stat_activity*)
-    if grep -q pg_restore "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
+    if grep -q pg_restore "$DOCKER_LOG"; then
+      # One that passes is gone the third time.
+      [ -n "$STUB_CONNECTED_LATER" ] || [ "$(grep -c pg_stat_activity "$DOCKER_LOG")" -gt 3 ] || echo "$STUB_PASSING"
+      echo "$STUB_CONNECTED_LATER"
+    else echo "$STUB_CONNECTED"; fi ;;
   *--command*libredi_before_*pg_tables*) ;;
   *--command*datname*libredi_before_*) echo "\${STUB_RENAMED:-0}" ;;
   # After the checks of the files, and before any of them is restored.
@@ -174,6 +178,7 @@ exit 0
           DOCKER_LOG: log,
           STUB_CONNECTED: "",
           STUB_CONNECTED_LATER: "",
+          STUB_PASSING: "",
           STUB_RESTORE_FAILS: "",
           STUB_RENAME_FAILS: "",
           STUB_VOLUME_FAILS: "",
@@ -480,6 +485,12 @@ exit 0
       "a service was started meanwhile, and the databases are as they were",
     );
     expect(result.log).not.toContain("RENAME");
+  });
+
+  it("waits for a check of cron that reads the database, when it ends", () => {
+    const result = restore(["--no-advance", "--yes"], { STUB_PASSING: "libredi" });
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.log).toContain("RENAME");
   });
 
   it("knows that it is done when only the answer of the renames was lost", () => {
