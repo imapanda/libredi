@@ -58,8 +58,9 @@ describe("directoryArchive", () => {
     const blocker = join(root, "blocker");
     writeFileSync(blocker, "not a directory");
     const archive = directoryArchive(join(blocker, "archive"));
-    await expect(archive.put(bytes("x"))).rejects.toMatchObject({ code: "ENOTDIR" });
-    await expect(archive.get(EMPTY)).rejects.toMatchObject({ code: "ENOTDIR" });
+    const unavailable = { code: "UNAVAILABLE", cause: { code: "ENOTDIR" } };
+    await expect(archive.put(bytes("x"))).rejects.toMatchObject(unavailable);
+    await expect(archive.get(EMPTY)).rejects.toMatchObject(unavailable);
 
     rmSync(blocker);
     mkdirSync(blocker);
@@ -114,6 +115,18 @@ describe("readInput", () => {
     const error = await readInput(failing, EMPTY, 100).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ArchiveUnavailableError);
     expect((error as Error).cause).toMatchObject({ code: "EIO" });
+  });
+
+  it("says unavailable when the archive itself says so", async () => {
+    const gone = archiveWith({
+      // biome-ignore lint/correctness/useYield: it fails before it gives a byte
+      async *read() {
+        throw new ArchiveError("UNAVAILABLE", "the volume is not there");
+      },
+      put: () => Promise.reject(new ArchiveError("UNAVAILABLE", "the disk is full")),
+    });
+    await expect(readInput(gone, EMPTY, 100)).rejects.toBeInstanceOf(ArchiveUnavailableError);
+    await expect(storeOutput(gone, bytes("{}"))).rejects.toBeInstanceOf(ArchiveUnavailableError);
   });
 
   it("says CORRUPTED for a file that was damaged on the disk", async () => {
