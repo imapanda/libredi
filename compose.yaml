@@ -301,6 +301,9 @@ services:
     build: ./services/connectors
     environment:
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
+      # Under mem_limit: the garbage collector works harder as the memory nears it, rather than let
+      # it grow to twice what is in use.
+      GOMEMLIMIT: 200MiB
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
