@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
@@ -313,4 +315,52 @@ func TestAS2FailuresHaveACodeAndNoWordOfThePartner(t *testing.T) {
 			t.Errorf("%v: %+v, want %s with %q", c.err, got, c.code, c.text)
 		}
 	}
+}
+
+// announced is what a deployment says it delivers for.
+type announced struct{ names chan []string }
+
+func (a announced) Announce(_ context.Context, names ...string) error {
+	a.names <- names
+	return nil
+}
+func (a announced) Present(context.Context, string) (bool, error) { return false, nil }
+
+// The environments of the AS2 endpoints, which are in the database, are among those a deployment says it
+// delivers for (#872): another one that shares the queue then leaves their jobs to it.
+func TestADeploymentSaysTheEnvironmentsOfItsAS2Endpoints(t *testing.T) {
+	g, err := newTestAS2(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{queueNm: "deliver", log: silent, serves: map[string]bool{"production": true}}
+	first := func() []string {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		said := announced{make(chan []string, 1)}
+		done := make(chan struct{})
+		go func() { s.lookElsewhere(ctx, said, func() bool { return true }); close(done) }()
+		names := <-said.names
+		cancel()
+		<-done
+		return names
+	}
+	if names := first(); !slices.Equal(names, []string{"deliver:deliver:production"}) {
+		t.Errorf("without AS2: %v", names)
+	}
+	s.as2 = &as2Endpoints{gateway: g, now: time.Now}
+	if names := first(); !slices.Equal(names, []string{"deliver:deliver:test", "deliver:deliver:production"}) {
+		t.Errorf("with an AS2 endpoint of test: %v", names)
+	}
+}
+
+// newTestAS2 is a gateway whose database has one endpoint, of test.
+func newTestAS2(t *testing.T) (*as2.Gateway, error) {
+	root := t.TempDir()
+	g := &as2.Gateway{Folders: as2.Folders{Exchange: filepath.Join(root, "x"), Config: filepath.Join(root, "c")}, Leases: &lease.Memory{}, Owner: "r1", Log: silent,
+		Addresses: as2.Addresses{Public: "https://edi.example.org/as2", Relay: "http://connectors:8090"},
+		Source: &as2Source{c: as2.Configuration{Revision: "1", Certificates: []as2.Certificate{as2Certificate(t, "LIBREDI", true), as2Certificate(t, "ACME", false)},
+			Endpoints: []as2.Endpoint{{ID: "12", Environment: "test", Name: "acme-as2", Partner: "7", Active: true,
+				Settings: as2.Settings{URL: "https://as2.acme.example/", AS2From: "LIBREDI", AS2To: "ACME"}}}}}}
+	return g, g.Refresh(t.Context())
 }

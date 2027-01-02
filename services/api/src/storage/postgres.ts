@@ -155,7 +155,7 @@ export const PARTNER_USAGE_SQL = `SELECT count(*) FILTER (WHERE m.recorded_at >=
   FROM api.messages m
   LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
   WHERE m.environment_id = (SELECT id FROM api.environments WHERE key = $1)
-    AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL
+    AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL AND NOT m.replay
     AND m.recorded_at >= least($3::timestamptz, $4::timestamptz)`;
 
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
@@ -289,7 +289,7 @@ export class PgMessageRepository implements MessageRepository {
             `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
               WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM ${partner}
                 AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL
-                AND m.replay_of IS NULL`,
+                AND NOT m.replay`,
             [
               value.environment,
               value.direction,
@@ -764,7 +764,11 @@ export class PgMessageRepository implements MessageRepository {
         state: row.state,
         receivedAt: new Date(row.received_at),
       })),
-      replayedWith: message.replay_of === null ? null : named(message.replay_ids),
+      // The versions stay when retention removed the message it replays.
+      replayedWith:
+        message.replay_of === null && message.replay_ids === null
+          ? null
+          : named(message.replay_ids),
       ...(truncated
         ? {
             processedWith:
@@ -869,7 +873,7 @@ export class PgDuplicateCheck implements DuplicateCheck {
         `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
           WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM ${partner}
             AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL
-            AND m.replay_of IS NULL AND m.id <> $5::uuid`,
+            AND NOT m.replay AND m.id <> $5::uuid`,
         [
           intake.environment,
           intake.direction,
