@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # mcp service. Build from the repository root, because the workspace packages are shared:
 #   docker build --file services/mcp/Dockerfile --tag libredi/mcp .
 
@@ -39,6 +37,9 @@ RUN apk upgrade --no-cache && \
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/mcp/dist ./dist
+# What read_reference gives, where src/reference.ts looks for it from the bundle: at the root.
+COPY docs/mapping-reference.md /docs/mapping-reference.md
+COPY contracts/canonical /contracts/canonical
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \

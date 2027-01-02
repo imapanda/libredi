@@ -239,10 +239,12 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/mcp-text/**'
               # Its tests drive the real api, with the contracts of a mapping and a flow.
+              - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'
               - 'contracts/overrides/**'
+              - 'docs/mapping-reference.md'
               - 'examples/onboarding/**'
               - 'services/api/**'
               - 'services/mcp/**'
@@ -254,6 +256,7 @@ jobs:
               - 'services/web/**'
             connectors:
               - '.github/workflows/ci.yml'
+              - 'contracts/archive/**'
               - 'contracts/jobs/**'
               - 'contracts/openapi/**'
               - 'scripts/generate-go.sh'
@@ -809,7 +812,24 @@ jobs:
       # The reverse proxy, the container that faces the network: Caddy built from its sources.
       - name: Scan the reverse proxy image for known vulnerabilities
         run: scripts/scan-image.sh proxy
-      # Its limits (#396) on the same image: requests per address, bodies, slow clients, headers, HSTS.
+      # Our own module in it: the limit of connections (infra/caddy/connlimit).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: infra/caddy/go.mod
+          cache: false
+      - name: Test the limit of connections of the reverse proxy
+        working-directory: infra/caddy
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Run gofmt on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test -race -count=1 ./...
+      # Its limits (#396) on the same image: requests per address, connections, bodies, slow clients,
+      # headers, HSTS.
       - name: Check the limits of the reverse proxy
         run: scripts/check-proxy.sh
         env:

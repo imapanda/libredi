@@ -18,7 +18,7 @@ import {
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { operationsOf, restrictedTo, type ToolName } from "./permissions.ts";
-import { referenceText, type Topic } from "./reference.ts";
+import { referenceText } from "./reference.ts";
 
 export {
   join,
@@ -57,7 +57,7 @@ export type Data =
   | { readonly value: unknown; readonly max?: number }
   | { readonly items: readonly unknown[] }
   | { readonly text: string }
-  | { readonly reference: Topic };
+  | { readonly reference: string };
 
 /** Characters of the data of an answer about something else: a change, a dry run. */
 export const SHOWN = 20_000;

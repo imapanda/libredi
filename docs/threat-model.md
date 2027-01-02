@@ -277,9 +277,10 @@ On `main`:
   allowed, actions pinned by commit, signed commits and DCO, required checks and linear history on
   `main`, secret scanning with push protection, review rules for pull requests from outside
   (#438). The published images are built on native runners, signed with cosign (keyless) and
-  attested with their provenance and an SBOM per architecture (#429); an installation pulls those
-  of a release by its version (#434, [install](install.md)), and `cosign verify` or
-  `gh attestation verify` check them ([CI/CD](ci-cd.md)).
+  attested with their provenance and an SBOM per architecture (#429), by a BuildKit and an SBOM
+  scanner pinned by digest (#601); an installation checks the signature of the files and of every
+  image of a release, and runs the digests it checked (#434, #603,
+  [install](install.md#signatures)).
 - **No real partner data in the repository**: fictitious samples only, by rule and by review, and a
   guard in CI that keeps UN/EDIFACT directories and registries out of Git (ADR 7).
 
@@ -296,7 +297,7 @@ on `main` but its test partner (#342).
 | S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421; `Origin` check of the MCP server (#334) | |
 | T, E | A known vulnerability of the proxy image | Built from Caddy's sources, pinned, scanned in CI (#346) | |
 | I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); TLS 1.2 and 1.3 only (Caddy's defaults); HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
-| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
+| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); connections open at once, in all, and per address on the `tls` profile, where the next one is closed before TLS (`infra/caddy/connlimit`); requests per address and per token in the api; container limits (#306) | Many addresses together (a botnet) can take all the connections: that needs a front with DDoS protection. Behind the plain proxy, the connections of each client are the front's to limit |
 | D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
 | E | A route exposes an internal service | Only `/api/*`, `/mcp/*` and the console (every other path, `GET` and `HEAD` only) are routed; `worker`, `translator`, `connectors` and PostgreSQL never are: `infra/caddy/routes.caddy` has no other route (`scripts/smoke-compose.sh` checks that the worker's own answer never comes through) | |
 
@@ -389,7 +390,7 @@ on `main` but its test partner (#342).
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429) | `install.sh` checks the signature of the release's files, not of the images it runs (#603): check them by hand ([verifying an image](ci-cd.md#verifying-an-image)); the images are built with a BuildKit and an SBOM scanner taken by tag (#601) |
+| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429), and checked by `install.sh`, which runs them by digest (#603) | |
 | T | A third-party component of a gateway is weak or abandoned | SFTPGo pinned by digest; OpenAS2 (after v1.0) in its own container, our own image built from a tagged commit, the AS2 test partner as a fallback (ADR 13) | |
 | T | A malicious pull request | Required checks, DCO, signed commits, zizmor and `check-workflows.sh` on the workflows, no `pull_request_target`, the review rules for pull requests from outside and the sensitive paths in `CODEOWNERS` (#403) | A second maintainer, so that a code owner's approval can be required |
 | I | Secrets or real partner data committed | Fictitious samples only, derived-data guard, secret scanning with push protection | |

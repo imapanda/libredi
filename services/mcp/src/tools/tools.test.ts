@@ -1,5 +1,6 @@
 import { createApiClient } from "@libredi/api-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { promote } from "../onboarding.ts";
 import {
   ALERTS,
   type Assistant,
@@ -385,7 +386,7 @@ describe("mappings and flows", () => {
 
     // Once promoted, the codes that change since are said: no field shows them.
     const person = await instance.person();
-    await person.promoteFlow({ params: { environment: "test", id: id as string } });
+    await promote(person, id as string);
     const document = { ...withDate("high"), lookups: { units: { PCE: "BX" } } };
     await ok(admin, "create_mapping_version", { mappingId, document });
     await ok(admin, "update_flow", { id, mappings: [{ mappingId, version: 4 }] });

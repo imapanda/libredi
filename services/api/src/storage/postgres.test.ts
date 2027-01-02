@@ -699,6 +699,70 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect(ids(window)).toEqual([marked[1]?.id]);
       expect(await messages.list({ environment: "other", limit: 10 })).toEqual([]);
+      // The start of an id, from its first group; a part of its end is not looked for.
+      const id = marked[1]?.id as string;
+      expect(
+        ids(await messages.list({ environment: "test", text: id.toUpperCase(), limit: 10 })),
+      ).toEqual([id]);
+      expect(
+        ids(await messages.list({ environment: "test", text: id.slice(0, 13), limit: 10 })),
+      ).toContain(id);
+      expect(
+        ids(await messages.list({ environment: "test", text: id.slice(20), limit: 10 })),
+      ).toEqual([]);
+    });
+
+    it("pages in the order of reception, whatever the order the files were recorded in", async () => {
+      const messages = new PgMessageRepository(api);
+      const at = (minute: number) => new Date(Date.parse("2031-01-01T00:00:00Z") + minute * 60_000);
+      // Recorded in this order, each later than all it gives: a connector had kept some back. Two
+      // came at the same moment.
+      const recorded = [5, 1, 4, 4, 2].map((minute, n) =>
+        message({
+          id: uuidv7(Date.parse("2031-06-01T00:00:00Z") + n),
+          fileName: `late-${minute}-${n}.edi`,
+          receivedAt: at(minute),
+        }),
+      );
+      for (const value of recorded) await messages.insert(value);
+      const names: (string | null)[] = [];
+      let before: string | undefined;
+      for (let page = 0; page < 5; page += 1) {
+        const [found] = await messages.list({
+          environment: "test",
+          text: "late-",
+          limit: 1,
+          before,
+        });
+        if (found === undefined) break;
+        names.push(found.fileName);
+        before = found.id;
+      }
+      expect(names).toEqual([
+        "late-5-0.edi",
+        "late-4-3.edi",
+        "late-4-2.edi",
+        "late-2-4.edi",
+        "late-1-1.edi",
+      ]);
+      // The message the page before stopped at is gone (retention): the time in its id stands for
+      // it, and nothing received before is skipped.
+      const gone = uuidv7(at(4.5).getTime());
+      const rest = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: gone,
+        limit: 10,
+      });
+      expect(rest.map((value) => value.fileName)).toEqual(names.slice(1));
+      // An id without a time, which no message ever had: from the newest, rather than nothing.
+      const other = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: "11111111-1111-4111-8111-111111111111",
+        limit: 10,
+      });
+      expect(other.map((value) => value.fileName)).toEqual(names);
     });
   });
 
@@ -897,6 +961,97 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           }
         })(),
       ).rejects.toThrow(/permission denied/);
+    });
+
+    it("waits for the acknowledgements asked of partners only, and lists those of ours that did not arrive (#653)", async () => {
+      const messages = new PgMessageRepository(api);
+      const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const delivered = async (
+        direction: "inbound" | "outbound",
+        asks?: boolean,
+      ): Promise<string> => {
+        const value = message({ receivedAt: daysAgo(2), direction });
+        await messages.insert(value);
+        if (direction === "outbound") {
+          const sent = {
+            reference: `IC${value.id.slice(-6)}`,
+            sender: "9520000000035",
+            recipient: "9520000000011",
+          };
+          await store.setSent(worker, value.id, sent, asks);
+        }
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+          ["mapped", "delivered"],
+        ] as const) {
+          await store.record(worker, value.id, { from, to, at: new Date(), component: "worker" });
+        }
+        await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
+          value.id,
+          daysAgo(1),
+        ]);
+        return value.id;
+      };
+      try {
+        const [toErp, asked, silent, unknown] = [
+          await delivered("inbound"),
+          await delivered("outbound", true),
+          await delivered("outbound", false),
+          // Sent before the migration, or by a worker of the version before.
+          await delivered("outbound"),
+        ];
+        const answered = { sha256: "c0".repeat(32), at: daysAgo(1) };
+        await store.recordAcknowledgementsSent(worker, toErp as string, [
+          {
+            sha256: answered.sha256,
+            size: 200,
+            name: "12.contrl.edi",
+            position: 1,
+            interchange: "IC000112",
+            outcome: "accepted",
+            reference: "12",
+          },
+        ]);
+        const settings = new AlertSettingsService();
+        await settings.save("test", {
+          failed: true,
+          stuckAfterMinutes: null,
+          acknowledgementWithinMinutes: 60,
+          consoleUrl: "https://libredi.example.com",
+          channels: [],
+        });
+        const incidents = new AlertIncidentService(
+          settings,
+          new PgAlertMessageSource(api),
+          new PgAcknowledgementStore(api),
+        );
+        const listed = async () =>
+          (await incidents.list("test", 500)).items
+            .filter((item) => [toErp, asked, silent, unknown].includes(item.messageId))
+            .map((item) => [item.messageId, item.kind, item.error?.code ?? null]);
+        const waiting = [
+          [asked, "missing-acknowledgement", null],
+          [unknown, "missing-acknowledgement", null],
+        ];
+        expect((await listed()).sort()).toEqual(waiting.sort());
+        const error = { code: "REFUSED", message: "The server refused the password." };
+        await store.acknowledgementResult(worker, toErp as string, { ...answered, error });
+        expect((await listed()).sort()).toEqual(
+          [...waiting, [toErp, "acknowledgement-not-delivered", "REFUSED"]].sort(),
+        );
+        await store.acknowledgementResult(worker, toErp as string, answered);
+        expect((await listed()).sort()).toEqual(waiting.sort());
+      } finally {
+        await worker.end();
+      }
     });
 
     it("keeps the alert settings of each environment, which the worker reads (#548)", async () => {

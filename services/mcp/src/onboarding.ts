@@ -338,7 +338,7 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
   check((await flowsOf()).length === 0, "nothing was promoted by a tool");
 
   log("A person promotes; the assistant reads that it runs, and what was done");
-  await person.promoteFlow({ params: { environment: "test", id: flowId } });
+  await promote(person, flowId);
   check((await flowsOf()).length === 1, "production has the flow");
   const versions = data<{ version: number; status: string }[]>(
     await assistant.ok("list_mapping_versions", { mappingId }),
@@ -378,4 +378,15 @@ export async function onboard(options: OnboardingOptions): Promise<{ flowId: str
   const left = await assistant.ok("list_specifications");
   check(!left.includes(GUIDE), "nothing of the partner's guide is left");
   return { flowId };
+}
+
+/**
+ * A person promotes what the report they read says: the api asks for the digest of that report, when it
+ * gives one (#687), so that nothing else is promoted.
+ */
+export async function promote(person: LibrediApi, flowId: string): Promise<void> {
+  const params = { environment: "test", id: flowId };
+  const { digest } = (await person.checkFlowPromotion({ params })) as { digest?: string };
+  const reviewed = digest === undefined ? {} : { body: { reviewed: digest } };
+  await person.promoteFlow({ params, ...reviewed } as Parameters<LibrediApi["promoteFlow"]>[0]);
 }

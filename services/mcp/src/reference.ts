@@ -1,14 +1,47 @@
-import { REFERENCE } from "./generated/reference.ts";
+import { readdirSync, readFileSync } from "node:fs";
 
 /*
  * What an assistant must know to draft a mapping, and cannot read anywhere through the api: how a
  * mapping is written (docs/mapping-reference.md) and the documents it gives (contracts/canonical).
- * The service is one bundled file, so the texts are in a module made from the pages of the
- * repository; reference.test.ts fails when it is not what the pages say.
+ *
+ * Read once, when the service starts, from the pages of the repository, so that they are never those
+ * of yesterday: three folders up from this one, or from the bundle of the image (/app/dist), whose
+ * root has /docs and /contracts for it. A page that is not there stops the service at its start.
  */
 
-export type Topic = keyof typeof REFERENCE;
-export const TOPICS = Object.keys(REFERENCE) as [Topic, ...Topic[]];
+const at = (path: string) => new URL(`../../../${path}`, import.meta.url);
+const text = (path: string) => readFileSync(at(path), "utf8");
+
+const CANONICAL = "contracts/canonical/v1/";
+const SCHEMA = ".schema.json";
+
+/** A canonical schema with the definitions it uses, without what only a validator needs. */
+function canonical(file: string): string {
+  const read = (name: string) => {
+    const { $schema: _, $id: __, ...schema } = JSON.parse(text(`${CANONICAL}${name}${SCHEMA}`));
+    return schema as unknown;
+  };
+  return JSON.stringify({ [file]: read(file), common: read("common") });
+}
+
+/** The canonical documents by the names mappings give them: `order-response` is `orderResponse`. */
+const documents = readdirSync(at(CANONICAL))
+  .filter((file) => file.endsWith(SCHEMA) && file !== `common${SCHEMA}`)
+  .map((file) => file.replace(SCHEMA, ""))
+  .sort();
+
+const REFERENCE: Readonly<Record<string, string>> = {
+  // Without the front links, whose targets an assistant cannot open.
+  mapping: text("docs/mapping-reference.md").replace(/\[([^\]]+)\]\((?!https?:)[^)]*\)/g, "$1"),
+  ...Object.fromEntries(
+    documents.map((file) => [
+      file.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
+      canonical(file),
+    ]),
+  ),
+};
+
+export const TOPICS = Object.keys(REFERENCE) as [string, ...string[]];
 
 /** The text of a topic: Libredi's own, from the repository, never a partner's. */
-export const referenceText = (topic: Topic): string => REFERENCE[topic];
+export const referenceText = (topic: string): string => REFERENCE[topic] ?? "";

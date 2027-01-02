@@ -121,6 +121,20 @@ func TestRecordLeavesOutAnUnknownPartnerAndSendsNoTraceWithoutOne(t *testing.T) 
 	}
 }
 
+// A part of a mail may have no name. The api refuses an empty one, as it would a request it does not
+// understand: it is left out (#908).
+func TestRecordLeavesOutTheNameOfAFileWithoutOne(t *testing.T) {
+	fake := &capture{status: http.StatusCreated, body: `{"id":"msg-1"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k", EndpointID: "ep"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fake.bodies[0], "remoteName") {
+		t.Errorf("sent %s", fake.bodies[0])
+	}
+}
+
 func TestRecordKeepsThePathOfTheServer(t *testing.T) {
 	for _, suffix := range []string{"", "/"} {
 		fake := &capture{status: http.StatusCreated, body: `{"id":"m"}`}

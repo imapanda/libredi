@@ -76,6 +76,7 @@ type Service struct {
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+	elsewhere    elsewhere // the environments other deployments serve
 
 	checker     *certcheck.Checker // nil without endpoints to check
 	perEndpoint int                // deliveries to one endpoint at once, per replica
@@ -191,48 +192,6 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 	return secret.OpenStored(e, func(field string) ([]byte, error) { return opened[field], nil })
 }
 
-type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
-	disabled, unswept, intakeRefusals, intakeTurnedOff, mailsRefused                                  *obs.Metric
-}
-
-func newServiceMetrics(r *obs.Registry) *serviceMetrics {
-	if r == nil {
-		return nil
-	}
-	// The endpoint label is the name from the configuration, a bounded set.
-	return &serviceMetrics{
-		received:        r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
-		delivered:       r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
-		pollErrors:      r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
-		depth:           r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
-		oldest:          r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:        r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
-		untrusted:       r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
-		swept:           r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
-		intakeRefusals:  r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment"),
-		intakeTurnedOff: r.Counter("libredi_connector_intake_turned_off_total", "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api", "endpoint", "environment"),
-		// The reasons are a bounded set (email.Refusal).
-		mailsRefused: r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "reason"),
-		unswept:      r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
-		tooLarge:     r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
-		quarantined:  r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
-		disabled:     r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
-	}
-}
-
-func (m *serviceMetrics) inc(c func(*serviceMetrics) *obs.Metric, label string) {
-	if m != nil {
-		c(m).Inc(label)
-	}
-}
-
-func (m *serviceMetrics) incPair(c func(*serviceMetrics) *obs.Metric, a, b string) {
-	if m != nil {
-		c(m).Inc(a, b)
-	}
-}
-
 // New builds the service: it reads every secret and checks every endpoint now, so a
 // configuration mistake stops the start-up instead of failing hours later.
 func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog.Logger, opt Options) (*Service, error) {
@@ -243,7 +202,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		largest = max(largest, e.MaxFile())
 	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics)}
+		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints())}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -369,7 +328,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
 				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
 			if s.metrics != nil {
-				checker.Expiry, checker.Untrusted = s.metrics.certDays, s.metrics.untrusted
+				checker.Expiry, checker.DaysLeft, checker.Untrusted = s.metrics.certExpiry, s.metrics.certDays, s.metrics.untrusted
 			}
 			s.checker = checker
 			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })
@@ -393,6 +352,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
+		s.elsewhere.from = time.Now()
+		if leases, ok := leaser.(*lease.Postgres); ok {
+			there := &lease.Presence{Leases: leases}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				started := time.Now()
+				s.lookElsewhere(ctx, there, func() bool {
+					return s.consumer.Taking(takingWithin) || time.Since(started) < takingWithin
+				})
+			})
+		}
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -420,6 +389,10 @@ func giveBackDelay(base, waited time.Duration) time.Duration {
 func senderKey(environment, name string) string { return environment + "/" + name }
 
 func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
+	counted := s.endpoint(env, e.Name)
+	if e.Poll != nil {
+		counted.source(time.Duration(e.Poll.Interval))
+	}
 	received := func(ctx context.Context, f receivedFile) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
@@ -436,7 +409,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 				"messageId", recorded.MessageID)
 			return nil
 		}
-		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
+		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.received })
 		log.Info("file received", "size", f.size)
 		log.Debug("file received", "remoteName", f.remoteName, "archiveSha256", string(f.ref))
 		return nil
@@ -452,7 +425,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	}
 	setAside := &quarantine.Policy{Store: s.failures, MaxFailures: maxFailures,
 		Quarantined: func(k quarantine.Key, code, where string) {
-			s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, e.Name, code)
+			counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, code)
 			s.log.Error("a file set aside: it is not taken again until a person releases it or it changes",
 				"endpoint", e.Name, "code", code, "size", k.Size, "movedAside", where != "")
 			s.log.Debug("a file set aside", "endpoint", e.Name, "remoteName", k.Name, "to", where)
@@ -463,15 +436,14 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}}
 	// A file over the endpoint's maximum stays at its source, reported once until it changes.
 	tooLarge := func(remotePath string, size int64) {
-		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.tooLarge }, e.Name)
+		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.tooLarge })
 		s.log.Error("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
 			"size", size, "maxFileBytes", e.MaxFile())
 		s.log.Debug("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
 			"remoteName", remotePath)
 	}
 	onError := func(err error) {
-		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
-		s.logPoll(context.Background(), "poll failed", err, e.Name)
+		counted.stopped(context.Background(), "poll failed", err)
 		s.refused(env, e.Name, err)
 	}
 	switch e.Kind {
@@ -491,18 +463,19 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
 				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
-				Leases: leaser, Owner: owner,
+				Leases: leaser, Owner: owner, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
 				if err := poller.Run(ctx, time.Duration(p.Interval), onError); err != nil {
+					counted.off()
 					obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
 				}
 			})
 		}
 		if e.Push != nil {
-			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
+			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
 				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
@@ -513,12 +486,14 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
-				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), e.Name, w.Scan)
+				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), func(ctx context.Context, err error) {
+					counted.stopped(ctx, "scan failed", err)
+				}, w.Scan)
 			})
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
@@ -530,9 +505,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.log.Error("endpoint disabled: its senders cannot be checked; set authServId, the authserv-id of "+
 				"the receiving mail server, or requireAuthentication: none, then restart",
 				"endpoint", e.Name, "environment", env, "errorCode", "SENDER_CHECK_NOT_CONFIGURED")
-			if s.metrics != nil {
-				s.metrics.disabled.Set(1, e.Name, env)
-			}
+			counted.off()
 			return nil
 		}
 		p, err := email.NewPoller(senderKey(env, e.Name), *e.IMAP, getenv)
@@ -543,8 +516,10 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
-		p.TooLarge = tooLarge
-		p.Rejected = func(r email.Refusal) { s.mailRefused(e.Name, r) }
+		p.TooLarge, p.Polled = tooLarge, counted.polled
+		p.SetAside = func() { counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, mailSetAside) }
+		counted.mailbox()
+		p.Rejected = func(r email.Refusal) { s.mailRefused(counted, r) }
 		if e.IMAP.Authentication() == email.AuthNone {
 			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
 				"its From headers are taken as written", "endpoint", e.Name)
@@ -552,11 +527,12 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		interval := time.Duration(e.Poll.Interval)
 		s.pollers = append(s.pollers, func(ctx context.Context) {
 			if err := p.Run(ctx, interval, onError); err != nil {
+				counted.off()
 				obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
 			}
 		})
 	case KindSMTP:
-		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, s.archive)
+		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, deliveries{s.archive})
 		if err != nil {
 			return err
 		}
@@ -585,17 +561,17 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 	}
+	if s.senders[senderKey(env, e.Name)] != nil {
+		counted.destination()
+	}
 	return nil
 }
 
 // mailRefused logs and counts a mail refused for its sender. The code and the reason are from
 // bounded sets; who sent the mail and its id only go to the debug log.
-func (s *Service) mailRefused(endpoint string, r email.Refusal) {
-	reason := r.Reason
-	if reason == "" {
-		reason = "sender_not_allowed"
-	}
-	s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.mailsRefused }, endpoint, reason)
+func (s *Service) mailRefused(at endpointMetrics, r email.Refusal) {
+	endpoint, reason := at.name, cmp.Or(r.Reason, notAllowed)
+	at.inc(func(m *serviceMetrics) *obs.Metric { return m.refused }, reason)
 	s.log.Warn("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason)
 	s.log.Debug("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason,
 		"from", r.From, "mailMessageId", r.MessageID)
@@ -642,56 +618,66 @@ func (s *Service) startRefusals(cfg *Config) {
 	}
 }
 
-// logPoll logs what stopped a poll or a scan: an error, but a warning for what an administrator
-// turned off in the api, which is as it should be and lasts as long as they want.
-func (s *Service) logPoll(ctx context.Context, msg string, err error, endpoint string) {
-	log := obs.LogError
-	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.TurnedOff() {
-		log = obs.LogWarn
+// turnedOff reports whether all that err holds is the api's refusal of what an administrator turned
+// off: the poll that ends with it went as it should, for as long as they want.
+func turnedOff(err error) bool {
+	switch e := err.(type) { // each branch of a joined error is looked at: errors.As stops at the first
+	case *intake.StatusError:
+		return e.TurnedOff()
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(one error) bool { return !turnedOff(one) })
+	case interface{ Unwrap() error }:
+		return turnedOff(e.Unwrap())
 	}
-	log(ctx, s.log, msg, err, "endpoint", endpoint)
+	return false
 }
 
 // every runs scan, which takes the lease key and rests, every interval until ctx is done: once an
 // interval for all the replicas (lease.Every). A turn that is another replica's is silent, and no
-// error stops it.
-func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration, name string,
-	scan func(context.Context) ([]dropfolder.Received, error)) {
+// error stops it: stopped logs and counts it.
+func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration,
+	stopped func(context.Context, error), scan func(context.Context) ([]dropfolder.Received, error)) {
 	_ = lease.Every(ctx, leases, key, owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, err := scan(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
-			s.logPoll(ctx, "scan failed", err, name)
+			stopped(ctx, err)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		return retry.Wait(err, interval), retry.NotPermanent(err)
 	})
 }
 
-// open reads an archived file as it comes: a delivery never holds it whole. A file the archive
-// does not have will not come: its error is permanent.
+// open reads an archived file as it comes: a delivery never holds it whole.
 func (s *Service) open(ctx context.Context, ref string) (io.ReadCloser, error) {
-	r, err := s.archive.Get(ctx, archive.Ref(ref))
-	if errors.Is(err, archive.ErrNotFound) {
-		return nil, retry.Permanent(err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return corruptedIsPermanent{r}, nil
+	return deliveries{s.archive}.Get(ctx, archive.Ref(ref))
 }
 
-// corruptedIsPermanent marks the error of an archived file that no longer hashes to its
-// reference as permanent: reading it again would not change it.
-type corruptedIsPermanent struct{ io.ReadCloser }
+// deliveries is the archive as the deliveries read it: an error that reading again would not change
+// (a file the archive does not have, one that no longer hashes to its reference) is permanent, and
+// one of the archive itself is not.
+type deliveries struct{ archive.Archive }
 
-func (c corruptedIsPermanent) Read(p []byte) (int, error) {
-	n, err := c.ReadCloser.Read(p)
-	if errors.Is(err, archive.ErrCorrupted) {
-		err = retry.Permanent(err)
+func (d deliveries) Get(ctx context.Context, ref archive.Ref) (io.ReadCloser, error) {
+	r, err := d.Archive.Get(ctx, ref)
+	if err != nil {
+		return nil, lasting(err)
 	}
-	return n, err
+	return lastingErrors{r}, nil
+}
+
+type lastingErrors struct{ io.ReadCloser }
+
+func (l lastingErrors) Read(p []byte) (int, error) {
+	n, err := l.ReadCloser.Read(p)
+	return n, lasting(err)
+}
+
+// lasting marks an error of the archive as permanent when it is about the file.
+func lasting(err error) error {
+	if errors.Is(err, archive.ErrNotFound) || errors.Is(err, archive.ErrCorrupted) || errors.Is(err, archive.ErrInvalidRef) {
+		return retry.Permanent(err)
+	}
+	return err
 }
 
 // mail is the mail that delivers d through an smtp endpoint. The subject is the
@@ -714,11 +700,8 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 	if m.Subject == "" {
 		m.Subject = email.SubjectFromFileName(d.FileName)
 	}
-	r, err := s.archive.Get(ctx, archive.Ref(d.Ref))
+	r, err := s.open(ctx, d.Ref)
 	if err != nil {
-		if errors.Is(err, archive.ErrNotFound) {
-			return m, retry.Permanent(err)
-		}
 		return m, err
 	}
 	defer func() { _ = r.Close() }()
@@ -871,16 +854,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
-		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here once no deployment took it for foreignWait, or at once when the
-		// queue gives no time of sending.
+		// counted; it fails here once no deployment that takes them was there for foreignWait (#872),
+		// or at once when the queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
 			giveBackDelay(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
-		for _, other := range []string{"test", "production"} {
+		for _, other := range environments {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
@@ -900,11 +883,13 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
+	counted := s.endpoint(string(env.Environment), d.Endpoint)
 	if err := send(ctx, d); err != nil {
+		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
 		s.refused(string(env.Environment), d.Endpoint, err)
 		return err
 	}
-	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered }, d.Endpoint)
+	counted.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered })
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil
 }
@@ -1113,28 +1098,29 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		interval = 5 * time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
+	s.metrics.gateway(interval, s.clock())
 	leaseKey := sweepLease(environment, sw)
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
 			report, err := sweeper.Sweep(ctx)
 			h.Rest(interval)
-			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
-				for range n {
-					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)
-				}
-			}
-			if s.metrics != nil {
-				s.metrics.unswept.Set(float64(report.Unswept))
-			}
+			s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
 			return err
 		})
-		if errors.Is(err, lease.ErrHeld) && s.metrics != nil {
-			s.metrics.unswept.Set(0) // the replica that sweeps says it
+		if errors.Is(err, lease.ErrHeld) {
+			s.metrics.sweptElsewhere()
 		}
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", sweep)
+		s.every(ctx, leaser, leaseKey, owner, interval, func(ctx context.Context, err error) {
+			log := obs.LogWarn
+			if !turnedOff(err) {
+				s.metrics.sweepFailed()
+				log = obs.LogError
+			}
+			log(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+		}, sweep)
 	})
 	return nil
 }

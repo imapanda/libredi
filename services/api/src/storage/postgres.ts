@@ -2,7 +2,11 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
-import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
+import {
+  type AcknowledgementStore,
+  ALERT_WINDOW_DAYS,
+  type AlertMessageSource,
+} from "../alerts/incidents.ts";
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
@@ -22,6 +26,7 @@ import {
   ContentTaken,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
+  idsStartingWith,
   type MappingVersionRef,
   type MessageFilter,
   type MessageHistory,
@@ -37,6 +42,7 @@ import {
 import type {
   AwaitedAcknowledgements,
   FailedUnhandled,
+  InProgress,
   MessageFigures,
   MessageFiguresSource,
   StateCount as StateFigure,
@@ -397,27 +403,60 @@ export class PgMessageRepository implements MessageRepository {
     return row === undefined ? undefined : toMessage(row);
   }
 
+  /**
+   * Newest first by the time of reception, each page on an index (migration 0039): that of the
+   * environment or of the partner, those of the failed messages and of the duplicates, all in that
+   * order; the table of the messages in progress; the index of the file names. Only a state that
+   * most messages end in (delivered, acknowledged) has none: a list of it is read from the newest
+   * messages, and is slow where no message is in it. The environment is given by its id, read
+   * first: joined by its key, it would be a filter on the messages of every environment.
+   */
   async list(filter: MessageFilter): Promise<StoredMessage[]> {
+    if (filter.partnerId !== undefined && !isRowId(filter.partnerId)) return [];
     const values: unknown[] = [filter.environment];
-    const where = ["e.key = $1"];
+    const where = ["m.environment_id = (SELECT id FROM api.environments WHERE key = $1)"];
     const parameter = (value: unknown) => {
       values.push(value);
       return `$${values.length}`;
     };
-    if (filter.state !== undefined) where.push(`m.state = ${parameter(filter.state)}`);
+    // No index has `state`: a failed message and a duplicate are found by what only they have, which
+    // the schema guarantees (an error, an original). Not with `state` besides: PostgreSQL would take
+    // the two conditions for independent, and expect next to nothing.
+    if (filter.state === "failed") where.push("m.error IS NOT NULL");
+    else if (filter.state === "duplicate") where.push("m.duplicate_of IS NOT NULL");
+    else if (filter.state !== undefined) {
+      where.push(`m.state = ${parameter(filter.state)}`);
+      if (IN_PROGRESS.includes(filter.state))
+        where.push("m.id IN (SELECT message_id FROM api.messages_in_progress)");
+    }
     if (filter.partnerId !== undefined)
-      where.push(`m.partner_id::text = ${parameter(filter.partnerId)}`);
+      where.push(`m.partner_id =${parameter(filter.partnerId)}::bigint`);
     if (filter.receivedFrom !== undefined)
       where.push(`m.received_at >= ${parameter(filter.receivedFrom)}`);
     if (filter.receivedTo !== undefined)
       where.push(`m.received_at < ${parameter(filter.receivedTo)}`);
     if (filter.text !== undefined) {
-      const text = parameter(containing(filter.text));
-      where.push(`(m.file_name ILIKE ${text} OR m.id::text ILIKE ${text})`);
+      const named = `m.file_name ILIKE ${parameter(containing(filter.text))}`;
+      const ids = idsStartingWith(filter.text);
+      where.push(
+        ids === undefined
+          ? named
+          : `(${named} OR m.id BETWEEN ${parameter(ids.first)}::uuid AND ${parameter(ids.last)}::uuid)`,
+      );
     }
-    if (filter.before !== undefined) where.push(`m.id < ${parameter(filter.before)}::uuid`);
+    if (filter.before !== undefined) {
+      // Where the page before stopped. Retention may have removed that message meanwhile: the time
+      // in its id, when the api recorded it, then stands for it. A file is never recorded before it
+      // is received, so nothing is skipped, and what came between the two is given again. An id
+      // that is no message's and has no time starts from the newest.
+      const before = `${parameter(filter.before)}::uuid`;
+      where.push(`(m.received_at, m.id) < (coalesce(
+          (SELECT received_at FROM api.messages WHERE id = ${before}),
+          uuid_extract_timestamp(${before}), 'infinity'), ${before})`);
+    }
     const limit = parameter(filter.limit);
-    const sql = `${SELECT} WHERE ${where.join(" AND ")} ORDER BY m.id DESC LIMIT ${limit}`;
+    const sql = `${SELECT} WHERE ${where.join(" AND ")}
+      ORDER BY m.received_at DESC, m.id DESC LIMIT ${limit}`;
     return (await this.#pool.query<MessageRow>(sql, values)).rows.map(toMessage);
   }
 
@@ -833,13 +872,19 @@ const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
  * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
  * environment are in each state, how long the oldest in a step of processing has been there, and
  * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; and the
- * failed messages that no message replays, which wait for a person.
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; the failed
+ * messages that wait for a person (#668), which are those of the last ALERT_WINDOW_DAYS that no
+ * message replays and whose alert nobody acknowledged: a failure that a person took on, or that the
+ * partner corrected with another file, stops alerting once its alert is acknowledged. None in an
+ * environment whose saved alert settings turn the alerts on failed messages off: nothing could be
+ * acknowledged there. And when the next API token expires.
  *
  * One statement, so one snapshot and one pass over api.messages: no index has `state`
  * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
- * api. The time of a message's last transition is looked up only for the messages it is needed
- * for (in a step, or waiting for an acknowledgement), by the index of api.transitions.
+ * api. `updated_at` is when a message entered its state, to the length of a transaction:
+ * api.apply_transition alone writes it, with the transition (with 2 million messages, looking the
+ * transition up instead was 13 of the 17 seconds of a count). The incident of a failed message needs
+ * the transition itself: looked up for the failed messages of the last days only.
  */
 export class PgMessageFigures implements MessageFiguresSource {
   readonly #pool: pg.Pool;
@@ -858,48 +903,57 @@ export class PgMessageFigures implements MessageFiguresSource {
       oldest_seconds: number;
     }>(
       `WITH m AS (
-        SELECT m.id, m.environment_id, m.state, m.received_at,
+        SELECT m.environment_id, m.state, m.updated_at,
           m.state = ANY ($1::text[]) AS in_progress,
           -- In this order: the interchange is looked for only for a delivered outbound message.
+          -- As the in-app alerts, not past the days they look back.
           m.state = 'delivered' AND m.direction = 'outbound'
+            AND m.received_at >= now() - make_interval(hours => $2)
             AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting,
           -- A failed message that was replayed waits for nobody: its replay carries it on. By the
-          -- index on replay_of, for the failed messages only.
-          m.state = 'failed'
-            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id) AS unhandled
+          -- index on replay_of, for the failed messages only. Nor does one whose alert a person
+          -- acknowledged: the incident is incidentId of @libredi/alerts, whose times are in
+          -- milliseconds.
+          m.state = 'failed' AND m.received_at >= now() - make_interval(hours => $2)
+            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+            AND NOT EXISTS (
+              SELECT FROM api.alert_acknowledgements a
+              WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
+                'failed' || chr(10) || m.id || chr(10) || to_char(
+                  (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+                    AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'UTF8')), 'hex')
+            ) AS unhandled
         FROM api.messages m
       ), per AS (
-        -- since: when the message entered its state, its last transition or its receipt.
+        -- since: when the message entered its state.
         SELECT environment_id, state, count(*) AS count, count(*) FILTER (WHERE awaiting) AS awaited,
           count(*) FILTER (WHERE unhandled) AS unhandled,
-          min(CASE WHEN in_progress OR awaiting THEN
-              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-                received_at)
-            END) AS since
+          min(updated_at) FILTER (WHERE in_progress OR awaiting) AS since
         FROM m
         GROUP BY environment_id, state
       )
       SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
-        coalesce(p.awaited, 0) AS awaited, coalesce(p.unhandled, 0) AS unhandled,
+        coalesce(p.awaited, 0) AS awaited,
+        CASE WHEN a.settings -> 'failed' = 'false'::jsonb THEN 0
+          ELSE coalesce(p.unhandled, 0) END AS unhandled,
         coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
       FROM api.environments e
       CROSS JOIN api.message_states s
-      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state`,
-      [IN_PROGRESS],
+      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state
+      LEFT JOIN api.alert_settings a ON a.environment_id = e.id`,
+      [IN_PROGRESS, ALERT_WINDOW_DAYS * 24],
     );
     const states: StateFigure[] = [];
-    const inProgress = new Map<string, number>();
+    const inProgress: InProgress[] = [];
     const acknowledgements: AwaitedAcknowledgements[] = [];
     const failedUnhandled: FailedUnhandled[] = [];
     for (const row of rows) {
       const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
       states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
       if (IN_PROGRESS.includes(row.state)) {
-        // The oldest of the steps; every environment is told, 0 when none of its messages is.
-        inProgress.set(
-          row.environment,
-          Math.max(inProgress.get(row.environment) ?? 0, oldestSeconds),
-        );
+        // Every environment and step is told, 0 when no message is in it.
+        inProgress.push({ environment: row.environment, state: row.state, oldestSeconds });
       }
       if (row.state === "failed") {
         failedUnhandled.push({ environment: row.environment, count: Number(row.unhandled) });
@@ -915,12 +969,25 @@ export class PgMessageFigures implements MessageFiguresSource {
     return {
       states,
       failedUnhandled,
-      inProgress: [...inProgress].map(([environment, oldestSeconds]) => ({
-        environment,
-        oldestSeconds,
-      })),
+      inProgress,
       acknowledgements,
+      nextTokenExpiry: await this.#nextTokenExpiry(),
     };
+  }
+
+  /**
+   * The expiry of the unrevoked token that expires first, or that expired less than a week ago: what
+   * used it has just stopped. Not the tokens made for 30 days or less, whose end was the intention,
+   * nor the bootstrap token of .env, which lasts a day.
+   */
+  async #nextTokenExpiry(): Promise<Date | undefined> {
+    const { rows } = await this.#pool.query<{ next: Date | null }>(
+      `SELECT min(t.expires_at) AS next FROM api.tokens t
+        WHERE t.revoked_at IS NULL AND NOT t.bootstrap
+          AND t.expires_at > now() - interval '7 days'
+          AND t.expires_at - t.created_at > interval '30 days'`,
+    );
+    return rows[0]?.next ?? undefined;
   }
 }
 
