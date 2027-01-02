@@ -421,11 +421,7 @@ jobs:
               - 'packages/erp-formats/**'
               - 'packages/mapping/**'
               - 'packages/registry/**'
-              - 'contracts/canonical/**'
-              - 'contracts/erp-formats/**'
-              - 'contracts/mapping/**'
-              - 'contracts/overrides/**'
-              - 'contracts/registry/**'
+              - 'contracts/**'
               - 'examples/flows/invoic-to-einvoice/**'
               - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
