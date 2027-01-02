@@ -31,6 +31,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/steady"
 )
 
 // Pickup modes.
@@ -287,10 +288,14 @@ type Watcher struct {
 	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
 	// intake or the archive no longer answered.
 	Polled func(clean bool)
+	// Changing, when set, is told of each file that changed at every scan for an hour or more, so that it
+	// is never taken: once for each, with its name, and how many there are at each scan.
+	Changing func(name string, files int)
 
-	mu      sync.Mutex
-	seen    map[string]observation
-	stopped map[string]bool // the files earlier scans stopped at: they go last
+	mu       sync.Mutex
+	seen     map[string]observation
+	changing steady.Files
+	stopped  map[string]bool // the files earlier scans stopped at: they go last
 }
 
 type observation struct {
@@ -322,6 +327,9 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 		}
 		return err
 	})
+	if errors.Is(err, lease.ErrHeld) && w.Changing != nil {
+		w.Changing("", 0) // the replica that scans says it
+	}
 	return got, err
 }
 
@@ -372,6 +380,8 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	endpoint := cmp.Or(w.Name, c.Dir)
 	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
 	cutShort := false
+	started := time.Now()
+	w.changing.Look()
 	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
@@ -395,6 +405,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			now := observation{info.Size(), info.ModTime()}
 			seen[name] = now
 			if before, ok := w.seen[name]; !ok || before != now {
+				if ok && w.changing.Changed(name, started) && w.Changing != nil {
+					w.Changing(name, w.changing.Told())
+				}
 				continue // new or still changing: look again next scan
 			}
 		}
@@ -441,6 +454,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
+	if w.Changing != nil {
+		w.Changing("", w.changing.Told())
+	}
 	if w.Polled != nil && !cutShort {
 		w.Polled(len(errs) == 0)
 	}

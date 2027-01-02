@@ -2,19 +2,24 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/afero"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // A folder of 10,000 files is taken over several polls of DefaultMaxFiles each: every poll
@@ -48,6 +53,169 @@ func TestPollTakesALargeFolderInBoundedPolls(t *testing.T) {
 	if len(p.seen) != 0 {
 		t.Fatalf("%d files still remembered after all were taken", len(p.seen))
 	}
+}
+
+// countingLists counts what the listings of a server give.
+type countingLists struct {
+	*fake
+	lists, entries int
+	onList         func()
+}
+
+func (c *countingLists) List(dir string) ([]Entry, error) {
+	if c.onList != nil {
+		c.onList()
+	}
+	list, err := c.fake.List(dir)
+	c.lists, c.entries = c.lists+1, c.entries+len(list)
+	return list, err
+}
+
+// #852: what a folder costs grows with its files, not with their square: a listing serves the polls of
+// the minute that follows it.
+func TestABacklogIsNotListedForEveryPoll(t *testing.T) {
+	for _, n := range []int{1000, 10_000} {
+		files := map[string]string{}
+		for i := range n {
+			files[fmt.Sprintf("/out/po-%05d.edi", i)] = "UNB+UNOA:3+1'"
+		}
+		c := &countingLists{fake: newFake(files)}
+		var delivered []Received
+		p := fakePoller(c.fake, &delivered)
+		p.Dial = func(context.Context) (Session, error) { return c, nil }
+		p.TakeUnstable = false
+		for range n/DefaultMaxFiles + 1 {
+			if _, err := p.PollOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(delivered) != n {
+			t.Fatalf("%d files taken of %d", len(delivered), n)
+		}
+		if c.entries > 3*n {
+			t.Errorf("%d files: %d entries listed in %d listings", n, c.entries, c.lists)
+		}
+		if wait := p.waitAfter(nil, time.Hour); wait != time.Hour {
+			t.Errorf("once the folder is empty: the next poll comes after %v", wait)
+		}
+	}
+}
+
+// The files a poll did not get to are listed again after a minute; and one that changed or went since
+// its listing is not taken as it was.
+func TestAListingDoesNotServeForLong(t *testing.T) {
+	c := &countingLists{fake: newFake(map[string]string{"/out/a.edi": "1", "/out/b.edi": "2", "/out/c.edi": "3", "/out/d.edi": "4"})}
+	var delivered []Received
+	p := fakePoller(c.fake, &delivered)
+	p.Dial = func(context.Context) (Session, error) { return c, nil }
+	p.MaxFiles, p.TakeUnstable = 1, true
+	poll := func(want string) {
+		t.Helper()
+		before := len(delivered)
+		_, _ = p.PollOnce(t.Context())
+		got := ""
+		for _, r := range delivered[before:] {
+			got += path.Base(r.RemotePath)
+		}
+		if got != want {
+			t.Errorf("took %q, want %q", got, want)
+		}
+	}
+	poll("a.edi")
+	p.listed = p.listed.Add(-listingLasts)
+	poll("b.edi") // after another listing, and where the last poll stopped
+	if c.lists != 2 {
+		t.Errorf("%d listings, want 2", c.lists)
+	}
+	c.files["/out/c.edi"], c.mtime["/out/c.edi"] = "3, and more", time.Now()
+	poll("")
+	delete(c.files, "/out/d.edi")
+	poll("")
+	if c.lists != 2 || !c.has("/out/c.edi") {
+		t.Errorf("%d listings, files %v", c.lists, c.files)
+	}
+	poll("c.edi")
+}
+
+// #909: a poll that stops early, as the intake asked to wait, has seen the files behind the one it
+// stopped at: the next one takes them, rather than find them new.
+func TestThePollAfterOneThatStoppedTakesTheRest(t *testing.T) {
+	files := map[string]string{}
+	for i := range 50 {
+		files[fmt.Sprintf("/out/po-%02d.edi", i)] = "UNB+UNOA:3+1'"
+	}
+	f := newFake(files)
+	quota := 0
+	var delivered int
+	p := fakePoller(f, &[]Received{})
+	p.TakeUnstable = false
+	p.Deliver = func(context.Context, Received) error {
+		if quota == 0 {
+			return retry.After(errors.New("intake answered 429"), time.Minute)
+		}
+		quota--
+		delivered++
+		return nil
+	}
+	for poll, want := range []int{0, 20, 40, 50} { // the first only looks
+		quota = 20
+		_, _ = p.PollOnce(t.Context())
+		if delivered != want {
+			t.Fatalf("%d files taken after %d polls, want %d", delivered, poll+1, want)
+		}
+	}
+}
+
+// #879: a file that the server lists with another time at every poll is told of once, and counted as
+// long as it goes on.
+func TestAFileThatChangesAtEveryPollIsToldOf(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &countingLists{fake: newFake(map[string]string{"/out/log.csv": "1", "/out/steady.csv": "2"})}
+		var writing atomic.Bool
+		writing.Store(true)
+		c.onList = func() {
+			if writing.Load() {
+				c.mtime["/out/log.csv"] = time.Now()
+			}
+		}
+		var delivered []Received
+		p := fakePoller(c.fake, &delivered)
+		p.Dial = func(context.Context) (Session, error) { return c, nil }
+		p.TakeUnstable = false
+		var mu sync.Mutex
+		var told []string
+		count := -1
+		p.Changing = func(name string, files int) {
+			mu.Lock()
+			defer mu.Unlock()
+			if count = files; name != "" {
+				told = append(told, name)
+			}
+		}
+		check := func(when string, names []string, files int) {
+			t.Helper()
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(told, names) || count != files {
+				t.Errorf("%s: told of %v, %d files; want %v, %d", when, told, count, names, files)
+			}
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = p.Run(ctx, 5*time.Minute, nil) })
+		time.Sleep(50 * time.Minute)
+		check("before an hour", nil, 0)
+		time.Sleep(3 * time.Hour)
+		check("after hours", []string{"log.csv"}, 1)
+		writing.Store(false)
+		time.Sleep(15 * time.Minute)
+		check("once it is written", []string{"log.csv"}, 0)
+		stop()
+		wg.Wait()
+		if len(delivered) != 2 {
+			t.Errorf("%d files taken in the end, want both", len(delivered))
+		}
+	})
 }
 
 // countingFs counts the directory reads of an FTP server.

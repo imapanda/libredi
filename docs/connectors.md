@@ -648,7 +648,9 @@ service restarted; this check then reads the key the server presents and alerts 
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
     file the one before took, so names that sort first do not keep the others waiting. The
-    files after the 500th are still looked at, so they are found stable at the next poll.
+    files after the 500th are still looked at, so they are found stable at the next poll, and a
+    listing serves the polls of the minute that follows it: what a backlog costs grows with its
+    files, not with their square.
 - **An FTP server with MLST** (RFC 3659): each file is checked with MLST, not by listing its
   folder again. A poll of 500 files in a folder of 10,000 reads the folder once. An MLST that
   fails for another reason than the connection (a 5xx, a reply that does not parse, one
@@ -742,6 +744,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
+| `libredi_connector_files_changing` | gauge | `endpoint`, `environment`: files that changed at every poll for an hour or more, so that they are not taken |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`; alert `LibrediMailsRefused` on the second), `reason` ([files in](#files-in)) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
@@ -749,6 +752,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose server refuses the connectors, which try it again every hour (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_last_intake_refusal_timestamp_seconds` | gauge | `endpoint`, `environment`: when it last did |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
 | `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |

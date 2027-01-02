@@ -258,6 +258,46 @@ tests:
               description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
 
+  - name: the api refusing the connectors for an endpoint polled every hour is critical until a poll goes through
+    interval: 1m
+    input_series:
+      # Refused at 60, 120 and 180 minutes, then fixed: the poll at 240 goes through.
+      - series: 'libredi_connector_intake_refusals_total{endpoint="hourly", environment="production"}'
+        values: '0x59 1x59 2x59 3x180'
+      - series: 'libredi_connector_last_intake_refusal_timestamp_seconds{endpoint="hourly", environment="production"}'
+        values: '_x59 3600x59 7200x59 10800x180'
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="hourly", environment="production"}'
+        values: '0x239 14400x60'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="hourly", environment="production"}'
+        values: '3600x300'
+      # Refused once, and its server does not answer since: another alert says that.
+      - series: 'libredi_connector_intake_refusals_total{endpoint="gone", environment="production"}'
+        values: '0x9 1x300'
+      - series: 'libredi_connector_last_intake_refusal_timestamp_seconds{endpoint="gone", environment="production"}'
+        values: '_x9 600x300'
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="gone", environment="production"}'
+        values: '0x300'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="gone", environment="production"}'
+        values: '300x300'
+    alert_rule_test:
+      - eval_time: 115m
+        alertname: LibrediIntakeRefused
+        exp_alerts: &refused-every-hour
+          - exp_labels: { severity: critical, endpoint: hourly, environment: production }
+            exp_annotations:
+              summary: "The api refuses the connectors for the endpoint hourly of production"
+              description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
+      - eval_time: 175m
+        alertname: LibrediIntakeRefused
+        exp_alerts: *refused-every-hour
+      - eval_time: 235m
+        alertname: LibrediIntakeRefused
+        exp_alerts: *refused-every-hour
+      - eval_time: 245m
+        alertname: LibrediIntakeRefused
+        exp_alerts: []
+
   - name: users the sweeper cannot look at for an hour are a warning
     interval: 1m
     input_series:

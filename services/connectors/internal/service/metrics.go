@@ -32,7 +32,8 @@ type serviceMetrics struct {
 	received, delivered, deliveryErrors           *obs.Metric
 	pollErrors, lastPoll, lastCleanPoll, interval *obs.Metric
 	tooLarge, quarantined, refused, disabled      *obs.Metric
-	intakeRefusals                                *obs.Metric
+	filesChanging                                 *obs.Metric
+	intakeRefusals, lastRefusal                   *obs.Metric
 	certExpiry, certDays, untrusted               *obs.Metric
 
 	// Of the sweeper of the SFTP gateway.
@@ -59,10 +60,12 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		lastCleanPoll:  byEndpoint(r.Gauge("libredi_connector_last_clean_poll_timestamp_seconds", "When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one", "endpoint", "environment")),
 		interval:       byEndpoint(r.Gauge("libredi_connector_poll_interval_seconds", "How often an endpoint is polled, as configured", "endpoint", "environment")),
 		tooLarge:       byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
+		filesChanging:  byEndpoint(r.Gauge("libredi_connector_files_changing", "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken", "endpoint", "environment")),
 		quarantined:    byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL)", "endpoint", "environment", "code")),
 		refused:        byEndpoint(r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by the code of the refusal and why", "endpoint", "environment", "code", "reason")),
 		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment")),
 		intakeRefusals: byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
+		lastRefusal:    byEndpoint(r.Gauge("libredi_connector_last_intake_refusal_timestamp_seconds", "When the api last refused the connectors for a file of an endpoint", "endpoint", "environment")),
 		certExpiry:     byEndpoint(r.Gauge("libredi_connector_certificate_expiry_timestamp_seconds", "When the TLS certificate of an endpoint expires, as the last check that reached it read", "endpoint", "environment")),
 		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days that were left, at the last check, before the TLS certificate of an endpoint expires", "endpoint", "environment")),
 		untrusted:      byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment")),
@@ -139,6 +142,13 @@ func (e endpointMetrics) polled(clean bool) {
 	m.disabled.Set(0, e.name, e.environment)
 	if clean {
 		m.lastCleanPoll.Set(now, e.name, e.environment)
+	}
+}
+
+// changing says how many files of the endpoint never stay as they are (Poller.Changing).
+func (e endpointMetrics) changing(files int) {
+	if m := e.s.metrics; m != nil {
+		m.filesChanging.Set(float64(files), e.name, e.environment)
 	}
 }
 

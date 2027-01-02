@@ -17,6 +17,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/steady"
 )
 
 // Received is one file downloaded into the archive. The job that follows carries Ref,
@@ -65,8 +66,9 @@ type Poller struct {
 	// MaxFiles bounds the files one poll downloads, DefaultMaxFiles when zero: a folder of
 	// 10,000 files is taken over several polls, each of bounded time, rather than in one poll
 	// that runs past its timeout. The files after are still looked at, for the stability check.
-	// The next poll starts after the last file taken, and comes within a second rather than
-	// after the interval: names that sort first do not keep the others waiting.
+	// The next poll goes on with them, and comes within a second rather than after the interval,
+	// without another listing for a minute (listingLasts): names that sort first do not keep the
+	// others waiting.
 	MaxFiles int
 	// Quarantine, when set, counts the failures of each file and sets aside one that keeps
 	// failing, or that the intake refuses for good (#275): moved to QuarantineDir when there
@@ -77,6 +79,9 @@ type Poller struct {
 	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
 	// server, the intake or the archive no longer answered.
 	Polled func(clean bool)
+	// Changing, when set, is told of each file that changed at every listing for an hour or more, so that
+	// it is never taken: once for each, with its name, and how many there are at each listing.
+	Changing func(name string, files int)
 
 	// RefusedPause, when set, is how long every replica leaves the endpoint alone once it refused the login, or
 	// this poller for another reason that trying again could make worse: Run goes on after it, where it
@@ -93,8 +98,16 @@ type Poller struct {
 	tooLarge map[string]Entry // files over MaxSize already reported
 	longer   map[string]Entry // files the server sent more of than it listed, already reported
 	stopped  map[string]bool  // the files earlier polls stopped at: they go last
+	changing steady.Files     // the files that differ from one listing to the next
 	next     string           // the poll that took MaxFiles files stopped after this name
+	rest     []Entry          // the files it left, as it listed them at listed
+	listed   time.Time
 }
+
+// listingLasts is how long the files of a listing that one poll did not get to are taken without
+// another: a folder of 100,000 files would else be listed 200 times (#852). Each file is looked at once
+// more before and after its download.
+const listingLasts = time.Minute
 
 func cmpBool(a, b bool) int {
 	switch {
@@ -176,86 +189,24 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held, timeout time.Duration)
 		return nil, err
 	}
 	defer closeSession()
-	entries, err := s.List(p.Dir)
+	files, errs, err := p.files(ctx, s)
 	if err != nil {
-		return nil, fmt.Errorf("list %s: %w", p.Dir, err)
+		return nil, err
 	}
-	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
-	if p.next != "" { // the last poll took MaxFiles files: this one goes on after them
-		i, _ := slices.BinarySearchFunc(entries, p.next, func(e Entry, name string) int { return strings.Compare(e.Name, name) })
-		for i < len(entries) && entries[i].Name <= p.next {
-			i++
-		}
-		entries = append(entries[i:len(entries):len(entries)], entries[:i]...)
-		p.next = ""
-	}
-	// The files earlier polls stopped at (the server answered no more, or the intake did not take
-	// the file for a reason it says is not the file's) go last: if one of them is the cause after
-	// all, it no longer holds the others back.
-	stopped := p.stopped
-	p.stopped = map[string]bool{}
-	for _, e := range entries {
-		if stopped[e.Name] {
-			p.stopped[e.Name] = true
-		}
-	}
-	if len(p.stopped) > 0 {
-		slices.SortStableFunc(entries, func(a, b Entry) int {
-			return cmpBool(p.stopped[a.Name], p.stopped[b.Name])
-		})
-	}
-
-	previous, reported, longer := p.seen, p.tooLarge, p.longer
-	p.seen = make(map[string]Entry, len(entries))
-	p.tooLarge = make(map[string]Entry)
-	p.longer = make(map[string]Entry)
+	maxFiles := cmp.Or(p.MaxFiles, DefaultMaxFiles)
 	var received []Received
-	var errs []error
-	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per poll
-	maxFiles, fetched := cmp.Or(p.MaxFiles, DefaultMaxFiles), 0
 	cutShort := false
-	for _, e := range entries {
+	for i, e := range files {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			cutShort = true
 			break
 		}
-		if e.Dir || checkName(e.Name) != nil || strings.HasPrefix(e.Name, ".") {
-			continue // directories, odd names and hidden or in-progress uploads
+		if i == maxFiles {
+			p.next, p.rest = files[i-1].Name, files[i:] // the next poll goes on there
+			break
 		}
-		if ok, _ := path.Match(p.Pattern, e.Name); p.Pattern != "" && !ok {
-			continue
-		}
-		p.seen[e.Name] = e
-		if before, ok := previous[e.Name]; !p.TakeUnstable && (!ok || !sameFile(before, e)) {
-			continue // new or still changing: look again next poll
-		}
-		if p.MaxSize > 0 && e.Size > p.MaxSize {
-			p.tooLarge[e.Name] = e
-			if before, ok := reported[e.Name]; ok && sameFile(before, e) {
-				continue // reported when it was first seen
-			}
-			if p.TooLarge != nil {
-				p.TooLarge(path.Join(p.Dir, e.Name), e.Size)
-			}
-			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
-			continue
-		}
-		key := quarantine.Key{Endpoint: p.Endpoint, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
-		if setAside(key) {
-			continue // set aside: until released, or until it changes
-		}
-		if before, ok := longer[e.Name]; ok && sameFile(before, e) {
-			p.longer[e.Name] = e // the server sends more than it lists: reported once, until it changes
-			continue
-		}
-		if fetched == maxFiles {
-			continue // the next poll takes it
-		}
-		fetched++
-		if fetched == maxFiles {
-			p.next = e.Name
-		}
+		key := p.key(e)
 		started := time.Now()
 		r, err := p.fetch(ctx, s, h, e)
 		if r.Ref != "" {
@@ -318,6 +269,95 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held, timeout time.Duration)
 		p.Polled(len(errs) == 0)
 	}
 	return received, errors.Join(errs...)
+}
+
+func (p *Poller) key(e Entry) quarantine.Key {
+	return quarantine.Key{Endpoint: p.Endpoint, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
+}
+
+// files returns the files to take, in order: those the last poll left, or those of a listing that are
+// as the one before found them. errs says what is wrong with others, reported once each.
+func (p *Poller) files(ctx context.Context, s Session) (files []Entry, errs []error, err error) {
+	rest := p.rest
+	p.rest = nil
+	if len(rest) > 0 && time.Since(p.listed) < listingLasts {
+		p.next = ""
+		return rest, nil, nil
+	}
+	entries, err := s.List(p.Dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list %s: %w", p.Dir, err)
+	}
+	p.listed = time.Now()
+	p.changing.Look()
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	if p.next != "" { // the last poll took MaxFiles files: this one goes on after them
+		i, _ := slices.BinarySearchFunc(entries, p.next, func(e Entry, name string) int { return strings.Compare(e.Name, name) })
+		for i < len(entries) && entries[i].Name <= p.next {
+			i++
+		}
+		entries = append(entries[i:len(entries):len(entries)], entries[:i]...)
+		p.next = ""
+	}
+	// The files earlier polls stopped at (the server answered no more, or the intake did not take
+	// the file for a reason it says is not the file's) go last: if one of them is the cause after
+	// all, it no longer holds the others back.
+	stopped := p.stopped
+	p.stopped = map[string]bool{}
+	for _, e := range entries {
+		if stopped[e.Name] {
+			p.stopped[e.Name] = true
+		}
+	}
+	if len(p.stopped) > 0 {
+		slices.SortStableFunc(entries, func(a, b Entry) int {
+			return cmpBool(p.stopped[a.Name], p.stopped[b.Name])
+		})
+	}
+
+	previous, reported, longer := p.seen, p.tooLarge, p.longer
+	p.seen = make(map[string]Entry, len(entries))
+	p.tooLarge = make(map[string]Entry)
+	p.longer = make(map[string]Entry)
+	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per listing
+	for _, e := range entries {
+		if e.Dir || checkName(e.Name) != nil || strings.HasPrefix(e.Name, ".") {
+			continue // directories, odd names and hidden or in-progress uploads
+		}
+		if ok, _ := path.Match(p.Pattern, e.Name); p.Pattern != "" && !ok {
+			continue
+		}
+		p.seen[e.Name] = e
+		if before, ok := previous[e.Name]; !p.TakeUnstable && (!ok || !sameFile(before, e)) {
+			if ok && p.changing.Changed(e.Name, p.listed) && p.Changing != nil {
+				p.Changing(e.Name, p.changing.Told())
+			}
+			continue // new or still changing: look again next poll
+		}
+		if p.MaxSize > 0 && e.Size > p.MaxSize {
+			p.tooLarge[e.Name] = e
+			if before, ok := reported[e.Name]; ok && sameFile(before, e) {
+				continue // reported when it was first seen
+			}
+			if p.TooLarge != nil {
+				p.TooLarge(path.Join(p.Dir, e.Name), e.Size)
+			}
+			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
+			continue
+		}
+		if setAside(p.key(e)) {
+			continue // set aside: until released, or until it changes
+		}
+		if before, ok := longer[e.Name]; ok && sameFile(before, e) {
+			p.longer[e.Name] = e // the server sends more than it lists: reported once, until it changes
+			continue
+		}
+		files = append(files, e)
+	}
+	if p.Changing != nil {
+		p.Changing("", p.changing.Told())
+	}
+	return files, errs, nil
 }
 
 // failed counts a failure of a file, and sets it aside when it is refused for good or keeps
@@ -443,6 +483,9 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, wait, err := p.pollOnce(ctx, interval)
+		if errors.Is(err, lease.ErrHeld) && p.Changing != nil {
+			p.Changing("", 0) // the replica that polls says it
+		}
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
 			onError(err)
 		}

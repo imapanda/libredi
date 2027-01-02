@@ -443,6 +443,15 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		s.log.Debug("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
 			"remoteName", remotePath)
 	}
+	// A file that never stays as it is does not come in, and its source cannot say so.
+	changing := func(name string, files int) {
+		counted.changing(files)
+		if name != "" {
+			s.log.Warn("a file changes at every poll of its endpoint, for an hour or more: it is not taken until it stays as it is; a person must look at what writes it, or at the times the server gives",
+				"endpoint", e.Name, "environment", env, "files", files)
+			s.log.Debug("a file changes at every poll of its endpoint", "endpoint", e.Name, "environment", env, "remoteName", name)
+		}
+	}
 	onError := func(err error) {
 		counted.failed()
 		if retry.IsPermanent(err) {
@@ -471,7 +480,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
 				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
-				Leases: leaser, Owner: owner, Polled: counted.polled, RefusedPause: refusedPause,
+				Leases: leaser, Owner: owner, Polled: counted.polled, Changing: changing, RefusedPause: refusedPause,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
@@ -491,7 +500,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled,
+				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled, Changing: changing,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
@@ -581,8 +590,8 @@ func (s *Service) mailRefused(at endpointMetrics, r email.Refusal) {
 
 // intakeAnswered counts the files of an endpoint the api did not take for a reason that is not the
 // files', such as the connectors' token expired: they wait at their source until a person fixes it,
-// offered at each poll, and the count has an alert (#648). A count, not a gauge: another replica may
-// be the one that records the file in the end, and the alert must end all the same.
+// offered at each poll, and the count has an alert (#648). A count and a time, not a state: another
+// replica may be the one that records the file in the end, and the alert must end all the same.
 func (s *Service) intakeAnswered(f intake.File, err error) {
 	if s.metrics == nil {
 		return
@@ -590,6 +599,7 @@ func (s *Service) intakeAnswered(f intake.File, err error) {
 	var refused *intake.StatusError
 	if errors.As(err, &refused) && refused.RefusesTheCaller() {
 		s.metrics.intakeRefusals.Inc(f.EndpointID, f.Environment)
+		s.metrics.lastRefusal.Set(float64(s.clock().Unix()), f.EndpointID, f.Environment)
 	}
 }
 
