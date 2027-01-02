@@ -69,7 +69,7 @@ export const en = {
   "messages.partner": "Partner id",
   "messages.from": "Received from",
   "messages.to": "Received before",
-  "messages.search": "File name or message id",
+  "messages.search": "File name, or start of a message id",
   "messages.apply": "Show",
   "messages.loading": "Loading messages…",
   "messages.error": "The messages could not be loaded.",
