@@ -208,9 +208,9 @@ On `main`:
   endpoint names one; without, it is marked as read and logged.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
-  characters replaced ([validation errors](validation-errors.md)). The CSV and fixed-width readers
-  are fuzzed with damaged files (#259). Inbound numbers follow the decimal mark of the interchange
-  (#235, #387).
+  characters replaced ([validation errors](validation-errors.md)). The readers of ERP files (CSV,
+  fixed width, XML, JSON) are fuzzed with damaged files (#259). Inbound numbers follow the decimal
+  mark of the interchange (#235, #387).
 - **Formulas in CSV cells** (#352): a text value written for the ERP holds no start of a formula
   (`=`, `+`, `-`, `@`) at its start or after any character that a spreadsheet may split on: each gets
   an apostrophe in front by default (`formulaGuard: quote`), or the document is refused (`reject`);
@@ -352,7 +352,8 @@ without a gap has none known today. What is said of AS2 holds when it is switche
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A partner file makes the translation wrong without an error | Validation before and after conversion, positioned errors, round-trip tests, strict ERP readers fuzzed with damaged files (#259); numbers read with the interchange's decimal mark (#235, #387) | |
-| T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet | `formulaGuard` of each CSV format (#352): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet. The XML writer escapes every value, and nothing in Libredi reads XML, so there are no external entities | |
+| T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet | `formulaGuard` of each CSV format (#352): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet. The XML and JSON writers escape every value | |
+| T, D, I | A hostile or damaged XML or JSON file on the ERP side names an entity or a file to read, goes as deep as a parser can, or repeats a value so that one of them is lost | The reader refuses a document type declaration, so it knows no entity but the five of XML and opens nothing (`packages/erp-formats/src/xml-read.ts`); 100 levels deep, 1,000 attributes on an element, 10,000 names in an object, 1,048,576 characters in a value and 200,000 records at most ([limits](../contracts/erp-formats/README.md#limits)); a value or a property that comes twice, and what the format does not describe unless it says `unknown: ignore`, is an error with its position. Both readers are fuzzed with damaged files | |
 | I | A mapping reads what it should not | Runs in the sandbox without network, file system or database, which Node.js refuses to its process too; the service has no database access | |
 | I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (#671) |
 | D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381), whose time and whole memory are limited from outside; the service itself never reads a document; the flows take turns, and a call waits for a bounded time ([translator](translator.md#what-a-document-cannot-do)) | |

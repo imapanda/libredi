@@ -19,15 +19,7 @@ import {
   validate,
 } from "@libredi/edifact";
 import { EInvoiceError, problemText, writeEInvoices } from "@libredi/einvoice";
-import {
-  FormatError,
-  readCsv,
-  readFixedWidth,
-  renderCsv,
-  renderFixedWidth,
-  renderJson,
-  renderXml,
-} from "@libredi/erp-formats";
+import { FormatError, readFiles, renderFiles } from "@libredi/erp-formats";
 import { MappingError } from "@libredi/mapping";
 import type { MappingPool } from "@libredi/mapping/pool";
 import type { Flow } from "./flow.ts";
@@ -178,18 +170,10 @@ export async function convertInbound(
   });
   const outputs = await mapped(flow, pool, documents);
   try {
-    switch (flow.format.format) {
-      case "csv":
-        return renderCsv(flow.format, outputs);
-      case "fixed-width":
-        return renderFixedWidth(flow.format, outputs);
-      case "json":
-        return [{ name: flow.outputName, bytes: renderJson(flow.format, outputs) }];
-      case "xml":
-        return [{ name: flow.outputName, bytes: renderXml(flow.format, outputs) }];
-      case "einvoice":
-        return await all(writeEInvoices(flow.format, () => outputs, outputs.length));
+    if (flow.format.format === "einvoice") {
+      return await all(writeEInvoices(flow.format, () => outputs, outputs.length));
     }
+    return renderFiles(flow.format, outputs, flow.outputName);
   } catch (error) {
     if (error instanceof EInvoiceError) {
       const listed = error.problems.map((problem) => `${problem.code} at ${problemText(problem)}`);
@@ -214,11 +198,12 @@ export async function convertOutbound(
   pool: MappingPool,
   options: OutboundOptions,
 ): Promise<Uint8Array> {
+  const { format } = flow;
+  // loadFlow refuses such a flow before it gets here.
+  if (format.format === "einvoice") throw new ConvertError("input", "einvoice is written only.");
   let documents: unknown[];
   try {
-    if (flow.format.format === "csv") documents = readCsv(flow.format, files);
-    else if (flow.format.format === "fixed-width") documents = readFixedWidth(flow.format, files);
-    else throw new ConvertError("input", `A ${flow.format.format} format cannot be read.`);
+    documents = readFiles(format, files);
   } catch (error) {
     if (error instanceof FormatError) {
       throw new ConvertError("input", `The ERP file cannot be read: ${error.message}`);

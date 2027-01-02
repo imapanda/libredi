@@ -54,6 +54,22 @@ describe("libredi convert", () => {
     expect(await readFile(output)).toEqual(await readFile(`${ORDRSP}fixtures/ors-1000.edi`));
   });
 
+  it("warns of a column that nothing fills, and converts", async () => {
+    const folder = join(work, "typo");
+    await cp(ORDERS, folder, { recursive: true });
+    const format = join(folder, "orders.csv.yaml");
+    await writeFile(
+      format,
+      (await readFile(format, "utf8")).replace("parties.buyer.name", "parties.buyer.label"),
+    );
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", join(folder, "flow.yaml"));
+    expect(ran.status).toBe(0);
+    expect(Buffer.from(ran.bytes).toString()).toContain("PO-0100");
+    expect(ran.err).toMatch(
+      /^libredi: warning: orders\.csv\.yaml: header\.BUYER_NAME is empty in every file: .*\n$/,
+    );
+  });
+
   it("checks the file with the partner's rules that the flow names (#711)", async () => {
     const folder = join(work, "ruled");
     await cp(ORDERS, folder, { recursive: true });

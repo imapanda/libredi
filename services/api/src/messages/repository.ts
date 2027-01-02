@@ -320,11 +320,12 @@ export interface MessageRepository {
    */
   resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome>;
   /**
-   * What a partner sent in an environment (#398): its inbound messages received since `day`,
-   * duplicates included, the bytes of the originals among them, and its messages since `recent`.
-   * Replays are a person's doing, not the partner's, and are left out. On PostgreSQL, "since" is
-   * by the time the database recorded a message, whatever time its caller gave (#479); the
-   * repository in memory counts by `receivedAt`, which the intake gives.
+   * What a partner sent in an environment (#398): its inbound messages received since `day`, the
+   * start of today (UTC), duplicates included, the bytes of the originals among them, and its
+   * messages since `recent`, a moment ago. Replays are a person's doing, not the partner's, and are
+   * left out. On PostgreSQL, "since" is by the time the database recorded a message, whatever time
+   * its caller gave (#479), and today is the day of its clock; the repository in memory counts by
+   * `receivedAt`, which the intake gives.
    */
   partnerUsage(
     environment: string,

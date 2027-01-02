@@ -1,9 +1,10 @@
 # The archive on disk and in a bucket
 
 How the files received and sent are stored, so that every service writes and reads the same ones.
-The TypeScript implementation is [`packages/archive`](../../packages/archive/README.md) (the api, the
-worker and the translator); the Go connectors implement the folder in
-`services/connectors/internal/archive`. Both check themselves against [`vectors.json`](vectors.json).
+The TypeScript implementation is [`packages/archive`](../../packages/archive/README.md) (the api,
+the worker and the translator); the Go connectors implement the folder in
+`services/connectors/internal/archive`. Both check themselves against
+[`vectors.json`](vectors.json).
 
 ## Address
 
@@ -16,9 +17,11 @@ always the same bytes.
 | Path | Holds |
 | --- | --- |
 | `objects/<first 2 characters>/<next 2>/<the 64 characters>` | One object, whole: a file of mode `0440`, or an object of the bucket under the prefix of the archive |
-| `tmp/<32 random hexadecimal characters>.part` | A write in progress, in a folder only. One that is over an hour old belongs to a process that stopped: the worker removes them, every hour |
+| `tmp/<32 random hexadecimal characters>.part` | A write in progress; in a bucket, of a large object only, and its lifecycle rules expire what is left there. In a folder, one that is over an hour old belongs to a process that stopped: the worker removes them, every hour |
+| `databases/<id>` | One for each database that uses the archive, by its id (a UUID, `api.worker_installation()`), left by its worker. While there are two, no worker removes a file: neither knows what the other needs |
 
-Nothing else is written there. A file of `objects/` whose name is not the SHA-256 of its bytes is
+Nothing else is written there. An object is a regular file: a file of `objects/` whose name is not
+the SHA-256 of its bytes, or anything that is not a regular file at the address of an object, is
 damaged.
 
 ## Writing to a folder
@@ -27,8 +30,9 @@ The order is the contract: whatever step a process, the system or the power stop
 either has its whole object or has none, and an object whose write was acknowledged is still there.
 
 The folder of the archive itself is made when Libredi is installed. Each service makes `objects` and
-`tmp` in it once, when it starts or first needs them, and never again: once the volume is gone, nothing
-is stored in its mount point, where the volume would hide it when it comes back. Then, for each object:
+`tmp` in it once, when it starts or first needs them, and never again: once the volume is gone,
+nothing is stored in its mount point, where the volume would hide it when it comes back. Then, for
+each object:
 
 1. Write the bytes to a new file of `tmp/`, hashing them on the way.
 2. Flush the file to disk (`fsync`).
@@ -39,13 +43,16 @@ is stored in its mount point, where the volume would hide it when it comes back.
    process that stopped before it flushed it, so each process flushes each one once.
 5. Link the file to its address (`link`, never a rename, which would replace an object). When the
    address is taken, read the stored object: if it is damaged, the new file replaces it (`rename`).
-6. Flush the folder of the object, also when the object was already there: the process that wrote it
+6. Date the object from now when it was already there and whole (`utimes`): retention removes the
+   files that nothing refers to a month after they were last stored. Nothing else goes by this date,
+   which a file system without dates, or a file of another user, does not take.
+7. Flush the folder of the object, also when the object was already there: the process that wrote it
    may have stopped before doing so.
-7. Remove the name in `tmp/`, and answer.
+8. Remove the name in `tmp/`, and answer.
 
-A file system that cannot flush a folder (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`) is taken as it
-is. Every other error, of a flush as of a write, fails the write: the caller must not acknowledge the
-file.
+A file system that cannot flush a folder (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`) is taken as
+it is. Every other error, of a flush as of a write, fails the write: the caller must not acknowledge
+the file.
 
 Removing an object (retention only) flushes its folder too, so that it does not come back.
 
@@ -57,6 +64,11 @@ The store shows an object whole or not at all.
 
 ## Reading
 
+A file is opened as what it must be: without following a link or waiting for a pipe (`O_NOFOLLOW`,
+`O_NONBLOCK`), then checked to be a regular file (`fstat`), and read up to the size it has then,
+which an object keeps. Anything else is damaged, and gives no byte; asked for its size, it is
+damaged too. The folders above it may be links: to a volume mounted elsewhere, for instance.
+
 The bytes are hashed as they are read. The last ones are given out only once the whole matches the
 address, so a reader that copies an object elsewhere never completes a damaged one.
 
@@ -67,7 +79,7 @@ address, so a reader that copies an object elsewhere never completes a damaged o
 | The stored bytes do not hash to their address | `CORRUPTED` | `ErrCorrupted` | No: restore the object |
 | The disk, the volume or the store failed, or the answer was cut before its end | `UNAVAILABLE` | `ErrUnavailable` | Yes |
 | The bytes to store do not hash to the address announced | `HASH_MISMATCH` | | No |
-| The file to store is over the limit | | `ErrTooLarge` | No |
+| The file to store is over the limit | `TOO_LARGE` | `ErrTooLarge` | No |
 
 An archive without its `objects` folder is a volume that is not there: `UNAVAILABLE`, never
 `NOT_FOUND`.

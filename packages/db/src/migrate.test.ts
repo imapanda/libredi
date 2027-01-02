@@ -90,6 +90,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       "messages_in_progress",
       "output_files",
       "outputs",
+      "partner_days",
       "partner_identifiers",
       "partners",
       "reference_counters",

@@ -81,9 +81,20 @@ export class Contract {
       schema,
       z.lazy(() => this.#known.get(schema) as z.ZodType),
     );
-    const shape = described(this.#made(schema, file), schema);
+    const made = described(this.#made(schema, file), schema);
+    const name = this.#named(schema, file);
+    // A definition of the contract is listed once, under its name, wherever it is referred to: what
+    // describes a file in XML or JSON takes the same field at each of its levels.
+    const shape = name === undefined ? made : made.meta({ id: name });
     this.#known.set(schema, shape);
     return shape;
+  }
+
+  /** The name a definition of `$defs` is listed under: `json.field` of json.schema.json. */
+  #named(schema: JsonSchema, file: string): string | undefined {
+    const definitions = Object.entries(this.#documents[file]?.$defs ?? {});
+    const name = definitions.find(([, definition]) => definition === schema)?.[0];
+    return name === undefined ? undefined : `${file.replace(/\.schema\.json$/, "")}.${name}`;
   }
 
   #made(schema: JsonSchema, file: string): z.ZodType {

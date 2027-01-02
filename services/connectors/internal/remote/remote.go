@@ -92,6 +92,9 @@ func classify(err error) error {
 	if err == nil || retry.IsPermanent(err) || errors.Is(err, archive.ErrUnavailable) {
 		return err
 	}
+	if errors.Is(err, archive.ErrUnavailable) {
+		return err // ours, not the partner's: a folder or a right that is missing here may come back
+	}
 	var sshAuth *ssh.ServerAuthError
 	var status *sftp.StatusError
 	var ftpErr *textproto.Error

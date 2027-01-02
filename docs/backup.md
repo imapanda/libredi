@@ -98,9 +98,10 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 
 - **Consistency.** `pg_dump` takes a consistent snapshot of the database while it runs. The archive
   is copied after it: an object archived in between is in the copy without a record yet, which is
-  harmless (objects are never changed or reused). An object needed by the database is never
-  missing, as long as files are archived before their records are written, as the
-  [architecture](architecture.md#reliability-model) requires.
+  harmless (objects are never changed or reused). An object needed by the database is not
+  missing, as files are archived before their records are written, as the
+  [architecture](architecture.md#reliability-model) requires, unless the retention removes it while
+  a long backup runs: `verify-backup.sh` tells of it, and a [restore](#restore) asks.
 - **`.env`** holds the database password and the private sealing keys of the secrets. It is not
   in the backup: keep a copy of it apart, as safely as the private key. So are, by default, **`secrets/`
   and `alertmanager/` of the configuration folder**: the passwords and private keys that the
@@ -187,8 +188,16 @@ partners and the ERP of the period, or look at the messages in flight before you
    no file they do not list (the signature covers that list: a file added beside it is refused,
    not restored), then every file is decrypted once, and every object of the archive is unpacked
    beside the archive, by the `tar` of a container that sees nothing else, and checked: only
-   folders and objects at their place, each with the hash it is named by. The wrong key or a
-   damaged or forged backup is refused before anything changes.
+   folders and objects at their place, each with the hash it is named by. The wrong key, or a
+   damaged or forged backup, is refused before anything changes. (A dump of Libredi's
+   database that was cut or damaged already when the backup was made passes the checksums: it is
+   refused here or at step 4, which then changes no data.)
+   - **Every object the database of the backup refers to** must be in the backup, or intact in the
+     folder of `--archive` already. Otherwise the restore is refused and names the missing ones:
+     their messages could be neither read, sent again nor replayed. Put them back from another
+     backup, or give `--allow-missing-objects` to restore the rest without them (the way too for
+     files that the retention removed while the backup ran). `verify-backup.sh` tells of them
+     first. Without `--archive`, the script says that nothing checks them.
 2. **Without `--yes`**, the script stops there and says what it would do.
 3. **The roles** that are missing are created; a role that exists is not changed.
 4. **The database is replaced** by the one of the backup. It is restored into an empty database
@@ -225,6 +234,10 @@ partners and the ERP of the period, or look at the messages in flight before you
    a link cannot cross, each is copied under a temporary name and renamed. The others are left
    alone: an object never changes. If one cannot be written, the script says so and fails: run it
    again once the cause is fixed.
+
+Once the stack runs again, `scripts/check-archive.sh` says whether every file the database refers to
+is in the archive, whatever the backup held ([the check of the
+archive](operations.md#the-check-of-the-archive)).
 
 To restore on a new machine, follow [disaster recovery](disaster-recovery.md#on-the-new-machine),
 timed by its drill: put the kept `.env`, the `secrets/` (and `alertmanager/`) of the configuration

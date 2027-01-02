@@ -28,6 +28,7 @@ export async function cli(
     env?: CliContext["env"];
     cwd?: string;
     fetch?: typeof fetch;
+    now?: () => Date;
     wait?: CliContext["wait"];
   } = {},
 ): Promise<Ran> {
@@ -47,6 +48,7 @@ export async function cli(
     },
     stdin: async () => options.stdin ?? new Uint8Array(),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.wait === undefined ? {} : { wait: options.wait }),
   });

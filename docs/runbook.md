@@ -639,6 +639,46 @@ names the endpoint and its environment, as `connectors.json` does.
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
 
+## The archive
+
+Told by `scripts/check-archive.sh --metrics`, when it runs from cron
+([the check of the archive](operations.md#the-check-of-the-archive)).
+
+### LibrediArchiveNotSound
+
+- **Means**: files that the database refers to are missing from the archive, damaged, or cannot be
+  read. Their messages cannot be downloaded, replayed or delivered again. New messages are not
+  concerned.
+- **Confirm**: the output of the check, which cron mails or logs: one line for each file, with the
+  messages that need it. Later, run the check of the part that the alert names again
+  (`--read --part 3/30`).
+- **Do**: [bring the files back from a backup](operations.md#the-check-of-the-archive). Damaged or
+  unreadable: look at the disk before anything else.
+- **Resolved when**: the same check, with the same `--part`, `--read` and `--metrics`, finds them in
+  place: run it by hand rather than wait for its night. A whole `--read` with `--metrics` stands for
+  every other.
+
+### LibrediArchiveCheckStopped
+
+- **Means**: the last check of that part stopped before its end: what is in the rest of it is not
+  known. What it had found is told by the alert above.
+- **Confirm**: its output says what stopped it: the database, the disk of the archive, or a time
+  limit.
+- **Do**: run it again with the same options. A check that does not fit in its night wants more parts.
+- **Resolved when**: a check of that part goes to its end with `--metrics`.
+
+### LibrediArchiveNotChecked
+
+- **Means**: a part of the archive was not checked for a week more than it takes to come back to it,
+  one part a night, or no check ever left its result. A file damaged there is not known.
+- **Confirm**: the dates of the files `libredi_archive_check*.prom` in the folder of node_exporter.
+- **Do**: put the [cron line](operations.md#the-check-of-the-archive) in place, or run the
+  check of that part by hand. After a change in the number of parts, or from parts to the whole,
+  remove the `.prom` files of the old ones: nothing writes them any more.
+- **Resolved when**: every part that has a file there was checked within that time.
+- **Not told**: a part that never left a result, such as the one of a night on which the machine is
+  always off. Count the files once the cron line has run for a month: one for each part.
+
 ## PostgreSQL
 
 The section [PostgreSQL](operations.md#postgresql) of operations has the queries.

@@ -9,7 +9,8 @@
 | [Code of conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant 3.0: how we behave with each other, how to report a problem privately on GitHub, what the maintainers do about it |
 | [Tutorial: a first flow](tutorial-first-flow.md) | From a clean machine to an EDIFACT order converted to the CSV of an ERP with `libredi convert`, then reading and testing the mapping |
 | [Shadow pilot](pilot.md) | The kit to run the shadow pilot on a machine of your own: where real data may be, the folders, feeding a copy of the provider's files, the comparison of each morning, stopping, and a try with fictitious data first |
-| [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
+| [Pilot runbook](pilot-runbook.md) | For the person who runs the pilot: the checks of day 0 and a rehearsal, the ten minutes of each morning, what to do with a difference, keeping real data off GitHub, when to stop |
+| [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi pilot report` computes it, and what is done with a difference |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
 | [AS2](as2-gateway.md) | For the operator: switching AS2 on, adding a partner, changing a certificate without an interruption, what a receipt proves, and the limits |
 | [Permissions](permissions.md) | The role and the environments an API token needs for each operation of the api and each tool of the remote MCP server, written from the contract and checked by tests |
@@ -51,4 +52,5 @@
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [Remote MCP server](mcp-remote.md) | Connecting an assistant to a running instance over HTTP with an API token: the tools that read everywhere and act in test, roles, untrusted content |
 | [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |
+| [Describing an ERP file](erp-files.md) | From a sample of a file your ERP writes or reads to its description: the draft that `libredi format propose` makes, what to settle in it, and a worked example for CSV, fixed width, XML and JSON |
 | [Mapping reference](mapping-reference.md) | One page for writing and reviewing a mapping: the keys of the file, the kinds of field, the shape of the input, a JSONata cheat sheet for EDI, the sandbox |
