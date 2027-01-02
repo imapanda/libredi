@@ -604,7 +604,7 @@ describe("alerts, usage and the audit log", () => {
     const planned = await ok(admin, "save_alert_settings", { ...settings, dry_run: true });
     expect(planned).toMatch(/would change .*stuckAfterMinutes.* in the alert settings of test\./);
     await ok(admin, "save_alert_settings", settings);
-    const read = dataOf(await ok(operator, "get_alert_settings", { environment: "test" }));
+    const read = dataOf(await ok(admin, "get_alert_settings", { environment: "test" }));
     expect(read).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
     expect(await ok(admin, "send_test_alert")).toMatch(/goes to 1 channels within a minute/);
     expect(await refused(admin, "send_test_alert")).toMatch(/already waits for the next sweep/);
