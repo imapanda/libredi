@@ -108,14 +108,15 @@ the deliveries (`deliver.perEndpoint`), so that one that hangs holds none of the
 ## For a long time
 
 A service that forgets a timer, a socket, a listener or a goroutine at each failure works for days,
-then stops. Four tests run a loop again and again while what it uses fails at random, and compare what
-the process holds at the end with what it held after a while: memory, open files and sockets, timers,
-listeners, goroutines.
+then stops. Four tests run a loop again and again while what it uses fails at random, and compare
+what the process holds at the end with what it held after a while: memory, open files and sockets,
+timers, listeners, goroutines.
 
 - `services/worker/src/pipeline/long-run.test.ts`: the worker's loop, while the archive, the
-  translator and the statements of its jobs fail. Every message arrives, and each file is recorded once.
-- `services/api/src/storage/long-run.test.ts`: the api, on a PostgreSQL whose network cuts, freezes and
-  refuses, with clients that leave in the middle. No caller is told that it is wrong.
+  translator and the statements of its jobs fail. Every message arrives, and each file is recorded
+  once.
+- `services/api/src/storage/long-run.test.ts`: the api, on a PostgreSQL whose network cuts, freezes
+  and refuses, with clients that leave in the middle. No caller is told that it is wrong.
 - `services/connectors/internal/outages/longrun_test.go`: the transports.
 - `services/connectors/internal/jobs/longrun_test.go`: the deliveries.
 
