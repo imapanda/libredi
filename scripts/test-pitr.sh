@@ -849,6 +849,8 @@ object "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+LOST0001+A-FICT
 after_moment=$(known arrived-since,arrived-last)
 next=$(counter)
 close_log
+# Stopped first: a file closed by itself after the signature would be one that nobody signed.
+must docker compose stop postgres
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign
 must docker compose down --volumes
@@ -879,6 +881,8 @@ receive after-both
 after_moment=$(known arrived-since,arrived-last,after-both)
 next=$(counter)
 close_log
+# Stopped first: a file closed by itself after the signature would be one that nobody signed.
+must docker compose stop postgres
 # shellcheck disable=SC2086
 must scripts/pitr-copy.sh $sign
 must docker compose down --volumes
