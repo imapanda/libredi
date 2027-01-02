@@ -453,8 +453,9 @@ func TestFilePart(t *testing.T) {
 		{"Content-Type: text/html", "", false},
 		{"Content-Type: application/pdf\nContent-Disposition: inline", "", false},
 		{"Content-Type: image/png; name=\"logo.png\"\nContent-Disposition: inline\nContent-ID: <l@x>", "", false},
-		// Without a disposition, a picture is what go-message calls an attachment, as before.
-		{"Content-Type: image/png\nContent-ID: <l@x>", "", true},
+		// Nor one without a disposition, which some programs leave out.
+		{"Content-Type: image/png; name=\"logo.png\"\nContent-ID: <l@x>", "", false},
+		{"Content-Type: image/png; name=\"scan.png\"", "scan.png", true},
 		// A disposition that does not parse gives no name: text without a name is not a file.
 		{"Content-Type: text/plain\nContent-Disposition: inline; filename=\"a b\"; broken", "", false},
 		{"Content-Type: application/octet-stream\nContent-Disposition: attachment; broken", "", true},

@@ -327,8 +327,8 @@ var signatureNames = map[string]bool{".p7s": true, ".asc": true, ".sig": true}
 // filePart says whether a part of a mail is a file to take, from its header, and gives its name,
 // which may be empty. A file is a part sent as an attachment; a part of an EDI type; a part that is
 // neither text nor marked inline; or a part that has a file name, inline or text, as EDI translators
-// often send them. A picture that the HTML body shows (a logo or a signature, inline, with a
-// Content-ID) is not a file, nor is the signature of the mail, nor its text without a file name.
+// often send them. A picture that the HTML body shows (a logo or a signature, with a Content-ID, and not
+// sent as an attachment) is not a file, nor is the signature of the mail, nor its text without a file name.
 func filePart(h gomessage.Header) (string, bool) {
 	disp, dispParams, err := h.ContentDisposition()
 	if err != nil {
@@ -348,10 +348,10 @@ func filePart(h gomessage.Header) (string, bool) {
 		return "", false
 	case disp == "attachment", ediTypes[mediaType]:
 		return name, true
-	case disp != "inline" && !strings.HasPrefix(mediaType, "text/"):
-		return name, true
 	case strings.HasPrefix(mediaType, "image/") && h.Get("Content-Id") != "":
 		return "", false
+	case disp != "inline" && !strings.HasPrefix(mediaType, "text/"):
+		return name, true
 	}
 	return name, name != ""
 }

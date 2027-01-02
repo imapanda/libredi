@@ -48,12 +48,16 @@ func TestEndpointsOnOneSourceEachHaveTheirFiles(t *testing.T) {
 			e.IMAP.User = "EDI"
 			return e
 		}(), "the mail of @one.example"},
-		"another mailbox":           {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap.example", 0, "Orders", "@one.example"), ""},
-		"another server":            {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap2.example", 0, "", "@one.example"), ""},
-		"one folder":                {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "SFTP.example", 22, "/out/", "*.edi"), "folder of the same server"},
-		"one folder, all its files": {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "sftp.example", 22, "/out", ""), "folder of the same server"},
-		"one folder, other names":   {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "sftp.example", 0, "/out", "*.csv"), ""},
-		"another folder":            {folder("a", "sftp.example", 0, "/out", ""), folder("b", "sftp.example", 0, "/in", ""), ""},
+		"a domain under the other's":        {mailbox("a", "imap.example", 0, "", "@sub.one.example"), mailbox("b", "imap.example", 0, "", "@one.example"), "the mail of @sub.one.example"},
+		"an address under the other's":      {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap.example", 0, "", "edi@sub.one.example"), "the mail of edi@sub.one.example"},
+		"a name that ends like the other's": {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap.example", 0, "", "@none.example"), ""},
+		"another port of the server":        {mailbox("a", "imap.example", 993, "", "@one.example"), mailbox("b", "imap.example", 143, "", "@one.example"), "the mail of @one.example"},
+		"another mailbox":                   {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap.example", 0, "Orders", "@one.example"), ""},
+		"another server":                    {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap2.example", 0, "", "@one.example"), ""},
+		"one folder":                        {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "SFTP.example", 22, "/out/", "*.edi"), "folder of the same server"},
+		"one folder, all its files":         {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "sftp.example", 22, "/out", ""), "folder of the same server"},
+		"one folder, other names":           {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "sftp.example", 0, "/out", "*.csv"), ""},
+		"another folder":                    {folder("a", "sftp.example", 0, "/out", ""), folder("b", "sftp.example", 0, "/in", ""), ""},
 	} {
 		cfg := Config{ArchiveDir: t.TempDir(), Intake: &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "T"}, Environment: "test"},
 			Endpoints: []Endpoint{c.a, c.b}}
@@ -130,12 +134,31 @@ func TestServiceTakesTheMailOfTwoPartnersFromOneMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { svc.Run(ctx, time.Second); close(done) }()
-	eventually(t, "three files at the intake", func() bool { in.mu.Lock(); defer in.mu.Unlock(); return len(in.received) >= 3 })
-	cancel()
-	<-done
+	// One after the other: the first must leave the mail of the second as it is.
+	unread := func() uint32 {
+		t.Helper()
+		st, err := user.Status("INBOX", &imap.StatusOptions{NumUnseen: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *st.NumUnseen
+	}
+	received := func() int { in.mu.Lock(); defer in.mu.Unlock(); return len(in.received) }
+	poll := func(i int) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { svc.pollers[i](ctx); close(done) }()
+		eventually(t, "the files of an endpoint", func() bool { return received() == 2+i && unread() == uint32(1-i) })
+		time.Sleep(1200 * time.Millisecond) // and a poll more, which changes nothing
+		cancel()
+		<-done
+		if received() != 2+i || unread() != uint32(1-i) {
+			t.Fatalf("endpoint %d: %d files in all, %d mails unread", i, received(), unread())
+		}
+	}
+	poll(0)
+	poll(1)
 	files := map[string]int{}
 	for _, f := range in.received {
 		if f.RemoteName == nil || *f.RemoteName != "part-1.edi" {
