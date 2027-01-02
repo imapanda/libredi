@@ -688,3 +688,64 @@ the partner to send its new interchanges again, in a file of their own.
 What to do: Ask the partner to send the new interchanges of the file again, in a file of their
 own. If the original was replayed or must be processed again, replay the original rather than the
 copy.
+
+## Errors of a mapping
+
+A mapping that fails gives no output: nothing partial is kept. Its error says which field it was
+computing, what the expression read there, what that gave, and what to change. `libredi test`, the
+preview of the console and the message itself show the same text:
+
+```text
+EXPRESSION_FAILED in lines[1].quantity: $number() cannot read a number: QTY[0].e1.c2 gives
+"12,50". Turn the decimal comma into a point: $number($replace(QTY[0].e1.c2, ",", ".")). (item 2
+of SG25)
+  line 57: $number(QTY[0].e1.c2)
+                  ^
+```
+
+| Part | Field of the error | Example |
+| --- | --- | --- |
+| What failed | `code`, and `reason` when it is an expression | `EXPRESSION_FAILED`, `NOT_A_NUMBER` |
+| For which field of the output | `field` | `lines[1].quantity`, whose item is the second that `forEach` selects |
+| In which expression, and where | `expression`, `position`: the characters up to the end of the call or the operator that failed | `$number(QTY[0].e1.c2)`, `8` |
+| What was read | `reads`: the part of the expression, as it is written | `QTY[0].e1.c2` |
+| What it gave | `found`: 32 characters of it at most ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) | `"12,50"` |
+| Which limit was reached | `limit` | `maxSequence` |
+
+The codes and the reasons are stable; the messages may be improved without notice.
+
+### The codes
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `INVALID_EXPRESSION` | An expression is not valid JSONata. It is refused before any document is read | Correct it at the position given |
+| `UNAVAILABLE_FUNCTION` | An expression reads `$now`, `$millis`, `$random`, `$shuffle` or `$eval` | Take the value from the message, such as `interchange.date`, or from a lookup table |
+| `EXPRESSION_FAILED` | An expression is valid, and fails on this document | See the reason below |
+| `TOO_DEEP` | A function calls itself too many times, or a value nests too deeply (`limit` says which) | Look for a recursion that does not end |
+| `TOO_LONG` | A list, a text, a value, the output or the mapping itself is larger than its limit | Look for a range or a loop that grows with the message: the limits are far above what a message needs |
+| `TIMEOUT` | The document took longer than the time limit | Look for a list read again for each item of another one, or for a regular expression with a repetition inside another, such as `(a+)+` |
+| `OUT_OF_MEMORY` | The document needed more memory than the limit | The same |
+| `INVALID_MAPPING` | The mapping is not shaped as [its contract](../contracts/mapping/README.md) says | Check the file against its schema: the field is named |
+| `INVALID_INPUT` | The input is not JSON data | A fault of the program that calls the runner |
+| `WORKER_FAILED`, `BUSY` | The worker stopped, or too many documents wait | Not a fault of the mapping: try again, then see the logs of the translator |
+
+### The reasons of an expression
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `SYNTAX` | The expression cannot be parsed | The message names what is missing, and what stands before it |
+| `UNKNOWN_FUNCTION` | What is called does not exist, or is a value | Write its name as the [reference](mapping-reference.md#jsonata-cheat-sheet) does, with its `$` |
+| `WRONG_ARGUMENT` | A function is given another kind of value than it takes: most often a list, because the segment repeats | Pick one item (`QTY[0]`), or call the function on each (`QTY.$f($)`) |
+| `NOT_A_NUMBER` | `$number()` or an operator is given something else than a number: a text, an empty element, a decimal comma | Convert the text, or guard the field for the messages without a value |
+| `NOT_COMPARABLE` | `<`, `>` or `^(...)` is given a number and a text | Convert one of them |
+| `NOT_A_DATE` | The date does not exist, such as a 13th month, or is not written as the picture says | Check the picture, then the date the partner sent |
+| `WRONG_PICTURE` | The picture of a date or of a number is not valid | Correct it: `[Y0001]-[M01]-[D01]`, `#,##0.00` |
+| `NOT_ONE_RESULT` | `$single()` finds no result, or several | Narrow its condition, or take the first with `[0]` |
+| `WRONG_KEY` | The name of a property of an object is not a text, or is there twice | Put names in quotes: `{"name": value}` |
+| `NOT_DATA` | The field gives a function, or a number that JSON cannot hold | Call the function: `$string(x)`, not `$string` |
+| `RAISED` | The mapping itself refused the document, with `$error()` or `$assert()` | The message is the one its author wrote, 300 characters at most: what it quotes of the document is their choice |
+| `OTHER` | Another error of JSONata, in its own words | |
+
+A field that is **missing** is not an error: the property is left out of the output, and the
+canonical document or the partner's message is then checked against its schema. To fail there and
+then, with the words of your choice, write `value ?? $error("why")`.
