@@ -113,12 +113,15 @@ const (
 // Received is one attachment stored in the archive.
 type Received struct {
 	Endpoint  string
-	MessageID string // Message-ID header, for idempotency: the same message is never processed twice
-	From      string
-	Subject   string
-	Filename  string
-	Ref       archive.Ref
-	Size      int64
+	MessageID string // Message-ID header
+	// MailID names the mail, for idempotency: its Message-ID, or its place in the mailbox when
+	// it has none. The same mail is never processed twice; the same file in another mail is.
+	MailID   string
+	From     string
+	Subject  string
+	Filename string
+	Ref      archive.Ref
+	Size     int64
 }
 
 // ErrRefused marks, in the error Deliver returns, a refusal of the file itself (over what its
@@ -131,7 +134,7 @@ type Poller struct {
 	Endpoint string
 	Config   IMAPConfig
 	Archive  archive.Archive
-	// Deliver hands an attachment over. It must be idempotent on MessageID and Ref: a crash
+	// Deliver hands an attachment over. It must be idempotent on MailID, Filename and Ref: a crash
 	// before the message is flagged delivers it again. An error that wraps ErrRefused refuses
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
@@ -152,6 +155,7 @@ type Poller struct {
 	// mailbox keeps its UIDVALIDITY. PollOnce is not called concurrently (Run calls it in turn).
 	cut      []imap.UID
 	validity uint32
+	stopped  map[imap.UID]bool // the messages earlier polls stopped at: they go last
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -265,7 +269,7 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		return nil, false, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
 	}
 	if selected.UIDValidity != p.validity {
-		p.cut, p.validity = nil, selected.UIDValidity
+		p.cut, p.stopped, p.validity = nil, nil, selected.UIDValidity
 		clear(tried) // the UIDs name other messages now
 	}
 	search, err := client.UIDSearch(&imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}, nil).Wait()
@@ -274,9 +278,20 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 	}
 	unseen := search.AllUIDs()
 	p.cut = slices.DeleteFunc(p.cut, func(uid imap.UID) bool { return !slices.Contains(unseen, uid) })
-	// The messages cut before go first, so that a new cut does not leave them for a later poll.
+	stopped := map[imap.UID]bool{}
+	for _, uid := range unseen {
+		if p.stopped[uid] {
+			stopped[uid] = true
+		}
+	}
+	p.stopped = stopped
+	// The messages cut before go first, so that a new cut does not leave them for a later poll;
+	// those an earlier poll stopped at go last, so that they do not hold the others back.
 	slices.SortStableFunc(unseen, func(a, b imap.UID) int {
-		return cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b))
+		if c := cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b)); c != 0 {
+			return c
+		}
+		return cmpBool(p.stopped[a], p.stopped[b])
 	})
 	var errs []error
 	for _, uid := range unseen {
@@ -290,7 +305,9 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		r, err := p.process(ctx, client, conn, h, uid)
 		got = append(got, r...)
 		if _, later := retry.AfterOf(err); later {
-			// The intake asked to wait (a partner's quota): no other message before it says.
+			// The intake asked to wait (a partner's quota), or refuses what is not the file's: no
+			// other message in this poll.
+			p.stopped[uid] = true
 			return got, false, errors.Join(append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))...)
 		}
 		if err != nil {
@@ -382,6 +399,10 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	if id, err := reader.Header.MessageID(); err == nil && id != "" {
 		messageID = id
 	}
+	mailID := messageID
+	if mailID == "" {
+		mailID = fmt.Sprintf("uid:%d:%d", p.validity, uid)
+	}
 	// The files are counted first, so that a mail that does not parse, holds no file or too
 	// many delivers none. Marked as done, a mail without a file would be consumed without a
 	// message, an error or a log.
@@ -425,7 +446,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		if err != nil {
 			return got, stopped(fmt.Errorf("archive %q: %w", name, err))
 		}
-		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
+		r := Received{Endpoint: p.Endpoint, MessageID: messageID, MailID: mailID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
 			if errors.Is(err, ErrRefused) {
@@ -445,6 +466,15 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 			p.failed(client, uids))
 	}
 	return got, p.done(client, uids)
+}
+
+// fieldsOf are the header fields of a mail, top first.
+func fieldsOf(h mail.Header) []Field {
+	var fields []Field
+	for f := h.Fields(); f.Next(); {
+		fields = append(fields, Field{f.Key(), f.Value()})
+	}
+	return fields
 }
 
 // refusedFile is a file Deliver refused for good. It does not unwrap: its permanence stays the
@@ -489,15 +519,6 @@ func (p *Poller) authenticated(h mail.Header, from string) (bool, string) {
 		return false, ReasonSeveralSenders
 	}
 	return Authenticated(fieldsOf(h), domainOf(from), p.Config.AuthServID, mode)
-}
-
-// fieldsOf are the header fields of a mail, top first.
-func fieldsOf(h mail.Header) []Field {
-	var fields []Field
-	for f := h.Fields(); f.Next(); {
-		fields = append(fields, Field{f.Key(), f.Value()})
-	}
-	return fields
 }
 
 func (p *Poller) rejected(r Refusal) {
