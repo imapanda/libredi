@@ -60,16 +60,24 @@ func checkConfig(getenv func(string) string, stdout io.Writer) int {
 		note(err)
 	} else {
 		endpoints = len(cfg.Endpoints)
+		// The shadow mode (docs/pilot.md), which the start refuses to lose or to take up by half.
+		shadow, err := service.ShadowDir(getenv)
+		if err == nil {
+			err = cfg.CheckShadow(shadow)
+		}
+		if err != nil {
+			note(err)
+		}
 		// The start goes on without such a mailbox, and says so in the log: no mail is taken.
 		for _, e := range cfg.Endpoints {
-			if e.IMAP == nil {
+			if e.IMAP == nil || cfg.Shadow {
 				continue
 			}
 			if err := e.IMAP.SenderCheck(); err != nil {
 				note(fmt.Errorf("endpoint %q would stay off: %w", e.Name, err))
 			}
 		}
-		opts := service.Options{Queue: noQueue{}}
+		opts := service.Options{Queue: noQueue{}, Shadow: shadow}
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
 		if err != nil {
 			note(err)

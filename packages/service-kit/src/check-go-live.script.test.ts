@@ -33,6 +33,9 @@ stub(
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
   "compose ps --all --format {{.Service}}") printf '%s\\n' $STUB_SERVICES $STUB_STRAY ;;
+  "compose config --format json")
+    [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1
+    printf '{"services":{"connectors":{"environment":{"LIBREDI_SEAL_PRIVATE_KEYS":"the-private-keys"%s}}}}' "\${STUB_SHADOW:-}" ;;
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   # Compose knows a service of a profile only when the profile is named.
@@ -41,6 +44,7 @@ case "$*" in
     query=$(cat)
     [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1
     case "$query" in
+      *libredi-clean-processed*) rows "\${STUB_SFTP_CLEANING:-1}" ;;
       *events_rules*) rows "\${STUB_SFTP_RULES:-2}" ;;
       *) rows "\${STUB_SFTP_USERS:-}" ;;
     esac ;;
@@ -105,7 +109,8 @@ const READY: Record<string, string> = {
   ].join("\n"),
   // user | password | keys | max_sessions | allowed addresses | an API key may act as it |
   // password denied (an API key too) | what the sweeper lacks on /in | overwrites in /in |
-  // makes folders in /in | home folder | what else it may do that a partner does not need
+  // makes folders in /in | home folder | what else it may do that a partner does not need |
+  // a quota | a limit to the size of a file
   STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|", "wholesale|0|2|4|0|0|1||0|0|"),
   STUB_UNSWEPT: "0",
   // id | environment | a flow for what it sends is enabled | name
@@ -116,14 +121,15 @@ const READY: Record<string, string> = {
 };
 /** The users of the gateway: the sweeper's account, and the partners given, without their folders. */
 function gatewayUsers(...partners: string[]) {
-  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo|", ...partners.map(homed)]
+  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0", ...partners.map(homed)]
     .map((row) => `${row}\n`)
     .join("");
 }
-/** A user with its home folder in its place: the last column but one. */
+/** A user with its home folder in its place, a quota and a limit to its files unless it says. */
 function homed(row: string) {
   const cells = row.split("|");
-  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, cells[10] ?? ""].join("|");
+  const [risky = "", quota = "1", size = "1"] = cells.slice(10);
+  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size].join("|");
 }
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
@@ -240,6 +246,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.err).toBe("");
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain("    ok       api: 1 running, healthy");
+    expect(run.out).toContain("ok       shadow mode is off");
     expect(run.out).toContain("ok       https://edi.pilot.invalid answers, with a certificate");
     expect(run.out).toContain("ok       HSTS is sent");
     expect(run.out).toContain("ok       http://edi.pilot.invalid is sent to HTTPS");
@@ -325,26 +332,40 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).not.toContain("\u001b");
   });
 
-  it("says when the newest backup is not signed, has no encryption line, or is missing", () => {
+  it("refuses a go-live in shadow mode, and one it cannot tell the mode of", () => {
+    const on = check({ STUB_SHADOW: ',"LIBREDI_SHADOW_DIR":"/var/lib/libredi/shadow"' });
+    expect(on.status).toBe(1);
+    expect(problems(on.out)).toEqual([expect.stringContaining("shadow mode is on")]);
+    expect(on.out + on.err).not.toContain("the-private-keys");
+    const unknown = check({ STUB_CONFIG_FAILS: "1" });
+    expect(problems(unknown.out)).toEqual([
+      expect.stringContaining("cannot tell whether shadow mode is on"),
+    ]);
+  });
+
+  it("says when the newest backup is not signed, and when HSTS is not sent", () => {
     backup(
       "libredi-2030-10-15",
       "2030-10-15T02:15:00Z",
       "encryption: age, to the public keys:\n  age1only",
       false,
     );
-    let run = check({ STUB_HSTS: "x-content-type-options: nosniff" });
+    const run = check({ STUB_HSTS: "x-content-type-options: nosniff" });
     expect(problems(run.out)).toEqual([
       "https://edi.pilot.invalid sends no HSTS (LIBREDI_HSTS_MAX_AGE, docs/operations.md#before-exposing-the-stack)",
       "the newest backup, libredi-2030-10-15, is not signed: give backup.sh --sign-key (docs/backup.md#the-keys)",
     ]);
     expect(run.status).toBe(1);
+  });
 
+  it("says when the newest backup has no encryption line", () => {
     backup("libredi-2030-10-16", "2030-10-16T02:15:00Z", "", true);
-    run = check();
-    expect(problems(run.out)).toEqual([
+    expect(problems(check().out)).toEqual([
       "the newest backup, libredi-2030-10-16, is not encrypted to a public key: give backup.sh --recipients (docs/backup.md#the-keys)",
     ]);
+  });
 
+  it("says when there is no backup", () => {
     rmSync(backups, { recursive: true });
     mkdirSync(backups);
     expect(problems(check().out)).toEqual([
@@ -565,33 +586,41 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("takes the alert settings saved on the console over the file's", () => {
+  it("takes the alert settings saved on the console when the file has none", () => {
     rmSync(join(install, "config/alerts/alerts.json"));
-    let run = check({ STUB_SAVED_ALERTS: "2|0" });
+    const run = check({ STUB_SAVED_ALERTS: "2|0" });
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain(
       "ok       the alerts of production go to 2 channels (saved on the console)",
     );
-    // Saved with no channel, they turn the alerts off even where the file has channels.
+  });
+
+  it.each([
+    [
+      "with no channel, which turns the alerts off",
+      { STUB_SAVED_ALERTS: "0|0" },
+      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
+    ],
+    [
+      "that still send to the example's addresses",
+      { STUB_SAVED_ALERTS: "1|1" },
+      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
+    ],
+    [
+      "that cannot be read",
+      { STUB_SAVED_FAILS: "1" },
+      "cannot read the alert settings saved on the console (api.alert_settings)",
+    ],
+  ])("takes the alert settings saved on the console over the file's: %s", (_what, env, problem) => {
+    const channels = [{ type: "email", to: ["a@b.invalid"] }];
     writeFileSync(
       join(install, "config/alerts/alerts.json"),
-      JSON.stringify({
-        environments: { production: { channels: [{ type: "email", to: ["a@b.invalid"] }] } },
-      }),
+      JSON.stringify({ environments: { production: { channels } } }),
     );
-    expect(problems(check({ STUB_SAVED_ALERTS: "0|0" }).out)).toEqual([
-      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
-    ]);
-    expect(problems(check({ STUB_SAVED_ALERTS: "1|1" }).out)).toEqual([
-      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
-    ]);
-    run = check({ STUB_SAVED_FAILS: "1" });
-    expect(problems(run.out)).toEqual([
-      "cannot read the alert settings saved on the console (api.alert_settings)",
-    ]);
-    expect(run.out).toContain(
-      "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)",
-    );
+    const run = check(env);
+    expect(problems(run.out)).toEqual([problem]);
+    const file = "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)";
+    expect(run.out.includes(file)).toBe("STUB_SAVED_FAILS" in env);
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {
@@ -622,10 +651,15 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("note     SFTPGO_ADMIN_PASSWORD is still in .env");
     expect(run.out).toMatch(/3 problems to fix before real traffic\n$/);
     expect(run.status).toBe(1);
+  });
 
+  it("notes a gateway without users", () => {
     expect(check({ STUB_SFTP_USERS: "" }).out).toContain(
       "note     the gateway has no active user yet",
     );
+  });
+
+  it("says when it cannot read the gateway's users", () => {
     expect(problems(check({ STUB_SFTP_FAILS: "1" }).out)).toEqual([
       "cannot read the gateway's users (database sftpgo)",
     ]);
@@ -746,7 +780,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(run.out)).toEqual([]);
   });
 
-  it("names what is wrong with the sweeper of the gateway", () => {
+  it("says when the gateway has no sweeper", () => {
     const { sweep: _, ...noSweep } = CONNECTORS.sftpGateway;
     writeFileSync(
       join(install, "config/connectors/connectors.json"),
@@ -755,8 +789,9 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(check().out)).toEqual([
       "no sweeper (sftpGateway.sweep of ./config/connectors/connectors.json): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)",
     ]);
+  });
 
-    writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
+  it("says when the sweeper's key and its account are missing", () => {
     rmSync(join(install, "config/secrets/sftpgo-api-key"));
     const noAccount = check({ STUB_SFTP_USERS: `${homed("retail|0|1|2|1|0|1||0|0|")}\n` });
     expect(problems(noAccount.out)).toEqual([
@@ -767,11 +802,10 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
       "note     the sweeper looks at wholesale, which is no active user of the gateway",
     );
     expect(noAccount.out).not.toContain("let the sweeper send again");
+  });
 
-    writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n", {
-      mode: 0o600,
-    });
-    const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo|\n", "/srv/sftpgo|*\n")}`;
+  it("names what is wrong with the sweeper's account, its users' folders and its last sweep", () => {
+    const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||", "/srv/sftpgo|*|")}`;
     expect(problems(check({ STUB_SFTP_USERS: wide }).out)).toEqual([
       "the sweeper's account libredi-sweeper may *, which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)",
     ]);
@@ -799,6 +833,43 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     ]);
     expect(run.out).toContain("note     retail may make folders in in/, where nothing looks");
     expect(run.out).toMatch(/2 problems to fix before real traffic\n$/);
+  });
+
+  it("notes what can fill the gateway's disk: no quota, files of any size, nothing deleted", () => {
+    const run = check({
+      STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0||0|0", "wholesale|0|2|4|1|0|1||0|0|"),
+      STUB_SFTP_CLEANING: "0",
+    });
+    expect(problems(run.out)).toEqual([
+      "1 users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)",
+    ]);
+    expect(run.out).toContain("note     retail has no quota: what it sends can fill the disk");
+    expect(run.out).toContain("note     retail may send files of any size");
+    expect(run.out).not.toContain("wholesale has no quota");
+    const unlimited = check({
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0||0|1",
+        "wholesale|0|2|4|1|0|1||0|0||0|1",
+      ),
+      STUB_SFTP_CLEANING: "0",
+    });
+    expect(problems(unlimited.out)).toEqual([]);
+    expect(unlimited.out).toContain(
+      "note     the files of in/.processed stay on the gateway for ever",
+    );
+  });
+
+  it("names a user of the gateway the sweeper is not told of", () => {
+    const run = check({
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0|",
+        "wholesale|0|2|4|1|0|1||0|0|",
+        "forgotten|0|1|2|1|0|1||0|0|",
+      ),
+    });
+    expect(problems(run.out)).toEqual([
+      "the sweeper does not look at forgotten: a file of it whose hook call fails waits for ever (sftpGateway.endpoints, or sweep.users, of connectors.json)",
+    ]);
   });
 
   it("checks that each user lets the sweeper act as it, when the sweeper has no account", () => {

@@ -84,18 +84,25 @@ var next = map[string]string{
 // It is for the command of an operator on the machine itself: unlike the connection test the api
 // calls (Handler), its settings come from the configuration file alone, as the transfers', so an
 // endpoint reads its secrets wherever the configuration says they are.
-func CheckConfigured(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener, found func(Check)) {
-	checker{timeout: checkTimeout, total: allChecksIn}.run(ctx, cfg, getenv, opener, found)
+//
+// In shadow mode (docs/pilot.md), it reaches no endpoint: a folder that is polled is the only one in
+// use, and the others are said not to be. The intake is asked all the same, as the api is the
+// installation's own.
+func CheckConfigured(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener, shadow bool, found func(Check)) {
+	checker{timeout: checkTimeout, total: allChecksIn, shadow: shadow}.run(ctx, cfg, getenv, opener, found)
 }
 
 // checker holds the times of CheckConfigured, which its tests shorten.
-type checker struct{ timeout, total time.Duration }
+type checker struct {
+	timeout, total time.Duration
+	shadow         bool
+}
 
 func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(string) string, opener Opener, found func(Check)) {
 	ctx, cancel := context.WithTimeout(ctx, c.total)
 	defer cancel()
 	end, _ := ctx.Deadline()
-	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), Timeout: c.timeout, trusted: true}
+	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), Timeout: c.timeout, Shadow: c.shadow, trusted: true}
 	var one sync.Mutex
 	report := func(name string, check Check) {
 		one.Lock()
@@ -134,6 +141,13 @@ func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(strin
 func (t *Tester) endpoint(ctx context.Context, e service.Endpoint) Check {
 	ctx, cancel := context.WithTimeout(ctx, t.Timeout)
 	defer cancel()
+	// Before anything of the endpoint is read, its secrets first, as the service does.
+	if t.Shadow && (e.Kind != service.KindFolder || e.Poll == nil) {
+		if e.Poll != nil {
+			return Check{Level: Pass, Message: "shadow mode: it is not polled, and was not reached"}
+		}
+		return Check{Level: Pass, Message: "shadow mode: it was not reached, and what goes to it is written in the shadow folder"}
+	}
 	// A mailbox whose senders cannot be checked is off, whatever its server answers.
 	if e.IMAP != nil && e.IMAP.SenderCheck() != nil {
 		return Check{Level: Fail, Message: "the mailbox is not polled: its senders cannot be checked (SENDER_CHECK_NOT_CONFIGURED)",
