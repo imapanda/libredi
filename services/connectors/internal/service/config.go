@@ -468,6 +468,16 @@ func (e Endpoint) MaxFile() int64 {
 // Environments a configuration names: those of the api's environments table (#274).
 func validEnvironment(env string) bool { return env == "test" || env == "production" }
 
+// endpoints counts the names that may label a metric: the endpoints, and those that the uploads of the
+// users of the SFTP gateway are recorded through.
+func (c *Config) endpoints() int {
+	n := len(c.Endpoints) + 1
+	if c.SFTPGateway != nil {
+		n += len(c.SFTPGateway.Endpoints)
+	}
+	return n
+}
+
 // EndpointEnvironment is the environment an endpoint serves: its own, or else the intake's.
 func (c *Config) EndpointEnvironment(e Endpoint) string {
 	if e.Environment != "" {
@@ -477,6 +487,27 @@ func (c *Config) EndpointEnvironment(e Endpoint) string {
 		return c.Intake.Environment
 	}
 	return ""
+}
+
+// Environments are the environments the intake records files in: its own, those of the endpoints
+// that are polled, and those of the SFTP gateway's users. Sorted, each once.
+func (c *Config) Environments() []string {
+	var all []string
+	if c.Intake != nil {
+		all = append(all, c.Intake.Environment)
+	}
+	for _, e := range c.Endpoints {
+		if e.Poll != nil {
+			all = append(all, c.EndpointEnvironment(e))
+		}
+	}
+	if g := c.SFTPGateway; g != nil {
+		for _, environment := range g.Environments {
+			all = append(all, environment)
+		}
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
 }
 
 // GatewayEnvironment is the environment of an SFTPGo user's uploads.

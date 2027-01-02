@@ -17,5 +17,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["src/test-setup.ts"],
+    // A test draws whole pages: a second on a developer machine, several on a shared CI runner.
+    testTimeout: 30_000,
   },
 });
