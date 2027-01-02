@@ -244,6 +244,9 @@ func TestNoConnectionIsOpenedBesideTheGuard(t *testing.T) {
 			}
 			imports[name] = from
 		}
+		if imports["testing"] != "" && strings.HasSuffix(file.Name.Name, "test") {
+			return nil // a helper of the tests, such as leasetest: not in the service
+		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
