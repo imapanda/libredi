@@ -282,6 +282,10 @@ sendings, ask it to hold its files, or to name each one differently.
 A promotion says what is turned off in production (`warnings` of its report), and does not copy
 there a partner that is turned off in test.
 
+**The partner of an endpoint** says whose files come through it. It can be corrected
+(`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`) until the first file,
+and again once retention has removed every message of the endpoint.
+
 What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
 disable its flows (`PATCH /api/environments/<env>/flows/<id>` with `{"enabled": false}`, in
 production too: each message then fails with the reason until it is replayed) or remove its outbound

@@ -232,6 +232,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
     });
   });
 
+  it("that stops a flow of production is not undone by a promotion made at the same moment (#782)", async () => {
+    const promote = async (digest: string) =>
+      api.call("POST", `${t}/flows/${ids.flow}/promotion`, { reviewed: digest });
+    const production = (await promote(await reviewed())).body.flow.id;
+    const digest = await reviewed();
+    const stop = await api.owner.connect();
+    try {
+      // The stop is made, and not committed yet, when the promotion reads production.
+      await stop.query("BEGIN");
+      await stop.query("UPDATE api.flows SET enabled = false WHERE id = $1", [production]);
+      const promotion = promote(digest);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await stop.query("COMMIT");
+      expect(await promotion).toMatchObject({ status: 409, body: { code: "PROMOTION_CHANGED" } });
+    } finally {
+      stop.release();
+    }
+    const { rows } = await api.owner.query("SELECT enabled FROM api.flows WHERE id = $1", [
+      production,
+    ]);
+    expect(rows).toEqual([{ enabled: false }]);
+    // Reviewed again, it starts it: the report named the flow as it was.
+    expect((await promote(await reviewed())).body.flow).toMatchObject({ enabled: true });
+  });
+
   it("made at the same moment as another of the same thing keeps both", async () => {
     for (let round = 0; round < 10; round++) {
       await api.call("PATCH", `${t}/endpoints/${ids.endpoint}`, { enabled: true, settings: {} });

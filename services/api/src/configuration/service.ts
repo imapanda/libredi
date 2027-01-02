@@ -648,6 +648,8 @@ export class ConfigurationService {
     expectedUpdatedAt?: Date,
   ) {
     const key = this.environment(environment).key;
+    // Asked before the endpoint is held: it may read every message.
+    const used = input.partnerId !== undefined && (await this.#repository.endpointUsed(id));
     return this.#repository.transaction(async () => {
       await this.#repository.lockEndpoint(id);
       const endpoint = await this.#repository.getEndpoint(key, id);
@@ -661,7 +663,7 @@ export class ConfigurationService {
       }
       if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
       const { partnerId } = input;
-      if (partnerId !== undefined) await this.#checkEndpointPartner(endpoint, partnerId);
+      if (partnerId !== undefined) await this.#checkEndpointPartner(endpoint, partnerId, used);
       const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
       await this.#repository.saveEndpoint(updated);
       return updated;
@@ -672,7 +674,7 @@ export class ConfigurationService {
    * The partner of an endpoint says whose files come through it, and in which direction: it is
    * corrected until the first file (#781). After it, the files received would change hands.
    */
-  async #checkEndpointPartner(endpoint: Endpoint, partnerId: string | null) {
+  async #checkEndpointPartner(endpoint: Endpoint, partnerId: string | null, used: boolean) {
     if (partnerId === endpoint.partnerId) return;
     const { environment, id, name } = endpoint;
     if (
@@ -693,7 +695,7 @@ export class ConfigurationService {
         `Flow ${flow.id} (${flow.name}), of another partner, uses this endpoint.`,
       );
     }
-    if (await this.#repository.endpointUsed(id)) {
+    if (used) {
       throw new ConfigurationError(
         409,
         `Files came through the endpoint "${name}" already: its partner stays. Create another endpoint for the other partner.`,
@@ -1333,6 +1335,9 @@ export class ConfigurationService {
       await this.#repository.lockPartners(target);
       // Nor does the flow change before it is there, or an endpoint of production that it uses.
       await this.#repository.lockFlow(id);
+      // The one it replaces is stopped by a PATCH of its own (#782): a stop made at the same moment
+      // is read below, and is not undone.
+      if (found.replaced !== undefined) await this.#repository.lockFlow(found.replaced.id);
       const { sourceEndpoint, destinationEndpoint, acknowledgementEndpoint } = found;
       for (const endpoint of [sourceEndpoint, destinationEndpoint, acknowledgementEndpoint]) {
         if (endpoint != null) await this.#repository.lockEndpoint(endpoint.id);
