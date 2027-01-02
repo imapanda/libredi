@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ApiError, type LibrediApi } from "@libredi/api-client";
+import { documentSha256 } from "@libredi/mapping/digest";
 import { describe, expect, it } from "vitest";
 import { type FlowImport, flowCommand, importFlow, readFlowImport } from "./flow-import.ts";
 
@@ -48,9 +49,22 @@ function memoryApi(environment = "test") {
       mappings.push(mapping);
       return mapping;
     },
-    listMappingVersions: async (input: { params: { id: string } }) => ({
-      items: [...(versions.get(input.params.id) ?? [])].reverse(),
-    }),
+    // Pages of two, newest first, without the documents, as the api gives them (#581).
+    listMappingVersions: async (input: { params: { id: string }; query?: { cursor?: string } }) => {
+      const before = Number(input.query?.cursor ?? Number.POSITIVE_INFINITY);
+      const older = [...(versions.get(input.params.id) ?? [])]
+        .reverse()
+        .filter((v) => (v["version"] as number) < before);
+      const items = older.slice(0, 2).map(({ document: _document, ...summary }) => summary);
+      return {
+        items,
+        nextCursor: older.length > 2 ? String(items.at(-1)?.["version"]) : null,
+      };
+    },
+    getMappingVersion: async (input: { params: { id: string; version: string } }) => {
+      calls.push(`getMappingVersion ${input.params.id} ${input.params.version}`);
+      return (versions.get(input.params.id) ?? [])[Number(input.params.version) - 1];
+    },
     createMappingVersion: async (input: {
       params: { id: string };
       body: { document: Record<string, unknown> };
@@ -62,6 +76,7 @@ function memoryApi(environment = "test") {
         mappingId: input.params.id,
         version: list.length + 1,
         status: "draft",
+        sha256: documentSha256(input.body.document),
         document: JSON.parse(JSON.stringify(input.body.document)),
       };
       list.push(version);
@@ -244,6 +259,32 @@ describe("libredi flow import", () => {
     });
   });
 
+  it("keeps the settings that a flow file cannot hold, and only those", async () => {
+    const { api, flows } = memoryApi();
+    const flow = await readFlowImport(example("orders-to-csv"));
+    const answering = { ...options, acknowledgements: "partner-drop" };
+    expect((await importFlow(api, flow, answering)).kept).toEqual([]);
+    // Set through the api since: how the files are named, and a partner that marks all as a test.
+    const row = flows[0] as Row;
+    row["settings"] = {
+      ...(row["settings"] as Record<string, unknown>),
+      acceptTests: true,
+      fileNames: "as-configured",
+      acknowledgements: { endpoint: "erp-orders", fileNames: "per-message" },
+      parties: { test: { BY: "9999999999994" } },
+    };
+    expect((await importFlow(api, flow, answering)).kept).toEqual(["acceptTests", "fileNames"]);
+    expect(row["settings"]).toEqual({
+      ...flow.settings,
+      acceptTests: true,
+      fileNames: "as-configured",
+      acknowledgements: { endpoint: "partner-drop", fileNames: "per-message" },
+    });
+    // Without the option, the flow answers no more.
+    await importFlow(api, flow, options);
+    expect(row["settings"]).not.toHaveProperty("acknowledgements");
+  });
+
   it("makes a new version of a mapping whose fields only moved, as they give its output order (#533)", async () => {
     const { api } = memoryApi();
     const flow = await readFlowImport(example("orders-to-csv"));
@@ -262,6 +303,32 @@ describe("libredi flow import", () => {
     // The first file again: its version, still there, is reused.
     expect((await importFlow(api, flow, options)).mappings).toMatchObject([
       { version: 1, created: false },
+    ]);
+  });
+
+  it("finds a version of an earlier page, and reads no document of another one (#581)", async () => {
+    const { api, calls } = memoryApi();
+    const flow = await readFlowImport(example("orders-to-csv"));
+    const first = await importFlow(api, flow, options);
+    for (const revision of ["a", "b", "c", "d"]) {
+      await importFlow(
+        api,
+        {
+          ...flow,
+          mappings: flow.mappings.map((m) => ({
+            ...m,
+            document: { ...m.document, description: revision },
+          })),
+        },
+        options,
+      );
+    }
+    calls.length = 0;
+    expect((await importFlow(api, flow, options)).mappings).toMatchObject([
+      { version: 1, created: false },
+    ]);
+    expect(calls.filter((call) => call.startsWith("getMappingVersion"))).toEqual([
+      `getMappingVersion ${first.mappings[0]?.mappingId} 1`,
     ]);
   });
 

@@ -56,6 +56,11 @@ case "$*" in
     if [ -f .env ]; then sed 's/^/.env at the pull: /' .env >>"$CALLS"; fi ;;
   "version --format {{.Server.Version}}") [ -n "\${STUB_NO_DOCKER:-}" ] && exit 1; echo "\${STUB_DOCKER:-29.1.3}" ;;
   "compose version --short") echo "\${STUB_COMPOSE:-2.40.3}" ;;
+  # A database of the first migration.
+  *libredi_migrations.applied*) echo 1 ;;
+  # Images from before migrate --plan.
+  "compose config --images migrate") echo ghcr.io/imapanda/libredi-api:stub ;;
+  *"--entrypoint grep "*) exit 1 ;;
 esac
 exit 0`,
 );
@@ -105,7 +110,8 @@ function install(args: string[], env: Record<string, string> = {}, extraPath = "
 /** The calls that change something: anything but the questions about versions. */
 function changes(calls: string[]): string[] {
   return calls.filter(
-    (call) => !/^docker (version|compose version)|^curl .*api\.github/.test(call),
+    (call) =>
+      !/^docker (version|compose version|ps --all|volume ls)|^curl .*api\.github/.test(call),
   );
 }
 
@@ -515,6 +521,8 @@ describe("scripts/install.sh", () => {
     mkdirSync(join(source, "scripts"), { recursive: true });
     writeFileSync(join(source, "compose.yaml"), "services: {}\n");
     writeFileSync(join(source, "scripts/init-env.sh"), "exit 0\n");
+    mkdirSync(join(source, "packages/db/migrations"), { recursive: true });
+    writeFileSync(join(source, "packages/db/migrations/0001_step.sql"), "");
     writeFileSync(
       join(source, "scripts/check-upgrade.sh"),
       'echo "check $LIBREDI_STACK_DIR" >>"$CALLS"\nexit "$STUB_CHECK"\n',
@@ -545,7 +553,7 @@ describe("scripts/install.sh", () => {
     for (const [check, said] of [
       [
         "1",
-        "would refuse what is listed above: fix it while Libredi images:sha-1111111 (source) runs",
+        "would refuse what is listed above. Libredi images:sha-1111111 (source) still runs: fix it",
       ],
       ["2", "cannot run the checks before an upgrade on the database"],
     ] as const) {
@@ -823,6 +831,9 @@ describe("scripts/install.sh", () => {
       );
       writeFileSync(join(source, "scripts/backup.sh"), 'echo "backup" >>"$CALLS"; mkdir -p "$3"\n');
       writeFileSync(join(source, "scripts/verify-backup.sh"), "exit 0\n");
+      // An upgrade compares them with the database's.
+      mkdirSync(join(source, "packages/db/migrations"), { recursive: true });
+      writeFileSync(join(source, "packages/db/migrations/0001_first.sql"), "");
     });
     const env = (dir: string) =>
       Object.fromEntries(

@@ -70,7 +70,7 @@ func serveKeys(t *testing.T, keys ...ssh.Signer) SFTPConfig {
 			if err != nil {
 				return
 			}
-			go serveSSH(conn, config, handlers)
+			go serveSSH(conn, config, serveSFTP(handlers))
 		}
 	}()
 	return SFTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "edi",

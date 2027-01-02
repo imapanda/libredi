@@ -19,6 +19,8 @@ export interface CliContext {
   readonly cwd?: string;
   /** What time it is, for `pilot`. Default: the clock. Tests and the rehearsal have their own. */
   readonly now?: () => Date;
+  /** Waits before a call that the api asked to make later; the timer by default. */
+  readonly wait?: (ms: number) => Promise<void>;
   /** How `recheck` calls the API; the global fetch by default. Tests pass their own. */
   readonly fetch?: typeof fetch;
 }
