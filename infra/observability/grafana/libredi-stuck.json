@@ -66,7 +66,7 @@
     {
       "type": "table",
       "title": "Endpoints that are not read",
-      "description": "Those past the time of their alert: an hour, or three intervals, without a poll that went through; three hours, or eight intervals, without one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
+      "description": "Those past the time of their alert. Last poll: an hour, or three intervals, since one went through. Without an error: three hours, or eight intervals, since one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -81,7 +81,8 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "filterable": true
+            "filterable": true,
+            "minWidth": 80
           },
           "noValue": "None"
         },
@@ -89,24 +90,32 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Since the last poll"
+              "options": "Last poll"
             },
             "properties": [
               {
                 "id": "unit",
                 "value": "s"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "Since a poll without an error"
+              "options": "Without an error"
             },
             "properties": [
               {
                 "id": "unit",
                 "value": "s"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -118,11 +127,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -134,11 +147,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           }
@@ -149,7 +166,7 @@
         "cellHeight": "sm",
         "sortBy": [
           {
-            "displayName": "Since the last poll",
+            "displayName": "Last poll",
             "desc": true
           }
         ]
@@ -212,8 +229,8 @@
               "Time": true
             },
             "renameByName": {
-              "Value #A": "Since the last poll",
-              "Value #B": "Since a poll without an error",
+              "Value #A": "Last poll",
+              "Value #B": "Without an error",
               "Value #C": "Off",
               "Value #D": "Refused"
             }
@@ -224,7 +241,7 @@
     {
       "type": "table",
       "title": "Files that did not come in, last day",
-      "description": "Set aside, or too large and left where they are: nothing takes them again unless a person does. Refused by the api for the connectors (their token, or what connectors.json says) in the last half hour: they wait at their source, and each poll counts them again. Mails in the name of a partner without a valid DMARC or DKIM.",
+      "description": "Set aside, or too large and left where they are: nothing takes them again unless a person does. Refused: by the api, for the connectors (their token, or what connectors.json says) and not for the file, in the last half hour; they wait at their source, and each poll counts them again. Mails: in the name of a partner, without a valid DMARC or DKIM.",
       "id": 3,
       "datasource": {
         "type": "prometheus",
@@ -239,7 +256,8 @@
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "filterable": true
+            "filterable": true,
+            "minWidth": 80
           },
           "noValue": "None"
         },
@@ -252,11 +270,15 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
@@ -268,43 +290,55 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "Refused by the api"
+              "options": "Refused"
             },
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "Mails not authenticated"
+              "options": "Mails"
             },
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               },
               {
                 "id": "decimals",
                 "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
               }
             ]
           }
@@ -380,8 +414,8 @@
             "renameByName": {
               "Value #A": "Set aside",
               "Value #B": "Too large",
-              "Value #C": "Refused by the api",
-              "Value #D": "Mails not authenticated"
+              "Value #C": "Refused",
+              "Value #D": "Mails"
             }
           }
         }
@@ -404,7 +438,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -418,8 +453,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -527,7 +561,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -541,8 +576,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -587,7 +621,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -601,8 +636,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -760,7 +794,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -774,8 +809,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -820,7 +854,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -830,8 +865,7 @@
                 "value": null
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -939,7 +973,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -953,8 +988,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },

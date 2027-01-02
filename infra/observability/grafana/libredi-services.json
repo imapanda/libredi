@@ -60,7 +60,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -74,8 +75,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -149,8 +149,8 @@
     },
     {
       "type": "stat",
-      "title": "Replicas that do not answer",
-      "description": "Found, and silent: they hang, or start.",
+      "title": "Silent replicas",
+      "description": "Found, and they do not answer: they hang, or start.",
       "id": 3,
       "datasource": {
         "type": "prometheus",
@@ -164,7 +164,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -178,8 +179,7 @@
                 "value": 1
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
@@ -224,7 +224,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "locale",
+          "decimals": 0,
           "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
@@ -242,8 +243,7 @@
                 "value": 3
               }
             ]
-          },
-          "decimals": 0
+          }
         },
         "overrides": []
       },
