@@ -1,7 +1,8 @@
 # Where the alerts of Prometheus go (docs/monitoring.md). scripts/init-env.sh copies this file to
 # ${LIBREDI_CONFIG_PATH}/alertmanager/alertmanager.yml: edit that copy, then
 # `docker compose restart alertmanager`. The secrets are files of the same folder, readable by
-# LIBREDI_UID only (chmod 600), named by the *_file settings below: never in this file.
+# LIBREDI_UID only (chmod 600), named by the *_file settings below: never in this file. An upgrade does
+# not change your copy: compare it with this file then, its routes and inhibitions above all.
 #
 # Until you edit it, alerts go to the addresses of example.com and fail; the logs of alertmanager
 # say so. `docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml`
@@ -17,12 +18,14 @@ global:
   smtp_require_tls: true
 
 route:
+  # Warnings: the same day. Said once, then once a day while they last.
   receiver: operator
-  # One notification per alert and what it is about, not one per replica.
+  # One notification per alert and what it is about, not one per replica, nor one per endpoint: ten
+  # partners out of reach at once are one message that lists them.
   group_by: [alertname, environment, service, queue, volume]
   group_wait: 30s
   group_interval: 5m
-  repeat_interval: 4h
+  repeat_interval: 1d
   routes:
     # The dead man's switch: LibrediWatchdog always fires while Prometheus and Alertmanager work, and
     # goes every minute to the heartbeat receiver. A service outside this machine that expects it
@@ -33,6 +36,14 @@ route:
       group_wait: 0s
       group_interval: 1m
       repeat_interval: 1m
+    # The test environment wakes nobody, whatever the alert.
+    - matchers: [environment="test"]
+      receiver: operator
+    # Critical: someone now, even at night, and again every two hours while it lasts.
+    - matchers: [severity="critical"]
+      receiver: urgent
+      group_wait: 10s
+      repeat_interval: 2h
 
 receivers:
   - name: operator
@@ -44,14 +55,97 @@ receivers:
     #   - url_file: /etc/alertmanager/webhook-url
     #     send_resolved: true
 
+  # What should wake someone: a pager or a phone, which an email is not. By email until you set it.
+  - name: urgent
+    email_configs:
+      - to: ops@example.com
+        send_resolved: true
+        headers:
+          Subject: "[URGENT] Libredi: {{ .CommonLabels.alertname }} {{ .CommonLabels.service }}{{ .CommonLabels.endpoint }}"
+    # webhook_configs:
+    #   - url_file: /etc/alertmanager/urgent-url
+    #     send_resolved: true
+
   # Empty, the heartbeat goes nowhere and nothing watches the machine from outside: set it.
   - name: heartbeat
     # webhook_configs:
     #   - url_file: /etc/alertmanager/heartbeat-url
     #     send_resolved: false
 
+# One incident, one message: what a cause brings with it is not told while the cause is. An alert that
+# is not told still shows in `amtool alert query --inhibited`, and is told if it outlasts its cause.
+# scripts/check-observability.sh runs Alertmanager on the incidents of incidents.test.
 inhibit_rules:
-  # A service that answers no more explains the other alerts about it.
+  # The database: these services stop without it, and everything that goes through them waits. Not the
+  # translator nor the MCP server, which do not use it: theirs is another incident.
+  - source_matchers: [alertname="LibrediPostgresDown"]
+    target_matchers: [alertname=~"LibrediServiceDown|LibrediReplicaNotAnswering|LibrediServiceRestarting|LibrediServerErrors", service=~"api|worker|connectors"]
+  - source_matchers: [alertname="LibrediPostgresDown"]
+    target_matchers:
+      - alertname=~"LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing"
+  # A full disk stops the database, then everything.
+  - source_matchers: [alertname="LibrediStorageAlmostFull", volume="database"]
+    target_matchers: [alertname="LibrediPostgresDown"]
+  # A service down explains what it no longer does.
   - source_matchers: [alertname="LibrediServiceDown"]
-    target_matchers: [severity="warning"]
+    target_matchers: [alertname=~"LibrediReplicaNotAnswering|LibrediServiceRestarting|LibrediServerErrors"]
     equal: [service]
+  - source_matchers: [alertname="LibrediServiceDown", service="api"]
+    target_matchers: [alertname=~"LibrediMessageFiguresStale|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft"]
+  - source_matchers: [alertname="LibrediServiceDown", service="worker"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediAlertSweepStopped|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediServiceDown", service="worker"]
+    target_matchers: [alertname="LibrediQueueStuck", queue!="connectors_deliver"]
+  - source_matchers: [alertname="LibrediServiceDown", service="translator"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediMessagesWaiting|LibrediJobsFailing|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediServiceDown", service="translator"]
+    target_matchers: [alertname="LibrediDependencyUnavailable", dependency="translator"]
+  - source_matchers: [alertname="LibrediServiceDown", service="connectors"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediAlertsNotDelivered|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediServiceDown", service="connectors"]
+    target_matchers: [alertname="LibrediQueueStuck", queue="connectors_deliver"]
+  # A translator that hangs, or a full archive, makes the messages wait, and then they look stuck.
+  - source_matchers: [alertname="LibrediDependencyUnavailable", dependency="translator"]
+    target_matchers: [alertname=~"LibrediMessagesWaiting|LibrediMessagesStuck|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediStorageAlmostFull", volume="archive"]
+    target_matchers: [alertname=~"LibrediMessagesWaiting|LibrediMessagesStuck|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediMessagesWaiting"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediProbeFailing"]
+  # A queue on the way of a message that nobody drains holds its messages, and the probe's.
+  - source_matchers: [alertname="LibrediQueueStuck", queue=~"messages|worker_events|connectors_deliver"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediProbeFailing"]
+  # One endpoint: refused for its identity, then off, then out of reach.
+  - source_matchers: [alertname="LibrediEndpointUntrusted"]
+    target_matchers: [alertname=~"LibrediEndpointDisabled|LibrediEndpointNotPolled|LibrediDeliveriesFailing|LibrediCertificateExpiring"]
+    equal: [endpoint, environment]
+  - source_matchers: [alertname="LibrediEndpointNotPolled"]
+    target_matchers: [alertname="LibrediDeliveriesFailing"]
+    equal: [endpoint, environment]
+  # A partner out of reach keeps its messages waiting for their delivery.
+  - source_matchers: [alertname="LibrediDeliveriesFailing"]
+    target_matchers: [alertname="LibrediMessagesStuck", state="mapped"]
+    equal: [environment]
+  # Whichever partner it is: the jobs that fail are its deliveries, which the first alert names.
+  - source_matchers: [alertname="LibrediDeliveriesFailing"]
+    target_matchers: [alertname="LibrediJobsFailing", queue="connectors_deliver"]
+  # The api refuses the connectors, such as their token: the files of the endpoint wait at their source.
+  - source_matchers: [alertname="LibrediIntakeRefused"]
+    target_matchers: [alertname=~"LibrediEndpointNotPolled|LibrediEndpointFilesFailing"]
+    equal: [endpoint, environment]
+  - source_matchers: [alertname="LibrediIntakeRefused"]
+    target_matchers: [alertname="LibrediSftpGatewayFilesLeft"]
+  # The SFTP gateway down: nobody can be looked at.
+  - source_matchers: [alertname="LibrediSftpGatewayFailing"]
+    target_matchers: [alertname=~"LibrediSftpGatewayUsersNotSwept|LibrediSftpGatewayFilesLeft"]
+  # A job given up on is a dead letter: one of the two, which lasts until someone deals with it.
+  - source_matchers: [alertname="LibrediDeadLetters"]
+    target_matchers: [alertname="LibrediJobsDeadLettered"]
+  # The same thing, worse.
+  - source_matchers: [alertname="LibrediPostgresConnectionsNearLimit"]
+    target_matchers: [alertname="LibrediPostgresConnectionsHigh"]
+  - source_matchers: [alertname="LibrediStorageAlmostFull"]
+    target_matchers: [alertname=~"LibrediStorageFilling|LibrediStorageFillsWithinThreeDays"]
+    equal: [volume]
+  - source_matchers: [alertname="LibrediStorageFilling"]
+    target_matchers: [alertname="LibrediStorageFillsWithinThreeDays"]
+    equal: [volume]

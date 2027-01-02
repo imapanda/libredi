@@ -149,7 +149,14 @@ export async function startWorker(
   const registries = await loadRegistries(config.registriesDir);
   // The flows the api stores, read with each job and kept until the configuration changes.
   const flows = new StoredFlows(registries);
-  log({ level: "info", msg: "registries loaded", registries: registries.length });
+  log({
+    level: registries.length === 0 ? "warn" : "info",
+    msg:
+      registries.length === 0
+        ? "no registry (LIBREDI_REGISTRIES_DIR): every flow fails with FLOW_NOT_CONFIGURED until the directories are built and the worker is restarted (docs/install.md)"
+        : "registries loaded",
+    registries: registries.map(({ directory: d }) => `${d.version}.${d.release} (${d.agency})`),
+  });
   const local =
     config.translatorUrl === undefined
       ? new ProcessTranslator(archive, bundledMappingWorker(import.meta.url))
@@ -230,7 +237,14 @@ export async function startWorker(
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
     tellDeferral(queue, outcome);
   };
-  const pipeline = createPipeline({ store, archive, translator, flows, references });
+  const pipeline = createPipeline({
+    store,
+    archive,
+    translator,
+    flows,
+    references,
+    mappingsAtOnce: config.concurrency,
+  });
   const configuration = new ConfigurationListener(
     connect,
     (cause) => {
