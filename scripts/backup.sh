@@ -149,6 +149,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -277,7 +278,10 @@ fi
 # is in the archive. The volumes are found by the labels Compose gives them, and read by root with
 # no other right than reading.
 sftpgo=""
-if [ "$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'")" = 1 ]; then
+# The answer first: a query that fails is not a stack without a gateway.
+gateway=$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'" | tr -d '\r') || gateway=""
+case "$gateway" in 0 | 1) ;; *) fail "cannot tell whether this stack has an SFTP gateway: PostgreSQL did not answer" ;; esac
+if [ "$gateway" = 1 ]; then
   {
     compose exec -T postgres pg_dump --username=libredi --dbname=sftpgo --format=custom ||
       echo "pg_dump of sftpgo" >>"$work/failed"
@@ -297,13 +301,13 @@ volume_tar() {
     --security-opt no-new-privileges:true --user 0:0 --volume "$1:/volume:ro" --entrypoint sh \
     "$image" -c "cd /volume && $2 >/tmp/list && tar --numeric-owner --no-recursion -T /tmp/list -cf -"
 }
-keys=$(volume sftpgo-keys)
+keys=$(volume sftpgo-keys) || fail "cannot list the volumes of Docker"
 if [ -n "$keys" ]; then
   { volume_tar "$keys" "find ." || echo "tar of the SFTP gateway's host keys" >>"$work/failed"; } |
     store sftpgo-keys.tar
   sftpgo="${sftpgo:+$sftpgo, }its host keys"
 fi
-data=$(volume sftpgo-data)
+data=$(volume sftpgo-data) || fail "cannot list the volumes of Docker"
 if [ -n "$data" ]; then
   { volume_tar "$data" "find . -type d" || echo "tar of the SFTP gateway's folders" >>"$work/failed"; } |
     store sftpgo-folders.tar
@@ -343,10 +347,15 @@ if [ -n "$sign_key" ]; then
 fi
 
 bytes=$(($(du -sk "$out" | cut -f1) * 1024))
+# The backup is whole: nothing that fails from here on takes it away.
+created=""
+echo "Backed up the database and $objects archive objects to $out ($bytes bytes$([ -n "$plaintext" ] && echo ", not encrypted"))"
 if [ -n "$metrics" ]; then
+  unsaid() { rm -f "${temporary:-}"; fail "the backup is in $out, whole; its time could not be written in $metrics, so the alert LibrediBackupMissing will say that there is none"; }
+  temporary=""
   # Written aside and renamed, so that node_exporter never reads half a file.
-  temporary=$(mktemp "$metrics/.libredi_backup.prom.XXXXXX")
-  cat >"$temporary" <<EOF
+  temporary=$(mktemp "$metrics/.libredi_backup.prom.XXXXXX" 2>/dev/null) || unsaid
+  cat >"$temporary" <<EOF || unsaid
 # HELP libredi_backup_last_success_timestamp_seconds When the last backup of scripts/backup.sh ended.
 # TYPE libredi_backup_last_success_timestamp_seconds gauge
 libredi_backup_last_success_timestamp_seconds $(date +%s)
@@ -354,9 +363,5 @@ libredi_backup_last_success_timestamp_seconds $(date +%s)
 # TYPE libredi_backup_last_size_bytes gauge
 libredi_backup_last_size_bytes $bytes
 EOF
-  chmod 0644 "$temporary"
-  mv "$temporary" "$metrics/libredi_backup.prom"
+  { chmod 0644 "$temporary" && mv "$temporary" "$metrics/libredi_backup.prom"; } || unsaid
 fi
-
-created=""
-echo "Backed up the database and $objects archive objects to $out ($bytes bytes$([ -n "$plaintext" ] && echo ", not encrypted"))"

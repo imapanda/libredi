@@ -312,6 +312,11 @@ elif [ $((now - verified)) -gt $((8 * 24 * 3600)) ]; then
 else
   ok "a backup was restored and checked $(duration $((now - verified))) ago"
 fi
+# The check of every week takes the newest backup it finds: an old one means that none arrives there.
+checked_made=$(figure libredi_backup_last_verified_created_timestamp_seconds)
+if [ -n "$checked_made" ] && [ $((now - checked_made)) -gt $((9 * 24 * 3600)) ]; then
+  problem "the last backup that was checked was made $(duration $((now - checked_made))) ago: do newer ones still arrive where it is checked? (docs/backup.md#verify)"
+fi
 
 if [ "$problems" -gt 0 ]; then
   [ -n "$quiet" ] || echo
