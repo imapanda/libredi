@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { migrate } from "./migrate.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
@@ -171,5 +171,131 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
         ),
       ),
     ).toBe("23514");
+  });
+
+  describe("api.set_interchange_numbering", () => {
+    let partner: number;
+    beforeEach(async () => {
+      const { rows } = await pool.query(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2) RETURNING id",
+        [environment, `Set ${run++}`],
+      );
+      partner = Number(rows[0]?.id);
+    });
+
+    interface Counter {
+      prefix: string;
+      width: number;
+      next_value: string;
+      starts_at: string | null;
+    }
+    /** As the api: it has no other right on the counters than to read them. */
+    const set = async (prefix: string, width: number, next: number | null) => {
+      const client = await pool.connect();
+      try {
+        await client.query("SET ROLE libredi_api");
+        const { rows } = await client.query<Counter>(
+          "SELECT prefix, width, next_value, starts_at FROM api.set_interchange_numbering($1, $2, $3::smallint, $4)",
+          [partner, prefix, width, next],
+        );
+        return rows[0] as Counter;
+      } finally {
+        await client.query("RESET ROLE");
+        client.release();
+      }
+    };
+    const give = async () => {
+      const { rows } = await pool.query<{ reference: string }>(
+        "SELECT api.allocate_reference($1::smallint, $2, 'interchange') AS reference",
+        [environment, partner],
+      );
+      return rows[0]?.reference;
+    };
+
+    it("goes on from the numbers of the provider before", async () => {
+      expect(await set("IC", 6, 4712)).toEqual({
+        prefix: "IC",
+        width: 6,
+        next_value: "4712",
+        starts_at: "4712",
+      });
+      expect([await give(), await give()]).toEqual(["IC004712", "IC004713"]);
+    });
+
+    it("goes back while no number was given, and only forward after", async () => {
+      await set("", 0, 47120);
+      expect(await set("", 0, 4712)).toMatchObject({ next_value: "4712", starts_at: "4712" });
+      expect(await give()).toBe("4712");
+      expect(await sqlState(() => set("", 0, 4712))).toBe("55000");
+      expect(await sqlState(() => set("", 0, 1))).toBe("55000");
+      // How a number is written may change, and the next one stays.
+      expect(await set("A", 5, null)).toMatchObject({ prefix: "A", width: 5, next_value: "4713" });
+      expect(await set("A", 5, 4713)).toMatchObject({ next_value: "4713" });
+      expect(await give()).toBe("A04713");
+      // Further on, and not back to where a number was given.
+      expect(await set("A", 5, 5000)).toMatchObject({ next_value: "5000" });
+      expect(await sqlState(() => set("A", 5, 4999))).toBe("55000");
+      expect(await give()).toBe("A05000");
+    });
+
+    it("takes a counter it did not set for one that gave numbers", async () => {
+      // Made by the first interchange, or by hand as its owner (docs/disaster-recovery.md).
+      await give();
+      expect(await sqlState(() => set("", 0, 1))).toBe("55000");
+      expect(await set("", 0, 2)).toMatchObject({ next_value: "2", starts_at: null });
+      // Moved by a restore, which cannot know what was sent since the backup.
+      await set("", 0, 10);
+      await pool.query(
+        "UPDATE api.reference_counters SET next_value = next_value + 1000 WHERE partner_id = $1",
+        [partner],
+      );
+      expect(await sqlState(() => set("", 0, 1009))).toBe("55000");
+    });
+
+    it("asks for the number of a counter that is not there: 1 is a choice too", async () => {
+      expect(await sqlState(() => set("IC", 6, null))).toBe("22004");
+      expect(await set("IC", 6, 1)).toMatchObject({ next_value: "1", starts_at: "1" });
+      expect(await set("", 0, null)).toMatchObject({ next_value: "1", starts_at: "1" });
+    });
+
+    it("refuses a number that does not fit, a form that is not one, and a partner that is not there", async () => {
+      expect(await sqlState(() => set("IC", 3, 1000))).toBe("22003");
+      expect(await sqlState(() => set("ABCDEFGH", 0, 1_000_000))).toBe("22003");
+      expect(await sqlState(() => set("", 0, 0))).toBe("23514");
+      for (const [prefix, width] of [
+        ["ic", 6],
+        ["ABCDEFGHI", 0],
+        ["ABCDEFGH", 7],
+        ["", 15],
+      ] as const) {
+        expect(await sqlState(() => set(prefix, width, 1)), `${prefix} ${width}`).toBe("23514");
+      }
+      // Nothing was kept of any of them.
+      expect(await give()).toBe("1");
+      // Nor is the next number of a counter that gave some narrowed out of its width.
+      await set("", 0, 1000);
+      expect(await sqlState(() => set("", 3, null))).toBe("22003");
+      partner = 999_999;
+      expect(await sqlState(() => set("", 0, 1))).toBe("23503");
+    });
+
+    it("waits for the interchange being numbered, and does not go back to its number", async () => {
+      const worker = await pool.connect();
+      try {
+        for (const last of [1, 2]) {
+          await worker.query("BEGIN");
+          await worker.query("SELECT api.allocate_reference($1::smallint, $2, 'interchange')", [
+            environment,
+            partner,
+          ]);
+          const setting = sqlState(() => set("", 0, last));
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await worker.query("COMMIT");
+          expect(await setting).toBe("55000");
+        }
+      } finally {
+        worker.release();
+      }
+    });
   });
 });
