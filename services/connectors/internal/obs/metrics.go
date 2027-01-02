@@ -38,6 +38,7 @@ type Metric struct {
 	buckets          []float64
 
 	mu      sync.Mutex
+	most    int // label sets kept; MostSeries unless AtMost says otherwise
 	series  map[string]*series
 	dropped int
 }
@@ -51,7 +52,7 @@ type series struct {
 }
 
 func (r *Registry) add(name, help, kind string, labels []string, buckets []float64) *Metric {
-	m := &Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, series: map[string]*series{}}
+	m := &Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, most: MostSeries, series: map[string]*series{}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.metrics = append(r.metrics, m)
@@ -73,6 +74,15 @@ func (r *Registry) Histogram(name, help string, labels ...string) *Metric {
 	return r.add(name, help, "histogram", labels, DefaultBuckets)
 }
 
+// AtMost sets how many label sets the metric keeps, for labels whose values are known at start (the
+// endpoints of a configuration) and may be more than MostSeries.
+func (m *Metric) AtMost(n int) *Metric {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.most = n
+	return m
+}
+
 func (m *Metric) get(values []string) *series {
 	if len(values) != len(m.labels) {
 		panic(fmt.Sprintf("metric %s: %d label values for %d labels", m.name, len(values), len(m.labels)))
@@ -80,7 +90,7 @@ func (m *Metric) get(values []string) *series {
 	key := strings.Join(values, "\xff")
 	s, ok := m.series[key]
 	if !ok {
-		if len(m.series) >= MostSeries {
+		if len(m.series) >= m.most {
 			m.dropped++
 			return nil
 		}
@@ -97,6 +107,13 @@ func (m *Metric) Add(v float64, labelValues ...string) {
 	if s := m.get(labelValues); s != nil {
 		s.value += v
 	}
+}
+
+// Forget removes every series of the metric: another replica has the figures now.
+func (m *Metric) Forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.series)
 }
 
 // Inc adds 1.
