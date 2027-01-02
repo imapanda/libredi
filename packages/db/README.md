@@ -374,7 +374,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
 - `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age. Setting
   or lifting it writes an audit entry (a trigger on that column only).
 - `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
-  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
+  retention now (a dry run); `api.worker_retention_sweep(...)` (0041, before it
+  `worker_retention_apply`) removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
   message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
@@ -427,7 +428,7 @@ From the production review of `0021`:
   owner sets, each change written in the audit log (`retention.floor-set`,
   `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
   `is_production`, a day elsewhere.
-  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  `api.worker_retention_sweep` refuses a policy under it, whatever the worker passes: each
   duration must have the form of `contracts/retention` (a whole number of years, months or days)
   and keep to the floor from any day of reception (a month from the 31st is shorter than from the
   1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
@@ -456,6 +457,18 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
+
+### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
+
+- `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
+  reads the messages past their retention in the order of reception and stops at the limit, and
+  with `p_continue` goes on from where the job before stopped (`worker.retention_progress`). The
+  former stays for a worker of the version before.
+- `api.messages.replay` says that a message is a replay, for good (#683): its original may go
+  before it, and `replay_of` with it. The rule on equal contents and the one on the mapping
+  versions of a replay read this column; they read `replay_of` before, and stopped retention at
+  the first message that a younger one replays.
+- `messages_held`, a partial index, has the messages on legal hold.
 
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
@@ -575,8 +588,14 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    and errors, more rows and transitions per file.
 2. **Partitioning.** `messages`, `transitions` and `audit_log` grow without end. Partitioning by
    month makes retention a `DROP` instead of mass deletes, but a partitioned table cannot have a
-   unique index without the partition key, which the duplicate indexes would need. Decide before
-   the first production data: changing later means rewriting the tables.
+   unique index without the partition key, which the duplicate indexes would need. Measured on a
+   year of 2 million messages, **retention does not call for it**: a job removes 1,000 messages in
+   about a second, while the lists read the same pages, and autovacuum follows
+   ([performance](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+   What is left to decide is `audit_log`: an entry for each file received, 2.5 million in the
+   year, 1.8 GB with its indexes, kept for ever by design. It has no unique index but its key, so
+   it can be partitioned by month on its own, if a retention of the entries of files received and
+   of MCP calls is wanted.
 3. **Multi-tenancy.** There is no tenant column: an instance is one customer, as the hosted offer
    (M10) was planned with row-level security later. Adding a tenant to every table later is a
    large migration; adding it now costs a column on each row.
@@ -584,8 +603,9 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    `migrate` service in Compose that the others wait for (clearer rights: the services' login
    roles would then not need to create roles).
 5. **Measure before tuning**: re-run the load test on this schema (with `record_transition` and the
-   duplicate indexes) on the target PostgreSQL, then decide fillfactor, autovacuum per table, and
-   whether the content-hash index stays unique.
+   duplicate indexes) on the target PostgreSQL, then decide fillfactor and whether the content-hash
+   index stays unique. Autovacuum per table is measured: its defaults keep up with a sweep, and old
+   statistics change no plan (same page).
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
 

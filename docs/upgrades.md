@@ -257,6 +257,7 @@ stopped and the database unchanged. Set the variable in `.env`, then run the sam
 | 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
 | 0039 | `api.messages`, for five indexes and a check | 38 s on 2,081,612 rows |
 | 0039 | `api.audit_log`, for four indexes | 26 s on 2,494,853 rows |
+| 0041 | `api.messages`, for a column, a check and two indexes | 1.2 s on 473,210 rows |
 
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
 it). Their own durations, which add to the time a table stays locked, are in the output of
