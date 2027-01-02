@@ -61,6 +61,7 @@ function sftpgo() {
         return answer(400, { message: "Validation error", error: "a fictitious reason" });
       }
       const [collection] = path.split("/");
+      if (path.endsWith("/scan")) return answer(202, { message: "Scan started" });
       if (request.method === "POST") {
         const value = JSON.parse(body) as Body;
         if (collection === "apikeys") {
@@ -75,11 +76,11 @@ function sftpgo() {
         objects.set(`${collection}/${value.username ?? value.name}`, value);
         return answer(201, value);
       }
-      if (path === "apikeys") {
-        const keys = [...objects].filter(([name]) => name.startsWith("apikeys/"));
+      if (!path.includes("/")) {
+        const listed = [...objects].filter(([name]) => name.startsWith(`${path}/`));
         return answer(
           200,
-          keys.map(([, key]) => key),
+          listed.map(([, object]) => object),
         );
       }
       if (!objects.has(path)) return answer(404, { message: "Not Found" });
@@ -159,6 +160,41 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
     expect(calls.filter((call) => call.startsWith("PUT"))).toHaveLength(posted.length);
     expect(first.out + again.out).not.toContain("hook-password");
+  });
+
+  it("deletes the old files of in/.processed when asked, for every user but the sweeper", async () => {
+    await run("rules");
+    expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
+    const set = await run("rules", "--keep-processed", "30");
+    expect(set.err).toBe("");
+    expect(set.out).toContain("deleted 30 days after their upload");
+    expect(objects.get("eventactions/libredi-clean-processed")).toMatchObject({
+      type: 8,
+      options: { retention_config: { folders: [{ path: "/in/.processed", retention: 720 }] } },
+    });
+    expect(objects.get("eventrules/libredi-clean-processed")).toMatchObject({
+      status: 1,
+      trigger: 3,
+      conditions: {
+        schedules: [{ hour: "3", day_of_week: "*", day_of_month: "*", month: "*" }],
+        options: { names: [{ pattern: "libredi-sweeper", inverse_match: true }] },
+      },
+      actions: [{ name: "libredi-clean-processed" }],
+    });
+    await run("rules"); // it stays when nothing is said of it
+    expect(objects.has("eventrules/libredi-clean-processed")).toBe(true);
+  });
+
+  it("stops deleting them when asked, and refuses what is not a number of days", async () => {
+    for (const name of ["eventrules", "eventactions"]) {
+      objects.set(`${name}/libredi-clean-processed`, { name: "libredi-clean-processed" });
+    }
+    await run("rules", "--keep-processed", "0");
+    expect(objects.has("eventrules/libredi-clean-processed")).toBe(false);
+    expect(objects.has("eventactions/libredi-clean-processed")).toBe(false);
+    for (const days of ["-1", "30d", "030", "1000000"]) {
+      expect((await run("rules", "--keep-processed", days)).status, days).toBe(1);
+    }
   });
 
   it("makes the sweeper's account and its key, kept by a second run, in a file of its owner only", async () => {
@@ -245,7 +281,11 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(before.status).toBe(0);
     expect(before.out).toContain("the sweeper still acts as retail");
     expect(objects.get("users/retail")).toMatchObject({
-      permissions: { "/in": ["list", "upload", "rename_files", "download", "create_dirs"] },
+      permissions: {
+        "/in": ["list", "upload", "rename_files", "download", "create_dirs"],
+        // SFTPGo takes the deepest folder that matches: in/.waiting and in/.processed are here.
+        "/in/*": ["list", "download", "rename_files"],
+      },
       filters: {
         allow_api_key_auth: true,
         denied_login_methods: ["password-over-SSH", "keyboard-interactive"],
@@ -255,12 +295,45 @@ describe("scripts/sftp-gateway.sh", () => {
     const after = await run("user", "retail");
     expect(after.out).not.toContain("still acts as");
     expect(objects.get("users/retail")).toMatchObject({
-      permissions: { "/in": ["list", "upload", "rename_files"] },
+      permissions: { "/in": ["list", "upload", "rename_files"], "/in/*": ["list"] },
       filters: {
         allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"],
       },
     });
+  });
+
+  it("locks out no partner that logs in with a password, and turns it off with its first key", async () => {
+    const user = { username: "retail", status: 1, home_dir: "/srv/sftpgo/retail" };
+    const before = { ...user, has_password: true, permissions: { "/": ["*"] } };
+    const denied = () => {
+      const filters = objects.get("users/retail")?.["filters"] ?? {};
+      return (filters as Record<string, unknown>)["denied_login_methods"];
+    };
+    objects.set("users/retail", before);
+    // The gateway takes keys only: the password is of no use, and the user is left as it is.
+    const refused = await run("user", "retail");
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("retail has no public key, and could not log in");
+    expect(objects.get("users/retail")).toEqual(before);
+
+    const passwords = { LIBREDI_SFTP_PASSWORD_LOGIN: "true" };
+    const kept = await runWith(passwords, "user", "retail");
+    expect(kept.status).toBe(0);
+    expect(kept.out).toContain("still logs in with its password");
+    expect(denied()).toEqual(["keyboard-interactive"]);
+    expect(objects.get("users/retail")).toMatchObject({
+      permissions: { "/in": ["list", "upload", "rename_files"] },
+    });
+    const keyed = await runWith(passwords, "user", "retail", "--key", "retail.pub");
+    expect(keyed.out).not.toContain("password");
+    expect(denied()).toContain("password-over-SSH");
+
+    objects.set("users/retail", user); // neither a password nor a key
+    expect((await runWith(passwords, "user", "retail")).status).toBe(1);
+    expect((await run("user", "retail", "--disable")).status).toBe(0);
+    expect((await run("user", "retail")).status).toBe(0); // it stays disabled
+    expect((await run("user", "retail", "--enable")).status).toBe(1);
   });
 
   it("creates a user that overwrites nothing and logs in with its key only, with its folders", async () => {
@@ -290,6 +363,7 @@ describe("scripts/sftp-gateway.sh", () => {
         allow_api_key_auth: false,
         denied_login_methods: ["password", "password-over-SSH", "keyboard-interactive"],
         allowed_ip: ["198.51.100.10/32"],
+        max_upload_file_size: 50 * 1024 * 1024,
       },
     });
     expect(created.out).toContain(
@@ -327,6 +401,17 @@ describe("scripts/sftp-gateway.sh", () => {
       },
     });
     expect(calls).toContain("PUT users/retail");
+
+    const quota = await run("user", "retail", "--quota", "5");
+    expect(quota.out).toContain("5 GB at most");
+    expect(objects.get("users/retail")).toMatchObject({
+      quota_size: 5_000_000_000,
+      filters: { max_upload_file_size: 9 },
+    });
+    expect(calls).toContain("POST quotas/users/retail/scan");
+    expect((await run("user", "retail", "--quota", "0")).out).toContain("no quota");
+    expect(objects.get("users/retail")?.["quota_size"]).toBe(0);
+    expect((await run("user", "retail", "--quota", "5GB")).status).toBe(1);
 
     // A leaked key: the user disabled, then given another one, its sessions closed each time.
     expect((await run("user", "retail", "--disable")).out).toContain("updated: disabled, 1 public");
