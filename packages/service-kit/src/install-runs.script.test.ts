@@ -231,6 +231,19 @@ describe("a second installation on the same machine", () => {
     expect(install([...fromCheckout("edge"), "--project", "libredi-test"], there).status).toBe(0);
   });
 
+  it.each(["./", ".//", "x/../", "./x/.././"])(
+    "knows its own folder, however it is written: %s",
+    (before) => {
+      // From the folder of the tests: the last --dir counts.
+      const again = [...fromCheckout("edge"), "--dir", `${before}installation-${n}/.`];
+      expect(install(again, { STUB_UP_FAILS: "1" }).status).toBe(1);
+      const there = { STUB_PROJECT: "libredi", STUB_PROJECT_DIR: dir };
+      const taken = install(again, there);
+      expect([taken.status, taken.err]).toEqual([0, ""]);
+      expect(marker()).toContain("state=complete\n");
+    },
+  );
+
   it("is taken up after a first run that stopped early, and never takes the other one over", () => {
     const production = { STUB_PROJECT: "libredi", STUB_PROJECT_DIR: "/srv/libredi" };
     const broken = files(join(folder, `checkout-broken-${n}`), 2);

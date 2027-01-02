@@ -206,8 +206,20 @@ case "$dir" in
   /*) ;;
   *) dir=$(pwd)/$dir ;;
 esac
-# As Docker records it: without a slash at the end.
-while [ "$dir" != "${dir%/}" ]; do dir=${dir%/}; done
+# As Docker records it, and compares it: without `.`, `..`, a double slash, nor a slash at the end.
+dir=$(
+  set -f
+  IFS=/
+  plain=""
+  for part in $dir; do
+    case "$part" in
+      "" | .) ;;
+      ..) plain=${plain%/*} ;;
+      *) plain="$plain/$part" ;;
+    esac
+  done
+  printf '%s\n' "$plain"
+)
 [ -n "$dir" ] || fail "--dir must name a folder"
 
 # --- 1. Prerequisites (nothing is changed) --------------------------------------------------------

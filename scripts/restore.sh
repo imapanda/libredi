@@ -438,6 +438,9 @@ SQL
       "$work/counters" "$work/counters-backup" | tr '\n' ',' | sed 's/,$//')
     [ -z "$behind" ] ||
       fail "the database in use is behind the backup for these counters (environment partner kind): $behind. It is not the one that numbered what partners were sent since the backup: give --advance-numbering <n> instead (docs/disaster-recovery.md, step 4); $as_before"
+    # Nothing tells a database that numbered nothing from one that is not the right one.
+    [ -s "$work/counters" ] || [ -s "$work/counters-backup" ] ||
+      echo "restore: neither the backup nor the database in use has numbered an interchange: there was nothing to keep. If partners were sent some since the backup, it was from another database: give them a numbering past it before the services start (docs/disaster-recovery.md, step 4)" >&2
     {
       echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint);"
       echo "COPY kept ($counters) FROM STDIN;"

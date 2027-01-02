@@ -244,8 +244,8 @@ built (step 3) and while the old version runs. It only reads, and exits with 1 o
 docker compose run --rm --no-deps migrate node dist/migrate.js --plan
 ```
 
-`install.sh --upgrade` does not ask it beforehand: over the limit, its start fails with the services
-stopped and the database unchanged. Set the variable in `.env`, then run the same command again.
+`install.sh --upgrade` asks it of the new version before it stops anything, and goes no further over
+the limit: set the variable in `.env`, then run the same command again.
 
 | Migration | Holds | Measured |
 | --- | --- | --- |
