@@ -109,6 +109,8 @@ describe("usage counters (#177)", () => {
     expect((await report("?from=2026-12-01&to=2026-11-01")).statusCode).toBe(400);
     expect((await report("?from=2024-01-01&to=2026-11-01")).statusCode).toBe(400);
     expect((await report("?from=yesterday")).statusCode).toBe(400);
+    // A day the calendar has not, which Date reads as another (#582).
+    expect((await report("?from=2026-02-01&to=2026-02-31")).statusCode).toBe(400);
     expect((await report("", operator)).statusCode).toBe(403);
   });
 });

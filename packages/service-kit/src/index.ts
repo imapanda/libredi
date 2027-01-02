@@ -1,4 +1,15 @@
-export { DEFAULT_PORT, readPort } from "./config.ts";
+export {
+  type Admission,
+  type AdmissionOptions,
+  holdPlace,
+  limitRequests,
+  pathOf,
+  type RequestClass,
+  refusalOf,
+  retakePlace,
+  yieldPlace,
+} from "./admission.ts";
+export { DEFAULT_PORT, readPort, readWholeNumber } from "./config.ts";
 export {
   currentContext,
   formatTraceparent,
@@ -58,8 +69,10 @@ export {
   tracerFromEnv,
 } from "./observe.ts";
 export { createOtlpHttpExporter, type OtlpExporterOptions, otlpTracesBody } from "./otlp.ts";
+export { type PlaceLimits, Places, type Refusal } from "./places.ts";
 export {
   checkHealth,
+  MAX_CONNECTIONS,
   type RunningService,
   runService,
   type ServiceOptions,

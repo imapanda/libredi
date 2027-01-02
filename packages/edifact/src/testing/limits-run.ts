@@ -30,6 +30,7 @@ const FILES: Readonly<Record<string, () => string>> = {
     filled(`UNB+UNOA:3+S${":".repeat(65_000)}'`, 12 * MILLION),
   "segments of a message": () => order("ABC'".repeat(2 * MILLION)),
   "segments outside messages": () => `${UNB}${"ABC'".repeat(2 * MILLION)}UNZ+0+REF1'`,
+  "UNA strings": () => "UNA:+.? '".repeat(1_500_000),
   interchanges: () => "UNZ'".repeat(2 * MILLION),
   messages: () => `${UNB}${"UNH'".repeat(2 * MILLION)}`,
   "units of four bytes": () => `${UNB}UNH+1+X:D:96A:UN'${"UNZ'".repeat(3 * MILLION)}`,

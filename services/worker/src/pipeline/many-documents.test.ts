@@ -85,6 +85,8 @@ describe("a file of many orders", () => {
       expect(maps.length).toBeGreaterThan(50);
       expect(maps.length).toBeLessThanOrEqual(64);
       expect(translator.calls()).toBe(orders);
+      // All of them in the turn of their partner (#811): the files of the others do not wait.
+      expect(run.groups).toEqual(["test/1"]);
       expect(await csvOf(run.delivered)).toBe(expectedCsv(orders, 1));
       queuedPerOrder.push(maps.reduce((sum, job) => sum + job.bytes, 0) / orders);
     }
@@ -112,7 +114,10 @@ describe("a file of many orders", () => {
     const translator = countingTranslator(archive, (call) =>
       call % 50 === 0 ? new Error("the translator answered 503") : undefined,
     );
-    const run = await runFile(ordersFile(200, 1), archive, translator);
+    const run = await runFile(ordersFile(200, 1), archive, translator, {
+      // One job, however slow the machine: after 10 s of it, another takes the rest.
+      mappingSliceMs: Number.POSITIVE_INFINITY,
+    });
     expect(run.transitions).toEqual(DONE);
     expect(run.jobs.map((job) => job.type)).toEqual([
       "message.parse",
@@ -238,6 +243,7 @@ describe("a file of many orders", () => {
       ["message.parse", undefined],
       ["message.parse", undefined],
     ]);
+    expect(run.groups).toEqual(["test/1"]);
     // A translator that fails once: the second attempt of the job finds no room, and is an attempt.
     asked = 0;
     const calls: string[] = [];

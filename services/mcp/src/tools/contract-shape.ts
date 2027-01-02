@@ -143,11 +143,11 @@ export class Contract {
     const values = schema.additionalProperties;
     if (schema.properties === undefined && typeof values === "object") {
       const names = schema.propertyNames;
-      const key =
-        names === undefined
-          ? z.string()
-          : (this.#shape({ type: "string", ...names }, file) as never);
-      return z.record(key, this.#shape(values, file));
+      const value = this.#shape(values, file);
+      if (names === undefined) return z.record(z.string(), value);
+      const key = this.#shape({ type: "string", ...names }, file) as never;
+      // Of a list of names, those that are there: zod asks for all of them otherwise.
+      return names.enum === undefined ? z.record(key, value) : z.partialRecord(key, value);
     }
     const properties: Record<string, z.ZodType> = {};
     const required = new Set<string>();

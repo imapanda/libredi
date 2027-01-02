@@ -232,6 +232,25 @@ describe("buildInterchange", () => {
     );
   });
 
+  it("writes the longest values the settings of a flow may have, which the validator takes", () => {
+    // The limits of contracts/flow/flow.schema.json.
+    const limits = (version: 3 | 4): EnvelopeSettings => ({
+      ...ENVELOPE,
+      syntax: { identifier: "UNOC", version },
+      sender: { id: "S".repeat(35), qualifier: "QUAL", routingAddress: "A".repeat(14) },
+      recipient: { id: "É".repeat(35), qualifier: "QUAL", routingAddress: "B".repeat(14) },
+      reference: "R".repeat(14),
+      applicationReference: "P".repeat(14),
+      acknowledgementRequest: true,
+      test: true,
+    });
+    const order = messagesOf(readSample("valid", ORDRSP))[0] as Message;
+    for (const version of [3, 4] as const) {
+      // `build` expects no issue, not even a warning.
+      build([message("ORDRSP", readMessage(order, corpusRegistries))], limits(version));
+    }
+  });
+
   it("orders the segments as the structure does, whatever the order of the properties", () => {
     const document = {
       UNS: { e1: "S" },
