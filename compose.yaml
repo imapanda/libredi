@@ -187,6 +187,13 @@ services:
       LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
       LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
       LIBREDI_API_ROUTE_TIMEOUT_MS: ${LIBREDI_API_ROUTE_TIMEOUT_MS:-}
+      LIBREDI_API_DOWNLOAD_TIMEOUT_MS: ${LIBREDI_API_DOWNLOAD_TIMEOUT_MS:-}
+      # Requests a replica handles at once, by kind, and the longest wait for a place; empty: the
+      # defaults of services/api/src/admission.ts.
+      LIBREDI_API_INTAKE_AT_ONCE: ${LIBREDI_API_INTAKE_AT_ONCE:-}
+      LIBREDI_API_FILES_AT_ONCE: ${LIBREDI_API_FILES_AT_ONCE:-}
+      LIBREDI_API_REQUESTS_AT_ONCE: ${LIBREDI_API_REQUESTS_AT_ONCE:-}
+      LIBREDI_API_MAX_WAIT_MS: ${LIBREDI_API_MAX_WAIT_MS:-}
       # What one partner may send (#398); empty: the defaults of messages/partner-limits.ts.
       LIBREDI_PARTNER_MAX_FILE_BYTES: ${LIBREDI_PARTNER_MAX_FILE_BYTES:-}
       LIBREDI_PARTNER_FILES_PER_MINUTE: ${LIBREDI_PARTNER_FILES_PER_MINUTE:-}
@@ -275,6 +282,9 @@ services:
     environment:
       # The api, reached directly on the edge network; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
+      # Requests a replica handles at once, and the longest wait for a place; empty: 16 and 2 s.
+      LIBREDI_MCP_REQUESTS_AT_ONCE: ${LIBREDI_MCP_REQUESTS_AT_ONCE:-}
+      LIBREDI_MCP_MAX_WAIT_MS: ${LIBREDI_MCP_MAX_WAIT_MS:-}
       # Who may say the address of a client (X-Forwarded-For): the proxies only.
       LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls
     depends_on:
