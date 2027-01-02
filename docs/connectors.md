@@ -745,15 +745,19 @@ fails, a code and a generic message; the whole test takes at most 10 seconds. We
 endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
 AS2 cannot be tested from the connectors.
 
-An account on the [SFTP gateway](sftp-gateway.md) (kind `sftp-folder`) is tested through the gateway's
-API, as the deliveries reach it, by the name and the environment of its endpoint: `authentication` (the
-gateway takes the connectors' key and account, and `sftpGateway.endpoints` gives the endpoint one user),
-`list` (its `in/` and `out/` are there, with the number of files that wait for it) and `write` (a
-`.libredi-test-*` file in `out/`). It does not say whether the partner can log in, which its own first
-connection tells. Codes of its own: `GATEWAY_NOT_SET`, `GATEWAY_USER_UNKNOWN`, `GATEWAY_USER_SHARED`,
-`GATEWAY_FULL`, `GATEWAY_REFUSED`, `GATEWAY_BANNED`. After one of the last two, a test answers the same
-without a call until the connectors restart, or for as long as the [deliveries
-rest](sftp-gateway.md#files-for-a-partner-the-out-folder): each refused call counts against them.
+An account on the [SFTP gateway](sftp-gateway.md) (kind `sftp-folder`) is tested through the
+gateway's API, as the deliveries reach it, by the name and the environment of its endpoint:
+`authentication` (the gateway takes the connectors' key and account, and `sftpGateway.endpoints`
+gives the endpoint one user), `list` (its `in/` and `out/` are there, with the number of files that
+wait for it) and `write` (a `.libredi-test-*` file in `out/`). It does not say whether the partner
+can log in, which its own first connection tells, nor whether an endpoint of `connectors.json` has
+the same name, where the files then go instead. When the gateway fills in the middle of the write,
+the answer is `TIMEOUT`, and the test file can stay in `out/`, until the user or `rules --keep-out`
+deletes it. Codes of its own: `GATEWAY_NOT_SET`, `GATEWAY_USER_UNKNOWN`, `GATEWAY_USER_SHARED`,
+`GATEWAY_FOLDER_MISSING`, `GATEWAY_RIGHTS`, `GATEWAY_FULL`, `GATEWAY_REFUSED`, `GATEWAY_BANNED`.
+After one of the last two, a test answers the same without a call until the connectors restart, or
+for as long as the [deliveries rest](sftp-gateway.md#files-for-a-partner-the-out-folder): each
+refused call counts against them.
 
 The request comes from the api, but the connectors do not trust the paths in it: every
 file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a

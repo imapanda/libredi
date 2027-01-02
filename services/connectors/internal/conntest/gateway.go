@@ -56,7 +56,7 @@ func (t *Tester) gateway(r *run, req Request) error {
 			_, err = session.Stat(sftpgateway.OutDir) // no file: what counts is that the gateway takes the call
 		}
 		switch code := gatewayCode(r.ctx, err, ""); code {
-		case "FOLDER_MISSING", "PERMISSION_DENIED": // the next step says it
+		case "GATEWAY_FOLDER_MISSING", "GATEWAY_RIGHTS": // the next step says it
 			return ""
 		default:
 			return code
@@ -114,7 +114,7 @@ func gatewayCode(ctx context.Context, err error, fallback string) string {
 	case errors.As(err, &coded) && coded.Code() != "":
 		switch coded.Code() {
 		case "SFTPGO_OUT_FOLDER":
-			return "PERMISSION_DENIED"
+			return "GATEWAY_RIGHTS"
 		case "SFTPGO_FULL":
 			return "GATEWAY_FULL"
 		case "SFTPGO_ADDRESS_BANNED":
@@ -124,5 +124,13 @@ func gatewayCode(ctx context.Context, err error, fallback string) string {
 	case errors.As(err, &silent):
 		return timeoutOr(ctx, "CONNECT_FAILED")
 	}
-	return timeoutOr(ctx, fsCode(err, fallback))
+	// Ours to set right: the message names what to run.
+	switch code := fsCode(err, fallback); code {
+	case "FOLDER_MISSING":
+		return "GATEWAY_FOLDER_MISSING"
+	case "PERMISSION_DENIED":
+		return "GATEWAY_RIGHTS"
+	default:
+		return timeoutOr(ctx, code)
+	}
 }

@@ -73,10 +73,10 @@ func TestGatewayAccount(t *testing.T) {
 		"no user of the configuration": {endpoint: "globex-sftp", want: "GATEWAY_USER_UNKNOWN"},
 		"two users":                    {endpoint: "twins", want: "GATEWAY_USER_SHARED"},
 		"a test file the partner took": {answers: with(map[string]string{"DELETE a test file": "404 gone"}), want: "authentication list write "},
-		"no out folder":                {answers: map[string]string{"GET /retail/in": orders}, want: "authentication FOLDER_MISSING"},
-		"no such user on the gateway":  {want: "authentication FOLDER_MISSING"},
+		"no out folder":                {answers: map[string]string{"GET /retail/in": orders}, want: "authentication GATEWAY_FOLDER_MISSING"},
+		"no such user on the gateway":  {want: "authentication GATEWAY_FOLDER_MISSING"},
 		"an account of an earlier version": {answers: with(map[string]string{"POST a test file": "403 permission denied"}),
-			want: "authentication list PERMISSION_DENIED"},
+			want: "authentication list GATEWAY_RIGHTS"},
 		"a key that is refused":  {answers: map[string]string{"*": "400 the provided api key is not valid"}, want: "GATEWAY_REFUSED", calls: 1},
 		"a gateway that is full": {answers: map[string]string{"*": "403 you are not allowed to connect"}, want: "GATEWAY_FULL", calls: 1},
 		"an address it banned":   {answers: map[string]string{"*": "403 your ip address is blocked"}, want: "GATEWAY_BANNED", calls: 1},
@@ -144,6 +144,14 @@ func TestGatewayAccountWithoutAGateway(t *testing.T) {
 	if res, err := down.Run(t.Context(), req); err != nil || res.OK || res.Steps[0].Code != "CONNECT_FAILED" {
 		t.Errorf("a gateway that is stopped: %+v, %v", res, err)
 	}
+	// In shadow mode, no endpoint is reached: the partner would find the test file in its folder.
+	asked := &gatewayFor{}
+	still := httptest.NewServer(asked)
+	defer still.Close()
+	shadow := &Tester{Shadow: true, Gateway: &Gateway{API: &sftpgateway.API{URL: still.URL, Account: "a"}, Users: down.Gateway.Users}}
+	if res, err := shadow.Run(t.Context(), req); err != nil || res.OK || res.Steps[0].Code != "SHADOW_MODE" || len(asked.calls) != 0 {
+		t.Errorf("in shadow mode: %+v, %v, calls %v", res, err, asked.calls)
+	}
 	for name, bad := range map[string]Request{
 		"no name":                {Kind: "sftp-folder", Settings: json.RawMessage(`{}`), Environment: "test"},
 		"no environment":         {Kind: "sftp-folder", Settings: json.RawMessage(`{}`), Name: "retail-sftp"},
@@ -182,7 +190,7 @@ func TestGatewayAccountOnSFTPGo(t *testing.T) {
 			t.Fatalf("an account that is set: %+v", res)
 		}
 	}
-	if res := run(strings.TrimSpace(string(key)), "nobody"); res.OK || res.Steps[1].Code != "FOLDER_MISSING" {
+	if res := run(strings.TrimSpace(string(key)), "nobody"); res.OK || res.Steps[1].Code != "GATEWAY_FOLDER_MISSING" {
 		t.Errorf("a user the gateway does not have: %+v", res)
 	}
 	if res := run("another.key", "retail-sftp"); res.OK || res.Steps[0].Code != "GATEWAY_REFUSED" {
