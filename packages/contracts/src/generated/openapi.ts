@@ -3435,6 +3435,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
+            "description": "Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).",
             "type": "string",
             "enum": [
               "strict",
@@ -3545,6 +3546,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
+            "description": "Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).",
+            "deprecated": true,
             "type": "string",
             "enum": [
               "strict",
@@ -3595,6 +3598,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
+            "description": "Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).",
+            "deprecated": true,
             "type": "string",
             "enum": [
               "strict",

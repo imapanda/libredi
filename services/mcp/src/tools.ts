@@ -199,7 +199,7 @@ export function createReadTools(
     {
       title: "List flows",
       description:
-        "Lists the flows of one environment: partner, direction, message type and version, endpoints, validation, acknowledgement, and the mapping versions they run. Flows reach production by promotion from test only.",
+        "Lists the flows of one environment: partner, direction, message type and version, endpoints, acknowledgement, and the mapping versions they run. Flows reach production by promotion from test only.",
       inputSchema: z.object({ environment }),
       annotations: { readOnlyHint: true },
     },

@@ -235,12 +235,12 @@ Everyone sees them; an administrator creates them.
 
 ## Flows
 
-A flow is a partner, a direction and a message (type and version), with its validation, its
+A flow is a partner, a direction and a message (type and version), with its
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
+  such as `ORDERS`) and version, the acknowledgement (none or
   CONTRL), the endpoints, then the mapping and its version.
 - **In production, flows are never edited**: they arrive by promotion from test.
 
