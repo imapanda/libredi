@@ -9,12 +9,14 @@ import {
   MemoryArchive,
   type RemovableArchive,
   RetentionPolicyError,
+  sha256Of,
 } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job } from "@libredi/queue";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { findOrphans, nextTurn, type Turn } from "./orphans.ts";
 import {
   createRetentionSweep,
   loadRetentionFile,
@@ -22,6 +24,7 @@ import {
   retentionParameters,
   retentionWarnings,
 } from "./retention.ts";
+import { PostgresPipeline } from "./testing.ts";
 
 /*
  * Retention (#456): the policy file, what it gives the database, and the sweep of an environment on
@@ -948,6 +951,49 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(rowCount).toBe(0);
     });
   });
+
+  it("never takes the CONTRL that Libredi sent for a file that nothing refers to", async () => {
+    const pipeline = await PostgresPipeline.open();
+    const client = await pipeline.worker.connect();
+    try {
+      const id = await pipeline.receive(pipeline.orders, await pipeline.order());
+      await pipeline.run();
+      await pipeline.result(id, "delivered");
+      const [contrl] = await pipeline.contrls(id);
+      const sent = await pipeline.deliveries(id);
+      expect(sent).toHaveLength(2); // the order for the ERP, and its CONTRL
+      // The connectors have delivered both: nothing names them in a queue any more.
+      await pipeline.owner.query("SELECT pgmq.purge_queue('connectors_deliver')");
+
+      // A month later, whatever the job stored is old.
+      const archive = new MemoryArchive();
+      for (const { archiveSha256 } of sent) {
+        await archive.put(await pipeline.archive.get(archiveSha256));
+      }
+      const lost = await archive.put(new TextEncoder().encode("a file that nothing refers to"));
+      const later = Object.assign(Object.create(archive) as MemoryArchive, {
+        async *list(given?: ListOptions) {
+          for await (const object of archive.list(given))
+            yield { ...object, storedAt: daysAgo(31) };
+        },
+        claim: (by: string) => archive.claim(by),
+      });
+      await client.query("SELECT * FROM api.worker_archive_watch(1)");
+      await pipeline.owner.query("DELETE FROM worker.archive_blind_times");
+      const turn = await nextTurn(client, 1);
+      const found = await findOrphans(client, later, turn as Turn, {
+        environment: "test",
+        apply: true,
+      });
+      expect(found).toMatchObject({ whole: true, asked: 3, files: 1 });
+      const { rows } = await pipeline.owner.query("SELECT sha256 FROM worker.archive_removals");
+      expect(rows).toEqual([{ sha256: lost.sha256 }]);
+      expect(await archive.has(sha256Of(contrl as Uint8Array))).toBe(true);
+    } finally {
+      client.release();
+      await pipeline.close();
+    }
+  }, 30_000);
 
   it("writes every legal hold, set or lifted, in the audit log", async () => {
     const held = await message(10);
