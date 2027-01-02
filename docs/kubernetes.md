@@ -226,8 +226,9 @@ or hands it back, within 18 seconds ([stopping and starting](operations.md#stopp
 A job whose worker disappears is not lost: it comes back when its lease ends
 ([queues](operations.md#a-queue-that-does-not-drain)).
 
-A service that starts before PostgreSQL answers waits for it, 5 minutes at most. One that loses it
-later is taken out of its Service, and not restarted.
+A service that starts before PostgreSQL answers waits for it, 5 minutes at most. When PostgreSQL goes
+away later, the api and the connectors are taken out of their Service and not restarted. The worker
+stops by itself and is started again, so its pods count restarts during an outage.
 
 The SFTP gateway has one replica: several need storage and host keys they share
 ([several replicas](sftp-gateway.md#several-replicas)). It stops before the new one starts, and
