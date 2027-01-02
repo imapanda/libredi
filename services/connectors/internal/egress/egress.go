@@ -76,6 +76,9 @@ type Policy struct {
 	AllowHosts []string       // host names allowed whatever they resolve to, compared case-insensitively
 	// Resolver resolves names when dialing; nil means the system resolver.
 	Resolver *net.Resolver
+	// RefuseAll refuses every destination, whatever Allow and AllowHosts say, before its name is
+	// resolved: the shadow mode, in which nothing may reach anyone.
+	RefuseAll bool
 }
 
 // ParseAllow reads an allow-list of CIDRs, addresses and host names.
@@ -109,6 +112,9 @@ func ParseAllow(entries []string) (Policy, error) {
 
 // Allowed reports whether ip may be connected to.
 func (p Policy) Allowed(ip netip.Addr) bool {
+	if p.RefuseAll {
+		return false
+	}
 	// A zone (fe80::1%eth0) names an interface: the address is the same, and a prefix never
 	// contains an address that has one, so it is checked without it.
 	ip = ip.WithZone("")
@@ -153,6 +159,9 @@ func (p Policy) control(_, address string, _ syscall.RawConn) error {
 // DialContext connects like net.Dialer.DialContext with timeout and keepalives, refusing
 // destinations the policy forbids. A host name on AllowHosts is not checked.
 func (p Policy) DialContext(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
+	if p.RefuseAll {
+		return nil, retry.Permanent(ErrForbidden)
+	}
 	d := &net.Dialer{Timeout: timeout, KeepAlive: 15 * time.Second, Resolver: p.Resolver}
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {

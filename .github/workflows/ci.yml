@@ -213,6 +213,9 @@ jobs:
               - 'packages/mapping/**'
               - 'packages/alerts/**'
               - 'packages/edifact/**'
+              - 'packages/einvoice/**'
+              - 'contracts/canonical/**'
+              - 'contracts/erp-formats/**'
               - 'packages/registry/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
@@ -222,6 +225,9 @@ jobs:
               - 'services/worker/**'
               # The packages of its pipeline, and the reference flow its end-to-end test runs.
               - 'packages/edifact/**'
+              - 'packages/einvoice/**'
+              - 'contracts/canonical/**'
+              - 'contracts/erp-formats/**'
               - 'packages/erp-formats/**'
               - 'packages/lifecycle/**'
               - 'packages/mapping/**'
@@ -343,7 +349,10 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.nvmrc'
               - 'packages/einvoice/**'
+              - 'packages/cli/scripts/write-einvoices.ts'
               - 'contracts/canonical/**'
+              - 'contracts/erp-formats/v1/einvoice.schema.json'
+              - 'examples/flows/invoic-to-einvoice/**'
               - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
@@ -483,7 +492,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/einvoice..."
+      - run: pnpm install --frozen-lockfile --filter "@libredi/einvoice..." --filter "@libredi/cli..."
       - name: Write the invoices and check them against EN 16931
         run: scripts/en16931-validate.sh
 
