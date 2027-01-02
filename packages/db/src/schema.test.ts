@@ -263,13 +263,70 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         ["received", "parsed"],
         ["parsed", "validated"],
         ["validated", "mapped"],
+        ["mapped", "delivered"],
       ]) {
         await client.query("SELECT api.record_transition($1, $2, $3, 'worker')", [id, from, to]);
       }
       const after = await counts();
       await client.query("ROLLBACK");
-      expect(Number(after?.updated) - Number(before?.updated)).toBe(3);
-      expect(Number(after?.hot) - Number(before?.hot)).toBe(3);
+      expect(Number(after?.updated) - Number(before?.updated)).toBe(4);
+      expect(Number(after?.hot) - Number(before?.hot)).toBe(4);
+    });
+
+    it("keeps the messages in progress apart, from their reception to their last step", async () => {
+      const inProgress = async (id: string) =>
+        (await client.query("SELECT FROM api.messages_in_progress WHERE message_id = $1", [id]))
+          .rowCount === 1;
+      const delivered = await message("progress, delivered");
+      expect(await inProgress(delivered)).toBe(true);
+      for (const [from, to, still] of [
+        ["received", "parsed", true],
+        ["parsed", "validated", true],
+        ["validated", "mapped", true],
+        ["mapped", "delivered", false],
+        ["delivered", "acknowledged", false],
+      ] as const) {
+        await client.query("SELECT api.record_transition($1, $2, $3, 'worker')", [
+          delivered,
+          from,
+          to,
+        ]);
+        expect(await inProgress(delivered), to).toBe(still);
+      }
+      const failed = await message("progress, failed");
+      await client.query(
+        "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2)",
+        [failed, { code: "X" }],
+      );
+      expect(await inProgress(failed)).toBe(false);
+      // A copy is never in progress, and a message that retention removes leaves nothing.
+      const removed = await message("progress, removed");
+      const { rows } = await client.query<{ id: string }>(
+        `INSERT INTO api.messages (environment_id, direction, state, duplicate_of)
+          VALUES ($1, 'inbound', 'duplicate', $2) RETURNING id`,
+        [environment, delivered],
+      );
+      expect(await inProgress(rows[0]?.id as string)).toBe(false);
+      await client.query("DELETE FROM api.messages WHERE id = $1", [removed]);
+      expect(await inProgress(removed)).toBe(false);
+      // The api reads the list, and only the triggers write it.
+      expect(await as("libredi_api", "SELECT * FROM api.messages_in_progress")).toBeNull();
+      expect(await as("libredi_api", "DELETE FROM api.messages_in_progress")).toBe("42501");
+      expect(await as("libredi_worker", "SELECT * FROM api.messages_in_progress")).toBe("42501");
+    });
+
+    it("gives an error to a failure recorded without one, and to nothing else", async () => {
+      const id = await message("failing without a word");
+      await client.query("SELECT api.record_transition($1, 'received', 'failed', 'worker')", [id]);
+      const { rows } = await client.query("SELECT error FROM api.messages WHERE id = $1", [id]);
+      expect(rows[0]?.error).toMatchObject({ code: "UNKNOWN" });
+      // The index of the failed messages relies on it.
+      for (const sql of [
+        "UPDATE api.messages SET error = NULL WHERE id = $1",
+        "UPDATE api.messages SET state = 'delivered' WHERE id = $1",
+      ]) {
+        expect(await as("libredi_owner", sql, [id])).toBe("23514");
+      }
     });
 
     it("refuses a move the lifecycle does not have, and a message no longer in the state given", async () => {
