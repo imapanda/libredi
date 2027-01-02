@@ -464,8 +464,12 @@ export function limitRequests<Class extends string>(
         clients.delete(request);
         if (hasPlace) return Promise.resolve(undefined);
         if (closed) return Promise.resolve("left");
-        waitingAgain ??= new Promise((resolve) => {
+        if (waitingAgain !== undefined) return waitingAgain;
+        // With a place free, it ends before there is anything to wait for, or to keep.
+        let over = false;
+        const waiting = new Promise<Refusal | "left" | undefined>((resolve) => {
           const end = (outcome: Refusal | "left" | undefined) => {
+            over = true;
             waitingAgain = undefined;
             resolve(outcome);
           };
@@ -491,7 +495,8 @@ export function limitRequests<Class extends string>(
             end("left");
           };
         });
-        return waitingAgain;
+        if (!over) waitingAgain = waiting;
+        return waiting;
       },
     });
     try {
