@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
+import { limitApi, placesFromEnv } from "./admission.ts";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
@@ -98,6 +99,7 @@ export async function createApiServer(
   const limits = limitsFromEnv(env);
   const partnerLimits = partnerLimitsFromEnv(env);
   const databaseConnections = databaseConnectionsFromEnv(env);
+  const places = placesFromEnv(env, databaseConnections);
   // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
   // otherwise: tokens and messages then last until the process stops.
   const databaseUrl = env["LIBREDI_DATABASE_URL"];
@@ -195,9 +197,11 @@ export async function createApiServer(
     }),
     readiness: { database: databaseCheck(env) },
     limits,
+    downloadsAtOnce: places.files,
     ...(intake === undefined ? {} : { intake }),
-    // In the database when there is one (#468): kept across restarts, one log for every replica.
-    ...(storage === undefined ? {} : { audit: storage.audit }),
+    // In the database when there is one (#468): kept across restarts, one log for every replica,
+    // and the usage counted from the messages it keeps (#582).
+    ...(storage === undefined ? {} : { audit: storage.audit, usage: storage.usage }),
     configuration,
     endpointSecrets,
     specifications,
@@ -216,6 +220,9 @@ export async function createApiServer(
           onError: (error) =>
             app.log.warn({ err: error }, "cannot count the messages for the metrics"),
         });
+  // Ahead of Fastify: past what this replica can handle, a request is refused before anything of it
+  // is read or looked up.
+  limitApi(app.server, places, limits);
   return {
     server: app.server,
     beginShutdown: () => shutdown.begin(),

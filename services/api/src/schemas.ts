@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { freeText } from "./input.ts";
 
 /**
  * Zod schemas of the components of contracts/openapi/api.yaml. contract.test.ts converts them to
@@ -21,6 +22,12 @@ export const Readiness = z.strictObject({
 export const Role = z.enum(["viewer", "operator", "admin"]);
 
 const DateTime = z.iso.datetime();
+
+/**
+ * A time a client sends: RFC 3339, in UTC (`Z`) or with the offset of its place (#582). The api
+ * answers in UTC ({@link DateTime}).
+ */
+export const DateTimeInput = z.iso.datetime({ offset: true });
 
 const TokenEnvironments = z
   .array(z.enum(["test", "production"]))
@@ -80,6 +87,23 @@ export const Message = z.strictObject({
   ]),
   duplicateOf: z.string().nullable(),
   replayOf: z.string().nullable(),
+  /** The replay that took it over (#686): the newest that did not fail, else the newest. */
+  replay: z
+    .strictObject({
+      id: z.string(),
+      state: z.enum([
+        "received",
+        "duplicate",
+        "parsed",
+        "validated",
+        "mapped",
+        "delivered",
+        "acknowledged",
+        "failed",
+      ]),
+    })
+    .nullable()
+    .optional(),
   receivedAt: DateTime,
   /** Why it failed, while it is failed: the code and the worker's sentence (#122's history has more). */
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
@@ -94,6 +118,12 @@ export const MessageReplay = z.strictObject({
     .max(10)
     .optional(),
   reason: z.string().max(500).optional(),
+  /** Deliver the file again, when it was delivered already or is on its way (#665, #686). */
+  deliverAgain: z.boolean().optional(),
+  /** The orders of a duplicate are new: somebody looked at them (#680). */
+  newOrders: z.boolean().optional(),
+  /** The flow that handles a message that had none, when several could (#680). */
+  flowId: z.string().optional(),
 });
 
 /** Messages replayed at most by one bulk action: the confirmation names each of them. */
@@ -106,6 +136,8 @@ export const MessageBulkReplay = z.strictObject({
   messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
   mappings: MessageReplay.shape.mappings,
   reason: MessageReplay.shape.reason,
+  /** Those to deliver again: a yes names the messages it is for. */
+  deliverAgain: z.array(MessageId).max(BULK_REPLAY_LIMIT).optional(),
 });
 
 export const MessageBulkReplayItem = z.strictObject({
@@ -113,6 +145,7 @@ export const MessageBulkReplayItem = z.strictObject({
   outcome: z.enum(["replayed", "already-replayed", "refused"]),
   replayId: z.string().nullable(),
   status: z.int().nullable(),
+  code: z.string().nullable().optional(),
   detail: z.string().nullable(),
 });
 
@@ -127,7 +160,7 @@ export const ArchivedFile = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   archiveSha256: z.string().regex(/^[0-9a-f]{64}$/),
   size: z.int().min(1),
-  receivedAt: DateTime,
+  receivedAt: DateTimeInput,
   idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,255}$/),
   endpointId: z.string().min(1).max(64).optional(),
   partnerId: z.string().min(1).max(64).optional(),
@@ -246,6 +279,9 @@ export const MessageHistory = z.strictObject({
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const JsonObject = z.record(z.string(), z.unknown());
 const list = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item) });
+/** A list that is read a page at a time when the caller asks for it, and whole otherwise (#702). */
+const pagedList = <T extends z.ZodType>(item: T) =>
+  z.strictObject({ items: z.array(item), nextCursor: z.string().nullable().optional() });
 
 export const Environment = z.strictObject({
   key: EnvironmentKey,
@@ -269,14 +305,17 @@ export const Partner = z.strictObject({
   createdAt: DateTime,
   updatedAt: DateTime,
 });
-export const PartnerList = list(Partner);
+export const PartnerList = pagedList(Partner);
 const PartnerName = z.string().min(1).max(200);
 const Identifiers = z.array(PartnerIdentifier).max(50);
 export const NewPartner = z.strictObject({
   name: PartnerName,
   identifiers: Identifiers.optional(),
 });
+/** When what the caller read was last changed: a change made since is refused with 409 (#687). */
+const ExpectedUpdatedAt = DateTimeInput.optional();
 export const PartnerUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: PartnerName.optional(),
   active: z.boolean().optional(),
   identifiers: Identifiers.optional(),
@@ -318,7 +357,7 @@ export const Endpoint = z.strictObject({
   createdAt: DateTime,
   updatedAt: DateTime,
 });
-export const EndpointList = list(Endpoint);
+export const EndpointList = pagedList(Endpoint);
 const Name = z.string().min(1).max(200);
 export const NewEndpoint = z.strictObject({
   partnerId: z.string().nullable().optional(),
@@ -328,7 +367,9 @@ export const NewEndpoint = z.strictObject({
   enabled: z.boolean().optional(),
 });
 export const EndpointUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
+  partnerId: z.string().nullable().optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
 });
@@ -355,7 +396,7 @@ export const Mapping = z.strictObject({
   latestVersion: z.int().nullable(),
   createdAt: DateTime,
 });
-export const MappingList = list(Mapping);
+export const MappingList = pagedList(Mapping);
 export const NewMapping = z.strictObject({ name: Name });
 export const MappingVersion = z.strictObject({
   mappingId: z.string(),
@@ -366,7 +407,12 @@ export const MappingVersion = z.strictObject({
   createdAt: DateTime,
   promotedAt: DateTime.nullable(),
 });
-export const MappingVersionList = list(MappingVersion);
+/** A version as the list gives it: without its document, which can take 5 MiB (#581). */
+export const MappingVersionSummary = MappingVersion.omit({ document: true });
+export const MappingVersionList = z.strictObject({
+  items: z.array(MappingVersionSummary),
+  nextCursor: z.string().nullable(),
+});
 export const NewMappingVersion = z.strictObject({ document: JsonObject });
 
 export const FlowMapping = z.strictObject({ mappingId: z.string(), version: z.int().min(1) });
@@ -375,6 +421,8 @@ const Syntax = z.enum(["edifact", "x12"]);
 const MessageType = z.string().regex(/^[A-Z0-9]{1,6}$/);
 const MessageVersion = z.string().min(1).max(17);
 const Validation = z.enum(["strict", "lenient"]);
+/** As a request gives it: only `strict` is taken (#704). */
+const ValidationGiven = Validation.meta({ deprecated: true });
 const Acknowledgement = z.enum(["none", "contrl"]);
 const Chain = z.array(FlowMapping).max(10);
 export const Flow = z.strictObject({
@@ -397,7 +445,7 @@ export const Flow = z.strictObject({
   createdAt: DateTime,
   updatedAt: DateTime,
 });
-export const FlowList = list(Flow);
+export const FlowList = pagedList(Flow);
 export const NewFlow = z.strictObject({
   partnerId: z.string(),
   name: Name,
@@ -408,17 +456,18 @@ export const NewFlow = z.strictObject({
   associationCode: z.string().max(35).optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
   mappings: Chain,
 });
 export const FlowUpdate = z.strictObject({
+  expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -438,11 +487,16 @@ export const MappingCheck = z.strictObject({
   fixtures: z.array(FixtureResult),
   lowConfidence: z.array(z.string()),
 });
+const Digest = z.string().regex(/^[0-9a-f]{64}$/);
 export const PromotionReport = z.strictObject({
   passed: z.boolean(),
+  digest: Digest,
   mappings: z.array(MappingCheck),
   problems: z.array(z.string()),
+  warnings: z.array(z.string()),
 });
+/** The promotion of what a report said, and of nothing else: its digest (#687). */
+export const PromotionRequest = z.strictObject({ reviewed: Digest });
 export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
 
 const Minutes = z.int().min(1).max(10080).nullable();
@@ -476,6 +530,8 @@ export const AlertSettingsView = z.strictObject({
   savedAt: DateTime.nullable(),
 });
 export const AlertSettingsUpdate = z.strictObject({
+  /** The `savedAt` the caller read, null when none was saved (#687). */
+  expectedSavedAt: DateTimeInput.nullable().optional(),
   failed: z.boolean(),
   stuckAfterMinutes: Minutes,
   acknowledgementWithinMinutes: Minutes,
@@ -563,7 +619,8 @@ export const SpecificationToIngest = z.strictObject({
   name: SpecificationName,
   kind: SpecificationKind,
   partnerId: z.string().min(1).max(64).optional(),
-  content: z.string().min(1).max(5_600_000),
+  // Kept as bytes, whatever its characters; the route refuses what UTF-8 would change.
+  content: freeText(z.string().min(1).max(5_600_000)),
   encoding: z.enum(["text", "base64"]).default("text"),
 });
 export const Specification = z.strictObject({
@@ -625,7 +682,8 @@ export const SampleLibraryView = z.strictObject({
     }),
   ),
 });
-export const MappingRunInput = z.strictObject({ input: z.unknown() });
+// Read by the mapping and kept nowhere.
+export const MappingRunInput = z.strictObject({ input: freeText(z.unknown()) });
 export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
@@ -704,6 +762,10 @@ export const Problem = z.looseObject({
   detail: z.string().optional(),
   instance: z.string().optional(),
   requestId: z.string().optional(),
+  code: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]*$/)
+    .optional(),
   errors: z.array(ValidationIssue).optional(),
   promotion: PromotionReport.optional(),
 });
@@ -758,6 +820,7 @@ export const COMPONENTS = {
   MappingList,
   NewMapping,
   MappingVersion,
+  MappingVersionSummary,
   MappingVersionList,
   NewMappingVersion,
   FlowMapping,
@@ -768,6 +831,7 @@ export const COMPONENTS = {
   FixtureResult,
   MappingCheck,
   PromotionReport,
+  PromotionRequest,
   PromotionResult,
   AlertChannelView,
   AlertChannelInput,

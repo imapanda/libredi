@@ -4,6 +4,9 @@ import type { ApiToken, Role } from "./session.tsx";
 type Message = Components["schemas"]["Message"];
 type Schemas = Components["schemas"];
 
+/** What names the promotion there is to review, until `config.reviewed` names another. */
+export const DIGEST = "d".repeat(64);
+
 /**
  * A fake api for the tests: the routes the console calls, with tokens checked like the real
  * service does (401 unknown or revoked, 403 below the role). It answers through `fetch`.
@@ -23,6 +26,14 @@ export function fakeApi() {
   const config = {
     /** Whether the installation is in shadow mode (#806). */
     shadow: false,
+    /** Messages without a flow that several could handle. */
+    ambiguous: new Set<string>(),
+    /** Failed messages whose file went through by another replay, which the lists do not say. */
+    delivered: new Set<string>(),
+    /** The digest of the promotion there is to review. */
+    reviewed: DIGEST,
+    /** What is turned off in production, as the check says it. */
+    promotionWarnings: [] as string[],
     partners: [] as Schemas["Partner"][],
     /** The numbering of the interchanges to a partner, by its id (#784), and the bodies of the PUTs. */
     numbering: {} as Record<string, Omit<Schemas["InterchangeNumbering"], "nextReference">>,
@@ -73,7 +84,9 @@ export function fakeApi() {
   /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
   const refusedReport = {
     passed: false,
+    digest: DIGEST,
     problems: [],
+    warnings: [],
     mappings: [
       {
         mappingId: "1",
@@ -164,8 +177,27 @@ export function fakeApi() {
       if (replayRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
       const original = messages.find((m) => m.id === replayRoute[2]);
       if (original === undefined) return problem(404, "Not Found");
-      if (!["failed", "delivered", "acknowledged"].includes(original.state)) {
+      if (!["failed", "delivered", "acknowledged", "duplicate"].includes(original.state)) {
         return problem(409, "Conflict");
+      }
+      if (config.ambiguous.has(original.id) && !String(init?.body).includes('"flowId"')) {
+        return json(422, {
+          type: "about:blank",
+          title: "Unprocessable Content",
+          status: 422,
+          code: "FLOW_AMBIGUOUS",
+        });
+      }
+      if (
+        config.delivered.has(original.id) &&
+        !String(init?.body).includes('"deliverAgain":true')
+      ) {
+        return json(409, {
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          code: "WOULD_DELIVER_AGAIN",
+        });
       }
       const n = String(messages.length + 1).padStart(12, "0");
       const replay: Message = {
@@ -189,7 +221,10 @@ export function fakeApi() {
       if (me.role === "viewer") return problem(403, "Forbidden");
       if (bulkRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
       const key = new Headers(init?.headers).get("idempotency-key");
-      const body = JSON.parse(String(init?.body ?? "{}")) as { messageIds: string[] };
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messageIds: string[];
+        deliverAgain?: string[];
+      };
       bulkReplays.push({ environment: bulkRoute[1] ?? "", key, body });
       const items = body.messageIds.map((messageId) => {
         const original = messages.find((m) => m.id === messageId && m.environment === bulkRoute[1]);
@@ -206,6 +241,19 @@ export function fakeApi() {
               original === undefined
                 ? "There is no message with this id in this environment."
                 : `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
+          };
+        }
+        if (
+          (original.state !== "failed" || config.delivered.has(messageId)) &&
+          body.deliverAgain?.includes(messageId) !== true
+        ) {
+          return {
+            messageId,
+            outcome: "refused" as const,
+            replayId: null,
+            status: 409,
+            code: "WOULD_DELIVER_AGAIN",
+            detail: "Another message of the same file is delivered.",
           };
         }
         const n = String(messages.length + 1).padStart(12, "0");
@@ -536,7 +584,13 @@ export function fakeApi() {
         200,
         flow?.name.includes("broken")
           ? refusedReport
-          : { passed: true, mappings: [], problems: [] },
+          : {
+              passed: true,
+              digest: config.reviewed,
+              mappings: [],
+              problems: [],
+              warnings: config.promotionWarnings,
+            },
       );
     }
     if (path === "/mappings" && method === "POST") {
@@ -639,6 +693,7 @@ export function fakeApi() {
       return json(200, flow);
     }
     if (path.endsWith("/promotion") && method === "POST") {
+      if (body()["reviewed"] !== config.reviewed) return problem(409, "Conflict");
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
       if (flow?.name.includes("broken")) {
         return json(422, {
@@ -654,7 +709,10 @@ export function fakeApi() {
         environment: "production",
       };
       config.flows.push(promoted);
-      return json(200, { flow: promoted, report: { passed: true, mappings: [], problems: [] } });
+      return json(200, {
+        flow: promoted,
+        report: { passed: true, digest: DIGEST, mappings: [], problems: [], warnings: [] },
+      });
     }
     if (path === "/tokens" && method === "GET") {
       return json(200, { items: [...tokens.values()] });

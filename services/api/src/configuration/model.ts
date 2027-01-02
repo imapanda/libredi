@@ -107,14 +107,23 @@ export interface Mapping {
 
 export type MappingStatus = "draft" | "promoted" | "retired";
 
-export interface MappingVersion {
+/** A mapping and the number of its newest version, null before the first. */
+export interface ListedMapping extends Mapping {
+  readonly latestVersion: number | null;
+}
+
+/** What is known of a version without reading its document, which can take 5 MiB (#581). */
+export interface MappingVersionInfo {
   readonly mappingId: string;
   readonly version: number;
   readonly status: MappingStatus;
   readonly sha256: string;
-  readonly document: Readonly<Record<string, unknown>>;
   readonly createdAt: Date;
   readonly promotedAt: Date | null;
+}
+
+export interface MappingVersion extends MappingVersionInfo {
+  readonly document: Readonly<Record<string, unknown>>;
 }
 
 export interface FlowMapping {
@@ -143,6 +152,14 @@ export interface Flow {
   readonly updatedAt: Date;
 }
 
+/** What decides which flow handles a message: where it came from. */
+export interface RoutedMessage {
+  readonly environment: string;
+  readonly direction: "inbound" | "outbound";
+  readonly partnerId: string | null;
+  readonly endpointId: string | null;
+}
+
 /** What makes a flow unique in its environment: one flow decides for a given message. */
 export function flowKey(
   flow: Pick<
@@ -158,3 +175,18 @@ export function flowKey(
     flow.associationCode,
   ]);
 }
+
+/** The name of the endpoint an inbound flow sends its CONTRLs to (#452), when its settings say it. */
+export const contrlEndpointOf = ({
+  direction,
+  acknowledgement,
+  settings,
+}: Flow): string | undefined => {
+  if (direction !== "inbound" || acknowledgement !== "contrl") return undefined;
+  const acknowledgements = settings["acknowledgements"];
+  const named =
+    typeof acknowledgements === "object" && acknowledgements !== null
+      ? (acknowledgements as Record<string, unknown>)["endpoint"]
+      : undefined;
+  return typeof named === "string" && named !== "" ? named : undefined;
+};

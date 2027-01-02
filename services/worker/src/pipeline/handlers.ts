@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type Acknowledged,
@@ -269,6 +270,17 @@ function documentReference(reference: string | undefined): { reference?: string 
   return valid ? { reference } : {};
 }
 
+/**
+ * A text as the key of an interchange holds it: itself, or, longer than the `most` characters the
+ * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). A
+ * reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
+ */
+function claimKey(text: string, most: number): string {
+  if (text.length <= most) return text;
+  const hash = createHash("sha256").update(text).digest("hex");
+  return `#${BigInt(`0x${hash}`).toString(36).toUpperCase().slice(0, 13)}`;
+}
+
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
 const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
 
@@ -303,6 +315,9 @@ const rulesOf = (flow: Flow) => ({
 /** The registries the messages of a flow are read into trees and built from trees with. */
 const readingRegistries = (flow: Flow): RegistryView[] =>
   flow.registries.map((registry) => readingRegistry(registry, flow.overrides ?? []));
+
+/** A qualifier is an..4. The table of the claims takes a longer one, but not its unique index. */
+const QUALIFIER = 4;
 
 /**
  * The error of a file that is valid with the partner's rules, and of which the tree of the directory
@@ -966,34 +981,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
       ),
     );
     const keys = interchanges.map((interchange) => ({
-      sender: interchange.sender?.[0] ?? "",
-      senderQualifier: interchange.sender?.[1] ?? "",
-      recipient: interchange.recipient?.[0] ?? "",
-      recipientQualifier: interchange.recipient?.[1] ?? "",
-      reference: interchange.reference ?? "",
+      sender: claimKey(interchange.sender?.[0] ?? "", 35),
+      senderQualifier: claimKey(interchange.sender?.[1] ?? "", QUALIFIER),
+      recipient: claimKey(interchange.recipient?.[0] ?? "", 35),
+      recipientQualifier: claimKey(interchange.recipient?.[1] ?? "", QUALIFIER),
+      reference: claimKey(interchange.reference ?? "", 14),
     }));
-    // A file that validated has a whole UNB, within the lengths of the syntax (an..35, an..14):
-    // a key that is not cannot be claimed, and the file goes on unclaimed.
-    const claimable = keys.every(
-      (key) =>
-        key.sender.length >= 1 &&
-        key.sender.length <= 35 &&
-        key.recipient.length >= 1 &&
-        key.recipient.length <= 35 &&
-        key.reference.length >= 1 &&
-        key.reference.length <= 14,
-    );
+    // A file that validated names its sender, its recipient and its reference: one that a partner's
+    // rules let go without them has no key to claim, and goes on unclaimed.
+    //
+    // The sender is this partner's alone: one that another partner could own too, through an
+    // identifier recorded without a qualifier, was refused before (SENDER_AMBIGUOUS). So its
+    // references are claimed whatever the qualifier of the identifier that let it in (#847).
+    const claimable = keys.every((key) => key.sender && key.recipient && key.reference);
     if (!read || !claimable) return null;
-    // A sender claims the references of its own identifiers only, qualifier included: one that
-    // passed the sender check through an identifier recorded without a qualifier (which takes any)
-    // would otherwise claim the references of another partner's qualified identifier, and make
-    // its orders duplicates. Such an interchange goes on unclaimed.
-    const own =
-      message.partner === undefined ? [] : await store.partnerIdentifiers(client, message.partner);
-    const exact = keys.every((key) =>
-      own.some((id) => id.value === key.sender && id.qualifier === key.senderQualifier),
-    );
-    if (!exact) return null;
     const repeated = await store.claimInterchanges(client, message.id, keys);
     const [first] = repeated;
     if (first === undefined) return null;
@@ -1077,6 +1078,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "received", "failed", {
         component,
         error: validationError(unreadable, unreadable.length),
+      });
+      return "failed";
+    }
+    // A test is not an order: in production it goes no further, unless the flow takes them (#848).
+    const test = report.interchanges.find((interchange) => interchange.testIndicator);
+    if (test !== undefined && !isTest(message) && flow.acceptTests !== true) {
+      await moved(client, message.id, "received", "parsed", { component });
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "TEST_IN_PRODUCTION",
+          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it; or set acceptTests in the settings of the flow and replay the message, unless a new copy came. Never both: the order would be processed twice.`,
+        },
       });
       return "failed";
     }

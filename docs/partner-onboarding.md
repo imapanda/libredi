@@ -241,13 +241,18 @@ The worker runs the flows the api stores, in each environment, never files (#452
 6. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
    has low confidence; once it passes, its mapping versions are frozen and production runs them.
+   What you promote is what the page checked: if someone changed the flow, its partner or production
+   meanwhile, nothing is promoted, and the page shows what there is to review now.
    Production runs promoted versions only: a message of a flow whose chain holds a draft or a
    retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
    production has an endpoint of the name it sends them to.
 
 **What is a test** is not in the flow: every interchange and CONTRL of the test environment is
-marked as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is. A partner
-with one inbox for both tells them apart by it: check in test that it does, before you promote.
+marked as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is, but the
+CONTRL of an interchange that the partner marked itself. A partner with one inbox for both tells
+them apart by it: check in test that it does, before you promote. The other way round, a test
+interchange that the partner sends to production is refused (`TEST_IN_PRODUCTION`), unless the flow
+takes them (`acceptTests`).
 
 **Optional: check the parties of a message against the flow's expected parties.** When a partner's
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
