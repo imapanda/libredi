@@ -2,8 +2,9 @@ import type { AlertSettings } from "@libredi/alerts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit, audited } from "../audit/log.ts";
+import { byAssistant } from "../audit/mcp.ts";
 import { roleAllows } from "../auth/roles.ts";
-import { maskedUrl } from "../masked.ts";
+import { digestedUrl, isMasked, maskedUrl } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
   AlertAcknowledge,
@@ -25,11 +26,13 @@ const maskedAddress = (address: string) => `…${address.slice(address.lastIndex
 /**
  * The settings as the api answers them: each channel with its endpoint, and no secret. Only an
  * administrator, who may change them, reads the whole address of a webhook (#149) and those of the
- * people an email goes to (#469).
+ * people an email goes to (#469). An assistant reads for the model of its user: where a webhook goes,
+ * with what tells two of them apart, whatever its role (ADR 8).
  */
 export function settingsView(
   saved: { settings: AlertSettings; savedAt: Date | null },
   admin: boolean,
+  assistant = false,
 ): z.input<typeof AlertSettingsView> {
   const { settings } = saved;
   return {
@@ -43,7 +46,11 @@ export function settingsView(
           }
         : {
             type: "webhook" as const,
-            url: admin ? channel.url : maskedUrl(channel.url),
+            url: !admin
+              ? maskedUrl(channel.url)
+              : assistant
+                ? digestedUrl(channel.url)
+                : channel.url,
             endpoint: channel.endpoint ?? "",
           },
     ),
@@ -82,26 +89,56 @@ export function registerAlertRoutes(
       settingsView(
         await alerts.view(request.params.environment),
         request.token !== null && roleAllows(request.token.role, "admin"),
+        byAssistant(request),
       ),
   );
 
   api.put(
     "/environments/:environment/alert-settings",
     {
-      config: { access: "admin" },
+      config: { access: "admin", assistant: true },
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
-      const { expectedSavedAt, ...input } = request.body;
+      const { expectedSavedAt, ...given } = request.body;
+      let input = given;
+      let expected = expectedSavedAt == null ? expectedSavedAt : new Date(expectedSavedAt);
+      if (byAssistant(request)) {
+        const now = await alerts.view(request.params.environment);
+        // The first ones take the place of the worker's file, and people sign in where alerts link to.
+        if (now.savedAt === null || now.settings.consoleUrl !== given.consoleUrl) {
+          return sendProblem(request, reply, 403, {
+            detail:
+              "The first alert settings of an environment, and the address of the console that alerts link to, are a person's to save.",
+          });
+        }
+        // What a person saves between this reading and the saving is not lost: a conflict (409).
+        if (expected === undefined) expected = now.savedAt;
+        // A webhook given back as it was read keeps its address, its own: each is read differently.
+        const saved = new Map(
+          now.settings.channels.flatMap((channel) =>
+            channel.type === "webhook" ? [[digestedUrl(channel.url), channel.url]] : [],
+          ),
+        );
+        input = {
+          ...given,
+          channels: given.channels.map((channel) =>
+            channel.type === "webhook"
+              ? { ...channel, url: saved.get(channel.url) ?? channel.url }
+              : channel,
+          ) as typeof given.channels,
+        };
+        if (input.channels.some((channel) => channel.type === "webhook" && isMasked(channel.url))) {
+          return sendProblem(request, reply, 400, {
+            detail:
+              "A webhook has a masked address (it ends with “…” and a digest) that is none of the saved ones: give the whole address, or the one read.",
+          });
+        }
+      }
       const result = await audited(
         log,
         request,
-        () =>
-          alerts.save(
-            request.params.environment,
-            input,
-            expectedSavedAt == null ? expectedSavedAt : new Date(expectedSavedAt),
-          ),
+        () => alerts.save(request.params.environment, input, expected),
         ({ settings: saved }) => ({
           action: "alert-settings.save",
           environment: saved.environment,
@@ -128,13 +165,16 @@ export function registerAlertRoutes(
         { environment: saved.environment, channels: saved.channels.length },
         "alert settings saved",
       );
-      return settingsView(result, true);
+      return settingsView(result, true, byAssistant(request));
     },
   );
 
   api.post(
     "/environments/:environment/alert-settings/test",
-    { config: { access: "admin" }, schema: { params: Params, response: { 202: AlertTestResult } } },
+    {
+      config: { access: "admin", assistant: true },
+      schema: { params: Params, response: { 202: AlertTestResult } },
+    },
     async (request, reply) => {
       const { environment } = request.params;
       const sent = await audited(
@@ -179,7 +219,7 @@ export function registerAlertRoutes(
   api.post(
     "/environments/:environment/alerts/:incident/acknowledge",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({
           environment: Params.shape.environment,

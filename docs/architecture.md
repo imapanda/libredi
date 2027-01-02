@@ -80,6 +80,12 @@ payloads in JSON Schema; files travel by archive reference; each service owns it
 | `connectors_deliver` | `worker`, in the transaction of its render step | `connectors` (#300) | `transport.deliver`: one file to write or send to an endpoint |
 | `worker_events` | `connectors`, in the transaction that ends a delivery | `worker` (#319) | `transport.result`: what became of one delivery |
 
+**The consumers take turns between partners** (#811). Each job names whose it is: its partner on
+`messages`, its endpoint on the two others. A consumer takes one job of each in turn, so that a
+partner who sends 100,000 files does not hold back one who sends 3, nor a slow server the others.
+With `G` of them that have a job ready and `C` consumers, the first job of each is taken within
+`G / C` jobs.
+
 Each queue has a dead-letter queue, where a job goes after its last attempt or when it cannot be
 read, with the reason and the attempts, for a person to inspect and redrive. Its name is
 `<queue>_dlq`, in the Go connectors (#300) and in `@libredi/queue` (#312); `messages_dlq`,

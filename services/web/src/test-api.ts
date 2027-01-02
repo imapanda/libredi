@@ -113,6 +113,7 @@ export function fakeApi() {
     name: string,
     role: Role,
     environments: ApiToken["environments"] = ["test", "production"],
+    assistant = false,
   ): string => {
     counter += 1;
     const id = `00000000000000${String(counter).padStart(2, "0")}`;
@@ -121,6 +122,7 @@ export function fakeApi() {
       name,
       role,
       environments,
+      assistant,
       createdAt: "2026-11-01T10:00:00.000Z",
       expiresAt: null,
       revokedAt: null,
@@ -710,8 +712,9 @@ export function fakeApi() {
         name: string;
         role: Role;
         environments?: ApiToken["environments"];
+        assistant?: boolean;
       };
-      const secret = add(body.name, body.role, body.environments ?? ["test"]);
+      const secret = add(body.name, body.role, body.environments ?? ["test"], body.assistant);
       return json(201, { token: tokens.get(secret), secret });
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
@@ -720,7 +723,7 @@ export function fakeApi() {
       // also refuses the last admin of one environment, and counts retiring tokens apart: not
       // modelled here.
       const activeAdmins = [...tokens.values()].filter(
-        (token) => token.role === "admin" && token.revokedAt == null,
+        (token) => token.role === "admin" && !token.assistant && token.revokedAt == null,
       );
       if (activeAdmins.length === 1 && activeAdmins[0]?.id === revoke[1]) {
         return json(409, {

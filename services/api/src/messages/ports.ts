@@ -187,8 +187,8 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
           this.#ports.messages.partnerUsage(environment, partnerId, day, recent),
       },
       queue: {
-        send: async (queue, job) => {
-          await this.#ports.queue.send(queue, job);
+        send: async (queue, job, group) => {
+          await this.#ports.queue.send(queue, job, group);
           const sent = (this.#ports.queue as Partial<MemoryProcessingQueue>).sent;
           if (sent !== undefined) queued.push(sent.length - 1);
         },
@@ -216,14 +216,30 @@ export const MESSAGES_QUEUE = "messages";
  * triggers it); in memory, they are kept for the tests and a service without a database.
  */
 export interface ProcessingQueue {
-  send(queue: string, job: JobEnvelope): Promise<void>;
+  /** `group`: whose job it is (processingGroup); the groups of a queue are served in turn. */
+  send(queue: string, job: JobEnvelope, group?: string): Promise<void>;
 }
+
+/**
+ * The group of a message's job (#811): its partner, as the worker names it for the steps that
+ * follow, or its endpoint for a file of the ERP, whose partner is not known yet. One partner's
+ * 100,000 files then take turns with the others' instead of going first.
+ */
+export const processingGroup = (message: {
+  readonly environment: string;
+  readonly partnerId: string | null;
+  readonly endpointId: string | null;
+}): string =>
+  `${message.environment}/${message.partnerId ?? (message.endpointId === null ? "" : `endpoint/${message.endpointId}`)}`;
 
 export class MemoryProcessingQueue implements ProcessingQueue {
   readonly sent: { queue: string; job: JobEnvelope }[] = [];
+  /** The group of each job sent, in the same order. */
+  readonly groups: (string | undefined)[] = [];
 
-  async send(queue: string, job: JobEnvelope): Promise<void> {
+  async send(queue: string, job: JobEnvelope, group?: string): Promise<void> {
     this.sent.push({ queue, job });
+    this.groups.push(group);
   }
 }
 
