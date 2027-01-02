@@ -503,7 +503,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "List the endpoints of an environment",
-        "description": "The settings of an endpoint hold no secret: they name them by reference. An address in\nthem (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an\nadmin only; the other roles read where it goes (`https://host/…`).\n",
+        "description": "The settings of an endpoint hold no secret: they name them by reference. An address in\nthem (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an\nadmin only; the other roles, and an assistant whatever its role, read where it goes\n(`https://host/…`). An assistant gives it back so, where it read it, to keep it.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2341,7 +2341,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, and those of the people an email\ngoes to are returned to an admin only; the other roles read where it goes\n(`https://host/…`, `…@domain`). Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
+        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). No secret is\nreturned: each channel names the endpoint of the connectors that holds it. The whole\naddress of a webhook, whose path is often its credential, and those of the people an email\ngoes to are returned to an admin only; the other roles read where it goes\n(`https://host/…`, `…@domain`). An assistant that is an admin reads the emails, and of a\nwebhook where it goes with a digest (`https://host/…#0123456789ab`), which keeps the address\nwhen it is given back. Before anything is saved, the\ndefaults are returned (alerts on failed messages, no channel) with `savedAt` null: the\nworker then alerts from its file, `alerts/alerts.json` of the configuration folder\n(docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
