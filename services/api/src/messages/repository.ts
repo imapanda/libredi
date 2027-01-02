@@ -144,8 +144,9 @@ export interface MessageRepository {
    */
   history(id: string): Promise<MessageHistory | undefined>;
   /**
-   * What a partner sent in an environment (#398): its inbound messages received since `day`,
-   * duplicates included, the bytes of the originals among them, and its messages since `recent`.
+   * What a partner sent in an environment (#398): its inbound messages received since `day`, which
+   * starts the current day (UTC), duplicates included, the bytes of the originals among them, and
+   * its messages since `recent`, a moment ago.
    * Replays are a person's doing, not the partner's, and are left out. On PostgreSQL, "since" is
    * by the time the database recorded a message, whatever time its caller gave (#479); the
    * repository in memory counts by `receivedAt`, which the intake gives.

@@ -186,7 +186,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await messages.findById(value.id)).toBeUndefined();
     });
 
-    it("counts what a partner sent since a moment: its inbound files, and the bytes of the originals (#398)", async () => {
+    it("counts what a partner sent today: its inbound files, and the bytes of the originals (#398)", async () => {
       const messages = new PgMessageRepository(api);
       const other = String(
         (
@@ -195,9 +195,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           )
         ).rows[0].id,
       );
-      const since = new Date("2030-01-01T00:00:00Z");
-      const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
-      const original = message({ partnerId: other, size: 100, receivedAt: at(1) });
+      const minute = 60_000;
+      const now = Date.now();
+      // The day in which the database records what follows, whatever time it is.
+      const today = new Date(new Date(now).setUTCHours(0, 0, 0, 0));
+      const nothing = { files: 0, bytes: 0, recentFiles: 0 };
+      expect(await messages.partnerUsage("test", other, today, today)).toEqual(nothing);
+      const original = message({ partnerId: other, size: 100 });
       await messages.insert(original);
       // The same bytes again: a file, but no new bytes.
       await messages.insert(
@@ -207,55 +211,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           size: 100,
           state: "duplicate",
           duplicateOf: original.id,
-          receivedAt: at(2),
         }),
       );
-      await messages.insert(message({ partnerId: other, size: 50, receivedAt: at(3) }));
-      // Before the moment, outbound, or another partner's: not counted.
-      await messages.insert(message({ partnerId: other, size: 7, receivedAt: at(-1) }));
-      await messages.insert(
-        message({ partnerId: other, direction: "outbound", size: 7, receivedAt: at(4) }),
-      );
-      await messages.insert(message({ size: 7, receivedAt: at(5) }));
-      // The count reads when the database recorded a message (migration 0027): here, the times
-      // the caller gave. A file said to be received in the window but recorded before it is not
-      // counted.
-      await owner.query("UPDATE api.messages SET recorded_at = received_at WHERE partner_id = $1", [
+      const last = message({ partnerId: other, size: 50 });
+      await messages.insert(last);
+      // Outbound, or another partner's: not counted.
+      await messages.insert(message({ partnerId: other, direction: "outbound", size: 7 }));
+      await messages.insert(message({ size: 7 }));
+      // The last minute is counted on the messages, by the time the database recorded them
+      // (migration 0027), not by the one the caller gave.
+      await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE partner_id = $1", [
         other,
+        new Date(now - 5 * minute),
       ]);
-      const early = message({ partnerId: other, size: 9, receivedAt: at(1) });
-      await messages.insert(early);
       await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE id = $1", [
-        early.id,
-        at(-30),
+        last.id,
+        new Date(now),
       ]);
-      // The day from `since`; the recent window from minute 2, and from before the day.
-      expect(await messages.partnerUsage("test", other, since, at(2))).toEqual({
-        files: 3,
-        bytes: 150,
-        recentFiles: 2,
-      });
-      expect(await messages.partnerUsage("test", other, since, at(-2))).toEqual({
-        files: 3,
-        bytes: 150,
-        recentFiles: 4,
-      });
-      expect(await messages.partnerUsage("test", other, at(10), at(10))).toEqual({
-        files: 0,
-        bytes: 0,
-        recentFiles: 0,
-      });
-      expect(await messages.partnerUsage("production", other, since, since)).toEqual({
-        files: 0,
-        bytes: 0,
-        recentFiles: 0,
-      });
+      const usage = (day: Date, recent: number) =>
+        messages.partnerUsage("test", other, day, new Date(now - recent * minute));
+      expect(await usage(today, 1)).toEqual({ files: 3, bytes: 150, recentFiles: 1 });
+      expect(await usage(today, 10)).toEqual({ files: 3, bytes: 150, recentFiles: 3 });
+      // The next day, nothing yet; but the minute goes on over midnight.
+      const tomorrow = new Date(today.getTime() + 24 * 60 * minute);
+      expect(await usage(tomorrow, 1)).toEqual({ files: 0, bytes: 0, recentFiles: 1 });
+      // By a clock of the api that is late, the day of the database counts all the same.
+      const yesterday = new Date(today.getTime() - 24 * 60 * minute);
+      expect(await usage(yesterday, 1)).toMatchObject({ files: 3, bytes: 150 });
+      expect(await messages.partnerUsage("production", other, today, today)).toEqual(nothing);
       // An id no bigint holds is no partner's.
-      expect(await messages.partnerUsage("test", "9999999999999999999", since, since)).toEqual({
-        files: 0,
-        bytes: 0,
-        recentFiles: 0,
-      });
+      expect(await messages.partnerUsage("test", "9999999999999999999", today, today)).toEqual(
+        nothing,
+      );
     });
 
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
@@ -741,72 +728,71 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(usage).toMatchObject({ files: 2, recentFiles: 2 });
     });
 
-    it("reads the partner's index on a day of many partners' files", async () => {
-      // 40 partners, 100 files each over the day.
-      await owner.query(
-        `INSERT INTO api.partners (environment_id, name)
-          SELECT $1, 'Bulk ' || n FROM generate_series(1, 40) n`,
-        [count],
-      );
-      await owner.query(
-        `INSERT INTO api.archive_objects (sha256, size)
-          SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series(1, 4000) n`,
-      );
-      await owner.query(
-        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
-          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk ' || n)::bytea),
-            now() - make_interval(secs => n * 20), now() - make_interval(secs => n * 20)
-          FROM generate_series(1, 4000) n
-          JOIN api.partners p ON p.environment_id = $1 AND p.name = 'Bulk ' || (n % 40 + 1)`,
-        [count],
-      );
-      // Files of before the migration, which have no time of record: never counted, nor indexed.
-      await owner.query(
-        `INSERT INTO api.archive_objects (sha256, size)
-          SELECT sha256(('bulk old ' || n)::bytea), 10 FROM generate_series(1, 40) n`,
-      );
-      await owner.query(
-        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
-          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk old ' || n)::bytea), now(), NULL
-          FROM generate_series(1, 40) n
-          JOIN api.partners p ON p.environment_id = $1 AND p.name = 'Bulk 7'`,
-        [count],
-      );
-      await owner.query("ANALYZE api.messages");
+    it("reads as few rows for the thousandth file of a day as for the first (#853)", async () => {
       const bulk = String(
         (
           await owner.query(
-            "SELECT id FROM api.partners WHERE environment_id = $1 AND name = 'Bulk 7'",
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Bulk Retail') RETURNING id",
             [count],
           )
         ).rows[0].id,
       );
-      const day = new Date(Date.now() - 86_400_000);
-      // Without the choice of a scan of the whole table, which a table this small may win: which
-      // index the count can use is the question.
-      const client = await owner.connect();
-      let plan: string;
-      try {
-        await client.query("BEGIN");
-        await client.query("SET LOCAL enable_seqscan = off");
-        plan = JSON.stringify(
-          (
-            await client.query(`EXPLAIN (FORMAT JSON) ${PARTNER_USAGE_SQL}`, [
-              "count",
-              bulk,
-              day,
-              new Date(Date.now() - 60_000),
-            ])
-          ).rows[0],
+      let sent = 0;
+      /** Files of the partner, recorded a few minutes ago, and nine times as many of others. */
+      const send = async (files: number) => {
+        await owner.query(
+          `INSERT INTO api.archive_objects (sha256, size)
+            SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series($1::int + 1, $2::int) n`,
+          [sent, sent + files],
         );
-      } finally {
-        await client.query("ROLLBACK").catch(() => {});
-        client.release();
-      }
-      expect(plan).toContain('"Index Name":"messages_partner_recorded"');
+        await owner.query(
+          `WITH others AS (
+            INSERT INTO api.partners (environment_id, name)
+            SELECT $1, 'Bulk ' || $3 || ' ' || o FROM generate_series(1, 9) o RETURNING id)
+          INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, recorded_at)
+            SELECT $1, 'inbound', p.id, sha256(('bulk ' || n)::bytea), now() - interval '3 minutes'
+            FROM generate_series($3::int + 1, $4::int) n
+            CROSS JOIN (SELECT $2::bigint AS id UNION ALL SELECT id FROM others) p`,
+          [count, bulk, sent, sent + files],
+        );
+        sent += files;
+        await owner.query("ANALYZE api.messages, api.partner_days");
+      };
+      /** The rows that each step of a plan went through, those it left out included. */
+      type Step = Record<string, number | undefined> & { Plans?: Step[] };
+      const rowsOf = (step: Step): number =>
+        ((step["Actual Rows"] ?? 0) + (step["Rows Removed by Filter"] ?? 0)) *
+          (step["Actual Loops"] ?? 1) +
+        (step.Plans ?? []).reduce((sum, inner) => sum + rowsOf(inner), 0);
+      const read = async () => {
+        const client = await owner.connect();
+        try {
+          await client.query("BEGIN");
+          // Which index the count can use is the question, not whether this table is small.
+          await client.query("SET LOCAL enable_seqscan = off");
+          const { rows } = await client.query(
+            `EXPLAIN (ANALYZE, FORMAT JSON) ${PARTNER_USAGE_SQL}`,
+            ["count", bulk, new Date(Date.now() - 180_000), new Date(Date.now() - 60_000)],
+          );
+          return rowsOf(rows[0]["QUERY PLAN"][0].Plan);
+        } finally {
+          await client.query("ROLLBACK").catch(() => {});
+          client.release();
+        }
+      };
+      await send(100);
+      const few = await read();
+      await send(900);
+      expect(await read()).toBe(few);
+      expect(few).toBeLessThan(10);
       expect(
-        await new PgMessageRepository(api).partnerUsage("count", bulk, day, new Date(0)),
-      ).toMatchObject({ files: 100, bytes: 1000 });
+        await new PgMessageRepository(api).partnerUsage(
+          "count",
+          bulk,
+          new Date(Date.now() - 180_000),
+          new Date(Date.now() - 60_000),
+        ),
+      ).toEqual({ files: 1000, bytes: 10_000, recentFiles: 0 });
     });
   });
 
