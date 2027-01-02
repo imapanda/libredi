@@ -229,8 +229,8 @@ The SFTP gateway has one replica: several need storage and host keys they share
 ([several replicas](sftp-gateway.md#several-replicas)). It stops before the new one starts, and
 partners connect again.
 
-The limits of requests of the proxy and of the api are counted by each replica: two replicas let
-through up to twice as much.
+The limits of requests of the proxy and of the api, and the limit of connections of the proxy, are
+counted by each replica: two replicas let through up to twice as much.
 
 ### Connections
 

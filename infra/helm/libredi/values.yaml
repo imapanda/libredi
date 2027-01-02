@@ -75,7 +75,7 @@ proxy:
   # address it is counted by. `private_ranges` is every private network.
   trustedProxies: ""
   # LIBREDI_PROXY_* of .env.example, for example LIBREDI_PROXY_RATE_EVENTS: "200". The limits of
-  # requests are counted by each replica.
+  # requests and of connections are counted by each replica. More connections need more memory.
   env: {}
   resources:
     requests: { cpu: 50m, memory: 64Mi }

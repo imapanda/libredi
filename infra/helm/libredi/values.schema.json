@@ -170,6 +170,7 @@
           "description": "Settings that are not secret. A name that is not listed here is refused.",
           "propertyNames": {
             "enum": [
+              "LIBREDI_PROXY_CONNECTIONS",
               "LIBREDI_PROXY_RATE_EVENTS",
               "LIBREDI_PROXY_RATE_WINDOW",
               "LIBREDI_PROXY_HEADER_TIMEOUT",

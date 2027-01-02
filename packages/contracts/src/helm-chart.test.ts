@@ -34,6 +34,10 @@ interface EnvVar {
     resourceFieldRef?: { resource: string };
   };
 }
+interface Probe {
+  httpGet?: { path: string };
+  exec?: { command: string[] };
+}
 interface Container {
   name: string;
   image: string;
@@ -43,9 +47,9 @@ interface Container {
   resources?: Record<"requests" | "limits", Record<"cpu" | "memory", string | number>>;
   securityContext?: Record<string, unknown>;
   volumeMounts?: { name: string; mountPath: string; readOnly?: boolean }[];
-  livenessProbe?: { httpGet: { path: string } };
-  readinessProbe?: { httpGet: { path: string } };
-  startupProbe?: unknown;
+  livenessProbe?: Probe;
+  readinessProbe?: Probe;
+  startupProbe?: Probe;
 }
 interface PodSpec {
   containers: Container[];
@@ -125,6 +129,7 @@ interface ComposeService {
   networks?: string[];
   volumes?: (string | { target?: string })[];
   image?: string;
+  healthcheck?: { test: string[] };
 }
 const compose = parse(readFileSync(join(root, "compose.yaml"), "utf8"), { merge: true }) as {
   services: Record<string, ComposeService>;
@@ -503,8 +508,8 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     // docs/translator.md: /readyz looks at the archive and the workers, /healthz at the process.
     const translator = workloads(objects("minimal")).find((w) => w.component === "translator")?.pod
       .containers[0];
-    expect(translator?.readinessProbe?.httpGet.path).toBe("/readyz");
-    expect(translator?.livenessProbe?.httpGet.path).toBe("/healthz");
+    expect(translator?.readinessProbe?.httpGet?.path).toBe("/readyz");
+    expect(translator?.livenessProbe?.httpGet?.path).toBe("/healthz");
     // It makes its own pool from the limits of the container, CPU and memory.
     expect(translator?.env?.map((v) => v.name)).not.toContain("TRANSLATOR_POOL_SIZE");
   });
@@ -528,9 +533,9 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
 
   it("asks the api for the readiness of its database, where the database is", () => {
     const api = workloads(objects("full")).find((w) => w.component === "api");
-    expect(api?.pod.containers[0]?.readinessProbe?.httpGet.path).toBe("/readyz");
+    expect(api?.pod.containers[0]?.readinessProbe?.httpGet?.path).toBe("/readyz");
     // Not /readyz: a database that is down must not restart every replica.
-    expect(api?.pod.containers[0]?.livenessProbe?.httpGet.path).toBe("/healthz");
+    expect(api?.pod.containers[0]?.livenessProbe?.httpGet?.path).toBe("/healthz");
     const given = new Map(env("full", "api").map((v) => [v.name, v.value]));
     expect(given.get("PGHOST")).toBe("postgres.example.org");
     expect(given.get("PGPORT")).toBe("6432");
@@ -595,7 +600,7 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
       expect(Object.keys(files).sort()).toEqual(["Caddyfile", "routes.caddy", "server.caddy"]);
       for (const [file, text] of Object.entries(files)) {
         const own = text.replace(/(?<=^\t+)import upstream (\S+)$/gm, (_line, upstream: string) => {
-          // The pods, and not the address of the Service: Caddy sets aside an upstream that fails.
+          // The pods, and not the address of the Service: Caddy goes on to the next one.
           expect(headless).toContain(upstream);
           return `import upstream ${upstream.slice(prefix.length + 1, -"-pods".length)}`;
         });
@@ -604,6 +609,20 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
         );
       }
     }
+  });
+
+  it("asks the proxy from inside, as Compose does: it counts the connections of the machine", () => {
+    const [cmd, ...check] = compose.services["proxy"]?.healthcheck?.test ?? [];
+    expect(cmd).toBe("CMD");
+    const proxy = workloads(objects("full")).find((w) => w.component === "proxy")?.pod
+      .containers[0];
+    for (const probe of [proxy?.startupProbe, proxy?.readinessProbe, proxy?.livenessProbe]) {
+      expect(probe).toMatchObject({ exec: { command: check } });
+      expect(probe).not.toHaveProperty("httpGet");
+    }
+    // The name in that address is one it answers to.
+    const hosts = proxy?.env?.find((v) => v.name === "LIBREDI_HOSTS")?.value?.split(" ");
+    expect(hosts).toContain(new URL(check.at(-1) ?? "").hostname);
   });
 
   it("restarts the pods that read a file when it changes, and only those", () => {

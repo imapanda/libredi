@@ -14,9 +14,9 @@ pod, so that Caddy balances between the pods and passes over one that takes no c
 {{- end -}}
 
 {{- define "libredi.proxy.env" -}}
-# `localhost` is the name that the probes use.
+# The first two are for the probes and for `kubectl port-forward`.
 - name: LIBREDI_HOSTS
-  value: {{ printf "localhost %s" (join " " .Values.proxy.hosts) | quote }}
+  value: {{ printf "localhost 127.0.0.1 %s" (join " " .Values.proxy.hosts) | quote }}
 # Nobody in front but `kubectl port-forward`: nobody to believe.
 - name: LIBREDI_TRUSTED_PROXIES
   value: {{ default "127.0.0.1/32" .Values.proxy.trustedProxies | quote }}
@@ -62,9 +62,14 @@ data:
 The api believes the addresses of these pods (LIBREDI_TRUSTED_FORWARDERS), which the DNS of the cluster
 may give it 30 s late. Until then it counts the clients of a new pod as one: an update waits that
 long, so that only one pod at a time is in that case.
+
+It is asked from inside, as the health check of compose.yaml does: it counts the connections of the
+machine, and not its own. Asked from there, a proxy with as many connections as it takes
+(LIBREDI_PROXY_CONNECTIONS) would close those of the probes, and be restarted with all it serves.
 */ -}}
 {{ include "libredi.deployment" (dict
-  "root" . "name" "proxy" "settle" 30 "user" 65532 "port" 80 "hostHeader" "localhost"
+  "root" . "name" "proxy" "settle" 30 "user" 65532 "port" 80
+  "probeCommand" (list "wget" "--quiet" "--spider" "http://127.0.0.1/healthz")
   "sysctls" (list (dict "name" "net.ipv4.ip_unprivileged_port_start" "value" "0"))
   "config" (printf "%s%s%s" $caddyfile $server (include "libredi.proxy.routes" .))
   "env" (include "libredi.proxy.env" .)

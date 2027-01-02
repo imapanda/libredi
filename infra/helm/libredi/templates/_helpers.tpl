@@ -170,7 +170,8 @@ The Deployment of a service, and its disruption budget. dict:
   image                   default: the image of the service
   env, mounts, volumes    YAML lists, as text
   config                  what the pod reads at start and must restart for, as text
-  port, liveness, readiness, hostHeader
+  port, liveness, readiness
+  probeCommand            run in the container in place of asking it from the machine, for every probe
   single                  one replica only, stopped before the next one starts
   database                it has a login: `maintenance` stops it, and its pods are replaced one by one
   linger                  seconds it goes on serving once it is told to stop, 5 by default
@@ -249,19 +250,19 @@ spec:
               containerPort: 9464
             {{- end }}
           startupProbe:
-            {{- include "libredi.probe" (dict "path" (default "/healthz" .liveness) "host" .hostHeader) | nindent 12 }}
+            {{- include "libredi.probe" (dict "path" (default "/healthz" .liveness) "command" .probeCommand) | nindent 12 }}
             periodSeconds: 2
             timeoutSeconds: 3
             failureThreshold: 60
           readinessProbe:
-            {{- include "libredi.probe" (dict "path" (default "/healthz" .readiness) "host" .hostHeader) | nindent 12 }}
+            {{- include "libredi.probe" (dict "path" (default "/healthz" .readiness) "command" .probeCommand) | nindent 12 }}
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 3
           # Slower than the health check of compose.yaml: Kubernetes restarts what fails it, and a
           # service that is only busy must not be.
           livenessProbe:
-            {{- include "libredi.probe" (dict "path" (default "/healthz" .liveness) "host" .hostHeader) | nindent 12 }}
+            {{- include "libredi.probe" (dict "path" (default "/healthz" .liveness) "command" .probeCommand) | nindent 12 }}
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6
@@ -297,14 +298,14 @@ spec:
 {{- end -}}
 
 {{- define "libredi.probe" -}}
+{{- if .command -}}
+exec:
+  command: {{ toJson .command }}
+{{- else -}}
 httpGet:
   path: {{ .path }}
   port: http
-  {{- with .host }}
-  httpHeaders:
-    - name: Host
-      value: {{ . }}
-  {{- end }}
+{{- end -}}
 {{- end -}}
 
 {{/* METRICS_PORT, when the metrics are on. */}}
