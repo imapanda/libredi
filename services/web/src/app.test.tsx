@@ -185,6 +185,27 @@ describe("API tokens page", () => {
     await waitFor(() => expect(row?.textContent).toContain("Revoked"));
   });
 
+  it("makes a token for an AI assistant when the box is ticked, and says which ones are", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("table");
+    const box = () => screen.getByLabelText("For an AI assistant") as HTMLInputElement;
+    const hint = document.getElementById(box().getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toMatch(/promotes nothing/);
+    const create = async (name: string) => {
+      await user.type(screen.getByLabelText("Name"), name);
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      const header = await within(screen.getByRole("table")).findByRole("rowheader", { name });
+      return header.closest("tr")?.textContent;
+    };
+    await user.click(box());
+    expect(await create("helper")).toContain("Read-only, assistant");
+    // Asked for each time.
+    expect(box().checked).toBe(false);
+    expect(await create("reader")).not.toContain("assistant");
+  });
+
   it("says why a revoke is refused, with the api's reason (#585)", async () => {
     const api = fakeApi();
     renderApp(api, "/tokens");

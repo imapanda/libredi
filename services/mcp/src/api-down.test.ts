@@ -24,27 +24,29 @@ afterEach(async () => {
   }
 });
 
-async function serve(api: () => Promise<Response>) {
+async function serve(api: (url: string, init?: RequestInit) => Promise<Response>) {
   const calls = { made: 0 };
-  const fake = (() => {
+  const fake = ((input: unknown, init?: RequestInit) => {
     calls.made += 1;
-    return api();
+    return api(String(input), init);
   }) as unknown as typeof globalThis.fetch;
   const server = createServer({}, fake);
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  const ping = () =>
+  const send = (message: object, signal?: AbortSignal) =>
     fetch(`http://127.0.0.1:${port}/`, {
       method: "POST",
+      ...(signal === undefined ? {} : { signal }),
       headers: {
         authorization: `Bearer ${TOKEN}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, ...message }),
     });
-  return { calls, ping };
+  const ping = () => send({ method: "ping" });
+  return { calls, ping, send };
 }
 
 describe("the MCP server when the api keeps failing", () => {
@@ -92,5 +94,37 @@ describe("the MCP server when the api keeps failing", () => {
       // Every one was asked: the api answers, whatever it answers.
       expect(calls.made).toBe(request);
     }
+  });
+
+  it("does not take the clients that leave for an api that fails", async () => {
+    let held = 0;
+    let waits = true;
+    const { calls, send } = await serve(async (url, init) => {
+      if (url.includes("/auth/me")) {
+        return Response.json({ id: "1", name: "assistant", role: "viewer" });
+      }
+      if (!waits) return Response.json({ items: [] });
+      held += 1;
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    });
+    const list = (signal?: AbortSignal) =>
+      send({ method: "tools/call", params: { name: "list_mappings", arguments: {} } }, signal);
+    // More than the failures in a row that open the circuit.
+    for (let client = 1; client <= 12; client++) {
+      const left = new AbortController();
+      const answer = list(left.signal).catch(() => "left");
+      await vi.waitFor(() => expect(held).toBe(client), { timeout: 10_000 });
+      left.abort();
+      expect(await answer).toBe("left");
+    }
+    waits = false;
+    const before = calls.made;
+    const next = await list();
+    expect([next.status, await next.text()]).toEqual([200, expect.not.stringContaining("Error")]);
+    // The check of the token and the list, and none of the twelve made again.
+    expect(calls.made - before).toBe(2);
+    expect(held).toBe(12);
   });
 });

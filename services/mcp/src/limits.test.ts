@@ -1,16 +1,21 @@
-import type { IncomingMessage, Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { type AddressInfo, connect, type Socket } from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 import {
+  AT_ONCE,
+  AT_ONCE_PER_TOKEN,
   addressKey,
   bound,
   clientAddress,
   createMcpHttpServer,
   KNOWN_CHECKS_AT_ONCE,
   MAX_ENTRIES,
+  type McpHttpOptions,
   REFUSALS_PER_MINUTE,
   REFUSED_TOKEN_MS,
+  relay,
 } from "./http.ts";
 
 const GOOD = `libredi_0000000000000001_${"v".repeat(43)}`;
@@ -36,12 +41,17 @@ function fakeApi(answer?: (token: string) => Response | undefined) {
   return { calls, fetch };
 }
 
-async function serve(fetch: typeof globalThis.fetch, clock?: () => number) {
+async function serve(
+  fetch: typeof globalThis.fetch,
+  clock?: () => number,
+  more: Partial<McpHttpOptions> = {},
+) {
   const server: Server = createMcpHttpServer({
     service: "mcp",
     apiUrl: "http://api",
     fetch,
     ...(clock === undefined ? {} : { now: clock }),
+    ...more,
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -61,7 +71,7 @@ async function serve(fetch: typeof globalThis.fetch, clock?: () => number) {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-  return { base, post, close };
+  return { base, post, close, server };
 }
 
 const request = (remoteAddress: string, forwarded?: string) =>
@@ -329,6 +339,262 @@ describe("a client that leaves during its answer", () => {
       expect((await fetch(`${base}/healthz`)).status).toBe(200);
     } finally {
       await close();
+    }
+  });
+});
+
+describe("requests at once", () => {
+  /** A call of a tool, as a client sends it; the answer comes once the api has answered. */
+  const calling = (base: string, token: string, signal?: AbortSignal) =>
+    fetch(`${base}/`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        // Each token from an address of its own.
+        "x-forwarded-for": `203.0.113.${Number.parseInt(token.slice(8, 24), 10)}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_mappings", arguments: {} },
+      }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  const tokenOf = (n: number) => `libredi_${String(n).padStart(16, "0")}_${"v".repeat(43)}`;
+
+  /** An api that keeps the calls of the tools waiting until they are let go. */
+  function waiting() {
+    const held: { release: () => void; signal: AbortSignal | null | undefined }[] = [];
+    const api = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("/auth/me")) {
+        return Response.json({ id: "1", name: "assistant", role: "viewer" });
+      }
+      await new Promise<void>((release, reject) => {
+        held.push({ release, signal: init?.signal });
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+      return Response.json({ items: [] });
+    }) as typeof globalThis.fetch;
+    /** Waits for what must come; a test that waits for what never does fails, and goes on. */
+    const see = async (come: () => boolean, what: string) => {
+      const deadline = Date.now() + 10_000;
+      while (!come()) {
+        if (Date.now() > deadline) throw new Error(`never seen: ${what}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    const until = (count: number) => see(() => held.length >= count, `${count} calls`);
+    return { api, held, until, see };
+  }
+
+  it("are bounded for a token, and the others go on", async () => {
+    const { api, held, until } = waiting();
+    const { base, close } = await serve(api);
+    try {
+      const running = Array.from({ length: AT_ONCE_PER_TOKEN }, () => calling(base, tokenOf(1)));
+      await until(AT_ONCE_PER_TOKEN);
+      const more = await calling(base, tokenOf(1));
+      expect(more.status).toBe(429);
+      expect(more.headers.get("retry-after")).toBe("1");
+      const other = calling(base, tokenOf(2));
+      await until(AT_ONCE_PER_TOKEN + 1);
+      for (const { release } of held) release();
+      for (const answer of await Promise.all([...running, other])) expect(answer.status).toBe(200);
+      // Their places are free again.
+      const next = calling(base, tokenOf(1));
+      await until(AT_ONCE_PER_TOKEN + 2);
+      held.at(-1)?.release();
+      expect((await next).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+
+  it("are bounded for the replica, which says when to come back", async () => {
+    const { api, held, until } = waiting();
+    const { base, close } = await serve(api);
+    try {
+      const running = Array.from({ length: AT_ONCE }, (_, n) =>
+        calling(base, tokenOf(1 + Math.floor(n / AT_ONCE_PER_TOKEN))),
+      );
+      await until(AT_ONCE);
+      const more = await calling(base, tokenOf(99));
+      expect(more.status).toBe(503);
+      // As when it has no place of work left (flood.test.ts).
+      expect(Number(more.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      expect(await more.json()).toMatchObject({ status: 503, code: "OVERLOADED" });
+      expect((await fetch(`${base}/healthz`)).status).toBe(200);
+      for (const { release } of held) release();
+      await Promise.all(running);
+    } finally {
+      await close();
+    }
+  });
+
+  it("stop what they asked of the api when their client leaves, and free their place", async () => {
+    const { api, held, until, see } = waiting();
+    const errors: unknown[] = [];
+    const { base, close } = await serve(api, undefined, { onError: (error) => errors.push(error) });
+    try {
+      for (let round = 0; round < 3; round++) {
+        const leaving = new AbortController();
+        const calls = Array.from({ length: AT_ONCE_PER_TOKEN }, () =>
+          calling(base, tokenOf(1), leaving.signal).catch(() => "left"),
+        );
+        await until((round + 1) * AT_ONCE_PER_TOKEN);
+        leaving.abort();
+        expect(await Promise.all(calls)).toEqual(calls.map(() => "left"));
+        await see(() => held.every(({ signal }) => signal?.aborted === true), "calls stopped");
+      }
+      const next = calling(base, tokenOf(1));
+      await until(3 * AT_ONCE_PER_TOKEN + 1);
+      held.at(-1)?.release();
+      expect((await next).status).toBe(200);
+      // A client that leaves is no failure of the server.
+      expect(errors).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("a client that is slow on purpose", () => {
+  const open = (base: string) =>
+    new Promise<Socket>((resolve) => {
+      const socket = connect(Number(new URL(base).port), "127.0.0.1", () => resolve(socket));
+      socket.on("error", () => {});
+    });
+  const head = (length: number) =>
+    [
+      "POST / HTTP/1.1",
+      "host: mcp",
+      `authorization: Bearer ${GOOD}`,
+      "content-type: application/json",
+      "accept: application/json, text/event-stream",
+      `content-length: ${length}`,
+      "",
+      "",
+    ].join("\r\n");
+  const gone = (socket: Socket) =>
+    new Promise<void>((resolve, reject) => {
+      const never = setTimeout(() => reject(new Error("still connected")), 10_000);
+      socket.once("close", () => {
+        clearTimeout(never);
+        resolve();
+      });
+    });
+
+  it("does not keep a place by sending its body a byte at a time", async () => {
+    const errors: unknown[] = [];
+    const { base, post, close } = await serve(fakeApi().fetch, undefined, {
+      bodyMs: 200,
+      onError: (error) => errors.push(error),
+    });
+    try {
+      const sockets = await Promise.all(
+        Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)),
+      );
+      const said = Promise.all(sockets.map((socket) => once(socket, "data")));
+      const closed = Promise.all(sockets.map(gone));
+      for (const socket of sockets) socket.write(`${head(1_000_000)}{`);
+      for (const [answer] of await said) expect(String(answer)).toMatch(/^HTTP\/1\.1 408 /);
+      await closed;
+      expect((await post(GOOD)).status).toBe(200);
+      expect(errors).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("does not keep a place by leaving its answer on the way", async () => {
+    const errors: unknown[] = [];
+    const { base, post, close, server } = await serve(fakeApi().fetch, undefined, {
+      answerMs: 200,
+      onError: (error) => errors.push(error),
+    });
+    // As a connection whose client reads nothing once the system keeps no more for it.
+    let full = true;
+    server.prependListener("request", (_request, response) => {
+      if (full) response.write = () => false;
+    });
+    try {
+      const sockets = await Promise.all(
+        Array.from({ length: AT_ONCE_PER_TOKEN }, () => open(base)),
+      );
+      const closed = Promise.all(sockets.map(gone));
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+      for (const socket of sockets) {
+        socket.resume();
+        socket.write(`${head(Buffer.byteLength(body))}${body}`);
+      }
+      await closed;
+      full = false;
+      expect((await post(GOOD)).status).toBe(200);
+      expect(errors).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("is not taken for slow while the tool runs", async () => {
+    const slow = fakeApi().fetch;
+    const api = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).includes("/auth/me")) await new Promise((done) => setTimeout(done, 600));
+      return slow(input, init);
+    }) as typeof globalThis.fetch;
+    const { base, close } = await serve(api, undefined, { answerMs: 200 });
+    try {
+      const answer = await globalThis.fetch(`${base}/`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${GOOD}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "list_mappings", arguments: {} },
+        }),
+      });
+      expect(answer.status).toBe(200);
+      expect(await answer.text()).toContain('"result"');
+    } finally {
+      await close();
+    }
+  });
+
+  it("is cut at the end of its time, whatever there is left to read", async () => {
+    // More than the system keeps for a connection: an answer without an end.
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)),
+    });
+    let relayed: Promise<unknown> | undefined;
+    const server = createServer((_request, response) => {
+      relayed = Promise.all([
+        relay(endless, response, 200).then(
+          () => "ended",
+          (error: { code?: string }) => error.code,
+        ),
+        once(response, "close"),
+      ]);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const socket = await open(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    try {
+      socket.pause();
+      socket.write("GET / HTTP/1.1\r\nhost: mcp\r\n\r\n");
+      await once(server, "request");
+      // Cut, in one of the two ways the server takes for a client that left: not a fault of its own.
+      const [how] = (await relayed) as [string, unknown[]];
+      expect(["ABORT_ERR", "ERR_STREAM_PREMATURE_CLOSE"]).toContain(how);
+    } finally {
+      socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

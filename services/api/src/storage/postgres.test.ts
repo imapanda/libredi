@@ -1576,6 +1576,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         createdAt: new Date("2026-01-01T00:00:00Z"),
         expiresAt: null,
         revokedAt: null,
+        assistant: false,
         bootstrap: false,
       });
       const first = new PgTokens(api);
@@ -1612,6 +1613,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       const active = (await first.list()).filter((token) => token.revokedAt === null);
       expect(active).toHaveLength(1);
       await secondPool.end();
+    });
+
+    it("does not take an assistant's token for one: nobody could manage the tokens", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const admin = { role: "admin", environments: ["test", "production"] } as const;
+      const person = (await service.create({ name: "person", ...admin })).token;
+      const robot = (await service.create({ name: "robot", ...admin, assistant: true })).token;
+      expect(await service.list()).toContainEqual(expect.objectContaining({ assistant: true }));
+      await expect(service.revoke(person.id)).rejects.toMatchObject({ statusCode: 409 });
+      expect((await service.revoke(robot.id))?.token.revokedAt).not.toBeNull();
+      await expect(service.revoke(person.id)).rejects.toMatchObject({ statusCode: 409 });
     });
   });
 
@@ -1729,6 +1742,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       createdAt: new Date("2026-01-01T00:00:00Z"),
       expiresAt: null,
       revokedAt: null,
+      assistant: false,
       bootstrap: false,
     };
     await tokens.insert({ ...base, environments: ["test", "production"] } as never);

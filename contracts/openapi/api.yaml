@@ -316,6 +316,7 @@ paths:
         only (409 otherwise); the same identifier may name a partner in test and one in production.
         A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.create
       parameters:
         - name: environment
@@ -374,6 +375,7 @@ paths:
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
         messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.update
       parameters:
         - name: environment
@@ -446,6 +448,7 @@ paths:
         (409), and the prefix and the width may still change. Without `next`, the next number stays;
         it is needed while the state is `unset` (400).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.numbering
       parameters:
         - name: environment
@@ -482,7 +485,8 @@ paths:
       description: |
         The settings of an endpoint hold no secret: they name them by reference. An address in
         them (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an
-        admin only; the other roles read where it goes (`https://host/…`).
+        admin only; the other roles, and an assistant whatever its role, read where it goes
+        (`https://host/…`). An assistant gives it back so, where it read it, to keep it.
 
         By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as
         `cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added
@@ -548,6 +552,7 @@ paths:
         (`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its
         settings, but for the path and the query of their addresses, which only an admin reads.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.create
       parameters:
         - name: environment
@@ -609,6 +614,7 @@ paths:
         given (400). The partner can be set, or corrected, until a file came through the endpoint
         (409 after it, or when a flow of another partner uses it).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.update
       parameters:
         - name: environment
@@ -772,6 +778,7 @@ paths:
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.test
       parameters:
         - name: environment
@@ -842,6 +849,7 @@ paths:
         (`OVERLOADED`), and a token validates 10 samples a minute (429 beyond); the tries of one
         call, with the same `Idempotency-Key`, count once.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: sample.validate
       parameters:
         - name: environment
@@ -921,6 +929,7 @@ paths:
         at most (409 beyond). A test environment only (409 in production). The audit log keeps the
         name, size and SHA-256, never the content.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: specification.ingest
       parameters:
         - name: environment
@@ -989,6 +998,7 @@ paths:
       description: |
         Removes it and its content from the database. A test environment only (409 in production).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: specification.delete
       parameters:
         - name: environment
@@ -1021,6 +1031,7 @@ paths:
         501, saying so. A token runs 10 a minute (429 beyond); the tries of one call, with the same
         `Idempotency-Key`, count once.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: mapping.run
       parameters:
         - name: environment
@@ -1110,6 +1121,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       x-libredi-audit: mapping.create
       requestBody:
@@ -1203,6 +1215,7 @@ paths:
         mapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too
         long or too much memory to check is refused (422).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-environment-scope: "None: a new version is a draft; it reaches production by promotion."
       x-libredi-audit: mapping-version.create
       parameters:
@@ -1328,6 +1341,7 @@ paths:
         Flows are created and changed in a test environment; production receives them by promotion
         only (409 otherwise).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: flow.create
       parameters:
         - name: environment
@@ -1390,6 +1404,7 @@ paths:
         the ERP does not say which flow it is for. Of those that an earlier version let share one, the
         flow that runs is not disabled alone (409, `SOURCE_TAKEN`): the next would take its files.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: flow.update
       parameters:
         - name: environment
@@ -1428,6 +1443,7 @@ paths:
         fields of low confidence, the endpoints production needs, the partner it would copy there)
         and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: "none: it changes nothing; the promotion it checks is recorded"
       x-libredi-environments: [production]
       parameters:
@@ -1535,6 +1551,7 @@ paths:
         replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       x-libredi-audit: message.replay
       parameters:
@@ -1596,6 +1613,7 @@ paths:
         token asks for 30 of these actions a minute at most (429 past them, with `Retry-After`).
       x-libredi-audit: message.bulk-replay
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       parameters:
         - name: environment
@@ -1713,6 +1731,7 @@ paths:
           endpoints. Each file is in the audit log (`message.receive`), with its partner.
         - A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-production-role: admin
       x-libredi-audit: message.receive
       parameters:
@@ -2027,7 +2046,9 @@ paths:
         returned: each channel names the endpoint of the connectors that holds it. The whole
         address of a webhook, whose path is often its credential, and those of the people an email
         goes to are returned to an admin only; the other roles read where it goes
-        (`https://host/…`, `…@domain`). Before anything is saved, the
+        (`https://host/…`, `…@domain`). An assistant that is an admin reads the emails, and of a
+        webhook where it goes with a digest (`https://host/…#0123456789ab`), which keeps the address
+        when it is given back. Before anything is saved, the
         defaults are returned (alerts on failed messages, no channel) with `savedAt` null: the
         worker then alerts from its file, `alerts/alerts.json` of the configuration folder
         (docs/operations.md, Alerts). The list of incidents uses these thresholds.
@@ -2062,6 +2083,7 @@ paths:
         either address, an endpoint name that is not one...) are 400 with every problem. Saved settings without a channel turn the environment's alerts
         off, whatever the file says.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: alert-settings.save
       parameters:
         - name: environment
@@ -2102,6 +2124,7 @@ paths:
         sweep takes it (the environment alerts from its file, or lost its channels), so the new
         one replaces it, and the worker drops a request that old rather than send it late.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: alert-settings.test
       parameters:
         - name: environment
@@ -2166,6 +2189,7 @@ paths:
         current in the environment: 404. Operators acknowledge in test; in production, admins of
         production (403 otherwise). It is in the audit log as `alert.acknowledge`.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       parameters:
         - name: environment
@@ -2296,7 +2320,7 @@ components:
       enum: [viewer, operator, admin]
     ApiToken:
       type: object
-      required: [id, name, role, environments, createdAt, expiresAt, revokedAt, retiresAt]
+      required: [id, name, role, environments, assistant, createdAt, expiresAt, revokedAt, retiresAt]
       additionalProperties: false
       properties:
         id:
@@ -2317,6 +2341,15 @@ components:
           description: |
             The environments the token acts on. A route of another environment (in its path, its
             query or its body) answers 403, and a message of another environment is not found.
+        assistant:
+          type: boolean
+          description: |
+            Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+            in production, and the operations without `x-libredi-assistant` that change something
+            (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+            secret by a variable or a file, and the first alert settings of an environment. Its
+            calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+            MCP server asks of a draft (a confidence and a source for each field) is asked there.
         createdAt:
           type: string
           format: date-time
@@ -2370,6 +2403,13 @@ components:
           description: |
             The environments the token acts on: `test` only when left out, the least access. A
             token cannot give an environment it does not have itself (403).
+        assistant:
+          type: boolean
+          default: false
+          description: |
+            For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+            keeps it. Such a token is no administrator's: it is not the one that replaces the
+            bootstrap token, nor the last that lets an admin in.
     TokenRotation:
       type: object
       additionalProperties: false
@@ -3898,10 +3938,12 @@ components:
       description: |
         How the action came: the console or the MCP server (which say so in a `Libredi-Client`
         header, `console` or `mcp`), or the api called directly. Informative: the token is what
-        proves who. The api records every call marked `mcp`, under its token, and allows a token
-        300 of them a minute (429 beyond). One that is not a read and acts on a production
-        environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-        role: a person changes production (ADR 8).
+        proves who. A call marked `mcp`, and every call of a token made for an assistant
+        (`ApiToken.assistant`), is an assistant's: the api records it under its token
+        (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+        its role, one that is not a read and acts on a production environment (named, or changed
+        besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+        person's (ADR 8).
     AuditEntry:
       type: object
       required:

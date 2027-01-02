@@ -1,5 +1,6 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { dataIn } from "@libredi/mcp-text";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { TOOL_EFFECTS, TOOL_OPERATIONS, type ToolName } from "./permissions.ts";
@@ -422,9 +423,9 @@ describe("the mcp service over HTTP", () => {
       const reads = effect === undefined || effect.startsWith("Nothing");
       expect(tool.annotations?.readOnlyHint, tool.name).toBe(reads);
       if (!reads) expect(tool.inputSchema.properties, tool.name).toHaveProperty("dry_run");
-      // Only a delete destroys.
+      // What replaces settings loses the old ones: the audit log keeps the names of the fields.
       expect(tool.annotations?.destructiveHint === true, tool.name).toBe(
-        tool.name === "delete_specification",
+        /^(update_|delete_|save_)/.test(tool.name),
       );
     }
     expect(tools.every((tool) => (tool.description ?? "").length > 40)).toBe(true);
@@ -438,7 +439,7 @@ describe("the mcp service over HTTP", () => {
     const page = await call(client, "list_messages", { environment: "test", limit: 2 });
     expect(page.isError).toBe(false);
     expect(page.text).toMatch(
-      /^2 messages; next page: cursor 01900000-0000-7000-8000-000000000149\./,
+      /^2 messages\. More follow: call again with cursor 01900000-0000-7000-8000-000000000149\./,
     );
     const inside = /<untrusted-content id="(\w+)">([\s\S]*)<\/untrusted-content id="\1">/.exec(
       page.text,
@@ -491,12 +492,12 @@ describe("the mcp service over HTTP", () => {
     expect(body(alone)).toMatchObject({ id: messages[2]?.id });
     const missing = await call(client, "get_message", { id: "nope" });
     expect(missing).toMatchObject({ isError: true });
-    expect(missing.text).toMatch(/^There is no such item\./);
+    expect(missing.text).toMatch(/^Error NOT_FOUND: There is no such item\./);
     expect(missing.text).not.toContain("Try again");
     const later = await call(client, "get_message", { id: "later" });
     expect(later).toMatchObject({ isError: true });
     expect(later.text).toMatch(
-      /^The API answered 503: it could not do it now\. Try again in 12 seconds\./,
+      /^Error UNAVAILABLE: The API answered 503: not now\. Next: Try again in 12 seconds\./,
     );
     await client.close();
   });
@@ -504,18 +505,17 @@ describe("the mcp service over HTTP", () => {
   it("counts messages by state and by partner, named, the most messages first", async () => {
     const { client } = await connect();
     const { text } = await call(client, "message_statistics", { environment: "test" });
-    const statistics = JSON.parse(text.slice(0, text.indexOf("\nBy partner")));
-    expect(statistics).toEqual({
-      environment: "test",
-      since: stamp,
+    expect(text).toMatch(
+      /^150 messages in test since 2026-12-01T03:00:00\.000Z, 100 of them failed\./,
+    );
+    expect(JSON.parse(dataIn(text) ?? "")).toEqual({
       total: 150,
       byState: { failed: 100, received: 50 },
+      byPartner: [
+        { partnerId: "p1", name: "Retailer", total: 75, failed: 25, received: 50 },
+        { partnerId: null, name: null, total: 75, failed: 75 },
+      ],
     });
-    const partners = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
-    expect(partners).toEqual([
-      { partnerId: "p1", name: "Retailer", total: 75, failed: 25, received: 50 },
-      { partnerId: null, name: null, total: 75, failed: 75 },
-    ]);
     await client.close();
   });
 
@@ -524,7 +524,7 @@ describe("the mcp service over HTTP", () => {
     const refused = await call(client, "list_flows", { environment: "production" });
     expect(refused.isError).toBe(true);
     expect(refused.text).toMatch(
-      /^The API refused it: the token of this connection may not do this there/,
+      /^Error FORBIDDEN: The API refused it: the token of this connection may not do this there/,
     );
     expect(refused.text).toContain("Needs the viewer role.");
     await client.close();
@@ -609,7 +609,9 @@ describe("trying things in test (#141)", () => {
     expect(ran.text).toContain('"number": "PO-7"');
     const stopped = await call(client, "run_mapping", { mappingId: "m1", version: 1, input: {} });
     expect(stopped.isError).toBe(true);
-    expect(stopped.text).toMatch(/^The mapping stopped after 1000 ms\.\n/);
+    expect(stopped.text).toMatch(
+      /^Error MAPPING_STOPPED: The mapping stopped after 1000 ms\. Next: Correct the expression/,
+    );
     expect(stopped.text).toMatch(/"code": "TIMEOUT",\n *"field": "number"/);
     await client.close();
   });
@@ -677,16 +679,23 @@ describe("dry runs and idempotency keys (#141)", () => {
       dry_run: true,
     });
     expect(planned.isError).toBe(false);
-    expect(planned.text).toBe(
-      "Dry run, nothing was done. validate_sample would check 15 bytes in test against the registries of D.96A (UN), with the overrides retailer.",
+    expect(planned.text).toMatch(
+      /^Dry run, nothing was done\. validate_sample would check 15 bytes in test against the registries and the overrides of the data\.\n/,
     );
+    expect(JSON.parse(dataIn(planned.text) ?? "")).toEqual({
+      registries: ["D.96A (UN)"],
+      overrides: ["retailer"],
+      unknownOverrides: [],
+    });
     const refused = await call(client, "validate_sample", {
       content: "UNB+",
       overrides: ["nobody"],
       dry_run: true,
     });
     expect(refused.isError).toBe(true);
-    expect(refused.text).toMatch(/would be refused: no partner overrides are named nobody\.$/);
+    expect(refused.text).toMatch(
+      /would be refused: 1 of the overrides named are not there\.[\s\S]*"nobody"/,
+    );
     const production = await call(client, "validate_sample", {
       content: "UNB+",
       environment: "production",
@@ -783,7 +792,9 @@ describe("a partner's specification and samples, kept privately in test (#143)",
     expect(kept.map((k) => k.name)).toEqual(["Retail guide v2"]);
 
     const listed = await call(client, "list_specifications", {});
-    expect(listed.text).toMatch(/^1 kept\.\n[\s\S]*<untrusted-content id="[0-9a-f]+">/);
+    expect(listed.text).toMatch(
+      /^1 kept, newest first\.\n[\s\S]*<untrusted-content id="[0-9a-f]+">/,
+    );
 
     const first = await call(client, "read_specification", { id: SPEC_ID });
     expect(first.text).toContain("More follows: call again with start 100000");
@@ -841,7 +852,7 @@ describe("a partner's specification and samples, kept privately in test (#143)",
     });
     expect(planned.isError).toBe(true);
     expect(planned.text).toBe(
-      "Dry run, nothing was done. ingest_specification would be refused: an assistant changes nothing in production: a person does it.",
+      "Error WOULD_BE_REFUSED: Dry run, nothing was done. ingest_specification would be refused: an assistant changes nothing in production: a person does it. Next: Correct that first; what a person must do, tell the user.",
     );
     const here = await call(client, "ingest_specification", {
       name: "guide",
@@ -854,7 +865,9 @@ describe("a partner's specification and samples, kept privately in test (#143)",
     );
     expect(kept).toEqual([]);
     const missing = await call(client, "delete_specification", { id: SPEC_ID, dry_run: true });
-    expect(missing.text).toMatch(/^Dry run, nothing was done\. .* refused: there is no/);
+    expect(missing.text).toMatch(
+      /^Error WOULD_BE_REFUSED: Dry run, nothing was done\. .* refused: there is no/,
+    );
     await client.close();
   });
 });
