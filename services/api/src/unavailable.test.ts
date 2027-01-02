@@ -137,7 +137,7 @@ describe("the api on a database that fails", () => {
     // It answers the api that waits for it, and is gone at the next statement.
     database.behaviour = (statement) => (/^select 1$/i.test(statement) ? "answer" : "reset");
     const error = await start({ LIBREDI_ADMIN_TOKEN: TOKEN }).catch((caught: unknown) => caught);
-    expect(databaseFault(error)).toBe("unreachable");
+    expect(databaseFault(error)).toBe("lost");
     expect((error as Error).message).not.toContain("LIBREDI_ADMIN_TOKEN");
   });
 });
