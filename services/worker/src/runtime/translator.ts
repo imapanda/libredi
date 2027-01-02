@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { canonicalSide } from "@libredi/contracts/canonical-check";
 import type { Mapping } from "@libredi/mapping";
 import { Outage, PermanentError, UnavailableError } from "@libredi/queue";
 import {
@@ -85,6 +86,7 @@ const HEALTH_MS = 2_000;
 
 interface Answer {
   readonly output?: { readonly sha256?: unknown };
+  readonly canonical?: { readonly documentType?: unknown; readonly schemaVersion?: unknown };
   readonly type?: unknown;
   readonly code?: string;
   readonly field?: string | null;
@@ -111,7 +113,9 @@ export interface TranslatorOptions extends Omit<CircuitOptions, "dependency" | "
  *   that waits could find none for ever. The translator works, so its circuit stays closed.
  * - **No document can be the cause** (TranslatorUnavailable): a connection refused, the statuses of
  *   {@link NOT_NOW}, a refusal that is not the translator's own (a proxy, another service), no
- *   answer within `timeoutMs` from a translator that does not answer its health check either. After
+ *   answer within `timeoutMs` from a translator that does not answer its health check either, an
+ *   answer that does not say that the canonical document was checked (#638), which is a translator of
+ *   an earlier release during a rolling upgrade: the next call may not meet it. After
  *   a few in a row, the translator is left alone for a while and the calls fail at once
  *   (service-kit, Circuit): a translator that hangs would otherwise hold every consumer of the worker
  *   for the whole time limit of each call, and the files that do not need it would wait behind.
@@ -163,7 +167,7 @@ export class HttpTranslator implements Translator {
     for (;;) {
       while (this.#rest !== undefined) await unlessAborted(this.#rest.over, signal);
       try {
-        const sha256 = await this.#circuit.run(() => this.#ask(body, signal));
+        const sha256 = await this.#circuit.run(() => this.#ask(mapping, body, signal));
         this.#outage.over();
         this.#rests = 0;
         return sha256;
@@ -202,7 +206,7 @@ export class HttpTranslator implements Translator {
     return error;
   }
 
-  async #ask(request: string, signal: AbortSignal | undefined): Promise<string> {
+  async #ask(mapping: Mapping, request: string, signal: AbortSignal | undefined): Promise<string> {
     let status: number;
     let headers: Headers;
     let text: string;
@@ -227,7 +231,12 @@ export class HttpTranslator implements Translator {
     }
     const body = objectIn(text);
     const sha256 = body.output?.sha256;
-    if (status === 200 && typeof sha256 === "string" && SHA256.test(sha256)) return sha256;
+    if (status === 200 && typeof sha256 === "string" && SHA256.test(sha256)) {
+      if (saysChecked(mapping, body)) return sha256;
+      throw new TranslatorUnavailable(
+        "the translator did not check the canonical document it gave: it is of an earlier release than the worker, upgrade it",
+      );
+    }
     if (status === 422) {
       throw new MappingFailed(
         body.code ?? "MAPPING_FAILED",
@@ -298,6 +307,15 @@ function judge(error: unknown): Verdict {
   return error instanceof TranslatorUnavailable || error instanceof TranslatorInterrupted
     ? "failure"
     : "answer";
+}
+
+/** Whether an answer says that the output was checked, when the mapping gives a canonical document. */
+function saysChecked(mapping: Mapping, { canonical: checked }: Answer): boolean {
+  const given = canonicalSide(mapping);
+  return (
+    given?.side !== "output" ||
+    (checked?.documentType === given.documentType && checked.schemaVersion === given.schemaVersion)
+  );
 }
 
 /** The JSON object of an answer, or an empty one when it is something else. */

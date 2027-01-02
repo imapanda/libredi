@@ -80,13 +80,22 @@ export {
 export { createOtlpHttpExporter, type OtlpExporterOptions, otlpTracesBody } from "./otlp.ts";
 export { type PlaceLimits, Places, type Refusal } from "./places.ts";
 export {
+  type CheckResults,
+  type ReadinessCheck,
+  type ServicePhase,
+  sharedChecks,
+} from "./readiness.ts";
+export {
   checkHealth,
   MAX_CONNECTIONS,
   type RunningService,
   runService,
   type ServiceOptions,
+  SHUTDOWN_MS,
+  type StopReport,
   startService,
 } from "./run.ts";
+export { type WaitForOptions, waitFor } from "./startup.ts";
 export {
   type AttributeValue,
   getTracer,

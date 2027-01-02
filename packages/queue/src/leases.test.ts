@@ -138,6 +138,25 @@ describe("leases and shutdown", () => {
     expect(beats).toHaveLength(2);
   });
 
+  it("pushes the lease of a job read before by a random time, never less than a lease (#903)", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    await db.query(`UPDATE pgmq.q_${QUEUE} SET read_ct = 1, last_read_at = now()`);
+    const pushes: number[] = [];
+    const heartbeat: SqlClient = {
+      query: async (_text, values) => {
+        pushes.push(Number(values?.[2]));
+        return { rows: [{ msg_id: 1 }] } as never;
+      },
+    };
+    await processJobs(db, types, QUEUE, () => sleep(4500), { visibilitySeconds: 3, heartbeat });
+    expect(pushes.length).toBeGreaterThanOrEqual(2);
+    for (const seconds of pushes) {
+      expect(seconds).toBeGreaterThanOrEqual(3);
+      expect(seconds).toBeLessThan(6);
+    }
+    expect(new Set(pushes).size).toBe(pushes.length);
+  });
+
   it("keeps the lease through a heartbeat that fails now and then, trying again at the next tick", async () => {
     await sendJob(db, types, QUEUE, job(1));
     let calls = 0;

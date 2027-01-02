@@ -26,9 +26,8 @@ import { sharedPool } from "./transaction.ts";
 
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
- * the worker's sweeps look at (the rules of api.worker_alert_messages, migration 0016, on the
- * tables the api may read), the acknowledgements of api.alert_acknowledgements (migration 0024),
- * which the api alone reads and writes, and the settings of api.alert_settings (migration 0030).
+ * the worker's sweeps look at (api.alert_messages, migration 0051), the acknowledgements of
+ * api.alert_acknowledgements (migration 0024), which the api alone reads and writes, and the settings of api.alert_settings (migration 0030).
  */
 
 interface MessageRow {
@@ -54,32 +53,20 @@ export class PgAlertMessageSource implements AlertMessageSource {
   }
 
   async candidates(environment: Environment, query: AlertCandidates): Promise<AlertMessage[]> {
-    // The same conditions as the worker's sweep: failed, in a step of processing since a while, or
-    // delivered to a partner, whose acknowledgement was asked for and has not come since a while
-    // (#499, #653), among the messages received lately. An interchange recorded before migration
-    // 0038 does not say whether it asked: it is listed.
+    // The rules are those of the worker's sweep: one function of the database (migration 0051). The
+    // limit is for each kind, as the service counts them: many of one do not push the others out.
     const { rows } = await this.#pool.query<MessageRow>(
-      `SELECT m.id, m.state, entered.since, p.name AS partner, m.file_name, m.error
-          FROM api.messages m
-          JOIN api.environments e ON e.id = m.environment_id
-          CROSS JOIN LATERAL (
-            SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-              m.received_at) AS since
-          ) entered
-          LEFT JOIN api.partners p ON p.id = m.partner_id
-        WHERE e.key = $1
-          AND m.received_at >= $2
-          AND m.state IN ('received', 'parsed', 'validated', 'mapped', 'delivered', 'failed')
-          AND ((m.state = 'failed' AND $3::boolean)
-            OR (m.state IN ('received', 'parsed', 'validated', 'mapped')
-                AND $4::timestamptz IS NOT NULL AND entered.since <= $4)
-            OR (m.state = 'delivered' AND m.direction = 'outbound'
-                AND $5::timestamptz IS NOT NULL AND entered.since <= $5
-                AND (SELECT i.acknowledgement_requested FROM api.interchanges i
-                  WHERE i.message_id = m.id ORDER BY i.position DESC LIMIT 1) IS NOT FALSE))
-        ORDER BY entered.since, m.id
-        LIMIT ${MAX_CANDIDATES + 1}`,
-      [environment, query.receivedAfter, query.failed, query.stuckSince, query.unacknowledgedSince],
+      `SELECT id, state, since, partner, file_name, error
+        FROM api.alert_messages($1, $2, $3, $4, $5, $6)
+        ORDER BY since, id`,
+      [
+        environment,
+        query.receivedAfter,
+        query.failed,
+        query.stuckSince,
+        query.unacknowledgedSince,
+        MAX_CANDIDATES + 1,
+      ],
     );
     return rows.map((row) => alertMessage(row, environment));
   }

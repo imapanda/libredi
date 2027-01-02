@@ -73,7 +73,7 @@ containers have them.
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
 | `packages/duplicates` | Duplicate detection at intake by content hash and by interchange reference: the rules as keys, claimed all or nothing in a store. See its [README](../packages/duplicates/README.md). |
-| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
+| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`) and the check of a canonical document that every message goes through (`/canonical-check`). Each service tests its own responses against the contracts. |
 | `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
 | `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA to UNOL (ASCII and ISO 8859) and UNOW (UTF-8), the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
 | `packages/x12` | The ANSI X12 engine, of which today there is the envelope: interchanges, groups and transaction sets read one at a time with any delimiters, checked (layout of ISA, counts, control numbers, see [X12 validation errors](x12-validation-errors.md)) and written. It holds no dictionary, code list or transaction set of the X12 standard ([ADR 7](adr/0007-standards-licensing.md)): what a transaction set holds will come from schemas the user supplies. No service uses it yet. See its [README](../packages/x12/README.md). |
@@ -96,8 +96,8 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `check-shadow.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`. |
-| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), the first production setup, scenario by scenario (`pilot.sh`, `connectors.pilot.json`: two partners with an SFTP and an FTP server of their own; `edi.mjs` and `orders.mjs` make their files), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `check-shadow.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `restart-drill.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`, `dead-letters.sh`. |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), the first production setup, scenario by scenario (`pilot.sh`, `connectors.pilot.json`: two partners with an SFTP and an FTP server of their own; `edi.mjs` and `orders.mjs` make their files), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). `restart-drill.mts` is the restart drill, without Compose. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -287,6 +287,7 @@ against the partner's identifiers. So (#519):
 | `scripts/check-upgrade.sh` | Before an upgrade, with the stack of the current version running and the new code checked out: run the read-only queries of `scripts/upgrade-checks/` on its database and list what the new version would refuse ([upgrades](upgrades.md#checks-before-an-upgrade)). |
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |
 | `scripts/check-stack.sh` | Say whether an installation is healthy, in one command: services, PostgreSQL, queues, messages that need a person, the scheduler, the alerts that fire, the last backup; `--quiet` for cron ([operations](operations.md#is-my-install-healthy)). |
+| `scripts/dead-letters.sh list <queue>` | With `send` or `purge` in place of `list` too. The dead letters of a queue, by the thousand: what they are, sending again those whose job is still to be done, removing those nobody needs ([the dead-letter queue](operations.md#the-dead-letter-queue)). Shows what it would do without `--yes`. |
 | `scripts/check-go-live.sh` | Before real partner traffic: `check-stack.sh`, then HTTPS, the keys kept apart, backups and their check, alerts, partner identifiers, flows of production, the SFTP gateway's users, retention; what only a person can confirm is listed ([go-live checklist](go-live-checklist.md)). |
 | `scripts/check-shadow.sh` | During the shadow pilot: whether [shadow mode](pilot.md#shadow-mode) holds, in what `docker compose up` would start and in the connectors that run; exit status 1 when it is not certain. |
 | `scripts/build-registries.sh` | Build the registries of the UN/EDIFACT directories into `config/registries` on the machine of an installation, with `libredi registry build` in the Node.js image of the services; `--offline` for archives downloaded elsewhere ([install](install.md#first-partner-over-sftp)). |
@@ -300,6 +301,7 @@ against the partner's identifiers. So (#519):
 | `.github/scripts/bundle.sh vX.Y.Z <folder>` | The files of a release that `install.sh` downloads, and their `SHA256SUMS`, which `bundle.yml` signs ([CI/CD](ci-cd.md#the-files-of-a-release)). |
 | `scripts/probe.sh` | The synthetic probe: a fictitious order through the intake, the worker, the translator and the connectors of an installation, in the test environment, followed until it is delivered; for cron and node_exporter ([monitoring](monitoring.md#the-synthetic-probe)). |
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, and the example configuration of Alertmanager with `amtool`, which it downloads at pinned versions; nothing is started ([Health dashboards](health-dashboards.md), [monitoring](monitoring.md)). |
+| `scripts/restart-drill.sh` | The restart drill: two replicas of the api and two of the worker, on a real PostgreSQL (needs `docker`), restarted one after the other while files come in; fails if a file is lost, recorded or mapped twice, or its delivery asked twice, or if a service does not stop by itself ([stopping and starting](operations.md#stopping-and-starting)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 | `scripts/test-connectors-resilience.sh` | Cut and slow the network in front of a real SFTP server (OpenSSH behind Toxiproxy, in containers), and check that the connectors end their polls and pushes in time, stop on a changed host key and take a folder of 10,000 files in bounded polls (needs `docker`): see [When a partner's server misbehaves](connectors.md#when-a-partners-server-misbehaves). |
@@ -328,6 +330,14 @@ Without a local Go installation, from the repository root:
 
 ```bash
 docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.5 go test -race ./...
+```
+
+The long runs (`TestLongRun…`) use the transports and the deliveries again and again while everything
+fails at random, and fail when something is left behind. They take a few seconds; `LIBREDI_LONG_RUN`
+makes them as many times longer:
+
+```bash
+LIBREDI_LONG_RUN=50 go test -race -run TestLongRun ./internal/outages ./internal/jobs
 ```
 
 Some tests need servers, and are skipped without them: PostgreSQL with pgmq
@@ -390,11 +400,15 @@ directory.
 - Every image is scanned for vulnerabilities in CI and every week (`scripts/scan-image.sh`,
   see [CI and release](ci-cd.md)); a new service adds its image to that script.
 - `HEALTHCHECK` runs `main.js healthcheck` (or `connectors healthcheck`), which probes the
-  local `/healthz`. Distroless has no `curl` or shell, so the binary checks itself.
+  local `/readyz`: healthy means that it can do its work. Distroless has no `curl` or shell, so the
+  binary checks itself.
 - `org.opencontainers.image.source` points to the repository, so that GitHub Container
   Registry links an image to it. `images.yml` publishes every image on `main` and on release
   tags, signed and attested ([CI/CD](ci-cd.md#publishing)).
-- Services stop cleanly on `SIGTERM`: no new connections, requests in flight finish, exit 0.
+- Services stop cleanly on `SIGTERM`, within the `stop_grace_period`, and wait for what they need as
+  they start ([stopping and starting](operations.md#stopping-and-starting)): `runService` of the
+  service kit does both for a TypeScript service, given `start`, `onShutdown`, `onClose` and
+  `readiness`; `cmd/connectors/main.go` does for the connectors.
 
 One image and one CI job per service, and no service importing another service's code, are
 decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code shared between

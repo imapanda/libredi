@@ -31,7 +31,12 @@ import { type TranslatorMetrics, translatorMetrics } from "./metrics.ts";
 import { CallerLeftError, FairPlaces, NoPlaceError } from "./places.ts";
 import { type Problem, sendJson, sendProblem } from "./problem.ts";
 import { Readiness } from "./readiness.ts";
-import { BodyTooLargeError, parseRunMappingRequest, readBody } from "./request.ts";
+import {
+  BodyTooLargeError,
+  type CanonicalDocument,
+  parseRunMappingRequest,
+  readBody,
+} from "./request.ts";
 
 export const SERVICE = "translator";
 const RUN_PATH = "/v1/mappings/run";
@@ -332,6 +337,12 @@ async function runMeasured(
   }
 }
 
+/** What a mapping gave: its reference, and the schema it was checked against, if it has one. */
+interface RunMappingResponse {
+  readonly output: { readonly sha256: string; readonly size: number };
+  readonly canonical?: CanonicalDocument;
+}
+
 /**
  * One call. The document stays a file here: a worker, which has limits, reads it and writes its
  * output, and this process, which has every other call, only carries the bytes, once it is the turn
@@ -343,7 +354,7 @@ async function runMapping(
   request: IncomingMessage,
   held: Promise<unknown>[],
   left: AbortSignal,
-): Promise<{ sha256: string; size: number }> {
+): Promise<RunMappingResponse> {
   const contentType = request.headers["content-type"];
   if (contentType === undefined || !JSON_MEDIA_TYPE.test(contentType)) {
     throw new Refusal({
@@ -373,7 +384,7 @@ async function runMapping(
       detail: "This replica has no archive: set ARCHIVE_DIR.",
     });
   }
-  const { mapping, input } = parsed.value;
+  const { mapping, input, canonical } = parsed.value;
   const { maxInputBytes, archiveTimeoutMs } = app.config;
   // All its steps together: past that, the caller gives the call up and sends it again.
   const until = performance.now() + LONGEST_MS;
@@ -397,7 +408,10 @@ async function runMapping(
     const output = await runMeasured(app, mapping, bytes, (ms) => {
       workerMs = ms;
     });
-    return await withinTime(archiveMs(), held, () => storeOutput(archive, output));
+    const stored = await withinTime(archiveMs(), held, () => storeOutput(archive, output));
+    // The worker of the pool held the output to it. Said in the answer, because the caller takes no
+    // canonical document that was not checked, such as one of a translator of an earlier release.
+    return { output: stored, ...(canonical === undefined ? {} : { canonical }) };
   } finally {
     void Promise.allSettled(held).then(() => leave(workerMs));
   }
@@ -444,9 +458,9 @@ function routes(app: App) {
     const caller = new AbortController();
     response.once("close", () => caller.abort());
     try {
-      const output = await runMapping(app, request, held, caller.signal);
+      const answer = await runMapping(app, request, held, caller.signal);
       if (app.readiness.closing) response.setHeader("connection", "close");
-      sendJson(response, 200, { output });
+      sendJson(response, 200, answer);
     } catch (error) {
       if (error instanceof CallerLeftError) return true;
       if (app.readiness.closing && !response.headersSent) response.setHeader("connection", "close");

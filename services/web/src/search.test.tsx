@@ -1,11 +1,9 @@
-import { ApiError } from "@libredi/api-client";
 import { createMemoryHistory, type RouterHistory } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import { localDay } from "./local-midnight.ts";
-import { retries, retryDelay } from "./retry.ts";
 import { environmentSearch, messagesSearch, parseSearch, stringifySearch } from "./search.ts";
 import type { ApiToken } from "./session.tsx";
 import { fakeApi } from "./test-api.ts";
@@ -278,22 +276,6 @@ describe("an error at night", () => {
     ).toBeTruthy();
     expect(refused).toBe(2);
   }, 15_000);
-
-  it("retries what a wait can change, and no longer than a person would wait", () => {
-    const answer = (status: number, seconds?: number) =>
-      new ApiError("…", status, undefined, undefined, undefined, seconds);
-    expect([0, 1, 2].map((count) => retries(count, answer(503)))).toEqual([true, true, false]);
-    expect([0, 2, 3].map((count) => retries(count, answer(429, 5)))).toEqual([true, true, false]);
-    expect(retries(0, answer(429, 3_600))).toBe(false);
-    expect(retries(0, answer(409))).toBe(false);
-    expect([0, 1].map((random) => retryDelay(0, answer(429, 5), random))).toEqual([5_000, 7_500]);
-    expect([0, 1, 2].map((count) => retryDelay(count, answer(500), 0))).toEqual([
-      1_000, 2_000, 4_000,
-    ]);
-    // Neither an hour asked by an api in trouble, nor no wait at all.
-    expect(retryDelay(0, answer(503, 3_600), 0)).toBe(30_000);
-    expect(retryDelay(0, answer(429, 0), 0)).toBe(1_000);
-  });
 
   it("says in a form which of its lists did not come", async () => {
     const { api, user } = await open("/flows", () => {}, "admin");

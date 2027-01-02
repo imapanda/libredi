@@ -270,6 +270,21 @@ The lookup tables cannot be changed by an expression: each compiled mapping read
 copy, so a document never changes the output of the next ones
 ([#539](https://github.com/imapanda/libredi/issues/539)).
 
+## The canonical document is checked on every message
+
+What an `inbound` mapping gives must be a valid document of the type and version its
+`flow.canonical` names ([contracts/canonical](../contracts/canonical/README.md#where-a-document-is-checked)).
+On the fixtures, `libredi test` says so with `FIXTURE_INVALID`; on a message, the message fails with
+`CANONICAL_INVALID`, the place, the rule and the schema, and the next mapping never runs. So:
+
+- **An expression that gives nothing leaves its field out.** Where the schema needs the field, that
+  is now an error of its own, and `?? $error("...")` is only worth writing for a better sentence
+  (`"invoice " & number & " has no T row"`).
+- **Copying a value copies its layout.** A date the ERP writes `25/10/2030` is refused as a canonical
+  date: turn it into `2030-10-25` in the mapping.
+- **Add the file that failed to the fixtures**, then correct the mapping: the fixtures showed the
+  paths you knew.
+
 ## Checking the parties of a message
 
 A mapping reads the parties of a message (`NAD` with its party function, `BY`, `SU`...) but does

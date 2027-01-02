@@ -29,6 +29,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/steady"
@@ -320,8 +321,7 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 	}
 	var got []Received
 	err := lease.Hold(ctx, w.Leases, w.LeaseKey(), w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
-		var err error
-		got, err = w.scan(ctx, h)
+		err := obs.Caught(func() (err error) { got, err = w.scan(ctx, h); return err })
 		if w.Interval > 0 {
 			h.Rest(retry.Wait(err, w.Interval))
 		}
@@ -425,7 +425,10 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if setAside(key) {
 			continue // set aside and left in place: until released, or until it changes
 		}
-		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker)
+		var r Received
+		err = obs.Caught(func() error {
+			return w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker, &r)
+		})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -523,46 +526,50 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo) (Received, error) {
+// take archives a file, delivers it and moves it aside. It says in got that the file was delivered as
+// soon as it was, whatever comes after.
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo, got *Received) error {
 	c := w.Config
 	f, err := openRegular(root, name)
 	if err != nil {
-		return Received{}, err
+		return err
 	}
+	defer func() { _ = f.Close() }() // a bug in between; otherwise closed below, before the file moves
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
 		// failed sends a refusal that will not change (too large) to the error folder; a
 		// transient failure (disk full, backend unreachable) leaves it for the next scan.
-		return Received{}, fmt.Errorf("archive %s: %w", name, err)
+		return fmt.Errorf("archive %s: %w", name, err)
 	}
 	// The ERP may have rewritten the file while it was read: leave it for the next scan.
 	if size != listed.size || !unchanged(root, name, listed) {
-		return Received{}, nil
+		return nil
 	}
 	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
-		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
+		return fmt.Errorf("deliver %s: %w", name, err)
 	}
+	*got = r
 	if h != nil {
 		if err := h.Confirm(ctx); err != nil {
-			return r, fmt.Errorf("%s left in place: %w", name, err)
+			return fmt.Errorf("%s left in place: %w", name, err)
 		}
 	}
 	// Delivered. A file written meanwhile under the same name is another one, which nothing took yet: it
 	// stays for the next scan, instead of going to the done folder unread (#682).
 	if _, err := moveListed(root, name, c.DoneDir, listed); errors.Is(err, errRewritten) {
 		if marker == nil {
-			return r, nil
+			return nil
 		}
-		return r, removeServed(root, name, c.MarkerSuffix, marker)
+		return removeServed(root, name, c.MarkerSuffix, marker)
 	} else if err != nil {
-		return r, err
+		return err
 	}
 	if c.Pickup == PickupMarker {
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
-	return r, nil
+	return nil
 }
 
 // removeServed removes the marker of a file that was taken and then written again, and says so: it

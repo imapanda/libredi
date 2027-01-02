@@ -46,13 +46,13 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
 | A handler past `timeoutMs` that does not stop | `processJobs` throws a `JobTimeoutError` without another query on that connection, which the handler may still be using: the service exits, its transaction rolls back with its connection, and the job is ready again at once (the run is counted through `heartbeat`, the other connection; without one, the job comes back when its lease ends). After 2 such runs (`MAX_TIMEOUTS`), whatever the retry policy, it is dead-lettered without being run again: each one costs minutes and a replica, with the jobs of other partners it has in hand. The jobs of its batch that were not started are handed back at once. The error's `code` is `JOB_TIMEOUT`, or `JOB_TIMEOUT_NOT_COUNTED` when the other connection did not answer within 5 s. Checked on PostgreSQL with a handler stuck in `pg_sleep` (`src/postgres.test.ts`, run by `scripts/chaos-queue.sh`) |
 | A job read that is not valid (sent by hand, an old version nobody reads) | Dead-lettered without being handled: it will never become valid |
 | The worker dies or takes longer than `visibilitySeconds` (30 s), its **lease** | Its transaction is rolled back with its connection, and the job is visible again when the lease ends: another worker takes it, as attempt 2. Delivery is at least once, so handlers are idempotent |
-| A worker dies with a **batch** in hand (`batch` above 1) | Each job of the batch comes back once its lease ends, and is then taken alone: the one that killed the worker, if one did, runs out of attempts by itself, and the others are done at their second attempt |
+| A worker dies with several jobs in hand (a **batch**, or several consumers in one process) | Each comes back once its lease ends, and is then taken alone, with a lease of random length, from one to two times `visibilitySeconds`. So the one that killed the worker, if one did, comes back at another moment than the others and runs out of attempts by itself (#903) |
 | A job of a batch whose lease has run down by a third or more while the ones before it ran | Its lease is renewed before it starts; when another worker has read it meanwhile, it is not run (`lost`) |
-| A handler that may take longer than the lease | Pass `heartbeat`, a second connection: the lease is pushed back by `visibilitySeconds` every third of it while the handler runs, and stopped when it ends. A heartbeat that fails (a network blip), or has no answer by the next tick, is tried again; after 3 failures in a row (`HEARTBEAT_TRIES`, a whole lease), the handler is told to stop and the job comes back when its lease ends. A push that changes nothing means another worker has read the job: the lease is lost, and the handler is told to stop (`delivery.signal`, a `LeaseLostError`) |
+| A handler that may take longer than the lease | Pass `heartbeat`, a second connection: the lease is pushed back by `visibilitySeconds` (up to twice as long, at random, for a job read before) every third of it while the handler runs, and stopped when it ends. A heartbeat that fails (a network blip), or has no answer by the next tick, is tried again; after 3 failures in a row (`HEARTBEAT_TRIES`, a whole lease), the handler is told to stop and the job comes back when its lease ends. A push that changes nothing means another worker has read the job: the lease is lost, and the handler is told to stop (`delivery.signal`, a `LeaseLostError`) |
 | A worker whose lease ended and whose job another worker read (**fencing**) | Every change it makes to the job (removal, archive, retry delay, release, heartbeat, dead letter) names the attempt it read (`read_ct`) and changes nothing for a later attempt. Its removal then removes nothing, its transaction rolls back (outcome `lost`): the effect of a job is committed once. The statements go to the queue's tables directly, which `api.grant_queue` gives to consumers (#237), since pgmq's functions take the id only |
 | The worker is stopped (`signal` aborted, from SIGTERM) | It reads no more jobs, finishes the job in hand, and hands the other jobs it had read back at once (`released`), rather than when their leases end. A released job is as if it had not been read: the attempt is not counted, and it takes its place again |
 | `consume` | Loops on `processJobs` until the signal is aborted, waiting `idleMs` (1 s) when the queue is empty, and returns at once when stopped during that wait. A failure of the database is thrown: the service exits and is restarted |
-| `redrive` | Moves dead letters (all, or those `select` chooses) back to their queue as new jobs, one transaction each, so a letter is either back or still dead |
+| `redrive` (`src/redrive.ts`) | Moves dead letters (all, or those `select` chooses) back to their queue as new jobs, the oldest first, by pages of 500, each in one transaction: a letter is either back or still dead, and each is looked at once. `perMinute` spreads the moment they are ready. Operators use `scripts/dead-letters.sh`, which also knows what became of the messages |
 
 - **Taking a job costs a few pages, whatever waits** (`src/claims.ts`). `pgmq.read` takes jobs by id:
   it goes through every job that is not ready before one that is. With a million deliveries waiting
@@ -95,8 +95,7 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   `api.prepare_queue` (the indexes and the autovacuum settings of a consumed queue), and granted to
   the services that use them. Services do not create queues; `createQueue` does the same for tests.
 - **No driver here.** The package depends on no PostgreSQL client, so that the worker, the api and
-  the tests choose theirs. No command wraps `redrive` yet: an operator sends a dead letter again in
-  SQL ([operations](../../docs/operations.md#the-dead-letter-queue)).
+  the tests choose theirs.
 
 ## Tests
 
@@ -129,15 +128,18 @@ connections and a heartbeat) on a real PostgreSQL with pgmq, while `chaos/chaos.
 jobs and, every 150 to 400 ms, kills a replica (SIGKILL), stops one (SIGTERM), starts one, or
 removes one, between 2 and 6 replicas. Each job's effect is a row written in the transaction that
 removes the job, and the table has no unique key, so a job applied twice shows instead of being
-refused. When every job has had its effect, the test fails if one is lost, applied twice, left in
-the queue or dead-lettered, or if no replica was killed.
+refused. Half the replicas have no heartbeat and make 3 % of their jobs last longer than the lease:
+another replica then reads those jobs, and the late commit of the slow one must be refused.
 
-Half the replicas have no heartbeat and make 3 % of their jobs last longer than the lease: another
-replica then reads those jobs, and the late commit of the slow one must be refused.
+One partner sends four jobs in five, an old transaction stays open all along, and some jobs are bad:
+3 kill the replica that runs them, each time; 1 % always fail; 5 % can never work.
 
-A typical run: 3,000 jobs in 25 to 30 s, 70 to 90 replicas started, 30 to 50 killed, 30 to 40
-stopped, 120 to 190 jobs handled again, 5 to 20 late commits refused by the fence (counted on the
-replicas stopped cleanly only); nothing lost or applied twice. It is shown to catch what it is for:
-writing the effect on another connection than the job's transaction gives a job applied twice in a
-run of 2,000, and deleting with `pgmq.delete` without checking that this worker removed the job
-(as before fencing) gives 15 jobs applied twice in a run of 3,000.
+1. The test first checks that each good job had its effect exactly once and is in no letter, and
+   that the bad ones are the dead letters, each once, with its cause and no effect kept.
+2. Then the cause is fixed, and two operators send all the letters back at the same time, under the
+   same chaos. Each job must have had its effect exactly once, with no letter left.
+
+It is shown to catch what it is for: writing the effect on another connection than the job's
+transaction gives a job applied twice in a run of 2,000, and deleting with `pgmq.delete` without
+checking that this worker removed the job (as before fencing) gives 15 jobs applied twice in a run
+of 3,000.

@@ -436,8 +436,9 @@ the address holds (`/alerts?environment=production`).
 **What waits for a person** lists the messages of that environment that need someone now: failed,
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
-it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. A message sent before the upgrade that records whether an
+it. The list is read again every minute, for the messages received in the last 9 days. When there are
+more than it shows, it says so, and each kind has its share: a failure is never hidden behind the
+messages that wait for an acknowledgement. A message sent before the upgrade that records whether an
 interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
 or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ

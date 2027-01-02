@@ -72,7 +72,8 @@ database once by hand, with the password of `.env` (hexadecimal, as `install.sh`
 
 ```sh
 { printf "\\set password '%s'\n" "$(sed -n 's/^SFTPGO_DB_PASSWORD=//p' .env)"; cat <<'SQL'; } |
-create role sftpgo login password :'password';
+create role sftpgo login connection limit 19 password :'password';
+alter role sftpgo set idle_in_transaction_session_timeout = '10min';
 create database sftpgo owner sftpgo;
 revoke all on database sftpgo from public;
 SQL
