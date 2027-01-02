@@ -15,13 +15,22 @@
 
 SET LOCAL ROLE libredi_owner;
 
+-- lint: allow contract-step: no release of the api changes the file, the flow or the partner of a
+-- message it recorded
 REVOKE UPDATE (partner_id, flow_id, file_sha256, file_name) ON api.messages FROM libredi_api;
+-- lint: allow contract-step: no release of the api writes them: the worker's functions do, as the owner
 REVOKE INSERT ON api.interchanges, api.documents, api.message_files FROM libredi_api;
+-- lint: allow contract-step: the same
 REVOKE UPDATE (canonical_sha256) ON api.documents FROM libredi_api;
+-- lint: allow contract-step: the same, with api.allocate_reference
 REVOKE INSERT, UPDATE (prefix, width) ON api.reference_counters FROM libredi_api;
+-- lint: allow contract-step: 1.0.0-rc.1 replaces the first two whole, and changes of the others only
+-- the columns granted in the next two statements
 REVOKE UPDATE ON api.partner_identifiers, api.flow_mappings, api.partners, api.mappings FROM libredi_api;
 GRANT UPDATE (name, active, updated_at) ON api.partners TO libredi_api;
 GRANT UPDATE (name) ON api.mappings TO libredi_api;
+-- lint: allow contract-step: granted again in the next two statements, on the columns that
+-- 1.0.0-rc.1 gives
 REVOKE INSERT ON api.archive_objects, api.audit_log FROM libredi_api;
 GRANT INSERT (sha256, size) ON api.archive_objects TO libredi_api;
 GRANT INSERT (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
@@ -29,7 +38,9 @@ GRANT INSERT (environment_id, actor_kind, actor, action, entity_type, entity_id,
 
 -- The owner is not bound by the policies of its own table: what the schema records is not theirs.
 ALTER TABLE api.audit_log ENABLE ROW LEVEL SECURITY;
+-- lint: allow unchecked-sql: the api reads every entry, as before
 CREATE POLICY audit_log_read ON api.audit_log FOR SELECT TO libredi_api USING (true);
+-- lint: allow unchecked-sql: the api adds any entry but one in the name of a service, which it never did
 CREATE POLICY audit_log_add ON api.audit_log FOR INSERT TO libredi_api
   WITH CHECK (actor_kind <> 'service');
 -- api.replay_message records the author its caller gives: no service asks for a replay. NOT VALID:
