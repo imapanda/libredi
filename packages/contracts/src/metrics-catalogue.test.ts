@@ -120,10 +120,12 @@ describe("contracts/metrics/metrics.json", () => {
     );
     const states = /enum: \[(received, .+)\]/.exec(read("contracts/openapi/api.yaml"))?.[1];
     expect(valuesOf("state")).toEqual(expect.arrayContaining(states?.split(", ") ?? ["none"]));
-    const connectors = ["service/metrics.go", "email/imap.go"]
+    const connectors = ["service/metrics.go", "email/auth.go"]
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
-    for (const code of valuesOf("code")) expect(connectors).toContain(`"${code}"`);
+    const refused = metrics.find(({ name }) => name === "libredi_connector_mails_refused_total");
+    for (const value of [...valuesOf("code"), ...(refused?.values?.["reason"] ?? [])])
+      expect(connectors).toContain(`"${value}"`);
     const limits = /DEFAULT_LIMITS: Limits = \{([^}]+)\}/.exec(
       read("packages/mapping/src/limits.ts"),
     );

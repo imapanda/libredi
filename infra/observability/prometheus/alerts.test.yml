@@ -1060,11 +1060,11 @@ tests:
   - name: a mail in the name of a partner that is not authenticated is told, those of strangers are not
     interval: 1m
     input_series:
-      - series: 'libredi_connector_mails_refused_total{endpoint="mailbox", environment="production", code="SENDER_NOT_AUTHENTICATED", instance="10.0.0.5:9464"}'
+      - series: 'libredi_connector_mails_refused_total{endpoint="mailbox", environment="production", reason="result_fail", instance="10.0.0.5:9464"}'
         values: '0x9 1x30'
-      - series: 'libredi_connector_mails_refused_total{endpoint="other", environment="production", code="SENDER_NOT_AUTHENTICATED", instance="10.0.0.5:9464"}'
+      - series: 'libredi_connector_mails_refused_total{endpoint="other", environment="production", reason="result_fail", instance="10.0.0.5:9464"}'
         values: '0x40'
-      - series: 'libredi_connector_mails_refused_total{endpoint="other", environment="production", code="SENDER_NOT_ALLOWED", instance="10.0.0.5:9464"}'
+      - series: 'libredi_connector_mails_refused_total{endpoint="other", environment="production", reason="sender_not_allowed", instance="10.0.0.5:9464"}'
         values: '0+1x40'
     alert_rule_test:
       - eval_time: 15m

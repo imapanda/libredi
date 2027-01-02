@@ -508,12 +508,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		p.TooLarge, p.Polled = tooLarge, counted.polled
 		p.SetAside = func() { counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, mailSetAside) }
 		counted.mailbox()
-		// The reason is a code; who sent the mail and its id only go to the debug log.
-		p.Rejected = func(reason, from, id string) {
-			counted.inc(func(m *serviceMetrics) *obs.Metric { return m.refused }, reason)
-			s.log.Warn("mail refused", "endpoint", e.Name, "errorCode", reason)
-			s.log.Debug("mail refused", "endpoint", e.Name, "errorCode", reason, "from", from, "mailMessageId", id)
-		}
+		p.Rejected = func(r email.Refusal) { s.mailRefused(counted, r) }
 		if e.IMAP.Authentication() == email.AuthNone {
 			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
 				"its From headers are taken as written", "endpoint", e.Name)
@@ -559,6 +554,16 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		counted.destination()
 	}
 	return nil
+}
+
+// mailRefused logs and counts a mail refused for its sender. The code and the reason are from
+// bounded sets; who sent the mail and its id only go to the debug log.
+func (s *Service) mailRefused(at endpointMetrics, r email.Refusal) {
+	endpoint, reason := at.name, cmp.Or(r.Reason, notAllowed)
+	at.inc(func(m *serviceMetrics) *obs.Metric { return m.refused }, reason)
+	s.log.Warn("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason)
+	s.log.Debug("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason,
+		"from", r.From, "mailMessageId", r.MessageID)
 }
 
 // intakeAnswered counts the files of an endpoint the api did not take for a reason that is not the

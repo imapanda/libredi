@@ -314,7 +314,7 @@ groups:
       - alert: LibrediMailsRefused
         expr: >-
           sum by (endpoint, environment) (
-            increase(libredi_connector_mails_refused_total{code="SENDER_NOT_AUTHENTICATED"}[1d])) > 0
+            increase(libredi_connector_mails_refused_total{reason!="sender_not_allowed"}[1d])) > 0
         labels:
           severity: warning
         annotations:

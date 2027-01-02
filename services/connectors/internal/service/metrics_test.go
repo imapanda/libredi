@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -306,4 +308,29 @@ func TestTheSweepsOfTheGatewayMoveItsTimes(t *testing.T) {
 	none.sweep(sftpgateway.SweepReport{}, sftpgateway.Folders{Listed: 1}, nil, 1, start)
 	none.sweepFailed()
 	none.sweptElsewhere()
+}
+
+// The reasons a refused mail is counted under are those that docs/connectors.md explains.
+func TestTheReasonsOfARefusalAreThoseOfThePage(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "connectors.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, _ := strings.Cut(string(page), "| Reason | The mail |")
+	table, _, _ = strings.Cut(table, "\n\n")
+	var explained []string
+	for line := range strings.Lines(table) {
+		cells := strings.Split(line, "|")
+		if len(cells) < 2 {
+			continue
+		}
+		for _, name := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(cells[1], -1) {
+			explained = append(explained, name[1])
+		}
+	}
+	slices.Sort(explained)
+	counted := slices.Sorted(slices.Values(refusalReasons))
+	if !slices.Equal(explained, counted) {
+		t.Errorf("counted %v, explained %v", counted, explained)
+	}
 }

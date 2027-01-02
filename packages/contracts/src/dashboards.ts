@@ -345,7 +345,7 @@ export const STUCK: Dashboard = dashboard({
         },
         {
           name: "Mails not authenticated",
-          expression: `${inLast("1d", "mails_refused_total", `code="SENDER_NOT_AUTHENTICATED", ${IN}`)} > 0`,
+          expression: `${inLast("1d", "mails_refused_total", `reason!="sender_not_allowed", ${IN}`)} > 0`,
           unit: "short",
         },
       ],

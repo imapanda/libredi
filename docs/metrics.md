@@ -52,7 +52,7 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment` | Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says. | connectors |
 | `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one. | connectors |
 | `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one. | connectors |
-| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` | Mails of a mailbox refused for their sender, by the code of the refusal. | connectors |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` | Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it. | connectors |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` | Polls or scans of an endpoint that failed. | connectors |
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` | How often an endpoint is polled, as configured. | connectors |
 
@@ -165,12 +165,12 @@ is in one (they are in the logs, with the message's id). Each has few values:
 | `route` | 100 at most | The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends. |
 | `status` | 20 at most | The HTTP status answered, or `aborted` when the client left. |
 | `endpoint` | As many as configured | The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both. |
-| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, `SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED` | A code of the connectors: why a file was set aside (the first four), why a mail was refused (the last two). |
+| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL` | Why the connectors set a file aside. |
 | `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
 | `database` | 3 at most | A database of the PostgreSQL of the stack. |
 | `metric` | 60 at most | A metric of this list that had too many label sets. |
 | `limit` | `timeoutMs`, `maxDepth`, `maxSequence`, `maxPadLength`, `maxPictureLength`, `maxStringLength`, `maxValueSize`, `maxNesting`, `maxOutputSize`, `maxFields`, `maxExpressionLength`, `maxMappingLength`, `memoryMb`, `residentMb`, `other` | A limit of a mapping, by its name in the configuration. |
-| `reason` | `idle`, `time`, `memory`, `failed`, `closed` | Why a worker of the translator ended. |
+| `reason` | `sender_not_allowed`, `no_verdict`, `other_server`, `unreadable`, `not_checked`, `ambiguous`, `other_domain`, `no_signature`, `odd_signature`, `several_senders`, `result_none`, `result_fail`, `result_policy`, `result_neutral`, `result_temperror`, `result_permerror`, `result_other`, `idle`, `time`, `memory`, `failed`, `closed` | Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended. |
 
 ## From elsewhere
 

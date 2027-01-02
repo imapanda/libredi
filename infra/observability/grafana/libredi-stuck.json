@@ -355,7 +355,7 @@
           "refId": "C"
         },
         {
-          "expr": "sum by (endpoint, environment) (increase(libredi_connector_mails_refused_total{code=\"SENDER_NOT_AUTHENTICATED\", environment=~\"$environment\"}[1d])) > 0",
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_mails_refused_total{reason!=\"sender_not_allowed\", environment=~\"$environment\"}[1d])) > 0",
           "format": "table",
           "instant": true,
           "range": false,

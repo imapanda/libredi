@@ -186,7 +186,7 @@ minutes, a burst on Monday morning
 - A partner who should have sent something and did not: a silent partner looks like a quiet day.
 - A file whose name does not match the `pattern` of its endpoint, or a mail of a sender who is not
   allowed: left out as configured, and counted for the mails only
-  (`libredi_connector_mails_refused_total`, code `SENDER_NOT_ALLOWED`).
+  (`libredi_connector_mails_refused_total`, reason `sender_not_allowed`).
 - A file that a server lists with another time or size at every poll: it looks as if it were still
   being written.
 
