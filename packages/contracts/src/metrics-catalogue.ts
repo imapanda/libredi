@@ -46,6 +46,7 @@ const SECTIONS: readonly (readonly [string, (metric: CataloguedMetric) => boolea
   ["The SFTP gateway", ({ name }) => name.startsWith("libredi_sftp_gateway_")],
   ["In-app alerts", ({ name }) => name.startsWith("libredi_alert")],
   ["The synthetic probe", ({ name }) => name.startsWith("libredi_probe_")],
+  ["The translator", ({ name }) => name.startsWith("libredi_translator_")],
   ["PostgreSQL", ({ name }) => name.startsWith("libredi_postgres_")],
   ["Storage and backups", ({ name }) => /^libredi_(storage|backup)_/.test(name)],
   ["Every service", () => true],

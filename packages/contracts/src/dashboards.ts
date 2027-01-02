@@ -756,6 +756,38 @@ export const SERVICES: Dashboard = dashboard({
       ],
       { w: 12, unit: "s" },
     ),
+    row("The translator"),
+    graph(
+      "Documents that wait for their turn",
+      "Every worker of every replica is busy: when it lasts, add replicas.",
+      [
+        ["sum(libredi_translator_documents_waiting)", "waiting"],
+        ['sum(libredi_translator_workers{state="busy"})', "busy workers"],
+        ["sum(libredi_translator_workers_max)", "workers at most"],
+      ],
+      { w: 8, unit: "short" },
+    ),
+    graph(
+      "Wait and time of a document, 95th percentile",
+      "For its turn, then in a worker.",
+      [
+        [
+          "histogram_quantile(0.95, sum by (le) (rate(libredi_translator_wait_seconds_bucket[10m])))",
+          "wait",
+        ],
+        [
+          "histogram_quantile(0.95, sum by (le) (rate(libredi_translator_run_seconds_bucket[10m])))",
+          "in a worker",
+        ],
+      ],
+      { w: 8, unit: "s" },
+    ),
+    graph(
+      "Documents stopped by a limit, per hour",
+      "By limit: the mapping of the message that failed asks too much, or is wrong.",
+      [["sum by (limit) (increase(libredi_translator_limits_reached_total[1h])) > 0", "{{limit}}"]],
+      { w: 8, unit: "short", empty: "None" },
+    ),
     row("Resources"),
     graph(
       "CPU",

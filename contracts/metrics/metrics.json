@@ -20,9 +20,11 @@
         "idle in transaction",
         "idle in transaction (aborted)",
         "fastpath function call",
-        "disabled"
+        "disabled",
+        "busy",
+        "stopping"
       ],
-      "means": "The state of a message, from received to failed; for libredi_postgres_connections, the state of a session of PostgreSQL, from active to disabled."
+      "means": "The state of a message, from received to failed; for libredi_postgres_connections, that of a session of PostgreSQL, from active to disabled; for libredi_translator_workers, that of a worker (busy, idle, stopping)."
     },
     "queue": {
       "values": [
@@ -104,6 +106,30 @@
     "metric": {
       "most": 60,
       "means": "A metric of this list that had too many label sets."
+    },
+    "limit": {
+      "values": [
+        "timeoutMs",
+        "maxDepth",
+        "maxSequence",
+        "maxPadLength",
+        "maxPictureLength",
+        "maxStringLength",
+        "maxValueSize",
+        "maxNesting",
+        "maxOutputSize",
+        "maxFields",
+        "maxExpressionLength",
+        "maxMappingLength",
+        "memoryMb",
+        "residentMb",
+        "other"
+      ],
+      "means": "A limit of a mapping, by its name in the configuration."
+    },
+    "reason": {
+      "values": ["idle", "time", "memory", "failed", "closed"],
+      "means": "Why a worker of the translator ended."
     }
   },
   "metrics": [
@@ -643,6 +669,58 @@
       "help": "Files (inodes) used on the file system of a volume of Libredi.",
       "labels": ["volume"],
       "from": ["scripts/check-storage.sh"]
+    },
+    {
+      "name": "libredi_translator_documents_waiting",
+      "type": "gauge",
+      "help": "Documents that wait for their turn.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_limits_reached_total",
+      "type": "counter",
+      "help": "Documents stopped by a limit, by the name of the limit.",
+      "labels": ["limit"],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_run_seconds",
+      "type": "histogram",
+      "help": "Time a document was in the pool of workers, whether it was mapped or not.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_wait_seconds",
+      "type": "histogram",
+      "help": "Time a document waited for its turn.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_workers",
+      "type": "gauge",
+      "help": "Workers of this replica, by state: busy with a document, idle, or stopping.",
+      "labels": ["state"],
+      "values": {
+        "state": ["busy", "idle", "stopping"]
+      },
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_workers_ended_total",
+      "type": "counter",
+      "help": "Workers that ended: idle for a while, stopped for their time or their memory, failed by themselves, or closed with the service.",
+      "labels": ["reason"],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_workers_max",
+      "type": "gauge",
+      "help": "Workers this replica may run at once.",
+      "labels": [],
+      "from": ["translator"]
     },
     {
       "name": "nodejs_eventloop_lag_seconds",

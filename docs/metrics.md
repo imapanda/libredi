@@ -85,6 +85,18 @@ checked against it. Durations are in seconds, sizes in bytes, times in Unix seco
 | `libredi_probe_last_success_timestamp_seconds` | gauge | none | When a probe was last delivered in time. | `probe.sh` |
 | `libredi_probe_success` | gauge | none | 1 when the last probe was delivered in time, 0 otherwise. | `probe.sh` |
 
+## The translator
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_translator_documents_waiting` | gauge | none | Documents that wait for their turn. | translator |
+| `libredi_translator_limits_reached_total` | counter | `limit` | Documents stopped by a limit, by the name of the limit. | translator |
+| `libredi_translator_run_seconds` | histogram | none | Time a document was in the pool of workers, whether it was mapped or not. | translator |
+| `libredi_translator_wait_seconds` | histogram | none | Time a document waited for its turn. | translator |
+| `libredi_translator_workers` | gauge | `state` | Workers of this replica, by state: busy with a document, idle, or stopping. | translator |
+| `libredi_translator_workers_ended_total` | counter | `reason` | Workers that ended: idle for a while, stopped for their time or their memory, failed by themselves, or closed with the service. | translator |
+| `libredi_translator_workers_max` | gauge | none | Workers this replica may run at once. | translator |
+
 ## PostgreSQL
 
 | Metric | Type | Labels | Meaning | From |
@@ -144,7 +156,7 @@ one (they are in the logs, with the message's id). Each has few values:
 | Label | Values | Meaning |
 | --- | --- | --- |
 | `environment` | `test`, `production` | The environment of the message, the endpoint or the sweep. |
-| `state` | `received`, `parsed`, `validated`, `mapped`, `delivered`, `acknowledged`, `duplicate`, `failed`, `active`, `idle`, `idle in transaction`, `idle in transaction (aborted)`, `fastpath function call`, `disabled` | The state of a message, from received to failed; for libredi_postgres_connections, the state of a session of PostgreSQL, from active to disabled. |
+| `state` | `received`, `parsed`, `validated`, `mapped`, `delivered`, `acknowledged`, `duplicate`, `failed`, `active`, `idle`, `idle in transaction`, `idle in transaction (aborted)`, `fastpath function call`, `disabled`, `busy`, `stopping` | The state of a message, from received to failed; for libredi_postgres_connections, that of a session of PostgreSQL, from active to disabled; for libredi_translator_workers, that of a worker (busy, idle, stopping). |
 | `queue` | `messages`, `messages_dlq`, `worker_events`, `worker_events_dlq`, `connectors_deliver`, `connectors_deliver_dlq`, `worker_schedules`, `worker_schedules_dlq`, `worker_retention`, `worker_retention_dlq` | A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue. |
 | `type` | `message.parse`, `message.map`, `message.render`, `contrl.receive`, `transport.deliver`, `transport.result`, `alerts.sweep`, `retention.sweep`, `unknown` | The type of a job, one that the code declares; `unknown` for a job that could not be read. |
 | `outcome` | `succeeded`, `retried`, `deferred`, `dead_lettered`, `sent`, `failed`, `recorded`, `rejected` | What became of a job, an alert or a file, as the metric's help says. |
@@ -156,6 +168,8 @@ one (they are in the logs, with the message's id). Each has few values:
 | `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
 | `database` | 3 at most | A database of the PostgreSQL of the stack. |
 | `metric` | 60 at most | A metric of this list that had too many label sets. |
+| `limit` | `timeoutMs`, `maxDepth`, `maxSequence`, `maxPadLength`, `maxPictureLength`, `maxStringLength`, `maxValueSize`, `maxNesting`, `maxOutputSize`, `maxFields`, `maxExpressionLength`, `maxMappingLength`, `memoryMb`, `residentMb`, `other` | A limit of a mapping, by its name in the configuration. |
+| `reason` | `idle`, `time`, `memory`, `failed`, `closed` | Why a worker of the translator ended. |
 
 ## From elsewhere
 

@@ -586,7 +586,7 @@
     },
     {
       "type": "row",
-      "title": "Resources",
+      "title": "The translator",
       "id": 12,
       "collapsed": false,
       "gridPos": {
@@ -599,9 +599,199 @@
     },
     {
       "type": "timeseries",
+      "title": "Documents that wait for their turn",
+      "description": "Every worker of every replica is busy: when it lasts, add replicas.",
+      "id": 13,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "no data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(libredi_translator_documents_waiting)",
+          "legendFormat": "waiting",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        },
+        {
+          "expr": "sum(libredi_translator_workers{state=\"busy\"})",
+          "legendFormat": "busy workers",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
+        },
+        {
+          "expr": "sum(libredi_translator_workers_max)",
+          "legendFormat": "workers at most",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Wait and time of a document, 95th percentile",
+      "description": "For its turn, then in a worker.",
+      "id": 14,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "no data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(libredi_translator_wait_seconds_bucket[10m])))",
+          "legendFormat": "wait",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(libredi_translator_run_seconds_bucket[10m])))",
+          "legendFormat": "in a worker",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Documents stopped by a limit, per hour",
+      "description": "By limit: the mapping of the message that failed asks too much, or is wrong.",
+      "id": 15,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "None",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (limit) (increase(libredi_translator_limits_reached_total[1h])) > 0",
+          "legendFormat": "{{limit}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Resources",
+      "id": 16,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
       "title": "CPU",
       "description": "CPU time per second of each replica: 1 is one core in full use.",
-      "id": 13,
+      "id": 17,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -610,7 +800,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 24
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
@@ -651,7 +841,7 @@
       "type": "timeseries",
       "title": "Memory",
       "description": "Resident memory of each replica.",
-      "id": 14,
+      "id": 18,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -660,7 +850,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 24
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
@@ -701,7 +891,7 @@
       "type": "timeseries",
       "title": "Heap",
       "description": "In use, by replica: a heap that only grows is a leak. Of Node.js, and of the connectors' Go.",
-      "id": 15,
+      "id": 19,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -710,7 +900,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 24
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
@@ -760,7 +950,7 @@
       "type": "timeseries",
       "title": "Event loop lag, 99th percentile",
       "description": "A lag that grows means a replica is overloaded.",
-      "id": 16,
+      "id": 20,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -769,7 +959,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 24
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
@@ -809,13 +999,13 @@
     {
       "type": "row",
       "title": "What watches",
-      "id": 17,
+      "id": 21,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 32
+        "y": 41
       },
       "panels": []
     },
@@ -823,7 +1013,7 @@
       "type": "timeseries",
       "title": "Spans per minute",
       "description": "Sent to the collector, and lost (an export that failed or a full queue).",
-      "id": 18,
+      "id": 22,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -832,7 +1022,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 42
       },
       "fieldConfig": {
         "defaults": {
@@ -882,7 +1072,7 @@
       "type": "timeseries",
       "title": "Figures not recorded, last hour",
       "description": "By metric: it has too many label sets, and a part of what happens is not in it.",
-      "id": 19,
+      "id": 23,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -891,7 +1081,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 42
       },
       "fieldConfig": {
         "defaults": {

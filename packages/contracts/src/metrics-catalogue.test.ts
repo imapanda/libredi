@@ -124,6 +124,15 @@ describe("contracts/metrics/metrics.json", () => {
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
     for (const code of valuesOf("code")) expect(connectors).toContain(`"${code}"`);
+    const limits = /DEFAULT_LIMITS: Limits = \{([^}]+)\}/.exec(
+      read("packages/mapping/src/limits.ts"),
+    );
+    expect(valuesOf("limit")).toEqual([
+      ...[...(limits?.[1] ?? "").matchAll(/^\s+(\w+):/gm)].map((match) => match[1]),
+      "memoryMb",
+      "residentMb",
+      "other",
+    ]);
     // The values of a label in one metric are some of its own, and all of them are in one.
     const by = new Map<string, Set<string>>();
     for (const { name, labels: of, values = {} } of metrics) {
