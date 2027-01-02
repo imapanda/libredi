@@ -72,7 +72,13 @@ files it saw; another takes the endpoint over when it does not come:
   noticed in about a minute.
 - **The intake asked to wait** (a partner over its quota): every replica leaves the endpoint alone
   until then. A replica that starts asks again within an interval, so a restart after a limit was
-  raised does not wait for the next day.
+  raised does not wait for the next day, and the others follow within an interval too.
+- **PostgreSQL restarts:** the polls under way end, and those due meanwhile are tried again after a
+  tenth of the interval, 30 seconds at least.
+
+A restart does not poll at once: the turn of the last poll holds, and a container made again is a
+new replica. After a change of `connectors.json`, an endpoint is polled within its interval and 30
+seconds. The table says when:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT key, replica, ran_at, next_at FROM connectors.turns ORDER BY next_at;"

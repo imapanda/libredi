@@ -280,6 +280,9 @@ describe("a file of many orders", () => {
       try {
         let held = 0;
         const sampling = setInterval(() => {
+          // Twice: the bytes of what a collection finds dead are freed on another thread, and counted
+          // as gone at the next one. On a busy machine, one alone gives up to twice what is held.
+          globalThis.gc();
           globalThis.gc();
           held = Math.max(held, process.memoryUsage().arrayBuffers);
         }, 250);
@@ -314,7 +317,7 @@ describe("a file of many orders", () => {
     const { bytes, held, transitions } = await inSmallHeap(9_999, 15, 128);
     expect(transitions).toEqual(DONE);
     expect(bytes).toBeGreaterThan(7_000_000);
-    // Besides the heap, the file (twice here, as the test holds it too) and little else: 2.3 times
+    // Besides the heap, the file (twice here, as the test holds it too) and little else: 2.1 times
     // its size at most, where the bytes of its documents would make it 5.
     expect(held).toBeLessThan(3.5 * bytes);
   }, 180_000);

@@ -135,6 +135,8 @@ export type MappingRun =
         readonly code: string;
         readonly field: string | null;
         readonly message: string;
+        /** The limit that the run reached, by its name, when that is why it stopped. */
+        readonly limit?: string;
       };
     };
 
@@ -318,9 +320,10 @@ export class PooledFixtureRunner implements FixtureRunner {
       return { ok: true, output };
     } catch (error) {
       if (!(error instanceof MappingError)) throw error;
+      const { code, field, message, limit } = error;
       return {
         ok: false,
-        error: { code: error.code, field: error.field, message: error.message },
+        error: { code, field, message, ...(limit === undefined ? {} : { limit }) },
       };
     } finally {
       this.#pending -= 1;
