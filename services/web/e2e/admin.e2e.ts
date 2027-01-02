@@ -18,6 +18,7 @@ const GUIDE_ENDPOINT = `guide-pickup-${RUN}`;
 const GUIDE_GLN = `952${String(Date.now()).slice(-10)}`;
 const TOKEN = `browser spec ${RUN}`;
 const FLOW = `Invoices of the second retailer ${RUN}`;
+const INVOICES = `erp-invoices-${RUN}`;
 
 /**
  * Shows the guide as on an empty installation: the lists of test have only what this test makes,
@@ -58,6 +59,17 @@ async function asEmptyInstallation(page: Page) {
   await page.route("**/api/messages?*", keep(mine));
 }
 
+/** Creates an endpoint on the page of the endpoints. */
+async function createEndpoint(page: Page, name: string, kind: string, partner: string) {
+  await page.getByRole("button", { name: "New endpoint" }).click();
+  const form = page.getByRole("form", { name: "New endpoint" });
+  await form.getByLabel("Name", { exact: true }).fill(name);
+  await form.getByLabel("Kind").selectOption({ label: kind });
+  await form.getByLabel("Partner", { exact: true }).selectOption({ label: partner });
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(`The endpoint “${name}” is saved.`)).toBeFocused();
+}
+
 test("the first-run guide takes an empty installation to a delivered message", async ({ page }) => {
   test.setTimeout(180_000);
   await asEmptyInstallation(page);
@@ -73,13 +85,7 @@ test("the first-run guide takes an empty installation to a delivered message", a
   await expect(step.getByRole("heading", { name: "An endpoint" })).toBeFocused();
 
   await step.getByRole("link", { name: "Add an endpoint" }).click();
-  await page.getByRole("button", { name: "New endpoint" }).click();
-  const form = page.getByRole("form", { name: "New endpoint" });
-  await form.getByLabel("Name", { exact: true }).fill(GUIDE_ENDPOINT);
-  await form.getByLabel("Kind").selectOption({ label: "SFTP folder (partner pushes)" });
-  await form.getByLabel("Partner", { exact: true }).selectOption({ label: GUIDE_PARTNER });
-  await form.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText(`The endpoint “${GUIDE_ENDPOINT}” is saved.`)).toBeFocused();
+  await createEndpoint(page, GUIDE_ENDPOINT, "SFTP folder (partner pushes)", GUIDE_PARTNER);
 
   await openPage(page, "Dashboard");
   await expect(step.getByRole("heading", { name: "A flow from an example" })).toBeVisible();
@@ -99,13 +105,16 @@ test("the first-run guide takes an empty installation to a delivered message", a
   await step.getByRole("link", { name: "Review and promote" }).click();
   // Production has the ERP's endpoint, not the partner's: the checks say what to create there.
   await expect(
-    page.getByText(`Production has no endpoint named "${GUIDE_ENDPOINT}": create it there first.`),
+    page.getByText(`Production has no endpoint named "${GUIDE_ENDPOINT}": create it there first`),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Promote to production" })).toBeDisabled();
   await expectNoViolation(page, "the promotion of a flow");
 });
 
 test("a flow is created with what the worker needs, and changed", async ({ page }) => {
+  // A file of the ERP does not say which flow it is for: each outbound flow has its own source.
+  await openPage(page, "Endpoints");
+  await createEndpoint(page, INVOICES, "Local folder", "The ERP");
   await openPage(page, "Flows");
   await page.getByRole("button", { name: "New flow" }).click();
   const form = page.getByRole("form", { name: "New flow" });
@@ -116,8 +125,8 @@ test("a flow is created with what the worker needs, and changed", async ({ page 
   await form.getByLabel("Direction").selectOption({ label: "Outbound" });
   await form.getByLabel("Message type").fill("INVOIC");
   await form.getByLabel("Association code (optional)").fill(RUN.toUpperCase());
-  await form.getByLabel("Source endpoint").selectOption({ label: "erp-despatch" });
-  await form.getByLabel("Destination endpoint").selectOption({ label: "partner-in" });
+  await form.getByLabel("Source endpoint").selectOption({ label: INVOICES });
+  await form.getByLabel("Destination endpoint").selectOption({ label: "globex-sftp" });
   const mapping = (number: number) =>
     form
       .getByRole("group", { name: `Mapping ${number}` })
