@@ -466,7 +466,7 @@ polled every five minutes is, whatever the number of replicas
 turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
 PostgreSQL frees with the connection of a replica that dies.
 
-### The certificates of the AS2 gateway ([`0999`](migrations/0999_as2.sql))
+### The certificates of the AS2 gateway ([`0053`](migrations/0053_as2.sql))
 
 `api.as2_certificates` holds the certificates of each AS2 identifier of each environment, ours with
 their private key, sealed ([contracts/secrets](../../contracts/secrets/README.md)). Two at most for

@@ -355,7 +355,7 @@ earlier version gives the versions in jsonb's order, so the command, which compa
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
 
-### AS2 endpoints (migration 0999)
+### AS2 endpoints (migration 0053)
 
 An endpoint of kind `as2` could be created before there was a gateway, and did nothing. Now:
 

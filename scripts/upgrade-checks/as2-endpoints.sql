@@ -1,6 +1,6 @@
 -- Title: AS2 endpoints in use that have the same two identifiers, which stop the upgrade
 --
--- From migration 0999 on, AS2 endpoints exchange messages, and a message names its two identifiers
+-- From migration 0053 on, AS2 endpoints exchange messages, and a message names its two identifiers
 -- and nothing else: two endpoints in use never have the same pair, either way round, in one
 -- environment or in two. Endpoints of this kind could be created before, and did nothing. The
 -- migration stops when it finds such a pair; this names them before the upgrade, on the database of
