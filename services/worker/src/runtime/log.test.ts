@@ -58,6 +58,30 @@ describe("the worker's log lines", () => {
     ]);
   });
 
+  it("say when what a job given up should have recorded was not, by the kind of error only", () => {
+    const entries = outcomeEntries("messages", {
+      ...dead,
+      messageId: "0190c2a4-7b2e-7c3d-8e4f-000000000001",
+      hookFailed: { errorName: "DatabaseError", errorCode: "23514", error: "price 12.50" },
+    });
+    const shown = entries.filter((entry) => entry["level"] !== "debug");
+    expect(shown).toMatchObject([
+      { level: "error", msg: "job", msgId: "7", errorName: "MappingFailed" },
+      {
+        level: "error",
+        msg: "a job given up is not recorded on its message",
+        queue: "messages",
+        msgId: "7",
+        // The message that stays as it was: what a person looks for.
+        messageId: "0190c2a4-7b2e-7c3d-8e4f-000000000001",
+        errorName: "DatabaseError",
+        errorCode: "23514",
+      },
+    ]);
+    expect(JSON.stringify(shown)).not.toMatch(QUOTED);
+    expect(shown[0]).not.toHaveProperty("hookFailed");
+  });
+
   it("are written from the level of LOG_LEVEL up, info by default", () => {
     const lines: Record<string, unknown>[] = [];
     const write = (entry: Record<string, unknown>) => lines.push(entry);
