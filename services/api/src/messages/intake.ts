@@ -29,6 +29,7 @@ import {
   needsNoFlow,
   ReplayRefused,
   type ReplayVersion,
+  type ResendOutcome,
   type StateCount,
   type StoredMessage,
   type TakenOver,
@@ -942,6 +943,11 @@ export class IntakeService {
     return this.#messages.history(id);
   }
 
+  /** Sends again a CONTRL of ours whose delivery was given up: the same file, never a new one. */
+  resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome> {
+    return this.#messages.resendAcknowledgement(environment, id, sha256);
+  }
+
   /**
    * A file of a message, from the archive: a form of one of its documents, or a file of one of its
    * outputs, with the name it is downloaded under. Undefined when the message has no such file:
@@ -974,6 +980,9 @@ function fileNameIn(history: MessageHistory, id: string, sha256: string): string
   for (const output of history.outputs) {
     const file = output.files.find((candidate) => candidate.sha256 === sha256);
     if (file !== undefined) return file.fileName;
+  }
+  for (const { direction, position, file } of history.acknowledgements.items) {
+    if (file.sha256 === sha256) return file.fileName ?? `${id}-${position}.${direction}.contrl.edi`;
   }
   return undefined;
 }

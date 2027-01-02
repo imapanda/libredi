@@ -2,9 +2,11 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { useSession } from "../../session.tsx";
+import { useFormGuard } from "../../unsaved.ts";
 
 type Settings = Components["schemas"]["AlertSettingsView"];
 type Update = Components["schemas"]["AlertSettingsUpdate"];
@@ -82,11 +84,14 @@ export function AlertSettingsForm({
     ),
   );
 
+  const held = { failed, stuck, acknowledgement, consoleUrl, channels };
+  const keep = useFormGuard(held);
+
   const save = useMutation({
     mutationFn: () =>
       api.saveAlertSettings({
         params: { environment },
-        body: toUpdate({ failed, stuck, acknowledgement, consoleUrl, channels }),
+        body: toUpdate(held),
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["alert-settings", environment], data);
@@ -127,7 +132,7 @@ export function AlertSettingsForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSaved(false);
-    save.mutate();
+    save.mutate(undefined, { onSuccess: () => keep(held) });
   };
 
   return (
@@ -257,6 +262,7 @@ export function AlertSettingsForm({
           <button
             ref={addEmail}
             type="button"
+            className="secondary"
             disabled={channels.length >= 10}
             onClick={() => {
               setChannels((current) => [...current, { type: "email", to: "", endpoint: "" }]);
@@ -267,6 +273,7 @@ export function AlertSettingsForm({
           </button>
           <button
             type="button"
+            className="secondary"
             disabled={channels.length >= 10}
             onClick={() => {
               setChannels((current) => [...current, { type: "webhook", url: "", endpoint: "" }]);
@@ -284,17 +291,17 @@ export function AlertSettingsForm({
         {test.isSuccess && <p>{t("alerts.testSent", { channels: String(test.data.channels) })}</p>}
       </div>
       <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button
-          type="button"
-          disabled={test.isPending || savedChannels === 0}
+        <BusyButton type="submit" busy={save.isPending}>
+          {t(save.isPending ? "form.saving" : "form.save")}
+        </BusyButton>
+        <BusyButton
+          busy={test.isPending}
+          disabled={savedChannels === 0}
           aria-describedby={`${id}-test`}
           onClick={() => test.mutate()}
         >
           {t("alerts.test")}
-        </button>
+        </BusyButton>
       </div>
       <p className="hint" id={`${id}-test`}>
         {t(savedChannels === 0 ? "alerts.testNeedsSaved" : "alerts.testHint")}

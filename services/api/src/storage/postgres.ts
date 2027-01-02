@@ -42,8 +42,10 @@ import {
   REPLAYABLE_STATES,
   type ReplayRecord,
   ReplayRefused,
+  type ResendOutcome,
   SameFile,
   type StateCount,
+  type StoredAcknowledgement,
   type StoredIssue,
   type StoredMessage,
   type StoredOutput,
@@ -642,10 +644,22 @@ export class PgMessageRepository implements MessageRepository {
     };
   }
 
+  async resendAcknowledgement(
+    environment: string,
+    id: string,
+    sha256: string,
+  ): Promise<ResendOutcome> {
+    const { rows } = await this.#pool.query<{ outcome: ResendOutcome }>(
+      "SELECT api.resend_acknowledgement($1, $2, $3) AS outcome",
+      [environment, id, sha256],
+    );
+    return rows[0]?.outcome ?? "unknown";
+  }
+
   /**
    * Reads what the worker recorded of a message (#122): api.transitions, the error of
    * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages
-   * that replay it. Five small queries on the indexes of message_id, none of them a scan.
+   * that replay it, and its acknowledgements (migration 0038). Small queries on the indexes of message_id, none of them a scan.
    */
   async history(id: string): Promise<MessageHistory | undefined> {
     const [message] = (
@@ -714,6 +728,44 @@ export class PgMessageRepository implements MessageRepository {
           JOIN api.archive_objects a ON a.sha256 = f.sha256
           WHERE o.message_id = $1 ORDER BY o.version, f.file_name LIMIT $2`,
         [id, HISTORY_LIMITS.outputFiles],
+      )
+    ).rows;
+    const acknowledgements = (
+      await this.#pool.query<{
+        role: string;
+        position: number;
+        interchange_reference: string;
+        outcome: StoredAcknowledgement["outcome"];
+        at: Date;
+        file_name: string | null;
+        sha256: string;
+        size: string;
+        control_reference: string | null;
+        delivered_at: Date | null;
+        failed_at: Date | null;
+        error: unknown;
+        contrl_message_id: string | null;
+        applied: boolean | null;
+        count: string;
+      }>(
+        `SELECT count(*) OVER () AS count, a.role, a.position, a.interchange_reference, a.outcome, a.at, f.file_name,
+            encode(a.sha256, 'hex') AS sha256, o.size::text AS size, a.control_reference,
+            a.delivered_at, a.failed_at, a.error, a.contrl_message_id, a.applied
+          FROM api.acknowledgements a
+          JOIN api.message_files f
+            ON f.message_id = a.message_id AND f.role = a.role AND f.sha256 = a.sha256
+          JOIN api.archive_objects o ON o.sha256 = a.sha256
+          WHERE a.message_id = $1 ORDER BY a.id DESC LIMIT $2`,
+        [id, HISTORY_LIMITS.acknowledgements],
+      )
+    ).rows.reverse();
+    // What was sent last: an outbound message is known by its last interchange.
+    const [sent] = (
+      await this.#pool.query<{ requested: boolean | null; awaited_since: Date | null }>(
+        `SELECT acknowledgement_requested AS requested, acknowledgement_awaited_since AS awaited_since
+          FROM api.interchanges WHERE message_id = $1 AND direction = 'outbound'
+          ORDER BY position DESC LIMIT 1`,
+        [id],
       )
     ).rows;
     const replays = (
@@ -851,6 +903,25 @@ export class PgMessageRepository implements MessageRepository {
         message.replay_of === null && message.replay_ids === null
           ? null
           : named(message.replay_ids),
+      acknowledgements: {
+        requested: sent?.requested ?? null,
+        awaitedSince: dateOrNull(sent?.awaited_since),
+        count: Number(acknowledgements[0]?.count ?? 0),
+        items: acknowledgements.map((row) => ({
+          direction: row.role === "acknowledgement-sent" ? "sent" : "received",
+          position: row.position,
+          interchange: row.interchange_reference,
+          outcome: row.outcome,
+          at: new Date(row.at),
+          file: { fileName: row.file_name, sha256: row.sha256, size: Number(row.size) },
+          reference: row.control_reference,
+          deliveredAt: dateOrNull(row.delivered_at),
+          failedAt: dateOrNull(row.failed_at),
+          error: codeAndMessage(row.error),
+          messageId: row.contrl_message_id,
+          applied: row.applied,
+        })),
+      },
       ...(truncated
         ? {
             processedWith:
@@ -890,6 +961,9 @@ const text = (value: unknown): string | null => (typeof value === "string" ? val
 
 const count = (value: unknown, min: number): number | null =>
   Number.isSafeInteger(value) && (value as number) >= min ? (value as number) : null;
+
+const dateOrNull = (value: Date | null | undefined): Date | null =>
+  value === null || value === undefined ? null : new Date(value);
 
 function codeAndMessage(value: unknown): { code: string; message: string } | null {
   const object = jsonObject(value);

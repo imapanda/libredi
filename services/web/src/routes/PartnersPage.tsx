@@ -1,15 +1,19 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { changesOf } from "../changes.ts";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
+import { useFormGuard } from "../unsaved.ts";
 import { PartnerNumbering } from "./PartnerNumbering.tsx";
 
 type Partner = Components["schemas"]["Partner"];
@@ -22,6 +26,10 @@ const SCHEMES: readonly Identifier["scheme"][] = [
   "x12",
   "other",
 ];
+
+/** What the filter of the list looks in: the name, the id and the identifiers. */
+const partnerText = ({ id, name, identifiers }: Partner) =>
+  [name, id, ...identifiers.map(({ value }) => value)].join(" ");
 
 /** Checks the console can make before the api does: the format of the well-known identifiers. */
 export function identifierProblem(
@@ -46,6 +54,15 @@ export function PartnersPage() {
     queryFn: () => api.listPartners({ params: { environment } }),
   });
   const [editing, setEditing] = useState<Partner | "new" | undefined>();
+  const [saved, setSaved] = useState<string | undefined>();
+  const id = useId();
+  const focusNext = useFocusNext();
+  const edit = (what: Partner | "new") => {
+    setSaved(undefined);
+    setEditing(what);
+  };
+
+  const { lines, filter, more, countId } = useListFilter(partners.data?.items, partnerText);
 
   return (
     <section>
@@ -54,12 +71,13 @@ export function PartnersPage() {
         value={environment}
         onChange={(value) => {
           setEditing(undefined);
+          setSaved(undefined);
           setEnvironment(value);
         }}
       />
       <p className="hint">{t("partners.environmentHint")}</p>
       {admin && editing === undefined && (
-        <button type="button" onClick={() => setEditing("new")}>
+        <button type="button" id={`${id}-new`} onClick={() => edit("new")}>
           {t("partners.new")}
         </button>
       )}
@@ -68,59 +86,92 @@ export function PartnersPage() {
           key={editing === "new" ? "new" : editing.id}
           environment={environment}
           partner={editing === "new" ? undefined : editing}
-          onDone={() => setEditing(undefined)}
+          onSaved={(name) => {
+            setEditing(undefined);
+            setSaved(t("form.saved", { name }));
+            focusNext(`${id}-saved`);
+          }}
+          onCancel={() => {
+            setEditing(undefined);
+            // A line the filter no longer shows has no button: then what it found.
+            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`, countId);
+          }}
         />
       )}
       {admin && editing !== undefined && editing !== "new" && (
-        <PartnerNumbering key={editing.id} environment={environment} partner={editing} />
+        // A key of its own: with that of the form beside it, React keeps one of the two on the page.
+        <PartnerNumbering
+          key={`numbers-${editing.id}`}
+          environment={environment}
+          partner={editing}
+        />
       )}
+      {saved !== undefined && (
+        <p id={`${id}-saved`} tabIndex={-1}>
+          {saved}
+        </p>
+      )}
+      <StaleNotice query={partners} />
       {partners.isPending ? (
         <p role="status">{t("partners.loading")}</p>
-      ) : partners.isError ? (
+      ) : partners.data === undefined ? (
         <ProblemMessage error={partners.error} message="partners.error" />
       ) : partners.data.items.length === 0 ? (
         <p>{t("partners.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("partners.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("partners.column.name")}</th>
-              <th scope="col">{t("partners.column.identifiers")}</th>
-              <th scope="col">{t("partners.column.status")}</th>
-              {admin && <th scope="col">{t("partners.column.actions")}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {partners.data.items.map((partner) => (
-              <tr key={partner.id}>
-                <th scope="row">{partner.name}</th>
-                <td>
-                  <ul className="plain">
-                    {partner.identifiers.map((identifier) => (
-                      <li key={`${identifier.scheme}-${identifier.qualifier}-${identifier.value}`}>
-                        {t(`partners.scheme.${identifier.scheme}`)} {identifier.qualifier}{" "}
-                        <code>{identifier.value}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </td>
-                <td>{t(partner.active ? "partners.active" : "partners.inactive")}</td>
-                {admin && (
-                  <td>
-                    <button
-                      type="button"
-                      aria-label={t("partners.editLabel", { name: partner.name })}
-                      onClick={() => setEditing(partner)}
-                    >
-                      {t("partners.edit")}
-                    </button>
-                  </td>
-                )}
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("partners.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("partners.column.name")}</th>
+                <th scope="col">{t("column.id")}</th>
+                <th scope="col">{t("partners.column.identifiers")}</th>
+                <th scope="col">{t("partners.column.status")}</th>
+                {admin && <th scope="col">{t("partners.column.actions")}</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {lines.map((partner) => (
+                <tr key={partner.id}>
+                  <th scope="row">{partner.name}</th>
+                  <td>
+                    <code>{partner.id}</code>
+                  </td>
+                  <td>
+                    <ul className="plain">
+                      {partner.identifiers.map((identifier) => (
+                        <li
+                          key={`${identifier.scheme}-${identifier.qualifier}-${identifier.value}`}
+                        >
+                          {t(`partners.scheme.${identifier.scheme}`)} {identifier.qualifier}{" "}
+                          <code>{identifier.value}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </td>
+                  <td>{t(partner.active ? "partners.active" : "partners.inactive")}</td>
+                  {admin && (
+                    <td>
+                      <button
+                        type="button"
+                        id={`${id}-${partner.id}`}
+                        aria-label={t("partners.editLabel", { name: partner.name })}
+                        // A form being filled is not thrown away by a click in the list.
+                        disabled={editing !== undefined}
+                        onClick={() => edit(partner)}
+                      >
+                        {t("partners.edit")}
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
     </section>
   );
@@ -129,32 +180,44 @@ export function PartnersPage() {
 function PartnerForm({
   environment,
   partner,
-  onDone,
+  onSaved,
+  onCancel,
 }: {
   environment: EnvironmentKey;
   partner: Partner | undefined;
-  onDone: () => void;
+  onSaved: (name: string) => void;
+  onCancel: () => void;
 }) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  const focusNext = useFocusNext();
+  // The form opens on its heading, so that a keyboard or screen reader user lands in it.
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const [name, setName] = useState(partner?.name ?? "");
   const [active, setActive] = useState(partner?.active ?? true);
   const [identifiers, setIdentifiers] = useState<Identifier[]>(partner?.identifiers ?? []);
   const [invalid, setInvalid] = useState<ReturnType<typeof identifierProblem>>();
 
+  const held = { name, active, identifiers };
+  const keep = useFormGuard(held);
+
   const save = useMutation({
-    mutationFn: () =>
-      partner === undefined
-        ? api.createPartner({ params: { environment }, body: { name: name.trim(), identifiers } })
-        : api.updatePartner({
-            params: { environment, id: partner.id },
-            body: { name: name.trim(), active, identifiers },
-          }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["partners"] });
-      onDone();
+    mutationFn: async () => {
+      if (partner === undefined) {
+        return api.createPartner({
+          params: { environment },
+          body: { name: name.trim(), identifiers },
+        });
+      }
+      const body = changesOf(partner, { name: name.trim(), active, identifiers });
+      if (body === undefined) return partner;
+      return api.updatePartner({ params: { environment, id: partner.id }, body });
+    },
+    onSuccess: () => {
+      keep(held);
+      return queryClient.invalidateQueries({ queryKey: ["partners"] });
     },
   });
 
@@ -167,12 +230,15 @@ function PartnerForm({
     event.preventDefault();
     const problem = identifiers.map(identifierProblem).find((found) => found !== undefined);
     setInvalid(problem);
-    if (problem === undefined) save.mutate();
+    // Given to this call: a form closed meanwhile no longer acts on the page.
+    if (problem === undefined) save.mutate(undefined, { onSuccess: (done) => onSaved(done.name) });
   };
 
   return (
     <form onSubmit={submit} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t(partner === undefined ? "partners.new" : "partners.editTitle")}</h2>
+      <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
+        {t(partner === undefined ? "partners.new" : "partners.editTitle")}
+      </h2>
       <label htmlFor={`${id}-name`}>{t("partners.column.name")}</label>
       <input
         id={`${id}-name`}
@@ -230,7 +296,10 @@ function PartnerForm({
             <button
               type="button"
               aria-label={t("partners.identifier.removeLabel", { value: identifier.value })}
-              onClick={() => setIdentifiers((current) => current.filter((_, i) => i !== index))}
+              onClick={() => {
+                setIdentifiers((current) => current.filter((_, i) => i !== index));
+                focusNext(`${id}-add`);
+              }}
             >
               {t("partners.identifier.remove")}
             </button>
@@ -238,6 +307,8 @@ function PartnerForm({
         ))}
         <button
           type="button"
+          className="secondary"
+          id={`${id}-add`}
           onClick={() =>
             setIdentifiers((current) => [...current, { scheme: "gln", qualifier: "14", value: "" }])
           }
@@ -248,12 +319,13 @@ function PartnerForm({
       {invalid !== undefined && <p role="alert">{t(invalid)}</p>}
       {save.isError && <ProblemMessage error={save.error} message="partners.saveError" />}
       <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button type="button" onClick={onDone}>
+        <BusyButton type="submit" busy={save.isPending}>
+          {t(save.isPending ? "form.saving" : "form.save")}
+        </BusyButton>
+        {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
+        <BusyButton className="secondary" busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
-        </button>
+        </BusyButton>
       </div>
     </form>
   );
