@@ -769,8 +769,15 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 The result of a delivery is tried for three days, every 5 minutes at most, so that a database that
 could not write for a night (a full disk) needs nobody. One is given up at once when its message is
 not known, or when it is not valid. Its message stays `mapped`, though the connectors delivered its
-file, or gave it up: nothing else says so. **Once the cause is fixed, send the letter back**, which
+file, or gave it up: nothing else says so. **Once the cause is fixed, send the letters back**, which
 is always safe, as a result recorded twice changes nothing:
+
+```bash
+scripts/dead-letters.sh send worker_events --yes
+```
+
+The result of a CONTRL stays when its message was delivered meanwhile, as its `fate` is then `done`.
+Send that one (here the letter 42) by hand, as the owner:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('worker_events', message->'message') FROM pgmq.q_worker_events_dlq WHERE msg_id = 42; SELECT pgmq.delete('worker_events_dlq', 42::bigint); COMMIT;"
