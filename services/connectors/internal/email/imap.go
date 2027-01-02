@@ -564,8 +564,44 @@ func (p *Poller) tooLarge(what string, size int64) {
 // many small parts would otherwise make as many messages.
 const maxFilesPerMail = 100
 
+// maxNesting bounds the multiparts inside multiparts of a mail. Each one is read through all those
+// around it, so that the time to read a mail grows with the square of their number, and a mail that
+// people or programs write has a few: an answer with files, forwarded, signed.
+const maxNesting = 20
+
+var errNesting error = nestedTooDeep{}
+
+type nestedTooDeep struct{}
+
+func (nestedTooDeep) Error() string { return fmt.Sprintf("parts nested more than %d deep", maxNesting) }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (nestedTooDeep) Code() string { return "MAIL_NESTED_TOO_DEEP" }
+
+// checkNesting fails with errNesting when a mail nests its parts too deep, before any of them is
+// read. What else is wrong with the mail is countFiles's to say.
+func checkNesting(raw []byte) error {
+	entity, err := gomessage.Read(bytes.NewReader(raw))
+	if entity == nil {
+		return err
+	}
+	err = entity.Walk(func(path []int, _ *gomessage.Entity, _ error) error {
+		if len(path) > maxNesting {
+			return errNesting
+		}
+		return nil
+	})
+	if errors.Is(err, errNesting) {
+		return err
+	}
+	return nil
+}
+
 // countFiles reads a whole mail and counts its files, or says why it does not parse.
 func countFiles(raw []byte) (int, error) {
+	if err := checkNesting(raw); err != nil {
+		return 0, err
+	}
 	reader, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return 0, err
