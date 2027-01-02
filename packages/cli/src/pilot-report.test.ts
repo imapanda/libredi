@@ -1122,6 +1122,10 @@ flows:
     await write("pilot.yaml", PILOT.replace("start: 2030-10-15", "start: 2030-10-14"));
     await run("report", "pilot.yaml", "--until", "2030-10-14");
     expect(out).not.toContain("that no day of the pilot has");
+    // And says that the day after it was compared, and differs: in what may leave too.
+    expect(out).toContain("1 later day compared, and not clean (2030-10-15)");
+    await run("report", "pilot.yaml", "--until", "2030-10-14", "--outside");
+    expect(out).toContain("- 1 later day compared, and not clean\n");
   });
 
   it("do not take a day that is not over for a clean one", async () => {
