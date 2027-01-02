@@ -60,16 +60,30 @@
 	# keeps of each is in the global options of both Caddyfiles.
 	log
 
-	# Requests per client address (#396), on every path and host name, before the routes:
-	# LIBREDI_PROXY_RATE_EVENTS within LIBREDI_PROXY_RATE_WINDOW, then 429 with Retry-After. IPv6
-	# addresses count by /56, the block one customer site usually has, so that a /48 is 256
-	# counters and not 65,536. There is no limit per token here: it would count by a header anyone
-	# can make up, and every made-up token would take memory. The api limits each token once it
-	# has checked it.
+	# Requests per client address (#396), on every path and host name, before the routes, then 429
+	# with Retry-After: those of the api and of the MCP server, LIBREDI_PROXY_RATE_EVENTS within
+	# LIBREDI_PROXY_RATE_WINDOW; and apart, LIBREDI_PROXY_CONSOLE_RATE_EVENTS, everything else, which
+	# is the console's page and its files, a dozen at a first visit and answered from memory: the
+	# people of one office share an address, and open it together (#881). IPv6 addresses count by
+	# /56, the block one customer site usually has, so that a /48 is 256 counters and not 65,536.
+	# There is no limit per token here: it would count by a header anyone can make up, and every
+	# made-up token would take memory. The api limits each token once it has checked it.
 	rate_limit {
 		zone per_address {
+			match {
+				path /api/* /mcp/*
+			}
 			key {client_ip}
 			events {$LIBREDI_PROXY_RATE_EVENTS:100}
+			window {$LIBREDI_PROXY_RATE_WINDOW:5s}
+			ipv6_prefix 56
+		}
+		zone console_per_address {
+			match {
+				not path /api/* /mcp/*
+			}
+			key {client_ip}
+			events {$LIBREDI_PROXY_CONSOLE_RATE_EVENTS:200}
 			window {$LIBREDI_PROXY_RATE_WINDOW:5s}
 			ipv6_prefix 56
 		}
@@ -78,22 +92,47 @@
 		disable_metrics
 		# Each refusal is logged with the client address it counted, not only the connection's.
 		log_key
-		# The addresses whose window is over are forgotten this often. Each address holds a counter
-		# of LIBREDI_PROXY_RATE_EVENTS times 24 bytes (2.4 KiB by default) until then.
+		# The addresses whose window is over are forgotten this often. Each address holds, until then,
+		# 24 bytes for each request a zone allows: 2.4 KiB and 4.8 KiB by default.
 		sweep_interval 5s
 	}
 
 	# An error of the proxy itself (a limit, a service that does not answer) is a problem document
-	# (RFC 9457), as the api's errors are, with the same headers as any other answer.
+	# (RFC 9457), as the api's errors are, with the same headers as any other answer. Who opens or
+	# reloads the console in a browser gets a page instead, which asks for the console again.
 	handle_errors {
 		import security-headers
-		map {err.status_code} {problem_detail} {
-			429 "Too many requests from this address. Retry after the delay of the Retry-After header."
-			413 "The body of the request is larger than this route accepts."
-			default "The proxy could not pass the request on. Retry later."
+		@page {
+			method GET HEAD
+			header Accept *text/html*
+			not path /api/* /mcp/*
+			expression {err.status_code} in [429, 502, 503, 504]
 		}
-		header Content-Type "application/problem+json; charset=utf-8"
-		respond `{"type":"about:blank","title":"{err.status_text}","status":{err.status_code},"detail":"{problem_detail}"}` {err.status_code}
+		handle @page {
+			header Content-Type "text/html; charset=utf-8"
+			header Cache-Control no-store
+			respond <<HTML
+				<!doctype html>
+				<html lang="en">
+				<meta charset="utf-8">
+				<meta name="viewport" content="width=device-width">
+				<meta name="color-scheme" content="light dark">
+				<meta http-equiv="refresh" content="5">
+				<title>Libredi</title>
+				<h1>One moment</h1>
+				<p>Libredi is starting, or got too many requests at once from your network. This page tries again by itself every 5 seconds.</p>
+				</html>
+				HTML {err.status_code}
+		}
+		handle {
+			map {err.status_code} {problem_detail} {
+				429 "Too many requests from this address. Retry after the delay of the Retry-After header."
+				413 "The body of the request is larger than this route accepts."
+				default "The proxy could not pass the request on. Retry later."
+			}
+			header Content-Type "application/problem+json; charset=utf-8"
+			respond `{"type":"about:blank","title":"{err.status_text}","status":{err.status_code},"detail":"{problem_detail}"}` {err.status_code}
+		}
 	}
 }
 

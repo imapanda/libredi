@@ -206,7 +206,15 @@ describe("the Caddyfiles", () => {
 
   it("limit requests per client address, never per token, and keep no metric per address", () => {
     const limit = /^\trate_limit \{\n([\s\S]*?)^\t\}/m.exec(routes)?.[1] ?? "";
-    expect(limit).toMatch(/^\t\t\tkey \{client_ip\}$/m);
+    // The api and the MCP server, and all the rest: each request is in one of the two zones.
+    const zones = [...limit.matchAll(/^\t\tzone (\w+) \{\n([\s\S]*?)^\t\t\}/gm)];
+    expect(zones.map((zone) => zone[1])).toEqual(["per_address", "console_per_address"]);
+    const paths = zones.map((zone) => /^\t{4}((?:not )?path .*)$/m.exec(zone[2] ?? "")?.[1]);
+    expect(paths[1]).toBe(`not ${paths[0]}`);
+    for (const [, name, zone] of zones) {
+      expect(zone, name).toMatch(/^\t\t\tkey \{client_ip\}$/m);
+      expect(zone, name).toMatch(/^\t\t\tipv6_prefix 56$/m);
+    }
     expect(limit).toContain("disable_metrics");
     // A header anyone can make up would be a new counter, in memory, for each made-up value.
     expect(limit).not.toMatch(/key .*header/i);

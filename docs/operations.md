@@ -178,7 +178,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56) for `/api` and `/mcp`; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONSOLE_RATE_EVENTS` | `200` | The same, in the same window, for everything else: the console's page and its files |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -194,12 +195,22 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
-counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RATE_EVENTS`): its
-256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
+counts takes up to about 7.5 KiB for ten seconds (24 bytes for each request the two limits allow):
+its 256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
 (`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.
+
+**An office behind one address.** The people of an office, or of a VPN, usually share one public
+address, and so these limits. Opening the console takes up to 11 requests to the api the first
+time, 3 to 5 for each page after: about ten people may open it in the same five seconds, as they do
+after an alert sent to all of them. Beyond, the console sends its calls again after the delay, and
+whoever opens or reloads it gets a page that tries again by itself. For a larger team behind one
+address, count 11 requests for each person who may open it at once: 400 for 35 people in
+`LIBREDI_PROXY_RATE_EVENTS`, and as many in `LIBREDI_PROXY_CONSOLE_RATE_EVENTS`; the api's own limit
+per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) then counts too. A refusal in the proxy's log names
+the limit that was reached (`zone`: `per_address`, or `console_per_address`).
 
 ## How the containers run
 
