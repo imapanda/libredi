@@ -6,9 +6,13 @@ look when something goes wrong. Several machines (Kubernetes, Helm) come later
 ([roadmap](roadmap.md), M10). To try Libredi on a workstation, or to work on its code, see
 [development](development.md); for the command line alone, [Command line](#command-line).
 
+<!-- x-release-please-start-version -->
+
 Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next to the EDI
 provider it would replace, on the same traffic, while the provider stays the one the business
 relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes after the pilot.
+
+<!-- x-release-please-end -->
 
 | Step | Section |
 | --- | --- |
@@ -45,6 +49,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 
 As the user who will run it, on the machine:
 
+<!-- x-release-please-start-version -->
+
 ```bash
 release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
 curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
@@ -54,6 +60,8 @@ sh install.sh --check                                    # only check the prereq
 sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do, change nothing
 sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org --sftp
 ```
+
+<!-- x-release-please-end -->
 
 Take the script from the release you install, as above. The release's `SHA256SUMS` lists the
 SHA-256 of `install.sh` and of the archive of the release, `libredi-<version>.tar.gz`, which the

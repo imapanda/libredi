@@ -107,6 +107,15 @@ expect "base images without a digest" "" \
 expect "builds with the default SBOM scanner" "" \
   "$(git grep -lF -e '--sbom=true' -- .github | tr '\n' ' ')"
 
+# The release that the guides install is the last one, between the marks that release-please updates
+# (`extra-files` of release-please-config.json).
+release=$(sed -n 's/^ *"\.": "\(.*\)".*$/\1/p' .release-please-manifest.json)
+for file in README.md docs/install.md docs/pilot.md; do
+  expect "release named in $file" "$release" \
+    "$(sed -n '/x-release-please-start-version/,/x-release-please-end/p' "$file" |
+      grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]*[0-9A-Za-z])?' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+done
+
 for version in "$node" "$pnpm" "$go"; do
   grep -q -F "$version" docs/development.md || {
     echo "MISMATCH docs/development.md does not mention $version" >&2
