@@ -115,6 +115,21 @@ export interface PartnerUsage {
 const startOfDay = (now: Date) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
+/** The refusal of a file larger than its partner, or its endpoint, may send. */
+export function fileTooLarge(
+  /** Undefined for a file refused as it came, past what it may have. */
+  size: number | undefined,
+  most: number,
+  file: { readonly partnerId: string; readonly endpointId?: string | undefined },
+): PartnerLimitReached {
+  return new PartnerLimitReached(
+    "FILE_TOO_LARGE",
+    `The file has ${size === undefined ? `more than ${most}` : size} bytes; ${file.endpointId === undefined ? "a partner's file" : "a file of this endpoint"} may have ${most} at most.`,
+    file.partnerId,
+    file.endpointId,
+  );
+}
+
 /**
  * Throws PartnerLimitReached when a file of `size` bytes from `partnerId` would go over a limit.
  * The counts are read, then the file recorded: files that arrive at the same moment may all pass the
@@ -132,14 +147,7 @@ export async function checkPartnerLimits(input: {
 }): Promise<void> {
   const { limits, partnerId, endpointId, size, now } = input;
   const maxFileBytes = input.endpointMaxFileBytes ?? limits.maxFileBytes;
-  if (size > maxFileBytes) {
-    throw new PartnerLimitReached(
-      "FILE_TOO_LARGE",
-      `The file has ${size} bytes; ${endpointId === undefined ? "a partner's file" : "a file of this endpoint"} may have ${maxFileBytes} at most.`,
-      partnerId,
-      endpointId,
-    );
-  }
+  if (size > maxFileBytes) throw fileTooLarge(size, maxFileBytes, { partnerId, endpointId });
   const midnight = startOfDay(now);
   const day = await input.usage(midnight, new Date(now.getTime() - 60_000));
   if (day.recentFiles >= limits.filesPerMinute) {

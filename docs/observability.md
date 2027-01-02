@@ -80,6 +80,14 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_http_requests_total` | counter | `method`, `route`, `status` | Requests answered; `status` is `aborted` when the client left |
 | `libredi_http_request_duration_seconds` | histogram | `method`, `route` | Time to answer |
 | `libredi_http_requests_in_flight` | gauge | | Requests being handled |
+| `libredi_http_places` | gauge | `class` | Requests of a class that a replica handles at once, at most ([overload](operations.md#when-more-comes-than-a-replica-can-handle)) |
+| `libredi_http_places_taken` | gauge | `class` | Places taken now |
+| `libredi_http_requests_waiting` | gauge | `class` | Requests that wait for a place |
+| `libredi_http_place_wait_seconds` | histogram | `class` | Time a request that had to wait for a place waited, when it got one |
+| `libredi_http_requests_refused_total` | counter | `class`, `reason` | Requests refused for lack of a place: `full` (no room to wait), `waited` (too long) or `closing` (the service stops) |
+| `libredi_http_clients_at_their_pace` | gauge | | Requests without a place while their client sends the body or reads the answer |
+| `libredi_http_clients_cut_total` | counter | `reason` | Connections cut: `late` (the answer was not over in time), `slow` (too many clients sent or read slowly), `reading` (others waited for the place of a file being read), `pipelined` (a request sent before the last one was answered) |
+| `libredi_http_connections_dropped_total` | counter | | Connections closed as they came, over the 4,000 a service has at most |
 | `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
