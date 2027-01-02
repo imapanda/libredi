@@ -63,17 +63,25 @@ A partner that answers nothing, by agreement, or answers with an APERAK, which L
 read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
 for an answer.
 
-## One endpoint for each flow, today
+## Which flow a file runs
 
-A file takes the first enabled flow that starts from the endpoint it came through, whatever it holds
-([#679](https://github.com/imapanda/libredi/issues/679)). So give each flow an endpoint of its own to
-start from:
+**Inbound**, the message decides. A partner sends its orders and its invoices through one endpoint:
+give each type a flow, all with that source endpoint (or none, for any). The worker reads the type,
+the version and the association assigned code of the first message (UNH), and runs the enabled flow
+of the partner that reads them:
 
-- **The ERP**: a folder or an account for each flow. A file of the ERP does not say which partner it
-  is for, so the api refuses a second enabled flow on the same endpoint (`SOURCE_TAKEN`).
-- **A partner that sends several messages** (orders and invoices): an account of the gateway, or a
-  folder, for each. Through one account, the second message fails with `UNEXPECTED_MESSAGE`, and the
-  partner gets a CONTRL that rejects it. Its CONTRLs may come through any of them.
+- the one of that association code, else the one that names none, else the only flow of the type and
+  version (with two, both of other codes, the message keeps the flow it had at its reception);
+- when none reads it, the flow the message had at its reception, which fails it with
+  `UNEXPECTED_MESSAGE` and says what it reads instead (`FLOW_NOT_CONFIGURED` when it had none). A
+  file holds messages of one type: one that mixes them fails whole, the same way.
+
+A file that a partner sends to the api itself, through no endpoint, may run any of its flows. The
+message keeps its flow, in its history and for its replays: a file that failed before its flow was
+there is sent again by the partner, or replayed with the flow you name when it had none.
+
+**Outbound**, an ERP file does not say which flow it is for: give each outbound flow a source
+endpoint of its own.
 
 ## From a reference flow to yours
 
