@@ -97,14 +97,14 @@ On `main`:
 - **Network isolation** in [`compose.yaml`](../compose.yaml): without a profile, only the proxy
   publishes a port, on `127.0.0.1`; the `sftp` and `tls` profiles publish theirs (2022; 80 and
   443), on `127.0.0.1` too until the operator sets `LIBREDI_SFTP_BIND` or `LIBREDI_TLS_BIND`.
-  `postgres`, `worker` and `translator` are on internal networks only, without Internet access,
-  and the `translator` cannot reach the database. Only `connectors` connect to partners, through
-  the guard below. The network does not force that on the others yet: the proxies, `api`, `mcp`,
-  `web` and `sftp-gateway` share `edge`, which is not internal, so their containers could open
-  connections to the Internet (#612). In CI, `scripts/smoke-compose.sh` checks which services
-  publish a port, and that the `translator` and the `mcp` service cannot reach PostgreSQL; two tests
-  of `packages/contracts` check the address of the ports (`compose-tls.test.ts`) and the networks of
-  every service (`compose-claims.test.ts`).
+  Each service has the networks it needs ([networks](operations.md#networks), #612): only
+  `connectors` can open connections to the Internet, through the guard below, and the `tls` proxy,
+  for its certificates; the `translator` and the `mcp` service cannot reach PostgreSQL, and the SFTP
+  gateway reaches PostgreSQL and the connectors only. The internal networks have no address of the
+  machine, so a container reaches none of its services, and no local user reaches a container on
+  them. `packages/contracts/src/compose-networks.test.ts` fails for a service or a network that is
+  not in its table, `compose-tls.test.ts` checks the address of the ports, and
+  `scripts/smoke-compose.sh` tries the connections in CI, allowed and refused.
 - **Hardened containers**: every container, PostgreSQL and the proxy included, runs on a read-only
   file system, with no capability, `no-new-privileges`, Docker's default seccomp profile (unless the
   daemon sets another; AppArmor only on hosts that have it, SELinux hosts use their own policy), a
@@ -303,6 +303,7 @@ without a gap has none known today. What is said of AS2 holds when it is switche
 | D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); connections open at once, in all, and per address on the `tls` profile, where the next one is closed before TLS (`infra/caddy/connlimit`); requests per address and per token in the api; container limits (#306) | Many addresses together (a botnet) can take all the connections: that needs a front with DDoS protection. Behind the plain proxy, the connections of each client are the front's to limit |
 | D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
 | E | A route exposes an internal service | Only `/api/*`, `/mcp/*` and the console (every other path, `GET` and `HEAD` only) are routed; `worker`, `translator`, `connectors` and PostgreSQL never are: `infra/caddy/routes.caddy` has no other route (`scripts/smoke-compose.sh` checks that the worker's own answer never comes through) | |
+| I | A compromised dependency of the api, the MCP server, the console, the worker or the translator sends out what it can read | Their networks are internal: no route out, and no outside name resolved (#612). The plain proxy and the SFTP gateway, whose published ports need another network, get no answer from outside and resolve no name there | What the connectors deliver for them is checked by the connectors (#358), not hidden from a service that can write a job |
 
 ### `sftp-gateway`, `as2-gateway`, `connectors` (partner transports)
 
@@ -320,7 +321,7 @@ without a gap has none known today. What is said of AS2 holds when it is switche
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2: a receipt goes to the hosts of the endpoint only, and the gateway itself has no way out (ADR 13) | |
 | T, I | A test delivery reaches a production partner, or a production file is recorded in test | Flows, partners and tokens of an environment never name another's (#361, #389); each endpoint of the connectors serves one environment, the intake's when it names none, a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's (#459) | |
 | S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485). One partner only of an environment may own a sender: the api refuses two identifiers that one sender could carry (the same value, with the same qualifier or none on either side), one registration at a time, and a sender that identifiers recorded before could name for two partners fails with `SENDER_AMBIGUOUS`, for whichever of them the file came from | |
-| E | Someone else becomes the administrator of the SFTP gateway | Its REST API is published on the machine only, while the operator sets it up ([install](install.md#first-partner-over-sftp)), and the go-live check reports one left open | The time between the start of the gateway and its first administrator (#611) |
+| E | Someone else becomes the administrator of the SFTP gateway | SFTPGo's web admin, whose setup page makes one of whoever posts it first, is off: nobody but the operator creates the administrator, with a random password of `.env` (#611). Its REST API is published on the machine only, while the operator sets it up ([install](install.md#first-partner-over-sftp)); the go-live check reports one left open, a web admin turned on, and lists the administrators to confirm | |
 
 ### `api`
 
@@ -416,7 +417,7 @@ the hosted offer.
 | P2 | **Scope archive references to an environment**, so that a hash alone never reads a file (#671) | Open |
 | P2 | **Decide what an error may quote of a document**, and whether logs are customer data (#400) | Done ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) |
 | P2 | **Quarantine poison files** (#275) and limit what a partner can send (#398) | Done (#516, #519); a partner's own limits and an alert when one is reached are open |
-| P2 | **Keep the services off the Internet but the connectors** (#612), and close the set-up page of the SFTP gateway (#611) | Open |
+| P2 | **Keep the services off the Internet but the connectors** (#612), and close the set-up page of the SFTP gateway (#611) | Done ([networks](operations.md#networks), [the administrator](sftp-gateway.md#the-administrator)) |
 | P2 | **Workers in processes** for the mappings | Done (#247, #381) |
 | P2 | **Keep test and production apart in the connectors** (#437) and **check each interchange's sender** | Done (#459, #485) |
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |

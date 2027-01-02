@@ -15,7 +15,7 @@ import { createMcpHttpServer, parseAllowedOrigins } from "./http.ts";
 
 export const SERVICE = "mcp";
 
-/** The api, as the mcp service reaches it inside the deployment (compose network `edge`). */
+/** The api, as the mcp service reaches it inside the deployment (compose network `app`). */
 export const DEFAULT_API_URL = "http://api:8080";
 
 /**
