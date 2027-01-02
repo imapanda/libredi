@@ -230,6 +230,14 @@ const STATEMENTS: readonly Statement[] = [
     },
   },
   {
+    // The flow of a message that is replayed (#885).
+    is: (text) => text.startsWith("SELECT flow_id::text AS flow_id FROM api.messages WHERE id ="),
+    async run(tx, [id]) {
+      const message = tx.get(messages, text(id));
+      return rows(message === undefined ? [] : [{ flow_id: message.flowId }]);
+    },
+  },
+  {
     // The versions of a replay, by their mapping and their number: null for one that is not there.
     is: (text) => text.includes("FROM unnest($1::text[], $2::int[])"),
     async run(tx, [mappings, numbers]) {
