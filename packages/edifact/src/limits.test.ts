@@ -35,6 +35,7 @@ describe("a file of a few megabytes made of one thing only", () => {
     "senders with as many components as they may have": { stop: null },
     "segments of a message": { stop: "MESSAGE_TOO_LARGE" },
     "segments outside messages": { stop: "TOO_MANY_ISSUES" },
+    "UNA strings": { stop: "TOO_MANY_RECORDS", records: 100_000 },
     // The last one begins an interchange that is not read, and is counted as such.
     interchanges: { stop: "TOO_MANY_RECORDS", records: 100_001 },
     messages: { stop: "TOO_MANY_RECORDS", records: 100_000 },

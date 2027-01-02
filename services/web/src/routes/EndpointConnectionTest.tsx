@@ -1,7 +1,9 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import type { EnvironmentKey } from "../EnvironmentSelect.tsx";
+import { MissingForTest } from "../features/endpoints/EndpointForm.tsx";
+import { BusyButton, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
@@ -43,7 +45,8 @@ export function EndpointConnectionTest({
   const { t, language } = useI18n();
   const { api } = useSession();
   const id = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
+  // The panel opens on its heading, so that a keyboard or screen reader user lands in it.
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const [write, setWrite] = useState(false);
   const writable = WRITABLE_KINDS.includes(endpoint.kind);
   const run = useMutation({
@@ -54,11 +57,11 @@ export function EndpointConnectionTest({
       }),
   });
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium" });
-
-  // The panel opens on its heading, so that a keyboard or screen reader user lands in it.
-  useEffect(() => {
-    heading.current?.focus();
-  }, []);
+  const seconds = new Intl.NumberFormat(language, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  const milliseconds = new Intl.NumberFormat(language, { style: "unit", unit: "millisecond" });
 
   const facts = (step: Step): string[] => [
     ...(step.daysLeft === undefined || step.certificateNotAfter === undefined
@@ -66,7 +69,7 @@ export function EndpointConnectionTest({
       : [
           t("endpointTest.certificate", {
             date: dates.format(new Date(step.certificateNotAfter)),
-            days: String(step.daysLeft),
+            days: step.daysLeft,
           }),
         ]),
     ...(step.hostKeyFingerprint === undefined
@@ -74,7 +77,7 @@ export function EndpointConnectionTest({
       : [t("endpointTest.hostKey", { fingerprint: step.hostKeyFingerprint })]),
     ...(step.fileCount === undefined
       ? []
-      : [t("endpointTest.fileCount", { count: String(step.fileCount) })]),
+      : [t("endpointTest.fileCount", { count: step.fileCount })]),
   ];
 
   return (
@@ -84,6 +87,7 @@ export function EndpointConnectionTest({
       </h2>
       <p className="hint">{t("endpointTest.hint")}</p>
       {endpoint.kind === "sftp-folder" && <p className="hint">{t("endpointTest.gatewayHint")}</p>}
+      <MissingForTest kind={endpoint.kind} settings={endpoint.settings} />
       {writable && (
         <label>
           <input
@@ -95,9 +99,9 @@ export function EndpointConnectionTest({
         </label>
       )}
       <div className="row">
-        <button type="button" disabled={run.isPending} onClick={() => run.mutate()}>
+        <BusyButton busy={run.isPending} onClick={() => run.mutate()}>
           {t(run.isPending ? "endpointTest.running" : "endpointTest.run")}
-        </button>
+        </BusyButton>
         <button type="button" onClick={onClose}>
           {t("endpointTest.close")}
         </button>
@@ -111,7 +115,7 @@ export function EndpointConnectionTest({
             <p role="status">
               <span aria-hidden="true">{run.data.ok ? "✓ " : "✗ "}</span>
               {t(run.data.ok ? "endpointTest.passed" : "endpointTest.failed", {
-                seconds: (run.data.durationMs / 1000).toFixed(1),
+                seconds: seconds.format(run.data.durationMs / 1000),
               })}
             </p>
             <ol className="steps" aria-label={t("endpointTest.steps")}>
@@ -121,9 +125,9 @@ export function EndpointConnectionTest({
                     {step.ok ? "✓" : "✗"}
                   </span>{" "}
                   <strong>{t(`endpointTest.step.${step.step}`)}</strong>
-                  {": "}
+                  {t("endpointTest.colon")}
                   {t(step.ok ? "endpointTest.stepPassed" : "endpointTest.stepFailed")}{" "}
-                  <span className="hint">({step.durationMs} ms)</span>
+                  <span className="hint">({milliseconds.format(step.durationMs)})</span>
                   {facts(step).map((fact) => (
                     <div key={fact}>{fact}</div>
                   ))}

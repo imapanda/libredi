@@ -59,6 +59,10 @@ type Options struct {
 	// in the same transaction as its end. err is nil for a job done. A job given back
 	// for a retry, or whose lease was lost, has no result yet.
 	Result func(job ClaimedJob, err error) []Outgoing
+	// Busy, when set, gives the groups whose jobs are left in the queue for now, from the number of
+	// jobs of each group that run: a handler would answer ErrBusy. A backlog for one of them then
+	// costs nothing, rather than a claim and a deferral for each of its jobs, over and over.
+	Busy func(running map[string]int) []string
 	// Metrics, when set, receives libredi_jobs_total, libredi_job_duration_seconds and
 	// libredi_job_wait_seconds, as @libredi/service-kit counts them.
 	Metrics *obs.Registry
@@ -330,7 +334,7 @@ func (c *Consumer) takeJobs() {
 			}
 			asked := time.Now()
 			claimCtx, cancel := c.statement(ctx)
-			jobs, err := c.o.Queue.Claim(claimCtx, q, free, c.o.Lease)
+			jobs, err := c.claim(claimCtx, q, free)
 			cancel()
 			if err != nil {
 				// What was claimed before it failed is held, and runs.
@@ -364,6 +368,21 @@ func (c *Consumer) takeJobs() {
 		}
 		timer.Stop()
 	}
+}
+
+// claim takes up to free jobs, one at a time when some groups may become busy with the jobs taken:
+// what Busy says changes with each job that starts.
+func (c *Consumer) claim(ctx context.Context, queue string, free int) ([]ClaimedJob, error) {
+	if c.o.Busy == nil {
+		return c.o.Queue.Claim(ctx, queue, free, c.o.Lease)
+	}
+	c.mu.Lock()
+	running := map[string]int{}
+	for r := range c.running {
+		running[r.job.Group]++
+	}
+	c.mu.Unlock()
+	return c.o.Queue.ClaimExcept(ctx, queue, 1, c.o.Lease, c.o.Busy(running))
 }
 
 func (c *Consumer) launch(job ClaimedJob, claimed time.Time) {

@@ -118,7 +118,8 @@ components:
             secrets by reference: `sftp-remote` takes `host`, `port`, `user`, `password` or
             `privateKey` (SecretRef), `hostKeyFingerprint` or `knownHostsFile`, `dir`; `ftp-remote`
             takes `host`, `port`, `user`, `password` (SecretRef), `tls` (`explicit`, `implicit` or
-            `none`), `caFile`, `dir`; `local-folder` takes `dir`; `http-webhook` takes `url`;
+            `none`), `caFile`, `dir`; `local-folder` takes `dir`; `http-webhook` takes `url`, and
+            `secret` (SecretRef, never opened: nothing is signed), `allowHttp` and `timeout`;
             `mailbox` takes `host`, `port`, `user`, `password` (SecretRef), `tls` (`implicit`,
             `starttls` or `none`), `caFile`, `mailbox`; `sftp-folder` takes none, since its user is the
             one that `sftpGateway.endpoints` of the connectors' configuration gives the endpoint.

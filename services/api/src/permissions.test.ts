@@ -35,6 +35,7 @@ interface Operation {
   readonly "x-libredi-environments"?: readonly string[];
   readonly "x-libredi-environment-filter"?: boolean;
   readonly "x-libredi-environment-scope"?: string;
+  readonly "x-libredi-assistant"?: boolean;
 }
 
 interface Row {
@@ -85,17 +86,28 @@ function role(operation: Operation): string {
   return asPartner === undefined ? base : `${base}; ${asPartner} in production as a partner`;
 }
 
+/** Whether a token made for an assistant may call it (ADR 8): what it changes, in test only. */
+function assistant(method: string, operation: Operation): string {
+  if (isPublic(operation) || method === "GET") return "Yes";
+  if (operation["x-libredi-assistant"] !== true) return "No";
+  // The check of a promotion, which changes nothing and reads production too.
+  if (operation["x-libredi-environments"] !== undefined) return "Yes";
+  // What names no environment is a mapping: a draft, which production does not run.
+  const named = operation.parameters?.some((parameter) => parameter.name === "environment");
+  return named === true ? "In test" : "Drafts";
+}
+
 /** The table of the api's operations, as docs/permissions.md has it. */
 function apiMatrix(): string {
   const cell = (text: string) => text.replaceAll("|", "\\|");
   return [
-    "| Operation | Method and path | Role | Environments of the token |",
-    "| --- | --- | --- | --- |",
+    "| Operation | Method and path | Role | Environments of the token | An assistant |",
+    "| --- | --- | --- | --- | --- |",
     ...ROWS.map(
       ({ method, path, operation }) =>
         `| \`${operation.operationId}\` | \`${method} ${path}\` | ${role(operation)} | ${cell(
           environments(operation) ?? "undeclared",
-        )} |`,
+        )} | ${assistant(method, operation)} |`,
     ),
   ].join("\n");
 }

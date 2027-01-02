@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Claims } from "./claims.ts";
 import { type Job, JobTypes } from "./jobs.ts";
 import {
@@ -16,9 +16,9 @@ import { buffersOfClaim } from "./testing.ts";
 
 /*
  * On a real PostgreSQL with pgmq, where PGlite cannot show it: a handler stuck in a query past its
- * time limit, several replicas on one queue, and rows that an old transaction keeps. Runs when
- * LIBREDI_TEST_DATABASE_URL names such a database (scripts/chaos-queue.sh sets it before the chaos
- * test), on queues of its own, removed afterwards.
+ * time limit, several replicas on one queue, rows that an old transaction keeps, and two clocks that
+ * do not agree. Runs when LIBREDI_TEST_DATABASE_URL names such a database (scripts/chaos-queue.sh
+ * sets it before the chaos test), on queues of its own, removed afterwards.
  */
 
 const URL_ = process.env["LIBREDI_TEST_DATABASE_URL"] ?? "";
@@ -65,7 +65,7 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL", () => {
         await client.query(`INSERT INTO ${queue}_handled VALUES ('written')`);
         await client.query("SELECT pg_sleep(30)");
       },
-      { timeoutMs: 500, visibilitySeconds: 2 },
+      { timeoutMs: 500, graceMs: 100, visibilitySeconds: 2 },
     );
     await expect(outcome).rejects.toThrow(JobTimeoutError);
     // Not 30 s: the limit does not queue a ROLLBACK behind the stuck query.
@@ -91,6 +91,52 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL", () => {
       },
     );
     expect(again).toMatchObject([{ result: "done" }]);
+  }, 30_000);
+
+  /** Handles the jobs that can be read now: their attempts. */
+  const read = async () => {
+    const attempts: number[] = [];
+    const outcomes = await processJobs(
+      owner as unknown as SqlClient,
+      types,
+      queue,
+      async (_j, _c, delivery) => {
+        attempts.push(delivery.attempt);
+      },
+      { batch: 5 },
+    );
+    expect(outcomes.filter(({ result }) => result !== "done")).toEqual([]);
+    return attempts;
+  };
+
+  it.each([
+    ["ahead", 3],
+    ["behind", -3],
+  ])("keeps its delays when the clock of the machine is days %s", async (_which, days) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + days * 24 * 3_600_000 });
+    try {
+      const database = owner as unknown as SqlClient;
+      await sendJob(database, types, queue, job, { delaySeconds: 3_600 });
+      expect(await read()).toEqual([]);
+      await sendJob(database, types, queue, job);
+      expect(await read()).toEqual([1]);
+    } finally {
+      vi.useRealTimers();
+      await owner.query(`DELETE FROM pgmq.q_${queue}`);
+    }
+  });
+
+  it("reads the jobs sent before its own clock went back, once it has caught up", async () => {
+    await sendJob(owner as unknown as SqlClient, types, queue, job);
+    // What a clock that goes back by 2 s makes of a job sent before.
+    await owner.query(
+      `UPDATE pgmq.q_${queue} SET vt = vt + interval '2 s', enqueued_at = enqueued_at + interval '2 s'`,
+    );
+    expect(await read()).toEqual([]);
+    await vi.waitFor(async () => expect(await read()).toEqual([1]), {
+      timeout: 10_000,
+      interval: 200,
+    });
   }, 30_000);
 });
 
@@ -207,6 +253,18 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL, at volume", () => {
     // Each job is a claim and a removal; the replicas also look at an empty queue at the end.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(((await pages()) - before) / 2000).toBeLessThan(400);
+  }, 60_000);
+
+  it("passes 500 partners that have nothing ready in a page or two each", async () => {
+    await owner.query(`TRUNCATE ${table}`);
+    await fill(100_000, 500, 1); // an outage: each has 100 new jobs and 100 retries that wait
+    await owner.query(
+      `INSERT INTO ${table} (vt, headers, message) VALUES (now(), '{"x-pgmq-group": "q"}', $1)`,
+      [JSON.stringify(job)],
+    );
+    const client = owner as unknown as SqlClient;
+    expect(await buffersOfClaim(client, queue)).toBeLessThan(4000);
+    expect((await new Claims().take(client, queue, 60, 1))[0]?.group).toBe("q");
   }, 60_000);
 
   it("keeps the claims short while an old transaction keeps the rows of the jobs done since", async () => {
