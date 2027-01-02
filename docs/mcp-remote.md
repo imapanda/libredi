@@ -196,11 +196,15 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
   (a dry run of `replay_messages` reads each of the first 20 messages). Beyond, a tool answers
   `RATE_LIMITED`, and a request the api limits before the tools gets 429 with the api's
   `Retry-After`.
-- A replica serves 8 requests of one token at once, and 48 in all: each may hold a body of 1.5 MiB
-  and the answers of the api. Beyond, 429 for the token or 503 for the replica, before the body is
-  read, with `Retry-After: 1`; more replicas serve more. A body has 20 seconds to arrive (408 after
-  that), and an answer 60 to be read, the time its tool runs left out. A client that leaves stops
-  what was asked of the api for it.
+- A replica handles 16 requests at once (`LIBREDI_MCP_REQUESTS_AT_ONCE`), and the next ones wait 2
+  seconds for a place
+  ([operations](operations.md#when-more-comes-than-a-replica-can-handle)). It serves 8 of one token,
+  so that one assistant does not take the places of all, and holds 48 with those that a client is
+  sending or reading: each may have a body of 1.5 MiB and the answers of the api. Beyond, 429 for the
+  token (`Retry-After: 1`) or 503 for the replica (`OVERLOADED`, 1 to 5 seconds), before the body is
+  read; more replicas serve more. A body has 20 seconds to arrive (408 after that), and an answer 60
+  to be read, the time its tool runs left out. A client that leaves stops what was asked of the api
+  for it.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;
