@@ -204,6 +204,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
     const original = await message(shop, invoices);
     const replay = await message(shop, invoices, { replayOf: original });
     expect(await routed(replay, "ORDERS")).toBe(invoices);
+    // Nor once retention removed what it repeats, and its link with it (0041).
+    const old = await message(shop, invoices);
+    const kept = await message(shop, invoices, { replayOf: old });
+    await pool.query("DELETE FROM api.messages WHERE id = $1", [old]);
+    expect(await routed(kept, "ORDERS")).toBe(invoices);
     const fromErp = await message(shop, invoices, { direction: "outbound" });
     expect(await routed(fromErp, "ORDERS")).toBe(invoices);
     const done = await message(shop, invoices);

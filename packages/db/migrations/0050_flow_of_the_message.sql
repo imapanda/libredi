@@ -33,7 +33,7 @@ BEGIN
     RAISE EXCEPTION 'no message %', p_message_id USING ERRCODE = 'no_data_found';
   END IF;
   IF message.direction <> 'inbound' OR message.state <> 'received'
-    OR message.replay_of IS NOT NULL OR message.partner_id IS NULL THEN
+    OR message.replay OR message.partner_id IS NULL THEN
     RETURN message.flow_id;
   END IF;
   SELECT f.id INTO reads
