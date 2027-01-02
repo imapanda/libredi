@@ -13,6 +13,7 @@ export {
   scramVerifier,
 } from "./logins.ts";
 export {
+  MAX_WAIT_SECONDS,
   MIGRATION_LOCK,
   MIGRATION_LOCK_TIMEOUT_MS,
   MIGRATIONS,
@@ -20,7 +21,9 @@ export {
   type MigrateResult,
   type Migration,
   MigrationError,
+  type MigrationPlan,
   migrate,
+  planMigrations,
   readMigrations,
 } from "./migrate.ts";
 export type { SqlClient } from "./stores/client.ts";
