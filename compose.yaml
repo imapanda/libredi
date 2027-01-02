@@ -144,6 +144,8 @@ services:
       LIBREDI_API_DB_PASSWORD: ${LIBREDI_API_DB_PASSWORD:?LIBREDI_API_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_WORKER_DB_PASSWORD: ${LIBREDI_WORKER_DB_PASSWORD:?LIBREDI_WORKER_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_CONNECTORS_DB_PASSWORD: ${LIBREDI_CONNECTORS_DB_PASSWORD:?LIBREDI_CONNECTORS_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      # How long an upgrade may hold the large tables, 60 s unless set (docs/upgrades.md).
+      LIBREDI_MIGRATE_MAX_WAIT_SECONDS: ${LIBREDI_MIGRATE_MAX_WAIT_SECONDS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -235,7 +237,8 @@ services:
   translator:
     <<: *service
     user: *archive-user
-    # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
+    # 192 MiB for the service and 288 for each worker at its limit, one per CPU: the pool has fewer
+    # workers when the memory is less (docs/translator.md, "Capacity and overload").
     mem_limit: 768m
     memswap_limit: 768m
     cpus: 2
