@@ -334,8 +334,10 @@ the 2 processors of the stack: take them as what to expect at worst, and time yo
 | The check, and the signing of a minute | 1.0 s and 0.3 s |
 | Finding the new files of an archive of 524,288 files | 0.1 s: only its 65,536 folders are looked at, however many files they hold (1 s if each file were) |
 | The recovery of that database: 976 MB unpacked and checked, 420 MB of log replayed | 52 s |
+| Carrying over what came after: 100,000 messages received since and 50,000 that had gone on, in a database of 400,000 | 75 s, every one there |
 
-So a recovery takes seconds for each GB of database and of log, and the people take longer than it does.
+So count about a minute for 1 GB of database and 500 MB of log, and another for every 100,000 messages
+to carry over. The people take longer than it does.
 
 ## Limits
 

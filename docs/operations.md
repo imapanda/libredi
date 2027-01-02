@@ -70,6 +70,7 @@ tokens ([tokens](#api-tokens)); read the release notes, and [upgrade](#upgrades)
 | PostgreSQL does not answer | `docker compose ps postgres`, `docker compose logs --tail 50 postgres` | [PostgreSQL](#postgresql), [storage](#storage) |
 | A disk is filling up | `scripts/check-storage.sh --verbose`, `docker system df` | [Storage](#storage) |
 | No backup last night | The cron mail, `ls /backups` | [Backups](backup.md#schedule) |
+| Something was deleted or changed by mistake | Note the time, and stop the services that take files | [To the second before it](point-in-time-recovery.md#recover), where point-in-time recovery is on; else [backups and restore](#backups-and-restore) |
 | The database or the archive is lost or damaged | Stop the services that take files | [Backups and restore](#backups-and-restore) |
 | The machine is lost | Get a new one | [Disaster recovery](disaster-recovery.md) |
 | A secret, a token or a key leaked | Rotate it at once | [API tokens](#api-tokens), [the sealing keys](#the-sealing-keys-of-the-secrets), [backup keys](backup.md#the-keys) |

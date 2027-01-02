@@ -99,6 +99,9 @@ address, and nothing reaches a database that is not restored yet.
    rm /dev/shm/libredi-backup.key
    ```
 
+   Where [point-in-time recovery](point-in-time-recovery.md#a-lost-machine) was on, go on from the
+   backup to the last minutes now, before anything starts.
+
 5. **Review the numbering before starting.** `restore.sh` names any counter that the advance put
    past its width (widen it, or it refuses to number), and the partners that send interchanges
    but had no counter at the backup. A partner without a counter of a kind (the list below, with
