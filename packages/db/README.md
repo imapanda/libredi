@@ -242,6 +242,11 @@ environment, in a transaction, with no gap on retries (#78).
   `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
   number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
   14 characters in all (an..14).
+- An administrator sets the prefix, the width and the next number of the interchanges to a partner,
+  to go on from the numbers of another EDI provider (#784), with `api.set_interchange_numbering`
+  (the api's role has no right to write the counters). `starts_at` remembers the number set: while
+  it is the next one, none was given, and any other number may still be set; after, a number before
+  the next one is refused (55000). It waits for the transaction that numbers, if there is one.
 - `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
   increments it, **in the caller's transaction**. The row stays locked until that transaction
   ends: transactions that number for one partner take turns, and one that rolls back gives its

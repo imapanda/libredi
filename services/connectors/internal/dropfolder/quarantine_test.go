@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,5 +195,27 @@ func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("%s is not in the folder any more: %v", name, err)
 		}
+	}
+}
+
+// A network share that goes away for a while is not the files' failure: none is set aside, and they
+// are taken once it is back.
+func TestDropFolderCountsNothingWhileTheShareIsDown(t *testing.T) {
+	down := true
+	w, dir, set := quarantineWatcher(t, func(Received) error {
+		if down {
+			return fmt.Errorf("read: %w", &os.PathError{Op: "read", Path: "a.csv", Err: syscall.EIO})
+		}
+		return nil
+	})
+	drop(t, dir, "a.csv")
+	for range 6 { // more than MaxFailures
+		if _, err := w.Scan(t.Context()); err == nil {
+			t.Fatal("no error while the share is down")
+		}
+	}
+	down = false
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 || len(*set) != 0 {
+		t.Fatalf("once it is back: took %d, %v, set aside %v", len(got), err, *set)
 	}
 }

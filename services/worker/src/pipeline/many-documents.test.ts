@@ -114,7 +114,10 @@ describe("a file of many orders", () => {
     const translator = countingTranslator(archive, (call) =>
       call % 50 === 0 ? new Error("the translator answered 503") : undefined,
     );
-    const run = await runFile(ordersFile(200, 1), archive, translator);
+    const run = await runFile(ordersFile(200, 1), archive, translator, {
+      // One job, however slow the machine: after 10 s of it, another takes the rest.
+      mappingSliceMs: Number.POSITIVE_INFINITY,
+    });
     expect(run.transitions).toEqual(DONE);
     expect(run.jobs.map((job) => job.type)).toEqual([
       "message.parse",

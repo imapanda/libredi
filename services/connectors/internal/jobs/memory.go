@@ -33,6 +33,7 @@ type memEntry struct {
 	visibleAt time.Time
 	attempts  int
 	claimed   bool // once at least, whatever attempts says since a Defer
+	committed bool
 }
 
 func (m *Memory) now() time.Time {
@@ -105,7 +106,8 @@ func (m *Memory) ClaimExcept(_ context.Context, queue string, limit int, lease t
 		e.visibleAt = now.Add(lease)
 		q.at.answered(now, readFirst, true, again, e.group)
 		out = append(out, ClaimedJob{Claim: Claim{Queue: queue, ID: e.id, Attempt: e.attempts},
-			Message: slices.Clone(e.message), Group: e.group, EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt})
+			Message: slices.Clone(e.message), Group: e.group, EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt,
+			Committed: e.committed})
 	}
 	return out, nil
 }
@@ -156,6 +158,17 @@ func (m *Memory) Extend(_ context.Context, c Claim, lease time.Duration) (bool, 
 	return true, nil
 }
 
+// Commit implements Queue.
+func (m *Memory) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	kept, err := m.Extend(ctx, c, lease)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, e := m.held(c); e != nil && kept {
+		e.committed = true
+	}
+	return kept, err
+}
+
 // Complete implements Queue.
 func (m *Memory) Complete(_ context.Context, c Claim, then ...Outgoing) (bool, error) {
 	m.mu.Lock()
@@ -187,7 +200,7 @@ func (m *Memory) Release(_ context.Context, c Claim, delay time.Duration) (bool,
 	if e == nil {
 		return false, nil
 	}
-	e.visibleAt = m.now().Add(delay)
+	e.visibleAt, e.committed = m.now().Add(delay), false
 	return true, nil
 }
 
@@ -200,7 +213,7 @@ func (m *Memory) Defer(_ context.Context, c Claim, delay time.Duration) (bool, e
 		return false, nil
 	}
 	e.attempts--
-	e.visibleAt = m.now().Add(delay)
+	e.visibleAt, e.committed = m.now().Add(delay), false
 	return true, nil
 }
 
