@@ -398,8 +398,9 @@ The `proxy` is Caddy built from its sources, not the image of Docker Hub: that o
 of a release, whose compiled-in libraries (`golang.org/x/net`, ...) and Alpine packages are often
 fixed later, and the proxy is the one container that faces the network.
 [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
-(Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
-binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
+(Caddy with the modules of its standard distribution, a limit of requests and, in `connlimit`, our
+limit of connections, at the versions of `go.mod`), then copies the binary onto an Alpine that runs
+`apk upgrade`; `caddy version` runs during the build, and the
 binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability. In
 `compose.yaml` it starts with `cap_drop: [ALL]`, no capability added, `no-new-privileges`, and the
 sysctl `net.ipv4.ip_unprivileged_port_start=0`; a container that adds `NET_BIND_SERVICE` instead
