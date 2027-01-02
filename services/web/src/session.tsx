@@ -9,6 +9,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { READ_AGAIN_MS } from "./recovery.ts";
 import { readSetting, writeSetting } from "./storage.ts";
 
 export type ApiToken = Components["schemas"]["ApiToken"];
@@ -123,6 +124,7 @@ export function SessionProvider({
     writeSetting(TOKEN_KEY, undefined, "local");
     setToken(undefined);
     setMe(undefined);
+    setUnreachable(false);
   }, []);
 
   const expire = useCallback(() => {
@@ -135,7 +137,6 @@ export function SessionProvider({
   useEffect(() => {
     if (token === undefined || me !== undefined) return;
     let cancelled = false;
-    setUnreachable(false);
     api.getCurrentToken().then(
       (record) => {
         if (!cancelled) setMe(record);
@@ -151,7 +152,18 @@ export function SessionProvider({
     };
   }, [api, token, me, expire, attempt]);
 
-  const retry = useCallback(() => setAttempt((count) => count + 1), []);
+  // Asked again until the api answers: a console left open signs itself in once it is back. The page
+  // stays as it is meanwhile, and the focus where it was.
+  useEffect(() => {
+    if (!unreachable) return;
+    const timer = setInterval(() => setAttempt((count) => count + 1), READ_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [unreachable]);
+
+  const retry = useCallback(() => {
+    setUnreachable(false); // the page says that it is trying
+    setAttempt((count) => count + 1);
+  }, []);
 
   const signIn = useCallback(
     async (candidate: string, remember: boolean) => {

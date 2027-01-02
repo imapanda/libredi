@@ -1,11 +1,19 @@
 import type { Components } from "@libredi/contracts/api";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { getDefaultNormalizer, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  getDefaultNormalizer,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import { messageTypeName, NAMED_MESSAGE_TYPES } from "./features/message-types/names.ts";
 import { fr } from "./i18n/fr.ts";
+import { READ_AGAIN_MS } from "./recovery.ts";
 import { fakeApi } from "./test-api.ts";
 
 function renderApp(api: ReturnType<typeof fakeApi>, path = "/", language: "en" | "fr" = "en") {
@@ -351,6 +359,49 @@ describe("remembered sessions", () => {
     api.setOffline(false);
     await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+
+  it("signs itself in once the api is back, without a click", async () => {
+    const api = fakeApi();
+    sessionStorage.setItem("libredi.token", api.add("desk", "viewer"));
+    api.setOffline(true);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderApp(api);
+      await screen.findByRole("alert");
+      // Still down at the first try: it tries again after that one too.
+      await vi.advanceTimersByTimeAsync(READ_AGAIN_MS + 100);
+      await screen.findByRole("alert");
+      api.setOffline(false);
+      await vi.advanceTimersByTimeAsync(READ_AGAIN_MS + 100);
+      expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a page whose api goes down", () => {
+  it("says so, then shows its data by itself once the api is back", async () => {
+    const api = fakeApi();
+    sessionStorage.setItem("libredi.token", api.add("root", "admin"));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderApp(api, "/");
+      await screen.findByRole("heading", { name: "Dashboard" });
+      api.setOffline(true);
+      fireEvent.click(screen.getByRole("link", { name: "API tokens" }));
+      // Two more tries, a second then two apart, before the page says that it cannot.
+      await vi.advanceTimersByTimeAsync(4_000);
+      await screen.findByRole("alert");
+      expect(screen.queryByRole("table")).toBeNull();
+      api.setOffline(false);
+      await vi.advanceTimersByTimeAsync(READ_AGAIN_MS + 100);
+      expect(await screen.findByRole("table")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

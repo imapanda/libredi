@@ -39,7 +39,9 @@ import {
 export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
   readonly statusCode: number;
-  constructor(statusCode: 400 | 404 | 409 | 503, message: string) {
+  /** The message is for the caller (see problem.ts). */
+  readonly expose = true;
+  constructor(statusCode: 400 | 404 | 409 | 501 | 503, message: string) {
     super(message);
     this.statusCode = statusCode;
   }
@@ -655,8 +657,9 @@ export class ConfigurationService {
     }
     const found = await this.getVersion(mappingId, version);
     if (this.#fixtures.runInput === undefined) {
+      // Not a 503: it would be the same each time it is asked.
       throw new ConfigurationError(
-        503,
+        501,
         "This api runs mappings in the translator (TRANSLATOR_URL), which does not run a single input yet: try the mapping with the local `libredi` CLI, or without TRANSLATOR_URL.",
       );
     }

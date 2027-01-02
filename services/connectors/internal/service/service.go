@@ -262,7 +262,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	var in *intake.Client
 	if cfg.Intake != nil {
 		var err error
-		if in, err = newIntake(cfg.Intake, getenv, s.intakeAnswered); err != nil {
+		if in, err = newIntake(cfg.Intake, getenv, apiCircuit(log, opt.Metrics), s.intakeAnswered); err != nil {
 			return nil, err
 		}
 		s.startRefusals(cfg)

@@ -1881,8 +1881,8 @@ type Problem struct {
 	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
 	// person and may be reworded. Not every problem has one, and there may be new ones.
 	//
-	// - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-	//   done: send the request again after `Retry-After`.
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+	//   work of this kind. Nothing was done: send the request again after `Retry-After`.
 	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
 	// - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
 	//   before its end. What it changes may be done: check before sending it again, or send it

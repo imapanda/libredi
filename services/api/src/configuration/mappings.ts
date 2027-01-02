@@ -16,6 +16,7 @@ import {
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { Busy } from "../busy.ts";
 
 /** A mapping document the service cannot accept, with what is wrong. */
 export class InvalidMappingDocument extends Error {
@@ -221,11 +222,8 @@ export async function runEach(
 }
 
 /** Too many promotions are running: the caller should try again in a moment (HTTP 503). */
-export class FixturesBusy extends Error {
+export class FixturesBusy extends Busy {
   override readonly name = "FixturesBusy";
-  readonly statusCode = 503;
-  /** The problem document shows the message: it tells the caller what to do. */
-  readonly expose = true;
   constructor() {
     super("Too many promotions are running their fixtures: try again in a moment.");
   }

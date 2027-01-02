@@ -5,9 +5,8 @@ slowly, cuts the connection, answers nonsense, or stays down for an hour or a we
 operator who sees one of these, and for whoever changes a call to a dependency: a new call needs its
 row here, and its test.
 
-The page covers the api, the worker and the translator. The connectors, the MCP server, the console
-and the command line follow (their own pages say what they do today:
-[connectors](connectors.md), [remote MCP server](mcp-remote.md)).
+The page covers the api, the worker, the translator, and what calls the api. The other dependencies
+of the connectors are in [their own page](connectors.md).
 
 ## The rules
 
@@ -83,6 +82,18 @@ the worker makes them again.
 | The archive | Does not give or take files | 503 `archive-unavailable`: the message waits | `services/translator/src/mappings.test.ts` |
 | The archive | Has no such file, or holds it damaged | 404 `archive-object-not-found`, 500 `archive-corrupted`: the worker looks at the file itself, and the message fails if it is lost | `services/translator/src/mappings.test.ts` |
 | A mapping | Runs for ever, or fills the memory | Its worker process is stopped and replaced: 422 `TIMEOUT` or `OUT_OF_MEMORY` for that document | `packages/mapping/src/pool.test.ts` |
+
+## What calls the api
+
+The console, the MCP server, the command line and the connectors make a call again when that can
+help, and never when it could do something twice
+([the rules](operations.md#when-a-call-to-the-api-fails)).
+
+| What fails | How | What its callers do | What you see | Test |
+| --- | --- | --- | --- | --- |
+| The api | Restarts, cuts a connection, is full for a moment (503, 429) | The call is made again, twice at most, no sooner than the api asks: for a read, a call with its `Idempotency-Key`, or a refusal that says that nothing was done | Nothing | `packages/api-client/src/retrying.test.ts`, `services/connectors/internal/intake/calls_test.go` |
+| The api | Does not answer in time | The call ends at its limit (10 s, 35 s for a tool of the MCP server, 60 s in the connectors) and is not made again: what it asked for may still be running | The error, where the call was made | The same |
+| The api | Stays down, or its database does | The MCP server and the connectors leave it alone after 10 failures in a row, as the worker does with the translator. The files stay with their source, or in the gateway's folder; an assistant is told when to call again | `the api keeps failing`, then `the api answers again`; `libredi_circuit_open{dependency="api"}`, `LibrediDependencyUnavailable` | `services/mcp/src/api-down.test.ts`, `services/connectors/internal/circuit/circuit_test.go` |
 
 ## With a pooler in front of PostgreSQL
 

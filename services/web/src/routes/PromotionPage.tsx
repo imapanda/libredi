@@ -60,7 +60,9 @@ export function PromotionPage() {
     queryKey: ["promotion-check", id],
     queryFn: () => api.checkFlowPromotion({ params: { environment: "test", id } }, SLOW_CALL),
     enabled: admin,
+    // It runs the fixtures of every mapping: once, when a person asks.
     retry: false,
+    refetchInterval: false,
   });
   const flowInTest = testFlows.data?.items.find((candidate) => candidate.id === id);
   const flowInProduction =

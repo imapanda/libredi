@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ApiError, type LibrediApi } from "@libredi/api-client";
+import { ApiError, type LibrediApi, nothingWasDone } from "@libredi/api-client";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { operationsOf, restrictedTo, type ToolName } from "./permissions.ts";
@@ -53,7 +53,9 @@ export function untrusted(text: string): string {
 /**
  * How long a call of the API may take, in milliseconds: longer than the API itself gives its routes
  * (services/api/src/limits.ts: 30 s, and 120 s for those that run fixtures), so that what reaches the
- * assistant is the API's answer, which says what was too long, and not a guess of this server.
+ * assistant is the API's answer, which says what was too long, and not a guess of this server; and
+ * the slow calls of one assistant are not taken for an API that answers nobody, which would stop the
+ * calls of the others (the circuit breaker of server.ts).
  * tool.test.ts compares them.
  */
 export const API_TIMEOUT_MS = 35_000;
@@ -63,13 +65,18 @@ const MAYBE_DONE = "It may have been done all the same: read what is there befor
 
 /** What an API call that failed means, and what to do next. */
 function failureOf(error: ApiError, acted: boolean): string {
-  const { status } = error;
-  // No answer, or one of the server's own failures: nobody knows here whether the API did it.
-  const next = acted ? MAYBE_DONE : "Try again in a moment.";
+  const { status, retryAfterSeconds: seconds } = error;
+  const again = `Try again in ${seconds === undefined ? "a moment" : `${seconds} seconds`}.`;
+  // Refused before anything was done. Otherwise, without an answer or with one of the server's own
+  // failures, nobody knows here whether the API did it.
+  const undone = nothingWasDone(error);
+  const next = acted && !undone ? MAYBE_DONE : again;
   if (status === 0) {
     const late = (error.cause as { name?: unknown } | undefined)?.name === "TimeoutError";
     return `${late ? "The API did not answer in time." : "The API cannot be reached."} ${next}`;
   }
+  if (status === 501) return "The API answered 501: it does not do this here.";
+  if (status === 503 && undone) return `The API is busy. Nothing was done. ${again}`;
   if (status >= 500) return `The API answered ${status}: it could not do it now. ${next}`;
   switch (status) {
     case 400:
@@ -85,7 +92,7 @@ function failureOf(error: ApiError, acted: boolean): string {
     case 409:
       return "The API answered 409: what is already there stops it. Read it, then change the call.";
     case 429:
-      return "The API answered 429: too many calls. Nothing was done: wait a minute, then call again.";
+      return `The API answered 429: too many calls. Nothing was done: wait ${seconds === undefined ? "a minute" : `${seconds} seconds`}, then call again.`;
     default:
       return `The API answered ${status}.`;
   }

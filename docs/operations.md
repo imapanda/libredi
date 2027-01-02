@@ -335,6 +335,38 @@ from the SFTP gateway.
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).
 
+### When a call to the api fails
+
+What the clients of Libredi do, and what yours should do, an ERP that sends its files to
+`POST /messages` for example. The console, the MCP server and the command line share one client
+(`packages/api-client`); the connectors follow the same rules
+(`services/connectors/internal/intake`).
+
+| The call ended with | Was anything done? | Make it again? |
+| --- | --- | --- |
+| 503 with the code `OVERLOADED`, `SHUTTING_DOWN` or `PARTNER_BUSY`, or 429 with `Retry-After` | No | Yes, whatever the call, no sooner than `Retry-After` |
+| No connection, a connection cut, 502, any other 503 | Perhaps | Only a read, or a call with its `Idempotency-Key`: the same key, and nothing is done twice |
+| No answer in time, 504, 503 with the code `ROUTE_TIMEOUT` | Perhaps, and it may still be running | No: look at what became of it, or send it later with the same `Idempotency-Key` |
+| Any other 4xx, 500 | What the answer says | No: the answer would be the same |
+
+- **A few times, and not together.** The clients of Libredi make a call three times at most, wait up
+  to 250 ms, then up to 500 ms, at random, on top of `Retry-After`, and give up when the api asks for
+  more than 5 seconds. That covers a replica that restarts; a longer outage is for whoever called: the
+  connectors keep the file for the next poll, the console reads the page again every 15 seconds.
+- **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the
+  MCP server, 60 in the connectors, and more for the few calls of the console that run a check.
+- **An `Idempotency-Key` costs nothing**: the client chooses one when the operation takes it and the
+  caller gave none. Choose yours from what you send (the number of the order, not the time), so that
+  a program that restarts sends the same one.
+- **Compare the code, not the words.** `code` in the problem document is stable; `detail` is for a
+  person.
+- **An api that keeps failing is left alone**: after 10 failures in a row (a call made three times
+  counts for three), the MCP server and the connectors stop calling it for 5 seconds, then twice as
+  long each time, a minute at most, and try one call to see whether it is back. Meanwhile an
+  assistant is told when to come back, and the files stay where they are.
+  `libredi_circuit_open{dependency="api"}` is 1, and the log says `the api keeps failing`, then `the
+  api answers again`. Nothing is to be done but to repair the api.
+
 ### Limits and several replicas
 
 Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are

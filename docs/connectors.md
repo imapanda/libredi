@@ -479,7 +479,9 @@ The pollers and the SFTP gateway hook record files through one client
 reading of the answers are written once: a 413 (over what the partner may send, #398) refuses the
 file for good, and sets it aside; anything else leaves it at its source, to be tried again (429: a
 rate or a quota of the partner, later; any other 4xx: once the token or the configuration is
-fixed). See [files that keep failing](#files-that-keep-failing).
+fixed). See [files that keep failing](#files-that-keep-failing). What may pass
+in a moment is asked again at once, twice at most, and an api that keeps failing is left alone for a
+while ([the rules](operations.md#when-a-call-to-the-api-fails)).
 
 ## Files out
 

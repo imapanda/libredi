@@ -131,7 +131,10 @@ The arguments in bold are required; `environment` is `test` by default for the t
 The tools that only read, or that try something and keep nothing (`validate_sample`,
 `run_mapping`), are marked `readOnlyHint`, and `delete_specification` `destructiveHint`. When the api
 refuses a call, the tool answers an error in words: the token may not do it (403), there is no such
-item (404), what is already there stops it (409), or the api cannot be reached.
+item (404), what is already there stops it (409), or the api cannot be reached or is busy, with when
+to call the tool again and whether anything may have been done. A call that a moment's trouble
+stopped was made again already
+([when a call to the api fails](operations.md#when-a-call-to-the-api-fails)).
 
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the
