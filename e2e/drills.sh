@@ -111,7 +111,8 @@ drill_upload() {
     sleep 3
   done
 }
-# drill_send: the rounds of the drill, one every half second, in the background.
+# drill_send: the rounds of the drill, in the background, a little less than one a second: the last
+# of three kills, 10 s after the first, still finds traffic.
 drill_send() {
   (
     drill_n=1
@@ -123,7 +124,7 @@ drill_send() {
       drill_drop "despatch-d$drill_t-F$drill_i.csv" erp/ftp/despatch
       drill_upload "order-d$drill_t-G$drill_i.edi"
       drill_n=$((drill_n + 1))
-      sleep 0.3
+      sleep 0.7
     done
   ) &
   drill_sender=$!
