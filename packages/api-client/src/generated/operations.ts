@@ -70,6 +70,8 @@ export interface LibrediApi {
   runMappingVersion(input: { params: { environment: string; id: string; version: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
   /** Replay several messages, each as a new message. */
   replayMessages(input: { params: { environment: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageBulkReplay"] }, options?: CallOptions): Promise<Schemas["MessageBulkReplayResult"]>;
+  /** Send an acknowledgement again. */
+  resendAcknowledgement(input: { params: { environment: string; id: string; sha256: string } }, options?: CallOptions): Promise<Schemas["MessageAcknowledgements"]>;
   /** Replay a message, as a new message. */
   replayMessage(input: { params: { environment: string; id: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** List the partners of an environment. */
@@ -173,6 +175,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
     runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200] }, input, options),
     replayMessages: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/replays", statuses: [200] }, input, options),
+    resendAcknowledgement: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend", statuses: [200] }, input, options),
     replayMessage: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/replay", statuses: [200, 201] }, input, options),
     listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),

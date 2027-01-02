@@ -128,6 +128,8 @@ export const WITHOUT_TOOL: Partial<Record<keyof LibrediApi, string>> = {
   addAs2Certificate: AS2_CERTIFICATE,
   promoteAs2Certificate: AS2_CERTIFICATE,
   deleteAs2Certificate: AS2_CERTIFICATE,
+  resendAcknowledgement:
+    "What leaves for a partner again is a person's action, once its server or its endpoint is fixed; `get_message` says which acknowledgement did not arrive, and why.",
   getPartner: "`list_partners` gives each with its identifiers.",
   getMapping: "`list_mappings` gives each with its newest version.",
   receiveArchivedMessage:

@@ -92,6 +92,7 @@ describe("a token made for an assistant", () => {
       "promoteAs2Certificate",
       "promoteFlow",
       "receiveArchivedMessage",
+      "resendAcknowledgement",
       "revokeToken",
       "rotateToken",
       "setEndpointSecret",

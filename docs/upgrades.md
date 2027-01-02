@@ -156,6 +156,14 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
   `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
   api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
+- **Acknowledgements** (migration 0038, #753): a CONTRL of ours that cannot be delivered to its
+  partner now alerts, under the setting of the failed messages. A webhook that receives your alerts
+  gets a `kind` it may not know, `acknowledgement-not-delivered`: it should still show `summary` and
+  `link` ([the event](../contracts/alerts/alert-event.schema.json)). The CONTRLs sent before the
+  upgrade have no record: their history stays empty, and one that fails on the day of the upgrade
+  alerts nobody. A file whose interchanges ask for more than 500 CONTRLs is now refused
+  ([`TOO_MANY_INTERCHANGES`](validation-errors.md#too_many_interchanges)): warn a partner that
+  sends such files.
 - **What goes to partners** (#604, #608, migration 0036): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
