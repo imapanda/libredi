@@ -100,6 +100,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
 			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
+			t.Run("age of the jobs that are ready", func(t *testing.T) { contractAge(t, h(t)) })
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
@@ -496,4 +497,33 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 	if got := plan[0].Plan; got.Rows != 1 || got.Hit+got.Read > 150 {
 		t.Fatalf("a claim took %v jobs and read %d pages", got.Rows, got.Hit+got.Read)
 	}
+}
+
+// The age of a queue is how long a job that is ready has waited to be claimed, not how long ago it
+// was sent: a job between two tries, or claimed, makes no queue late (LibrediQueueStuck).
+func contractAge(t *testing.T, h harness) {
+	ctx := t.Context()
+	age := func(when string, want int64) {
+		t.Helper()
+		if s, err := h.q.Stats(ctx, h.queue); err != nil || s.OldestAgeSeconds != want {
+			t.Fatalf("%s: %+v, %v; want an age of %d s", when, s, err, want)
+		}
+	}
+	age("an empty queue", 0)
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{"type":"transport.push"}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	h.pass()
+	h.pass()
+	age("nobody took it", 2)
+	j := claimOne(t, h)
+	age("claimed", 0)
+	if ok, err := h.q.Release(ctx, j.Claim, time.Second); err != nil || !ok {
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	age("to be tried again in a second", 0)
+	h.pass()
+	age("ready again a moment ago, and sent more than three seconds ago", 0)
+	h.pass()
+	age("nobody took it again", 1)
 }

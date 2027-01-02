@@ -70,10 +70,12 @@ export function jobMetrics(registry: Registry = defaultRegistry) {
       ["queue", "type"],
       WAIT_BUCKETS,
     ),
-    depth: registry.gauge("libredi_queue_depth", "Messages waiting in a queue.", ["queue"]),
+    depth: registry.gauge("libredi_queue_depth", "Jobs of a queue that can be taken now.", [
+      "queue",
+    ]),
     oldest: registry.gauge(
       "libredi_queue_oldest_message_age_seconds",
-      "Age of the oldest message waiting in a queue.",
+      "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready.",
       ["queue"],
     ),
   };
