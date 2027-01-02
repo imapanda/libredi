@@ -13,7 +13,7 @@ on a copy of the machine.
 
 ### Upgrade notes
 
-Migrations 0022 to 0035 run at the start. They only go forward: going back is a restore of the backup
+Migrations 0022 to 0037 run at the start. They only go forward: going back is a restore of the backup
 that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)).
 
 **Before**, while rc.1 still runs:
@@ -46,8 +46,9 @@ that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/
    fixed-width format, and the `outputName` of a flow that delivers JSON or XML. A name is now refused
    when it has one of `/ \ : * ? " < > |`, a control or invisible character, a space or a dot at the start
    or the end, a name that Windows reserves (`CON`, `NUL`, `COM1`...), or more than 200 bytes, counted with
-   the `-<id of the message>` (37 characters) that one file per message adds (#486). Every message of such a
-   flow would fail at delivery: change the name in a new version, and promote it before you upgrade.
+   the `-<id of the message>` (37 characters) that one file per message adds (#486). The worker runs no
+   flow with such a name (`FLOW_NOT_CONFIGURED`): change the name in a new version, and promote it before
+   you upgrade. The upgrade lists the flows that are left, and stops (#654).
 5. **Check the mappings against the new engine** (jsonata 2.3.3; rc.1 had 2.2.2). rc.1 has no command for
    it: from a clone at `v1.0.0-rc.2`, after `pnpm install --frozen-lockfile`, run
    `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api http://127.0.0.1:8080/api`
@@ -68,7 +69,23 @@ that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/
      `POST /messages/archived` without an endpoint): an operator's gets 403;
    - the limits of step 7 answer 429, with `Retry-After`;
    - the channels of `PUT .../alert-settings` name an `endpoint` of the connectors, and have no `secret`
-     (#576).
+     (#576);
+   - the settings of a flow hold no `envelope.test`, and no `fileNames` other than `per-message`: 400 (#604,
+     #608).
+9. **Tell the people who receive your files** what changes for them:
+   - in the test environment, every interchange and CONTRL is marked as a test (UNB 0035), and its name says
+     so (`12.test.edi`). In production none is marked, except the CONTRL of an interchange that is a test,
+     whatever the flow says; names change only where files for two partners go to one endpoint
+     (`12-<id of the message>.edi`) (#604, #608);
+   - a partner that puts acknowledgements and orders in one file has the whole file refused, where its orders
+     were lost (#651); and a CONTRL with a wrong count or reference is refused, where it was applied;
+   - a CSV for the ERP has an apostrophe before each place of a text where a spreadsheet could start a
+     formula, no longer only at its start: `Dock 7; -2 floors` is written `"Dock 7;' -2 floors"`. An ERP that
+     no spreadsheet follows can have `formulaGuard: none`
+     ([ERP formats](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/contracts/erp-formats/README.md)). In a fixed-width file, a value with a line break is
+     refused: replace it with a space in the mapping (#741).
+10. **If the settings of a flow hold `overrides`**, which rc.1 stored and did not use, try that flow in test
+   after the upgrade, before its partner sends again: the worker now applies these rules (#711).
 
 **The upgrade**, with the new script. Do not run the `scripts/install.sh` of the installation: rc.1's
 replaces itself while it runs, and stops halfway.
@@ -97,9 +114,10 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
 - If it ends with "the stack did not start" and the log of the connectors names a stored secret, do
   step 1 above for that endpoint, then run the same command again: it goes on from there, without a
   second backup.
-- A delivery that still waited in the queue under a name now refused (4 above) is refused by the new
-  connectors (`INVALID_JOB`). That is the case of every alert mail of rc.1, whose name has a colon: the
-  messages it was about are in the console.
+- The new connectors refuse a delivery that still waits under a name of step 4 (`INVALID_JOB`), and every
+  alert mail of rc.1 has such a name. To lose none, stop the worker first, and wait until the query of
+  [upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#supported-upgrades) gives 0. The messages that a lost alert was about are in
+  the console.
 
 **After**, before the partners send again:
 
@@ -175,6 +193,7 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * replicas share the turns of a partner's endpoint, one lease connection, and the load between them (#775)
 * **translator:** limits that no document can evade, fair turns between flows, and a readiness that means it (#750)
 * **x12:** read, check and write the envelope of an ANSI X12 file (#745)
+* **worker:** the rules a partner changes in a directory apply to its real traffic (#836)
 
 #### Bug fixes
 
@@ -213,6 +232,10 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **connectors:** limits on what a server answers and on the nesting of a mail (#749)
 * **connectors:** read the sender's verdict in every header the mail server wrote (#756)
 * **worker:** count the senders of a file in one query, and at most 50 distinct ones (#719)
+* **worker:** a file that mixes acknowledgements and orders fails whole, and no CONTRL is applied in part (#792)
+* **worker:** acknowledgements apply in any order, each interchange is answered once, and file names are unique (#798)
+* **worker:** only the test environment marks what it sends as a test, and a file name no one can receive is refused first (#800)
+* **erp-formats:** guard csv values after every separator, and refuse line breaks in fixed width (#741)
 
 #### Performance
 
