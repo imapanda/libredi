@@ -223,7 +223,8 @@ export const fr: Messages = {
   "flows.noMapping": "Aucun pour l’instant",
   "flows.field.direction": "Sens",
   "flows.field.messageType": "Type de message",
-  "flows.field.messageTypeHint": "En majuscules, par exemple ORDERS ou INVOIC.",
+  "flows.field.messageTypeHint":
+    "En majuscules, par exemple ORDERS ou RECADV : la liste propose les types des flux de référence.",
   "flows.field.messageVersion": "Version du message",
   "flows.field.associationCode": "Code d’association (facultatif)",
   "flows.field.validation": "Validation",

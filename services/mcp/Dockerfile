@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # mcp service. Build from the repository root, because the workspace packages are shared:
 #   docker build --file services/mcp/Dockerfile --tag libredi/mcp .
 
@@ -18,6 +16,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/mcp...
 
 COPY tsconfig.base.json ./
+COPY contracts contracts
 COPY packages/service-kit packages/service-kit
 COPY packages/contracts packages/contracts
 COPY packages/api-client packages/api-client
