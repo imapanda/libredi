@@ -52,9 +52,7 @@ export async function sizeOf(archive: Archive, sha256: string, maxBytes: number)
 /** What went wrong in the archive, as an error the service knows how to answer. */
 function failure(error: unknown): unknown {
   const answered = error instanceof ArchiveError && error.code !== "UNAVAILABLE";
-  return answered ||
-    error instanceof InputTooLargeError ||
-    error instanceof ArchiveUnavailableError
+  return answered || error instanceof InputTooLargeError || error instanceof ArchiveUnavailableError
     ? error
     : new ArchiveUnavailableError(error);
 }
