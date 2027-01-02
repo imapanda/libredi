@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP changes of purchase orders, header and lines in one file
+description: >-
+  The changes of purchase orders, as a fictitious ERP exports them: one H row per change, with the
+  number of the order it is about, then its L rows. French conventions:
+  semicolons, a decimal comma, UTF-8 with a byte order mark, CRLF. The same layout as the changes of
+  customer orders of ordchg-to-csv, which the supplier's ERP imports.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: purchase-order-changes.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: KIND, field: header.kind, required: true }
+          - { name: CHANGE_NO, field: header.changeNumber, required: true }
+          - { name: CHANGE_DATE, field: header.changeDate, required: true }
+          - { name: ORDER_NO, field: header.orderNumber, required: true }
+          - { name: ORDER_DATE, field: header.orderDate }
+          - { name: DELIVERY_DATE, field: header.deliveryDate }
+          - { name: BUYER_GLN, field: header.buyerGln, required: true }
+          - { name: SUPPLIER_GLN, field: header.supplierGln, required: true }
+          - { name: SHIP_TO_GLN, field: header.shipToGln }
+          - { name: CURRENCY, field: header.currency }
+          - { name: NOTE, field: header.note }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: ACTION, field: action }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: GTIN, field: gtin }
+          - { name: SUPPLIER_ITEM, field: supplierItem }
+          - { name: DESCRIPTION, field: description }
+          - { name: QUANTITY, field: quantity, type: decimal }
+          - { name: PREVIOUS_QUANTITY, field: previousQuantity, type: decimal }
+          - { name: UNIT, field: unit }
+          - { name: UNIT_PRICE, field: unitPrice, type: decimal }
+          - { name: DELIVERY_DATE, field: deliveryDate }
+          - { name: NOTE, field: note }

@@ -9,7 +9,9 @@ import {
   parseInterchanges,
   parseMessages,
   type Segment,
+  splitMessages,
   TokenizeError,
+  validate,
 } from "./index.ts";
 import { bytesOf } from "./testing/helpers.ts";
 
@@ -710,7 +712,6 @@ describe("the memory budget, array by array", () => {
   };
 
   it.each([
-    ["a run of segments with no element", `${ENVELOPE}${"ABC'".repeat(20_000)}`],
     ["a run of empty elements", `${ENVELOPE}FTX${"+".repeat(300_000)}'`],
     ["a run of empty components", `${ENVELOPE}FTX+${":".repeat(300_000)}'`],
     [
@@ -724,8 +725,8 @@ describe("the memory budget, array by array", () => {
   });
 
   it("lets a message grow to the limit, not to the double of what it needs", () => {
-    const colons = ":".repeat(600_000);
-    const text = `${ENVELOPE}UNH+1+X'FTX+${colons}'UNT+3+1'`;
+    const ftx = `FTX+${":".repeat(60_000)}'`;
+    const text = `${ENVELOPE}UNH+1+X'${ftx.repeat(10)}UNT+12+1'`;
     expect(fails(text, 8 * 1024 * 1024)).toBeUndefined();
     expect(fails(text, 6 * 1024 * 1024)?.code).toBe("MESSAGE_TOO_LARGE");
   });
@@ -793,12 +794,12 @@ describe("the memory budget, array by array", () => {
 describe("repetitions", () => {
   const una = "UNA:+.?*'UNB+UNOA:3'";
 
-  it("count up to 65,535 in an element", () => {
-    const text = `${una}FTX+${"A*".repeat(65_534)}A'`;
+  it("count as many in an element as a segment has room for", () => {
+    const text = `${una}FTX+${"*".repeat(65_530)}A'`;
     const [ftx] = [...(parseInterchanges(bytesOf(text)).interchanges[0]?.segments() ?? [])].slice(
       1,
     );
-    expect(ftx?.element(1)?.repetitions).toHaveLength(65_535);
+    expect(ftx?.element(1)?.repetitions).toHaveLength(65_531);
   });
 
   it("stop the parse with a message of their own at 65,536, never wrap round", () => {
@@ -903,13 +904,13 @@ describe("the list of segments of a message", () => {
 
 describe("an element with a very large number of components", () => {
   it("answers the position of any of them at once", () => {
-    const count = 200_000;
+    const count = 32_000; // two bytes each: nearly all that a segment may have
     const text = `${ENVELOPE}FTX+${"A:".repeat(count - 1)}A'UNZ+0+IC1'`;
     const ftx = [...parse(text).segments()][1] as Segment;
     const components = ftx.element(1)?.components ?? [];
     expect(components).toHaveLength(count);
     const started = performance.now();
-    for (const at of [0, 1, 2, 1000, 99_999, count - 2, count - 1]) {
+    for (const at of [0, 1, 2, 1000, 9_999, count - 2, count - 1]) {
       expect(components[at]?.position).toEqual({
         segment: 2,
         tag: "FTX",
@@ -922,6 +923,99 @@ describe("an element with a very large number of components", () => {
       components[at]?.position;
     }
     expect(performance.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe("the length of a segment", () => {
+  const MOST = 65_536;
+  const long = (bytes: number) => `FTX+${"A".repeat(bytes - 5)}'`;
+  const read = (text: string): unknown => {
+    try {
+      return [...parseMessages(bytesOf(text))].length;
+    } catch (error) {
+      const { code, offset, line, column, segment, tag } = error as ParseError;
+      return { code, offset, line, column, segment, tag };
+    }
+  };
+
+  it("may be 65,536 bytes, tag and terminator included, and no more", () => {
+    const before = `${ENVELOPE}\nUNH+1+X'\n`;
+    expect(read(`${before}${long(MOST)}UNT+3+1'`)).toBe(1);
+    const stopped = {
+      code: "SEGMENT_TOO_LONG",
+      offset: before.length,
+      line: 3,
+      column: 1,
+      segment: 3,
+      tag: "FTX",
+    };
+    expect(read(`${before}${long(MOST + 1)}UNT+3+1'`)).toEqual(stopped);
+    // The splitter alone, which builds nothing, stops at the same place.
+    expect(() => [...splitMessages(bytesOf(`${before}${long(MOST + 1)}UNT+3+1'`))]).toThrow(
+      "has 65537 bytes, and a segment may have 65536",
+    );
+  });
+
+  it("gives what came before, and is an issue of the validation", () => {
+    const text = `${ENVELOPE}UNH+1+X:D:96A:UN'UNT+2+1'UNH+2+X:D:96A:UN'${long(MOST + 1)}UNT+3+2'`;
+    const report = validate(bytesOf(text), { summary: true });
+    expect(report).toMatchObject({ complete: false, valid: false, messageCount: 1 });
+    expect(report.stopped).toMatchObject({
+      code: "SEGMENT_TOO_LONG",
+      position: { segment: 5, tag: "FTX" },
+    });
+    expect(report.issues).toEqual([report.stopped]);
+    expect(validate(bytesOf(text), { maxIssues: 0 })).toMatchObject({
+      issues: [],
+      issueCount: 1,
+      stopped: report.stopped,
+    });
+    expect(report.interchanges[0]).toMatchObject({
+      errorCount: 1,
+      messages: [{ reference: "1" }],
+    });
+  });
+});
+
+describe("a run of segments outside messages", () => {
+  it("is handed out in parts, with every segment once and in order", () => {
+    const count = 2_500;
+    const text = `${ENVELOPE}${"ABC+X'".repeat(count)}UNH+1+X'UNT+2+1'${"DEF'".repeat(3)}UNZ+1+IC1'`;
+    const items = [...parseMessages(bytesOf(text)).items()];
+    expect(
+      items.map((item) => (item.kind === "message" ? "message" : item.segments.length)),
+    ).toEqual([1024, 1024, 453, "message", 4]);
+    const numbers = items.flatMap((item) => item.segments.map((segment) => segment.number));
+    expect(numbers).toEqual(Array.from({ length: count + 7 }, (_unused, i) => i + 1));
+    // The whole tree has them all, and the group and interchange they stand in do not change.
+    const [interchange] = parseInterchanges(bytesOf(text)).interchanges;
+    expect([...(interchange?.segments() ?? [])].map((s) => s.number)).toEqual(numbers);
+    expect(interchange?.unz?.number).toBe(count + 7);
+    expect(validate(bytesOf(text)).issueCount).toBe(
+      validate(bytesOf(text.replaceAll("ABC+X'", ""))).issueCount + count,
+    );
+  });
+
+  it("keeps the group that a message is in, wherever its UNG is in a part or in an earlier one", () => {
+    const loose = (n: number) => "ABC'".repeat(n);
+    for (const [before, after] of [
+      [0, 2_000],
+      [1_021, 0],
+      [1_022, 0], // the last of the first part: UNB, these, UNG
+      [1_023, 0],
+      [1_022, 1_100],
+    ] as const) {
+      const group = `UNG+ORDERS'${loose(after)}UNH+1+X'UNT+2+1'UNE+1+1'`;
+      const text = `${ENVELOPE}${loose(before)}${group}UNH+2+X'UNT+2+2'UNZ+1+IC1'`;
+      const [inside, outside] = [...parseMessages(bytesOf(text))];
+      expect(inside?.ung?.tag, `${before} ${after}`).toBe("UNG");
+      expect(inside?.ung?.number).toBe(before + 2);
+      expect(inside?.ung?.text(1)).toBe("ORDERS");
+      expect(outside?.ung).toBeNull();
+      const [interchange] = parseInterchanges(bytesOf(text)).interchanges;
+      expect(interchange?.items.filter((item) => item.kind === "group")).toHaveLength(1);
+      expect(interchange?.unz?.text(2)).toBe("IC1");
+    }
   });
 });
 
