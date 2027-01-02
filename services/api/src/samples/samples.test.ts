@@ -112,7 +112,8 @@ async function setup(library?: SampleLibrary, options: SampleValidatorOptions = 
   return { app, configuration, audit, post, get, viewer };
 }
 
-describe("validating a sample in test", () => {
+// Each starts a worker thread, some several.
+describe("validating a sample in test", { timeout: 30_000 }, () => {
   const apps: { close(): Promise<unknown> }[] = [];
   afterAll(async () => {
     for (const app of apps) await app.close();
