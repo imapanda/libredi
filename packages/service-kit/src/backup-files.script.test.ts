@@ -320,6 +320,16 @@ exit 0
       STUB_BACKUP_COUNTERS: "1\\t7\\tinterchange\\t5\\t\\t0\\n",
     });
     expect(ahead.status).toBe(0);
+    expect(ahead.err).not.toContain("there was nothing to keep");
+  });
+
+  it("says that there was no numbering to keep, when neither database has one", () => {
+    const result = restore(["--keep-numbering", "--yes"], {
+      STUB_COUNTERS: "",
+      STUB_BACKUP_COUNTERS: "",
+    });
+    expect(result.status).toBe(0);
+    expect(result.err).toContain("there was nothing to keep");
   });
 
   it("does not take another backup for the end of a run that stopped", () => {
