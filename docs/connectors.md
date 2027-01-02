@@ -612,11 +612,11 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
   endpoint ([health dashboards](health-dashboards.md)).
 
 The label `endpoint` is the name from the configuration, never a value a partner sends, and always
-goes with its environment, as a name may be used in both. The series exist from the start, at zero, so
-that an alert sees the first error. A job type that does not match the envelope's pattern is counted as
-`unknown`. A metric by endpoint keeps every endpoint of the configuration (500 partners, in and out, are
-15,000 series and 1.5 MB a reading); any other keeps at most 1000 label sets and counts the others in
-`libredi_metric_series_dropped_total`.
+goes with its environment, as a name may be used in both. The series exist from the start, at zero,
+so that an alert sees the first error. A job type that does not match the envelope's pattern is
+counted as `unknown`. A metric by endpoint keeps every endpoint of the configuration (500 partners,
+in and out, are 15,000 series and 1.5 MB a reading); any other keeps at most 1000 label sets and
+counts the others in `libredi_metric_series_dropped_total`.
 
 ## Testing an endpoint
 

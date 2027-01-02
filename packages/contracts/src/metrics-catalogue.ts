@@ -91,16 +91,17 @@ services serve theirs on \`METRICS_PORT\`, the scripts write theirs for the text
 node_exporter with \`--metrics\` ([observability](observability.md#metrics), [monitoring](monitoring.md)).
 
 The names and the labels are a contract
-([\`contracts/metrics/metrics.json\`](../contracts/metrics/metrics.json)): the test of each service
-compares it with what the service registers, and every alert and dashboard of \`infra/observability\` is
-checked against it. Durations are in seconds, sizes in bytes, times in Unix seconds; a counter ends in
-\`_total\`; \`1\` is yes and \`0\` is no. Prometheus adds \`job\`, \`instance\` and \`service\` when it scrapes.
+([\`contracts/metrics/metrics.json\`](../contracts/metrics/metrics.json)): the test of each
+service compares it with what the service registers, and every alert and dashboard of
+\`infra/observability\` is checked against it. Durations are in seconds, sizes in bytes, times in
+Unix seconds; a counter ends in \`_total\`; \`1\` is yes and \`0\` is no. Prometheus adds \`job\`,
+\`instance\` and \`service\` when it scrapes.
 
 ${sections.join("\n")}
 ## Labels
 
-**A label is never made of what a partner or a client sends**: no partner, message, file or token is in
-one (they are in the logs, with the message's id). Each has few values:
+**A label is never made of what a partner or a client sends**: no partner, message, file or token
+is in one (they are in the logs, with the message's id). Each has few values:
 
 | Label | Values | Meaning |
 | --- | --- | --- |

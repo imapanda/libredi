@@ -75,21 +75,23 @@ behind the reverse proxy and its metrics are for whoever scrapes the internal ne
 served when `METRICS_PORT` is not set, which is the default; Compose publishes no port either way.
 
 **[Metrics](metrics.md) lists every one of them**, with its type, its labels and what it means. The
-list is a contract, [`contracts/metrics/metrics.json`](../contracts/metrics/metrics.json): a test of
-each service compares it with what the service registers, so that a metric cannot change its name, its
-labels or its meaning without the alerts and the [dashboards](health-dashboards.md) that read it. To add
-one, register it, add it to that file and run `pnpm --filter @libredi/contracts generate:metrics`.
+list is a contract, [`contracts/metrics/metrics.json`](../contracts/metrics/metrics.json): a test
+of each service compares it with what the service registers, so that a metric cannot change its
+name, its labels or its meaning without the alerts and the [dashboards](health-dashboards.md) that
+read it. To add one, register it, add it to that file and run `pnpm --filter @libredi/contracts
+generate:metrics`.
 
 The rules, which `packages/contracts/src/metrics-catalogue.test.ts` checks: the `libredi_` prefix,
 seconds and bytes, `_total` for a counter and nothing else, a help text that is a sentence, and labels
 of few values. The `service` label is not in the list because Prometheus adds it when it scrapes.
 
 `route` is one of the paths a service declares (`runService({ routes: [...] })`), or the pattern it
-gives for a request (`nameRoute`: the api says `/messages/:id`), or `other`, and `method` is one of the
-standard HTTP methods or `other`: **a label is never made of what a client sends**. A metric also stops
-recording new label sets beyond 1000 (5000 for the requests), and `libredi_metric_series_dropped_total`
-says how many it dropped, so a label made of an id by mistake cannot fill the memory. A service adds its
-own with `defaultRegistry.counter(name, help, labelNames)` (also `gauge` and `histogram`).
+gives for a request (`nameRoute`: the api says `/messages/:id`), or `other`, and `method` is one of
+the standard HTTP methods or `other`: **a label is never made of what a client sends**. A metric
+also stops recording new label sets beyond 1000 (5000 for the requests), and
+`libredi_metric_series_dropped_total` says how many it dropped, so a label made of an id by mistake
+cannot fill the memory. A service adds its own with `defaultRegistry.counter(name, help,
+labelNames)` (also `gauge` and `histogram`).
 
 A consumer wraps each job in `createJobTracker({ service }).track(job, run)`: it runs the job in
 the trace and with the ids of its envelope, counts it, times it and its wait in the queue, and logs
@@ -133,10 +135,10 @@ spans still waiting are sent before the service exits, for at most two seconds.
   stays inside `service-kit`.
 - **Calls to other services are not traced for you**: add `propagationHeaders()` to the headers of
   the call. There is no span for the client side of a call yet.
-- **The connectors send no span.** They continue the trace of a job or start that of a file, put it in
-  their logs, in the calls and in the jobs they send, and export nothing to a collector.
-- **No collector and no Grafana in the Compose files.** Prometheus, Alertmanager and node_exporter are
-  in `compose.monitoring.yaml` ([monitoring](monitoring.md)); the
-  [dashboards](health-dashboards.md) are to import into a Grafana of yours, and where the spans go is a
-  choice of the deployment.
+- **The connectors send no span.** They continue the trace of a job or start that of a file, put it
+  in their logs, in the calls and in the jobs they send, and export nothing to a collector.
+- **No collector and no Grafana in the Compose files.** Prometheus, Alertmanager and node_exporter
+  are in `compose.monitoring.yaml` ([monitoring](monitoring.md)); the
+  [dashboards](health-dashboards.md) are to import into a Grafana of yours, and where the spans go
+  is a choice of the deployment.
 - OTLP over gRPC and protobuf are not supported, only HTTP with JSON.

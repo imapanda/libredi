@@ -54,8 +54,8 @@ them in a query of your own:
   replica counts them in the database (`services/api/src/metrics.ts`), so every replica tells the same
   figures: take their `max` by environment, never their `sum`. Without `METRICS_PORT` on the api, none
   is counted, and the alerts that read them stay silent.
-- **A gauge that several replicas tell** is read with `max` too: one replica at a time polls an
-  endpoint, sweeps the SFTP gateway or checks a certificate, and the others keep their older time.
+- **A gauge that one replica at a time writes** is read with `max` too: one polls an endpoint, sweeps
+  the SFTP gateway or checks a certificate, and the others keep their older time.
 - **An endpoint always goes with its environment**: a name may be used in both.
 - **A queue's age is the wait of a job that is ready**, not of one between two tries:
   `libredi_queue_oldest_message_age_seconds` of the service that consumes the queue, and
@@ -88,11 +88,11 @@ the release of Prometheus, at a pinned version and checksum, and needs no Docker
 
 In `pnpm verify`, `packages/contracts/src/metrics-catalogue.test.ts` and `dashboards.test.ts` check
 that every alert and every panel reads a metric of [the list](metrics.md), by labels and values it
-has: a rule or a panel over a series that nothing writes stays silent, which looks like a quiet day,
-and `promtool test rules` cannot tell, since its tests write the series. The test of each service
-compares the list with what the service registers. They also check that each file of the dashboards is
-what the code writes, and that each panel has a title, a sentence, a unit and a legend that tells its
-series apart.
+has: a rule or a panel over a series that nothing writes stays silent, which looks like a quiet
+day, and `promtool test rules` cannot tell, since its tests write the series. The test of each
+service compares the list with what the service registers. They also check that each file of the
+dashboards is what the code writes, and that each panel has a title, a sentence, a unit and a
+legend that tells its series apart.
 
 `packages/contracts/src/runbook.test.ts` checks that every alert links its entry of the
 [runbook](runbook.md) (`runbook_url`).
