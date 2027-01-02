@@ -1,3 +1,4 @@
+import type { Finding } from "@libredi/mapping";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -27,11 +28,14 @@ import { useMappingsText } from "./messages.ts";
 export function ExpressionEditor({
   label,
   value,
+  findings = [],
   onChange,
   complete,
 }: {
   label: string;
   value: string;
+  /** What the lint found in it, while it is valid. */
+  findings?: readonly Finding[];
   onChange: (value: string) => void;
   /** The names to offer at a place of the text; see {@link suggest}. */
   complete?: (text: string, caret: number, explicit: boolean) => Suggestion | undefined;
@@ -86,45 +90,53 @@ export function ExpressionEditor({
     event.preventDefault();
   };
   const problem = useMemo(() => checkExpression(value), [value]);
-  const at =
-    problem?.position === null || problem === null
-      ? undefined
-      : Math.max(0, Math.min(problem.position - 1, value.length));
+  // Where to look: the character where the expression fails, or those where the lint found something.
+  const marks = useMemo(() => {
+    const positions =
+      problem === null ? findings.map(({ position }) => position) : [problem.position];
+    return new Set(
+      positions.flatMap((position) =>
+        position === null ? [] : [Math.max(0, Math.min(position - 1, value.length))],
+      ),
+    );
+  }, [problem, findings, value]);
 
   const coloured = useMemo(() => {
     const nodes: ReactNode[] = [];
     let offset = 0;
+    const mark = problem === null ? "expression-finding" : "expression-error";
     for (const [index, token] of highlight(value).entries()) {
-      const start = offset;
-      offset += token.text.length;
-      if (at !== undefined && at >= start && at < offset) {
-        const cut = at - start;
-        nodes.push(
-          <span key={index} className={`token-${token.kind}`}>
-            {token.text.slice(0, cut)}
-            <mark className="expression-error">{token.text.slice(cut, cut + 1)}</mark>
-            {token.text.slice(cut + 1)}
-          </span>,
+      const parts: ReactNode[] = [];
+      let from = 0;
+      for (let cut = 0; cut < token.text.length; cut++) {
+        if (!marks.has(offset + cut)) continue;
+        parts.push(
+          token.text.slice(from, cut),
+          <mark key={cut} className={mark}>
+            {token.text[cut]}
+          </mark>,
         );
-      } else {
-        nodes.push(
-          <span key={index} className={`token-${token.kind}`}>
-            {token.text}
-          </span>,
-        );
+        from = cut + 1;
       }
+      parts.push(token.text.slice(from));
+      offset += token.text.length;
+      nodes.push(
+        <span key={index} className={`token-${token.kind}`}>
+          {parts}
+        </span>,
+      );
     }
     // At the end of the text: a space to carry the mark, and a last line that keeps its height.
-    if (at !== undefined && at >= value.length) {
+    if (marks.has(value.length)) {
       nodes.push(
-        <mark key="end" className="expression-error">
+        <mark key="end" className={mark}>
           {" "}
         </mark>,
       );
     }
     nodes.push("\n");
     return nodes;
-  }, [value, at]);
+  }, [value, marks, problem]);
 
   const where = problem?.position == null ? undefined : lineAndColumn(value, problem.position - 1);
   return (
@@ -213,6 +225,27 @@ export function ExpressionEditor({
                 message: problem.message,
               })}
       </p>
+      {problem === null && <FindingLines value={value} findings={findings} />}
     </div>
+  );
+}
+
+/** What the lint found in an expression, each with where it is. */
+function FindingLines({ value, findings }: { value: string; findings: readonly Finding[] }) {
+  const mt = useMappingsText();
+  if (findings.length === 0) return null;
+  return (
+    <ul className="findings" aria-label={mt("mappings.findings.label")}>
+      {findings.map(({ rule, message, position }) => {
+        const where = position === null ? undefined : lineAndColumn(value, position - 1);
+        return (
+          <li key={`${rule}-${position}-${message}`}>
+            {where !== undefined &&
+              `${mt("mappings.findings.at", { line: String(where.line), column: String(where.column) })} `}
+            <span lang="en">{message}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

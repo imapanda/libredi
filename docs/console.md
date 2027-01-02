@@ -353,6 +353,10 @@ nothing on the server.
 - *Edit* a field: its JSONata expression, with colours, and the place of an error marked with its
   line and column; the functions a mapping may not call are refused as the translator refuses them.
   Change the confidence, the specification and the note in the same panel.
+- **Probable mistakes** (#856): what `libredi lint` finds in a mapping that is valid, such as a name
+  the message does not have, or a comparison that is never true
+  ([the rules](mapping-reference.md#what-the-lint-finds)). Each is under its field, and marked at its
+  place in the expression. They stop nothing: neither the download nor a promotion.
 - **Completion** (#337): as a path is typed, or on Ctrl+Space, the names the input of
   the first fixture has at that place (segments, groups, elements, components); arrows to choose,
   Enter or Tab to insert, Escape to close.

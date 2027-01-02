@@ -43,6 +43,10 @@ export const mappingsEn = {
   "mappings.confidence.medium": "Medium",
   "mappings.confidence.low": "Low",
   "mappings.edit": "Edit {field}",
+  "mappings.findings.count":
+    "Probable mistakes found: {count}. They stop nothing: each is under the field it is about.",
+  "mappings.findings.label": "Probable mistakes",
+  "mappings.findings.at": "Line {line}, column {column}:",
   "mappings.editor.title": "Field {field}",
   "mappings.editor.expression": "JSONata expression",
   "mappings.editor.forEach": "Repeat for each (JSONata expression)",

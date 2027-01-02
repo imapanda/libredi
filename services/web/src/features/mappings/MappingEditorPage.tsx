@@ -1,3 +1,4 @@
+import type { Finding } from "@libredi/mapping";
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Document } from "yaml";
 import { useFocusNext } from "../../focus.tsx";
@@ -18,12 +19,14 @@ import {
 } from "./document.ts";
 // A copy of contracts/mapping/examples/order-to-csv.mapping.yaml: the image is built without contracts/.
 import example from "./example.mapping.yaml?raw";
-import { FILTER_ID, FieldPanel, FieldTable, fieldButtonId } from "./FieldTable.tsx";
+import { FILTER_ID, FieldPanel, FieldTable, FindingList, fieldButtonId } from "./FieldTable.tsx";
 import { useMappingsText } from "./messages.ts";
 import { PreviewPanel, type Unfinished } from "./PreviewPanel.tsx";
 import { createPreviewRunner, type PreviewRunner } from "./preview.ts";
 import { localFileStore, type MappingStore } from "./store.ts";
 import "./mappings.css";
+
+const LINT_AFTER_MS = 400;
 
 interface Open {
   readonly name: string;
@@ -69,6 +72,31 @@ export function MappingEditorPage({
     [rows],
   );
   const row = rows.find((candidate) => candidate.key === selected);
+  const [found, setFound] = useState<readonly Finding[]>([]);
+  useEffect(() => {
+    if (mapping === undefined) return;
+    let current = true;
+    // After a pause longer than that of the preview, which answers what was just typed.
+    const timer = setTimeout(() => {
+      void runner.lint(mapping).then((findings) => {
+        if (current) setFound(findings);
+      });
+    }, LINT_AFTER_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [mapping, runner]);
+  // What was found in an expression says nothing of the one that replaced it.
+  const findings = useMemo(() => {
+    const expressions = new Map(rows.map((one) => [one.key, one.expression ?? one.forEach]));
+    return found.filter(
+      ({ field, expression }) =>
+        field === null ||
+        (expressions.has(field) &&
+          (expression === undefined || expression === expressions.get(field))),
+    );
+  }, [found, rows]);
 
   // Completion of the input paths: the names of the input of the first fixture, from where the
   // field being edited reads it (inside the forEach around it).
@@ -201,13 +229,25 @@ export function MappingEditorPage({
               </>
             )}
           </div>
+          <div role="status">
+            {findings.length > 0 && (
+              <p>{mt("mappings.findings.count", { count: findings.length })}</p>
+            )}
+          </div>
+          <FindingList findings={findings.filter(({ field }) => field === null)} />
           <div className="mapping-columns">
             <div>
-              <FieldTable rows={rows} selected={selected} onSelect={setSelected} />
+              <FieldTable
+                rows={rows}
+                findings={findings}
+                selected={selected}
+                onSelect={setSelected}
+              />
               {row && (
                 <FieldPanel
                   key={row.key}
                   row={row}
+                  findings={findings.filter(({ field }) => field === row.key)}
                   onChange={(fieldChange: FieldChange) =>
                     change((document) => changeField(document, row.path, fieldChange))
                   }

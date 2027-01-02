@@ -13,6 +13,7 @@ import { App } from "../../App.tsx";
 import { I18nProvider } from "../../i18n/i18n.tsx";
 import { createAppRouter } from "../../router.tsx";
 import { fakeApi } from "../../test-api.ts";
+import { findingsOf } from "./lint.ts";
 import { MappingEditorPage } from "./MappingEditorPage.tsx";
 import { mappingsFr } from "./messages.fr.ts";
 import { runInPlace } from "./preview.ts";
@@ -34,12 +35,16 @@ function fakeStore(file?: MappingFile) {
   return { store, saved };
 }
 
-function renderPage(store: MappingStore = fakeStore().store, language: "en" | "fr" = "en") {
+function renderPage(
+  store: MappingStore = fakeStore().store,
+  language: "en" | "fr" = "en",
+  lint = findingsOf,
+) {
   const user = userEvent.setup();
   render(
     <I18nProvider language={language}>
       <RouterContextProvider router={createAppRouter(createMemoryHistory())}>
-        <MappingEditorPage store={store} runner={{ run: runInPlace, close: () => {} }} />
+        <MappingEditorPage store={store} runner={{ run: runInPlace, lint, close: () => {} }} />
       </RouterContextProvider>
     </I18nProvider>,
   );
@@ -201,6 +206,53 @@ describe("the mapping editor", () => {
         name: mappingsFr["mappings.edit"].replace("{field}", "rows.unit"),
       }),
     ).toBeTruthy();
+  });
+});
+
+describe("the probable mistakes of a mapping (#856)", () => {
+  const list = (field: string) =>
+    within(screen.getByRole("button", { name: `Edit ${field}` }).closest("tr") as HTMLElement);
+
+  it("finds none in the example", async () => {
+    const lint = vi.fn(findingsOf);
+    const user = renderPage(fakeStore().store, "en", lint);
+    await user.click(screen.getByRole("button", { name: "Open the example" }));
+    await waitFor(() => expect(lint).toHaveBeenCalledOnce());
+    await expect(lint.mock.results[0]?.value).resolves.toEqual([]);
+    expect(screen.queryByText(/^Probable mistakes found/)).toBeNull();
+  });
+
+  it("shows each under its field and at its place, and drops it once it is changed", async () => {
+    const text = example
+      .replace("quantity.value", "quantity.valeu")
+      .replace("product.gtin", "product.gtni");
+    const user = renderPage(fakeStore({ name: "m.mapping.yaml", text }).store);
+    await user.click(await screen.findByRole("button", { name: "Open a mapping file" }));
+    expect(await screen.findByText(/^Probable mistakes found: 2\./)).toBeTruthy();
+    const QUANTITY = /There is no valeu .*Did you mean value\?/;
+    expect(list("rows.quantity").getByText(QUANTITY)).toBeTruthy();
+    expect(list("rows.gtin").getByText(/Did you mean gtin\?/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Edit rows.quantity" }));
+    const panel = screen.getByRole("heading", { name: "Field rows.quantity" }).parentElement;
+    const editor = within(panel as HTMLElement);
+    // It stops nothing: the expression is valid, and its place is marked.
+    expect(editor.getByText("The expression is valid.")).toBeTruthy();
+    expect(editor.getByText(QUANTITY).parentElement?.textContent).toMatch(/^Line 1, column \d+: /);
+    expect(panel?.querySelector(".expression-finding")).not.toBeNull();
+
+    await user.clear(editor.getByRole("textbox", { name: "JSONata expression" }));
+    await user.type(editor.getByRole("textbox", { name: "JSONata expression" }), "quantity.value");
+    expect(screen.queryByText(QUANTITY)).toBeNull();
+    expect(await screen.findByText(/^Probable mistakes found: 1\./)).toBeTruthy();
+  }, 20_000);
+
+  it("says of a mapping as a whole what is about no field", async () => {
+    const text = example.replace("lookups:\n", "lookups:\n  unread:\n    A: B\n");
+    const user = renderPage(fakeStore({ name: "m.mapping.yaml", text }).store);
+    await user.click(await screen.findByRole("button", { name: "Open a mapping file" }));
+    await screen.findByText(/^Probable mistakes found: 1\./);
+    expect(screen.getByRole("list", { name: "Probable mistakes" }).textContent).toContain("unread");
   });
 });
 
