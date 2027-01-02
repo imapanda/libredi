@@ -348,7 +348,8 @@ What to do: Check the value against the type of its element.
 
 **A value is longer than its element allows.** Severity: error.
 
-A value has more characters than its element allows; in a number, more digits.
+A value has more characters than its element allows; in a number, more digits. For an envelope
+segment, the limit is 80 characters: it is Libredi's own, far above any real value.
 
 Message: The QHD segment has 21 characters in order number (QHD01), which allows 20 characters at
 most.

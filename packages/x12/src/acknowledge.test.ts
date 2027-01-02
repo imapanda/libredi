@@ -9,7 +9,7 @@ import {
   readSegments,
   validate,
 } from "./index.ts";
-import { MAX_RECORDS } from "./summary.ts";
+import { MAX_INTERCHANGES, MAX_RECORDS } from "./summary.ts";
 import { fictitious } from "./testing/fictitious-schema.ts";
 import { bytesOf, GS, interchange, isa, textOf } from "./testing/helpers.ts";
 
@@ -23,6 +23,7 @@ const options: AcknowledgeOptions = {
     acknowledgementRequest: "Q",
   },
   controlNumber: (level) => (level === "interchange" ? "42" : "7"),
+  notChecked: "accept",
   now: new Date("2030-10-16T09:05:59Z"),
 };
 
@@ -69,12 +70,11 @@ describe("the answer to an interchange", () => {
       [
         "ISA*Q0*          *Q0*          *QB*SAMPLESELLER   *QA*SAMPLEBUYER    *301016*0905*^*00000*000000042*Q*Q*:",
         "GS*QF*SELLERAPP*BUYERAPP*20301016*0905*7*Q*Q00100",
-        "ST*Q97*0001",
-        "QAG*QQQ*1*Q00100",
-        "QAT*Q50*0001",
-        "QAR*YES",
-        "QAZ*YES*1*1*1",
-        "SE*6*0001",
+        "ST*QRE*0001",
+        "QRG*RESULT*Q00100*1*QQQ",
+        "QRT*0001*TAKEN*Q50",
+        "QRF**1*1*1*TAKEN",
+        "SE*5*0001",
         "GE*1*7",
         "IEA*1*000000042",
         "",
@@ -136,8 +136,8 @@ describe("the answer to an interchange", () => {
     expect(one).toEqual(answer(text, { controlNumber: take() }));
   });
 
-  it("is written for more transaction sets than a call can have arguments", () => {
-    const count = 130_000;
+  it("is written for a group of tens of thousands of transaction sets", () => {
+    const count = 50_000;
     const text = interchange([
       GS,
       ..."ST~SE~".repeat(count).split("~").slice(0, -1),
@@ -145,7 +145,7 @@ describe("the answer to an interchange", () => {
     ]);
     const one = answer(text);
     expect(one).toMatchObject({ outcome: "rejected", notAnswered: null });
-    expect(told(one).at(-1)).toBe(`QAZ*NO*${count}*${count}*0`);
+    expect(told(one).at(-1)).toBe(`QRF**0*${count}*${count}*REFUSED`);
   });
 });
 
@@ -176,35 +176,33 @@ describe("what it says of the transaction sets", () => {
     expect(one.outcome).toBe("partlyAccepted");
     expect(one.groups[0]?.accepted).toEqual([true, false]);
     expect(told(one)).toEqual([
-      "QAG*QQQ*1*Q00100",
-      "QAT*Q50*0001",
-      "QAR*YES",
-      "QAT*Q50*0002",
-      "QAS*QHD*2**S8",
-      "QAE*1*order-number*E1",
-      "QAS*QZZ*4*buyer*S2",
-      "QAS*QLN*5*line*S8",
-      "QAE*3*unit*E2",
-      "QAE*4:1*item-number*E1",
-      "QAS*QTX*6*line*S8",
-      "QAE*1::6*note*E9",
-      "QAS*QLN*7*line*S8",
-      "QAE*2*quantity*E9",
-      "QAS*QTL*8**S1",
-      "QAR*NO*T5",
-      "QAZ*SOME*2*2*1",
+      "QRG*RESULT*Q00100*1*QQQ",
+      "QRT*0001*TAKEN*Q50",
+      "QRS*VALUES*:QHD*2*0002",
+      "QRV*order-number*ABSENT*1",
+      "QRS*STRANGER*buyer:QZZ*4*0002",
+      "QRS*VALUES*line:QLN*5*0002",
+      "QRV*unit*NOCODE*3",
+      "QRV*item-number*ABSENT*4**1",
+      "QRS*VALUES*line:QTX*6*0002",
+      "QRV*note*OTHER*1*6",
+      "QRS*VALUES*line:QLN*7*0002",
+      "QRV*quantity*OTHER*2",
+      "QRS*ABSENT*:QTL*8*0002",
+      "QRT*0002*REFUSED*Q50*CONTENT",
+      "QRF**1*2*2*PARTLY",
     ]);
   });
 
   it("tells a missing segment from the one found in its place, when both are at fault", () => {
     const body = ["QPT*NOBODY", "QLN*1*12*EACH*ITEM-100", "QTL*1"];
     const lines = told(answer(interchange(group(set("0001", body)))));
-    expect(lines.filter((line) => /^QA[SE]/.test(line))).toEqual([
-      "QAS*QHD*2**S1",
-      "QAS*QPT*2*buyer*S1",
-      "QAS*QPT*2*party*S8",
-      "QAE*1*role*E2",
-      "QAE*2*party-name*E9",
+    expect(lines.filter((line) => /^QR[SV]/.test(line))).toEqual([
+      "QRS*ABSENT*:QHD*2*0001",
+      "QRS*ABSENT*buyer:QPT*2*0001",
+      "QRS*VALUES*party:QPT*2*0001",
+      "QRV*role*NOCODE*1",
+      "QRV*party-name*OTHER*2",
     ]);
   });
 
@@ -212,55 +210,154 @@ describe("what it says of the transaction sets", () => {
     // A character that is not allowed is found before the structure is looked at.
     const body = ["QPT*BUYER*SAMPLE\x07RETAIL", "QLN*1*12*EACH*ITEM-100", "QTL*1"];
     const lines = told(answer(interchange(group(set("0001", body)))));
-    expect(lines.filter((line) => /^QA[SE]/.test(line))).toEqual([
-      "QAS*QPT*2**S8",
-      "QAE*2**E9",
-      "QAS*QHD*2**S1",
+    expect(lines.filter((line) => /^QR[SV]/.test(line))).toEqual([
+      "QRS*VALUES*:QPT*2*0001",
+      "QRV**OTHER*2",
+      "QRS*ABSENT*:QHD*2*0001",
     ]);
   });
 
   it("says what is wrong with the transaction set itself", () => {
     const text = interchange(group(set("0001"))).replace("SE*6*0001", "SE*9*0002");
-    expect(told(answer(text)).slice(-2)).toEqual(["QAR*NO*T1*T2", "QAZ*NO*1*1*0"]);
+    expect(told(answer(text)).slice(-2)).toEqual([
+      "QRT*0001*REFUSED*Q50*COUNT:NUMBER",
+      "QRF**0*1*1*REFUSED",
+    ]);
     // Two faults with one code are told once.
-    const errorCodes = { transactionSet: { default: "T9" } };
+    const errorCodes = { transactionSet: { default: "ANY" } };
     const same = answer(text, { layout: { ...layout, errorCodes } });
-    expect(told(same).slice(-2)).toEqual(["QAR*NO*T9", "QAZ*NO*1*1*0"]);
+    expect(told(same).slice(-2)).toEqual(["QRT*0001*REFUSED*Q50*ANY", "QRF**0*1*1*REFUSED"]);
+  });
+
+  it("can open each transaction set, before its errors, and say how many there are", () => {
+    const transactionSetStart = [
+      {
+        tag: "QRB",
+        elements: [
+          { from: "transactionSet.controlNumber" as const },
+          { from: "transactionSet.errorCount" as const },
+        ],
+      },
+    ];
+    const segments = { ...layout.segments, transactionSetStart };
+    const body = ORDER.map((segment) => segment.replace("EACH", "PALLET"));
+    const one = answer(interchange(group(set("0001"), set("0002", body))), {
+      layout: { ...layout, segments },
+    });
+    expect(told(one).filter((segment) => segment.startsWith("QRB"))).toEqual([
+      "QRB*0001*0",
+      "QRB*0002*1",
+    ]);
+    expect(told(one).map((segment) => segment.split("*").slice(0, 2).join(" "))).toEqual([
+      "QRG RESULT",
+      "QRB 0001",
+      "QRT 0001",
+      "QRB 0002",
+      "QRS VALUES",
+      "QRV unit",
+      "QRT 0002",
+      "QRF ",
+    ]);
+  });
+
+  it("leaves out the errors when there are too many, and never what was decided", () => {
+    const strangers = Array<string>(100).fill("QZZ*1");
+    const sets = Array.from({ length: 400 }, (_none, i) =>
+      set(String(i + 1).padStart(4, "0"), strangers),
+    );
+    const lines = told(answer(interchange(group(...sets))));
+    const count = (tag: string): number => lines.filter((line) => line.startsWith(tag)).length;
+    expect(count("QRT")).toBe(400);
+    expect(lines.at(-2)).toBe("QRT*0400*REFUSED*Q50*CONTENT");
+    expect(count("QRS")).toBeGreaterThan(15_000);
+    expect(count("QRS")).toBeLessThan(25_000);
   });
 
   it("says that something in a transaction set is wrong, be it one thing", () => {
     const body = ORDER.map((segment) => segment.replace("EACH", "PALLET"));
     const lines = told(answer(interchange(group(set("0001", body)))));
-    expect(lines.slice(-2)).toEqual(["QAR*NO*T5", "QAZ*NO*1*1*0"]);
+    expect(lines.slice(-2)).toEqual(["QRT*0001*REFUSED*Q50*CONTENT", "QRF**0*1*1*REFUSED"]);
   });
 
   it("accepts one that only has warnings", () => {
     const one = answer(interchange(group(set("0001"))).replace("Q00100", "Q00200"));
     expect(one.outcome).toBe("accepted");
-    expect(told(one)[0]).toBe("QAG*QQQ*1*Q00200");
+    expect(told(one)[0]).toBe("QRG*RESULT*Q00200*1*QQQ");
   });
 });
 
 describe("what rejects a group whole", () => {
   it.each([
-    ["an error of its own", (text: string) => text.replace("GE*1*1", "GE*3*2"), "QAZ*NO*3*1*0*G1"],
-    ["an interchange that is cut", (text: string) => text.slice(0, -3), "QAZ*NO*1*1*0"],
+    [
+      "an error of its own",
+      (text: string) => text.replace("GE*1*1", "GE*3*2"),
+      "QRF*COUNT*0*1*3*REFUSED",
+    ],
+    ["an interchange that is cut", (text: string) => text.slice(0, -3), "QRF*OTHER*0*1*1*REFUSED"],
     [
       "another interchange number in IEA",
       (text: string) => text.replace(/1~$/, "9~"),
-      "QAZ*NO*1*1*0",
+      "QRF*OTHER*0*1*1*REFUSED",
     ],
   ])("is %s", (_what, edit, last) => {
     const one = answer(edit(interchange(group(set("0001")))));
     expect(one.outcome).toBe("rejected");
     expect(one.groups[0]?.accepted).toEqual([false]);
-    expect(told(one).slice(-2)).toEqual(["QAR*NO", last]);
+    expect(told(one).slice(-2)).toEqual(["QRT*0001*REFUSED*Q50", last]);
   });
 
   it("is a receiver that did not take the file", () => {
     const one = answer(interchange(group(set("0001"))), { rejected: true });
     expect(one.outcome).toBe("rejected");
-    expect(told(one).slice(-2)).toEqual(["QAR*NO", "QAZ*NO*1*1*0"]);
+    expect(told(one).slice(-2)).toEqual(["QRT*0001*REFUSED*Q50", "QRF*OTHER*0*1*1*REFUSED"]);
+  });
+
+  it("is told with the code of its reason, in each group", () => {
+    const errorCodes = {
+      group: { notTaken: "LATER", IEA_COUNT_MISMATCH: "TOTAL", default: "ANY" },
+    };
+    const coded = { layout: { ...layout, errorCodes } };
+    const two = interchange([...group(set("0001")), ...group(set("0001"))], 3)
+      .replace("*1*Q*Q00100~ST", "*2*Q*Q00100~ST")
+      .replace("GE*1*1", "GE*1*2");
+    let number = 0;
+    const one = answer(two, { ...coded, controlNumber: () => String(++number) });
+    const ends = textOf(one.bytes as Uint8Array)
+      .split("~")
+      .filter((segment) => segment.startsWith("QRF"));
+    expect(ends).toEqual(["QRF*TOTAL*0*1*1*REFUSED", "QRF*TOTAL*0*1*1*REFUSED"]);
+    const good = interchange(group(set("0001")));
+    expect(told(answer(good, { ...coded, rejected: true })).at(-1)).toBe("QRF*LATER*0*1*1*REFUSED");
+  });
+});
+
+describe("a transaction set that no schema describes", () => {
+  const unknown = interchange(group(set("0001"), set("0002"))).replace(
+    "ST*Q50*0002",
+    "ST*Q77*0002",
+  );
+
+  it("is accepted only when the caller says so, and the result tells it was not checked", () => {
+    const one = answer(unknown, { notChecked: "accept" });
+    expect(one.outcome).toBe("accepted");
+    expect(one.groups[0]?.summary.transactionSets.map((each) => each.checked)).toEqual([
+      true,
+      false,
+    ]);
+    const { report } = acknowledge(bytesOf(unknown), options);
+    expect(report).toMatchObject({ valid: true, transactionSetCount: 2, checkedCount: 1 });
+  });
+
+  it("is rejected with a code of its own otherwise", () => {
+    const one = answer(unknown, { notChecked: "reject" });
+    expect(one.groups[0]?.accepted).toEqual([true, false]);
+    expect(told(one).slice(1)).toEqual([
+      "QRT*0001*TAKEN*Q50",
+      "QRT*0002*REFUSED*Q77*OTHER",
+      "QRF**1*2*2*PARTLY",
+    ]);
+    // Without any schema nothing is checked, and nothing is accepted.
+    expect(answer(unknown, { notChecked: "reject", schemas: [] }).outcome).toBe("rejected");
   });
 });
 
@@ -279,9 +376,9 @@ describe("what gets no answer", () => {
       "GE*0*2",
     ];
     const some = answer(interchange(mixed, 2));
-    expect(told(some)[0]).toBe("QAG*QQQ*1*Q00100");
-    expect(some.groups.map((one) => one.answered)).toEqual([true, false]);
-    expect(second.groups.map((one) => one.answered)).toEqual([false]);
+    expect(told(some)[0]).toBe("QRG*RESULT*Q00100*1*QQQ");
+    expect(some.groups.map((one) => one.notAnswered)).toEqual([null, "is_acknowledgement"]);
+    expect(second.groups.map((one) => one.notAnswered)).toEqual(["is_acknowledgement"]);
   });
 
   it("is an interchange without a group that says its number", () => {
@@ -289,20 +386,34 @@ describe("what gets no answer", () => {
       bytes: null,
       notAnswered: "no_group",
       outcome: "rejected",
+      groups: [],
     });
-    expect(answer(interchange([...set("0001"), "GE*1*1"])).notAnswered).toBe("no_group");
+    expect(answer(interchange([...set("0001"), "GE*1*1"])).notAnswered).toBe("incomplete_group");
     expect(answer(interchange([GS.replace("*1*Q*", "**Q*"), "GE*0*1"])).notAnswered).toBe(
-      "no_group",
+      "incomplete_group",
     );
+  });
+
+  it("is a group without an agency or a version, unless the layout gives one", () => {
+    for (const [without, given] of [
+      ["*1**Q00100", { agency: "QZ" }],
+      ["*1*Q*", { version: "Q009" }],
+    ] as const) {
+      const text = interchange(group(set("0001"))).replace("*1*Q*Q00100", without);
+      expect(answer(text)).toMatchObject({ bytes: null, notAnswered: "incomplete_group" });
+      const one = answer(text, { layout: { ...layout, ...given } });
+      expect(one).toMatchObject({ outcome: "rejected", notAnswered: null });
+      expect(textOf(one.bytes as Uint8Array)).toMatch(/\*7\*(QZ\*Q00100|Q\*Q009)~/);
+    }
   });
 
   it("is a group without a number beside one that has it, and the result says so", () => {
     const text = interchange([...group(set("0001")), GS.replace("*1*Q*", "**Q*"), "GE*0*2"], 2);
     const one = answer(text);
     expect(one.notAnswered).toBeNull();
-    expect(one.groups.map((each) => [each.answered, each.outcome])).toEqual([
-      [true, "accepted"],
-      [false, "rejected"],
+    expect(one.groups.map((each) => [each.notAnswered, each.outcome])).toEqual([
+      [null, "accepted"],
+      ["incomplete_group", "rejected"],
     ]);
   });
 
@@ -313,7 +424,7 @@ describe("what gets no answer", () => {
     const [summary] = acknowledge(bytesOf(body(MAX_RECORDS)), options).interchanges;
     expect(summary).toMatchObject({
       bytes: null,
-      notAnswered: "too_many_transaction_sets",
+      notAnswered: "too_large",
       outcome: "rejected",
       summary: { truncated: true },
     });
@@ -322,10 +433,59 @@ describe("what gets no answer", () => {
     expect(summary?.groups[0]?.summary.errorCount).toBeGreaterThan(0);
   });
 
+  it("is an interchange whose answer would be too large", () => {
+    const sets = Array.from({ length: 2_000 }, (_none, i) => set(String(i + 1).padStart(4, "0")));
+    const text = interchange(group(...sets));
+    const wordy = (elements: number, length: number): AcknowledgeOptions["layout"] => ({
+      ...layout,
+      segments: {
+        transactionSetEnd: [
+          { tag: "QZZ", elements: Array(elements).fill({ text: "X".repeat(length) }) },
+        ],
+      },
+    });
+    expect(answer(text, { layout: wordy(100, 1) }).notAnswered).toBeNull();
+    // More than 300,000 elements, then more than 16 MiB.
+    for (const more of [
+      { layout: wordy(100, 1), times: 2 },
+      { layout: wordy(100, 80), times: 1.1 },
+    ]) {
+      const again = Array.from({ length: 2_000 * more.times }, (_none, i) => set(String(i + 1)));
+      const one = answer(interchange(group(...again)), { layout: more.layout });
+      expect(one).toMatchObject({ bytes: null, notAnswered: "too_large", outcome: "accepted" });
+    }
+  });
+
+  it("is an interchange after the first 10,000", () => {
+    const text = interchange(group(set("0001")));
+    const many = bytesOf(text.repeat(MAX_INTERCHANGES + 1));
+    const { complete, interchanges, report } = acknowledge(many, {
+      ...options,
+      layout: { ...layout, segments: { groupEnd: [{ tag: "QZZ", elements: [{ text: "END" }] }] } },
+    });
+    expect(interchanges).toHaveLength(MAX_INTERCHANGES);
+    expect(complete).toBe(false);
+    expect(report).toMatchObject({
+      complete: true,
+      summaryComplete: false,
+      interchangeCount: MAX_INTERCHANGES + 1,
+    });
+  });
+
   it("is a file that holds no interchange", () => {
-    const { report, interchanges } = acknowledge(bytesOf("UNB+UNOC:3'"), options);
+    const { stoppedBy, interchanges } = acknowledge(bytesOf("UNB+UNOC:3'"), options);
     expect(interchanges).toEqual([]);
-    expect(report.stoppedBy?.code).toBe("MISSING_ISA");
+    expect(stoppedBy?.code).toBe("MISSING_ISA");
+  });
+
+  it("is an interchange whose ISA cannot be read, after one that is right", () => {
+    const good = interchange(group(set("0001")));
+    const { stoppedBy, interchanges } = acknowledge(bytesOf(`${good}ISA*bad~`), options);
+    expect(interchanges.map((one) => one.outcome)).toEqual(["accepted"]);
+    expect(acknowledge(bytesOf(`${good}ISA*bad~`), options).complete).toBe(false);
+    expect(acknowledge(bytesOf(good), options).complete).toBe(true);
+    expect(stoppedBy).toMatchObject({ code: "INVALID_ISA", interchange: 1 });
+    expect(acknowledge(bytesOf(good), options).stoppedBy).toBeNull();
   });
 
   it("is one whose answer would not be valid, and why", () => {
@@ -354,7 +514,7 @@ it("sends nothing back that is not text", () => {
   expect(one.outcome).toBe("rejected");
   const sent = textOf(one.bytes as Uint8Array);
   expect(sent).toContain("GS*QF*SELLERAPP*BUYER?APP*");
-  expect(sent).toContain("QAT*Q50*00?1~");
+  expect(sent).toContain("~QRT*00?1*REFUSED*Q50");
 });
 
 it("says nothing that the layout does not ask for, and everything it does", () => {
@@ -364,7 +524,7 @@ it("says nothing that the layout does not ask for, and everything it does", () =
     segments: {
       groupEnd: [
         {
-          tag: "QAZ",
+          tag: "QZZ",
           elements: [
             { text: "END" },
             { components: [{ text: "" }, { text: "" }] },
@@ -375,12 +535,28 @@ it("says nothing that the layout does not ask for, and everything it does", () =
     },
   };
   const text = interchange(group(set("0001"))).replace("GE*1*1", "GE*3*1");
-  expect(told(answer(text, { layout: empty }))).toEqual(["QAZ*END"]);
+  expect(told(answer(text, { layout: empty }))).toEqual(["QZZ*END"]);
 });
 
-it("refuses a date that an envelope cannot say", () => {
+it("shows a separator in a quoted value as ?, rather than give no answer", () => {
+  const text = interchange(group(set("0001")))
+    .replace("BUYERAPP", "BUYER:A\u202ePP")
+    .replaceAll("*0001", "*00^1");
+  const one = answer(text);
+  expect(one.problem).toBeNull();
+  const sent = textOf(one.bytes as Uint8Array);
+  expect(sent).toContain("GS*QF*SELLERAPP*BUYER?A?PP*");
+  expect(sent).toContain("~QRT*00?1*");
+});
+
+it("refuses a date that an envelope cannot say, before a number is used", () => {
+  const controlNumber = (): string => {
+    throw new Error("a number was asked for");
+  };
   for (const now of [new Date(Number.NaN), new Date("+012030-01-01T00:00:00Z")]) {
-    expect(() => answers(interchange(group(set("0001"))), { now })).toThrow(RangeError);
+    expect(() => answers(interchange(group(set("0001"))), { now, controlNumber })).toThrow(
+      RangeError,
+    );
   }
 });
 

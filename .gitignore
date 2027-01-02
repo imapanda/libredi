@@ -22,7 +22,7 @@ d[0-9][0-9][a-c].zip
 *.x12-schema.yml
 *.x12-schema.json
 *.sef
-!/contracts/x12-schema/examples/fictitious-*.x12-schema.yaml
+!/contracts/x12-schema/examples/fictitious-orders.x12-schema.yaml
 
 # Editors and OS
 .idea/

@@ -152,6 +152,8 @@ describe("scripts/check-derived-data.sh", () => {
       '{\n  "formatVersion": 1,\n  "transactionSets": {}\n}\n',
     ],
     ["one in JSON on one line", "a/orders.json", '{"formatVersion":1,"transactionSets":{}}'],
+    ["one in a text file", "notes/orders.TXT", "formatVersion: 1\ntransactionSets:\n  Q1: {}\n"],
+    ["one with a name that Git quotes", 'schémas/a "b".x12-schema.yaml', "x"],
     ["a SEF file", "vendor/orders.sef", "x"],
   ])("refuses %s", (_label, path, text) => {
     const result = guard(repository({ [path]: text }));

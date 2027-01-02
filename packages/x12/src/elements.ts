@@ -13,8 +13,10 @@ import type { Component, Element, Segment } from "./segments.ts";
 
 export type ElementReport = (draft: Omit<IssueDraft, "segment" | "tag">) => void;
 
-/** Blank counts as absent: an element made of spaces says nothing. */
-const isBlank = (text: string): boolean => text.trim() === "";
+/** Blank counts as absent: a value made of spaces says nothing, wherever it is. */
+const isBlank = (text: string): boolean => /^ *$/.test(text);
+const hasText = (component: Component): boolean =>
+  component.start < component.end && !isBlank(component.text());
 
 /** "item (QLN04)", "size (component 3 of QLN04)". */
 const label = (name: string, tag: string, element: number, component: number | null): string =>
@@ -56,7 +58,9 @@ export function checkElements(
         offset: element?.start ?? segment.end - 1,
       });
     }
-    if (repetitions.length > position.maxRepeat) {
+    // Like the separators at the end of a segment, those at the end of an element are harmless.
+    const count = repetitions.findLastIndex((components) => components.some(hasText)) + 1;
+    if (count > position.maxRepeat) {
       const first = repetitions[position.maxRepeat]?.[0];
       report({
         code: "ELEMENT_REPEATED_TOO_OFTEN",
@@ -64,14 +68,16 @@ export function checkElements(
         repetition: position.maxRepeat + 1,
         name: label(name, tag, number, null),
         expected: times(position.maxRepeat),
-        found: times(repetitions.length),
+        found: times(count),
         id: (position.element ?? position.composite).id,
         offset: first?.start ?? (element as Element).start,
       });
     }
   });
   // Separators at the end that separate nothing are harmless; a value there has no definition.
-  const extra = elements.slice(definition.positions.length).find((element) => !element.empty);
+  const extra = elements
+    .slice(definition.positions.length)
+    .find((element) => !element.empty && element.repetitions.some((one) => one.some(hasText)));
   if (extra !== undefined) {
     report({
       code: "UNEXPECTED_ELEMENT",
@@ -110,7 +116,7 @@ function checkSimple(
   report: ElementReport,
 ): boolean {
   const [first, ...others] = components;
-  const extra = others.find((component) => component.start < component.end);
+  const extra = others.find(hasText);
   if (extra !== undefined) {
     report({
       code: "UNEXPECTED_COMPONENT",
@@ -142,7 +148,7 @@ function checkComposite(
   const texts = components.map((component) => component.text());
   const present = definition.components.map((_component, c) => !isBlank(texts[c] ?? ""));
   const extra = components.findIndex(
-    (component, c) => c >= definition.components.length && component.start < component.end,
+    (component, c) => c >= definition.components.length && hasText(component),
   );
   if (extra < 0 && !present.includes(true)) {
     return false;
@@ -274,7 +280,8 @@ const TYPES: Readonly<Record<ElementDef["type"], (text: string) => string | null
   integer: (text) => (/^-?[0-9]+$/.test(text) ? null : "a whole number"),
   // A point needs a digit on one side of it at least: "12.", ".5".
   decimal: (text) =>
-    /^-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/.test(text) ? null : "a number, with a point if need be",
+    // Written so that a digit can be matched in one way only: a value can have 250,000 of them.
+    /^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(text) ? null : "a number, with a point if need be",
   date: (text) => (isDate(text) ? null : "a date as CCYYMMDD or YYMMDD"),
   time: (text) => (isTime(text) ? null : "a time as HHMM, HHMMSS or with decimals of a second"),
 };

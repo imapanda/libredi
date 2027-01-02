@@ -47,6 +47,13 @@ describe("an error is told of what it is about", () => {
     ]);
   });
 
+  it("of a transaction set in a group of another kind, of the transaction set", () => {
+    const one = only(interchange([GS.replace("QQQ", "QXX"), ...SET, "GE*1*1"]));
+    expect(one.groups).toMatchObject([
+      { errorCount: 0, transactionSets: [{ errorCount: 1, errors: ["WRONG_GROUP"] }] },
+    ]);
+  });
+
   it("when an envelope segment is missing, of the one that it would have closed", () => {
     const noSe = only(interchange([GS, ...SET, "ST*Q50*0002", ...ORDER, "GE*2*1"]));
     expect(noSe.groups[0]).toMatchObject({ errorCount: 0, errors: [] });
@@ -76,9 +83,40 @@ describe("an error is told of what it is about", () => {
 });
 
 describe("the memory it takes", () => {
-  it("does not follow what the envelope says: 80 characters of a value are kept", () => {
-    const long = GS.replace("BUYERAPP", "B".repeat(5_000));
-    expect(only(interchange([long, ...SET, "GE*1*1"])).groups[0]?.sender).toBe("B".repeat(80));
+  it("does not follow what the envelope says: 80 characters of a value are kept, and more is an error", () => {
+    const text = (sender: string, number: string, convention: string): string =>
+      interchange([
+        GS.replace("BUYERAPP", sender),
+        `ST*Q50*${number}*${convention}`,
+        ...ORDER,
+        `SE*6*${number}`,
+        "GE*1*1",
+      ]);
+    const most = "B".repeat(80);
+    expect(validate(bytesOf(text(most, most, most))).issues).toEqual([]);
+    const report = validate(bytesOf(text(`${most}B`, `${most}B`, `${most}B`)), { summary: true });
+    expect(
+      report.issues.map(({ code, position }) => [code, position.tag, position.element]),
+    ).toEqual([
+      ["VALUE_TOO_LONG", "GS", 2],
+      ["VALUE_TOO_LONG", "ST", 2],
+      ["VALUE_TOO_LONG", "ST", 3],
+      ["VALUE_TOO_LONG", "SE", 2],
+    ]);
+    expect(report.issues[0]?.message).toBe(
+      "The GS segment has 81 characters in the sending application (GS02), which allows 80 characters at most.",
+    );
+    const [group] = report.interchanges[0]?.groups ?? [];
+    expect(group).toMatchObject({ sender: most, errors: ["VALUE_TOO_LONG"] });
+    expect(group?.transactionSets[0]).toMatchObject({ controlNumber: most, convention: most });
+  });
+
+  it("does not follow the length of a value, and cuts none in the middle of a character", () => {
+    const sender = `${"B".repeat(79)}😀😀`;
+    const text = interchange([GS.replace("BUYERAPP", sender), ...SET, "GE*1*1"]);
+    expect(only(text).groups[0]?.sender).toBe("B".repeat(79));
+    const wide = "漢".repeat(200);
+    expect(only(text.replace(sender, wide)).groups[0]?.sender).toBe("漢".repeat(80));
   });
 
   it("does not follow the errors: the first 100 of a transaction set, 100,000 of a file", () => {

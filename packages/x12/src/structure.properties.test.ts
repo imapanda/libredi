@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { validate } from "./index.ts";
+import { X12SchemaError } from "./load-schema.ts";
 import type { NodeDocument, X12Schema } from "./schema.ts";
 import { schemaOf } from "./testing/fictitious-schema.ts";
 import { bytesOf, GS, interchange } from "./testing/helpers.ts";
@@ -70,13 +71,23 @@ const written = (nodes: readonly Node[]): NodeDocument[] =>
       : { segment: `Q${node.tag}`, required: node.required, max };
   });
 
-const schemaFor = (nodes: readonly Node[]): X12Schema =>
+const load = (nodes: readonly Node[]): X12Schema =>
   schemaOf({
     segments: Object.fromEntries(
       LETTERS.map((tag) => [`Q${tag}`, { elements: [{ element: "any" }] }]),
     ),
     transactionSets: { Q1: { structure: written(nodes) } },
   });
+
+/** The structures that hide a place behind another are refused when they are loaded: no case for these tests. */
+function schemaFor(nodes: readonly Node[]): X12Schema {
+  try {
+    return load(nodes);
+  } catch (error) {
+    fc.pre(!(error instanceof X12SchemaError));
+    throw error;
+  }
+}
 
 /** A list of tags that the structure allows: a walk through it, `choose` saying how often. */
 function walk(nodes: readonly Node[], choose: () => number): string {
@@ -140,6 +151,24 @@ it("finds none in a list that it allows, when each tag has one place", () => {
       expect(issuesOf(schemaFor(nodes), list).length === 0).toBe(allowed);
     }),
     { numRuns: 2_000, seed: 20261029 },
+  );
+});
+
+it("tells a stranger once, and reads the rest as if it was not there", () => {
+  const withStranger = cases.chain(({ nodes, list }) =>
+    fc.record({
+      nodes: fc.constant(nodes),
+      list: fc.constant(list),
+      at: fc.nat({ max: list.length }),
+    }),
+  );
+  fc.assert(
+    fc.property(withStranger, ({ nodes, list, at }) => {
+      const schema = schemaFor(nodes);
+      const all = issuesOf(schema, `${list.slice(0, at)}Z${list.slice(at)}`);
+      expect(all.sort()).toEqual(["UNKNOWN_SEGMENT", ...issuesOf(schema, list)].sort());
+    }),
+    { numRuns: 500, seed: 20261029 },
   );
 });
 

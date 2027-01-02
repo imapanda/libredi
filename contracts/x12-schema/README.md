@@ -9,18 +9,21 @@ says how it is read.
 ## Why Libredi ships none
 
 The X12 standard, its transaction sets, its dictionaries of segments and elements and its code lists
-are copyrighted, and their licence does not let anyone pass them on, in whole, in part or rewritten
+are copyrighted, and passing them on, rewritten or not, needs a licence that Libredi does not have
 ([ADR 7](../../docs/adr/0007-standards-licensing.md), [research](../../docs/research/standards.md)).
 So Libredi holds the syntax of the envelope and this format, and no definition.
 
 - **You bring the definitions**: from your licence of the standard, or from the implementation guide
   your partner gave you. Whether you may turn them into a schema, and share it, is between you and
   their owner.
-- **Keep your schemas out of public places.** Do not open a pull request or an issue with one. A
-  check fails when the repository holds one, or a file named `*.sef`
-  (`scripts/check-derived-data.sh`), but it runs after the push, when the file is public already.
-- **The [example](examples/fictitious-orders.x12-schema.yaml) is invented** and describes nothing
-  that exists. It mimics the shape of an order to show every part of the format.
+- **Keep your schemas out of public places.** Do not open a pull request or an issue with one. Name
+  them `*.x12-schema.yaml` (or `.yml`, `.json`), which Git ignores here, as it does `*.sef`.
+  `scripts/check-derived-data.sh` fails when Git tracks such a file, or a YAML, JSON or text file
+  with the keys `formatVersion` and `transactionSets`, the invented example excepted. It is a safety
+  net with holes: it sees nothing in other kinds of files, and it runs after the push, when the file
+  is public already.
+- **The [example](examples/fictitious-orders.x12-schema.yaml) is invented** and is no X12
+  transaction set. It has the parts any order has, to show the format.
 
 ## The document
 
@@ -112,10 +115,11 @@ transactionSets:
 - **A loop is opened by its first segment.** Each time that segment comes the loop starts again, so
   it has no `max` of its own and is always there. Loops can hold loops, 20 deep at most.
 - **Where a segment goes**: to the first place it fits that has room left, in the loop it follows,
-  then in the loops around it. Nothing is read ahead, so a structure that has the same segment in two
-  places that can follow each other can be read in a way you did not mean. With an optional `QTX` at
-  the end of a loop and a required `QTX` after the loop, a single `QTX` is the one of the loop, and
-  the other is reported missing. Tell the two apart with `when`, or make the second one optional.
+  then in the loops around it. Nothing is read ahead, so a structure that has the same segment in
+  two places that can follow each other can be read in a way you did not mean. With an optional
+  `QTX` at the end of a loop and a required `QTX` after the loop, a single `QTX` is the one of the
+  loop, and the other is reported missing. Tell the two apart with `when`, or make the second one
+  optional.
 - **Put `max` on everything that has one**: a segment that may come without limit never leaves its
   place to one of the same tag further on.
 - `when` tells apart two places that take the same tag, by the value of an element:
@@ -128,22 +132,23 @@ transactionSets:
 ### Acknowledgement
 
 A group is answered by a transaction set of its own, which says what was accepted, what was not, and
-why. Libredi knows all of that from its validation. Which segments say it, and with which codes, is
-part of the standard: **you fill it in**, as templates.
+why. Libredi knows all of that from its validation. Which segments say it, in what order and with
+which codes, is part of the standard: **you fill it in**, as templates. The example below, and the
+one in the example schema, are laid out in a way of their own: a real answer looks different.
 
 ```yaml
 acknowledgement:
-  transactionSet: Q97
+  transactionSet: QRE
   group: QF
   statuses:
-    transactionSet: { accepted: YES, rejected: "NO" }
-    group: { accepted: YES, partlyAccepted: SOME, rejected: "NO" }
+    transactionSet: { accepted: TAKEN, rejected: REFUSED }
+    group: { accepted: TAKEN, partlyAccepted: PARTLY, rejected: REFUSED }
   errorCodes:
-    segment: { UNKNOWN_SEGMENT: S2, withElementErrors: S8, default: S9 }
+    segment: { UNKNOWN_SEGMENT: STRANGER, withElementErrors: VALUES, default: OTHER }
   segments:
     groupStart:
-      - tag: QAG
-        elements: [{ from: group.type }, { from: group.controlNumber }, { text: FIXED }]
+      - tag: QRG
+        elements: [{ text: RESULT }, { from: group.controlNumber }, { from: group.type }]
 ```
 
 The segments are written in this order, those of a place left out being skipped:
@@ -155,17 +160,24 @@ The segments are written in this order, those of a place left out being skipped:
 3. `groupEnd`, once.
 
 An element is a fact (`from`), a `text` that is always the same, or `components` of these. What is
-not known is left empty, and empty elements at the end of a segment are not written.
+not known is left empty, and empty elements at the end of a segment are not written. The facts about
+a transaction set are known from its `transactionSetStart` to its `transactionSetEnd`, those about a
+segment or an element only where its error is told. A text that holds a delimiter of the file that
+is answered cannot be written, and that file gets no answer.
+
+`version` and `agency`, beside `group`, are elements 8 and 7 of the GS of the answer. By default
+they are those of the group that is answered, and a group that has none gets no answer.
 
 | Fact | Is |
 | --- | --- |
 | `group.type`, `group.controlNumber`, `group.version` | elements 1, 6 and 8 of its GS |
 | `group.status` | its code of `statuses` |
-| `group.error` | the code of what is wrong with the group itself; `number: 2` for the second |
+| `group.error` | the code of what is wrong with the group itself, then with its interchange; `number: 2` for the second |
 | `group.declaredCount`, `group.receivedCount`, `group.acceptedCount` | the transaction sets that GE counts, that were found, and that were accepted |
 | `transactionSet.type`, `transactionSet.controlNumber`, `transactionSet.convention` | elements 1, 2 and 3 of its ST |
 | `transactionSet.status` | its code of `statuses` |
-| `transactionSet.error` | the code of what is wrong with its ST, its SE or its count; `number: 2` for the second |
+| `transactionSet.error` | the code of what is wrong with its ST, its SE or its count, or with its being there; `number: 2` for the second |
+| `transactionSet.errorCount` | how many errors were found in it, those that are not told included |
 | `segment.tag`, `segment.position` | the segment at fault and its number in the transaction set, ST being 1; for a missing segment, its tag and the number of the one found in its place |
 | `segment.loop` | the identifier of the loop it is in |
 | `segment.error` | the code of what is wrong with it |
@@ -174,9 +186,21 @@ not known is left empty, and empty elements at the end of a segment are not writ
 | `element.error` | the code of what is wrong with it |
 
 `errorCodes` gives the code for each [issue](../../docs/x12-validation-errors.md) at each level, and
-`default` for the others. At the level `segment`, `withElementErrors` is the code of a segment whose
-elements alone are at fault; at the level `transactionSet`, `withSegmentErrors` is added when
-something inside it is. Without them nothing stands for the code.
+`default` for the others. Without either, nothing stands for the code. Three codes are for no issue:
+
+| Level | Code | Is added when |
+| --- | --- | --- |
+| `group` | `notTaken` | the group is right and the receiver did not take the file (else `default`) |
+| `transactionSet` | `withSegmentErrors` | something inside the transaction set is wrong |
+| `segment` | `withElementErrors` | nothing is wrong with the segment but its elements |
+
+- **What is wrong with the interchange is told of each of its groups**, in `group.error`: an
+  acknowledgement has no other place for it.
+- **A transaction set that is rejected with its group** has no error of its own:
+  `transactionSet.error` is empty and `group.error` says why.
+- **An answer does not tell everything.** It has the first 100 errors of a transaction set, 20 codes
+  at most for a group or a transaction set, and no more errors once it is 100,000 segments and
+  elements long. What was decided is always there, and `transactionSet.errorCount` counts them all.
 
 ## What is checked when a schema is loaded
 
@@ -188,12 +212,15 @@ applies. Besides the JSON Schema it checks that:
   element;
 - `minLength` is not above `maxLength`, a date has 6 to 8 digits and a time 4 to 8, and every code
   is a value of its element;
-- the positions of a rule and of a `when` exist, and a `when` looks at a simple element and at codes
-  it has;
-- a loop starts with a segment, which neither has a `max` nor is optional, and two loops side by
-  side have different names;
+- the positions of a rule and of a `when` exist, and a `when` looks at a simple element, for values
+  that it can have;
+- a loop starts with a segment, which has no `required` and no `max` of its own, and two loops side
+  by side have different names;
+- of two places side by side for the same segment, the first does not take what is meant for the
+  second;
 - structures are at most 20 loops deep and have at most 10,000 segments and loops;
-- the keys of `errorCodes` are codes of the validator.
+- the keys of `errorCodes` are codes that the validator can find at that level, a fact is used where
+  it is known, and no transaction set travels in the group of the acknowledgements.
 
 A structure can still be ambiguous, or say something you did not mean: try it on a few files.
 

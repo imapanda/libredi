@@ -2,19 +2,18 @@
 
 The ANSI X12 engine of Libredi. It reads, checks and writes the **envelope** of an X12 file:
 interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters.
-With a schema **you** supply, it also checks what the transaction sets hold and writes the functional
-acknowledgement of a file.
-The file is in memory, up to 2 GiB; reading and checking it takes the memory of one segment more,
-whatever its size. Every function runs to its end without a pause: in a service, read a large file
-in a worker thread (2 GiB take several seconds).
+With a schema **you** supply, it also checks what the transaction sets hold and writes the
+functional acknowledgement of a file. The file is in memory, up to 2 GiB; reading and checking it
+takes the memory of one segment more, whatever its size. Every function runs to its end without a
+pause: in a service, read a large file in a worker thread (2 GiB take several seconds).
 
-**It knows no transaction set.** The X12 standard is copyrighted, and its transaction sets, its
-dictionaries of segments and elements and its code lists may not be redistributed. None of them is
+**It knows no transaction set.** The X12 standard is copyrighted, and passing on its transaction
+sets, its dictionaries of segments and elements or its code lists needs a licence. None of them is
 here, nor in the samples: the engine holds the syntax of the envelope, described in our own words,
-and what a transaction set holds comes from a [schema](../../contracts/x12-schema/README.md) the user
-writes ([ADR 7](../../docs/adr/0007-standards-licensing.md)). The command line and the mappings are
-the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no service uses this
-package yet.
+and what a transaction set holds comes from a [schema](../../contracts/x12-schema/README.md) the
+user writes ([ADR 7](../../docs/adr/0007-standards-licensing.md)). The command line and the mappings
+are the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no service uses
+this package yet.
 
 Like the other packages it is private to the monorepo and exports its TypeScript source. The engine
 has no dependency; only `@libredi/x12/schema`, which loads a schema, has one (Ajv). Its shape is the
@@ -138,17 +137,22 @@ must be there, its repetitions, its type, its length, its code and the rules bet
 element is named in the messages by the name your schema gives it.
 
 - **A transaction set that no schema describes is a warning**, `TRANSACTION_SET_NOT_CHECKED`, so
-  `valid` does not say that everything was checked: look for that code when it matters.
+  `valid` does not say that everything was checked. Compare `checkedCount` with
+  `transactionSetCount` when it matters.
+- **Two schemas that describe the same transaction set in the same version** are no error: the first
+  one is used.
 - The transaction sets are checked a segment at a time, and nothing is read ahead. Each segment goes
   to the first place it fits; the contract says what that means for a segment that has several.
-- A schema is code you trust: loading it takes the time and the memory its size asks for.
+- `{ summary: true }` adds `interchanges` to the report: what was found in each interchange, group
+  and transaction set. It holds 10,000 interchanges and 100,000 groups and transaction sets at most;
+  `summaryComplete` is false for a file with more.
 
 ## Acknowledge
 
 ```ts
 import { acknowledge } from "@libredi/x12";
 
-const { report, interchanges } = acknowledge(bytes, {
+const { complete, interchanges } = acknowledge(bytes, {
   schemas: [schema],
   layout: schema.document.acknowledgement!, // a schema need not have one
   agreement: {
@@ -157,6 +161,7 @@ const { report, interchanges } = acknowledge(bytes, {
     acknowledgementRequest: "Q",
   },
   controlNumber: (level) => next(level), // "interchange" or "group", from your own numbering
+  notChecked: "reject", // a transaction set that no schema describes: "accept" or "reject"
 });
 for (const { outcome, bytes, notAnswered, problem } of interchanges) {
   // outcome: "accepted", "partlyAccepted" or "rejected"
@@ -166,19 +171,35 @@ for (const { outcome, bytes, notAnswered, problem } of interchanges) {
 
 Each interchange gets an answer that goes back to its sender, with the same delimiters and one
 acknowledgement for each group. **Which segments and codes say it is part of the standard, so they
-come from the `acknowledgement` of your schema**, as templates filled with what the validation found.
+come from the `acknowledgement` of your schema**, as templates filled with what the validation
+found.
 
 - **A transaction set with an error is rejected, a warning rejects nothing.** An error of a group or
   of its interchange (a count, a control number, a file that is cut) rejects every transaction set
-  in it. `rejected: true` rejects a file that your own system did not take.
-- **Acknowledgements are never acknowledged**, or two gateways would answer each other for ever. They
-  are the groups whose type is the `group` of the layout.
-- **No answer** (`bytes` is null) is given to an interchange with no group that says its number
-  (`no_group`), with acknowledgements only (`is_acknowledgement`), of a file with more than 500,000
-  groups and transaction sets (`too_many_transaction_sets`), or whose answer could not be read
-  (`not_writable`, and `problem` says what is wrong with it). `answered` tells it for each group.
+  in it, and `group.error` tells why. `rejected: true` rejects a file that your own system did not
+  take.
+- **`notChecked` has no default.** A partner takes "accepted" for "somebody looked at it", and
+  nobody did when no schema describes the transaction set: say which of the two you want.
+- **Look at `complete`.** It is false when not every interchange of the file is in `interchanges`:
+  one whose ISA cannot be read (`stoppedBy` says why) has no sender to answer, and neither has what
+  comes after it.
+- **Acknowledgements are never acknowledged**, or two gateways would answer each other for ever.
+  They are the groups whose type is the `group` of the layout.
+- **No answer**: `bytes` is null, and `notAnswered` is one of the reasons below. Each group has its
+  own `notAnswered`, as an answer can leave out one group and name the others.
+- **The partner's values are quoted as they are**, but for a character that cannot stand in an
+  answer, which becomes `?`: a control character, one that turns the text around, or a delimiter.
 - **The answer is checked as an envelope, not against a schema.** When you write a layout, validate
   a few answers against a schema of the acknowledgement itself.
+
+| `notAnswered` | When |
+| --- | --- |
+| `no_group` | The interchange holds no group. |
+| `is_acknowledgement` | It holds acknowledgements only. |
+| `incomplete_group` | The group lacks its number, or an agency or a version that the layout does not give either. |
+| `too_large` | It has more groups and transaction sets than a summary holds, or its answer would have more than 300,000 segments and elements, or 16 MiB. |
+| `not_writable` | The answer could not be read by the partner; `problem` says what is wrong with it. |
+
 - **Control numbers from a database** cannot be asked for in the middle of a call. Validate with
   `{ summary: true }`, take one number for the interchange and one for each of its groups, then call
   `acknowledgeInterchange(summary, options)` for each of `report.interchanges`.

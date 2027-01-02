@@ -23,7 +23,8 @@ export interface IssueSink {
  * between. Everything that opens is closed, also when its closing segment is missing, except at the end
  * of a file that could not be read to its end. What is wrong with an opening segment is reported after it
  * is announced, and what is wrong with a closing one before, so that a listener knows at any time what an
- * issue is about.
+ * issue is about. For the same reason the listeners are nested, as brackets are: the last one is the first to
+ * hear of what opens and the last to hear of what closes, and what the others report in between is about it.
  */
 export interface EnvelopeListener {
   openInterchange?(isa: Segment): void;
@@ -41,6 +42,8 @@ export interface EnvelopeListener {
 interface Field {
   readonly element: number;
   readonly name: string;
+  /** It may be left out. */
+  readonly optional?: boolean;
   readonly pattern?: RegExp;
   /** The pattern in words. */
   readonly expected?: string;
@@ -78,6 +81,7 @@ const FIELDS: Readonly<Record<string, readonly Field[]>> = {
   ST: [
     { element: 1, name: "the kind of transaction set" },
     { element: 2, name: "the transaction set control number" },
+    { element: 3, name: "the convention it follows", optional: true },
   ],
   SE: [
     { element: 1, name: "the number of segments", ...number },
@@ -92,6 +96,12 @@ const FIELDS: Readonly<Record<string, readonly Field[]>> = {
     { element: 2, name: "the interchange control number", ...number },
   ],
 };
+
+/**
+ * Most characters of an element of GS, ST, SE, GE or IEA. The limit is Libredi's own, and far above any
+ * real value: what an envelope says is kept and quoted, and a file can put a quarter of a megabyte there.
+ */
+export const MAX_ENVELOPE_VALUE = 80;
 
 /** Most control numbers remembered in a group, and in an interchange, and most characters of one. */
 const MAX_REMEMBERED = 100_000;
@@ -188,14 +198,14 @@ export class EnvelopeChecker {
       answers: false,
       last: isa,
     };
-    this.#tell((listener) => listener.openInterchange?.(isa));
+    this.#tellOpening((listener) => listener.openInterchange?.(isa));
     this.#fields(isa);
   }
 
   #openGroup(state: State, gs: Segment): void {
     state.groups++;
     state.group = { gs, sets: 0, numbers: new Set() };
-    this.#tell((listener) => listener.openGroup?.(gs));
+    this.#tellOpening((listener) => listener.openGroup?.(gs));
     this.#fields(gs);
     this.#unique(state.groupNumbers, gs, 6, "The group control number", "interchange");
   }
@@ -205,14 +215,14 @@ export class EnvelopeChecker {
       // One issue for the group, not one for each of its transaction sets: it counts as open from here.
       state.groups++;
       state.group = { gs: null, sets: 0, numbers: new Set() };
-      this.#tell((listener) => listener.openGroup?.(null));
+      this.#tellOpening((listener) => listener.openGroup?.(null));
       this.#missing(state, "GS", st);
     }
     const { gs } = state.group;
     state.group.sets++;
     state.st = st;
     state.setSegments = 1;
-    this.#tell((listener) => listener.openSet?.(st, gs));
+    this.#tellOpening((listener) => listener.openSet?.(st, gs));
     this.#fields(st);
     this.#unique(state.group.numbers, st, 2, "The transaction set control number", "group");
   }
@@ -305,7 +315,7 @@ export class EnvelopeChecker {
   /** The values of an envelope segment are text, and those that must be there are, in the right form. */
   #fields(segment: Segment): void {
     checkCharacters(segment, this.#sink);
-    for (const { element, name, pattern, expected } of FIELDS[segment.tag] ?? []) {
+    for (const { element, name, optional, pattern, expected } of FIELDS[segment.tag] ?? []) {
       if (segment.tag === "ISA" && holdsDelimiter(element, segment.interchange.delimiters)) {
         continue;
       }
@@ -314,6 +324,9 @@ export class EnvelopeChecker {
       const label = `${name} (${elementName(segment.tag, element)})`;
       const offset = view?.start ?? segment.end - 1;
       if (text.trim() === "") {
+        if (optional === true) {
+          continue;
+        }
         this.#add(
           {
             code: "MISSING_MANDATORY_ELEMENT",
@@ -321,6 +334,19 @@ export class EnvelopeChecker {
             name: label,
             expected: name,
             found: "nothing",
+            layer: "envelope",
+            offset,
+          },
+          segment,
+        );
+      } else if (text.length > MAX_ENVELOPE_VALUE) {
+        this.#add(
+          {
+            code: "VALUE_TOO_LONG",
+            element,
+            name: label,
+            expected: `${MAX_ENVELOPE_VALUE} characters`,
+            found: `${text.length} characters`,
             layer: "envelope",
             offset,
           },
@@ -445,6 +471,12 @@ export class EnvelopeChecker {
   #tell(event: (listener: EnvelopeListener) => void): void {
     for (const listener of this.#listeners) {
       event(listener);
+    }
+  }
+
+  #tellOpening(event: (listener: EnvelopeListener) => void): void {
+    for (let i = this.#listeners.length - 1; i >= 0; i--) {
+      event(this.#listeners[i] as EnvelopeListener);
     }
   }
 

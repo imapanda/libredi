@@ -1,4 +1,5 @@
-import type { IssueDraft } from "./issues.ts";
+import { elementName } from "./delimiters.ts";
+import { type IssueDraft, shown } from "./issues.ts";
 import type { NodeDef, StructureDef, TransactionSetDef } from "./schema.ts";
 import type { Segment } from "./segments.ts";
 
@@ -16,8 +17,9 @@ import type { Segment } from "./segments.ts";
  * none is found when each tag has one place; when a tag has several, the place taken can turn out to be the
  * wrong one further on, and the contract says how to write such a structure.
  *
- * A segment that fits nowhere is out of order when the structure has it somewhere, unknown otherwise,
- * and it is left out of the count, so that one stray segment is one issue.
+ * A segment that fits nowhere is out of order when the structure has it somewhere, unknown otherwise, and it is
+ * left out of the count, so that a stray segment is one issue. (Two that changed places are two: one is missing
+ * where it was to be, and out of order where it is.)
  */
 
 interface Level {
@@ -39,6 +41,8 @@ interface Place {
 export type Report = (draft: Omit<IssueDraft, "offset" | "segment" | "tag">) => void;
 
 const MAX_LISTED = 6;
+/** Most nodes looked at for the message of a segment that has no place: a file can hold a million of them. */
+const MAX_SCANNED = 50;
 
 const open = (structure: StructureDef, loop: string | null): Level => ({
   structure,
@@ -76,16 +80,19 @@ export class StructureChecker {
       return true;
     }
     if (this.#definition.segments.has(tag)) {
+      const refusal = this.#refusedValue(segment);
       const allowed = this.#allowed();
       report({
         code: "SEGMENT_OUT_OF_ORDER",
         expected: allowed,
         found: tag,
-        ...(allowed === null
-          ? {
-              message: `The ${tag} segment is out of order: nothing more can come at this point of the transaction set.`,
-            }
-          : {}),
+        ...(refusal !== null
+          ? { element: refusal.element, message: refusal.message }
+          : allowed === null
+            ? {
+                message: `The ${tag} segment is out of order: nothing more can come at this point of the transaction set.`,
+              }
+            : {}),
       });
     } else {
       report({ code: "UNKNOWN_SEGMENT", found: tag });
@@ -96,11 +103,12 @@ export class StructureChecker {
   /** Where a segment goes: the first place with room from the inside out, or the first that is full. */
   #place(segment: Segment): Place | null {
     let full: Place | null = null;
+    const values = new Values(segment);
     for (let depth = this.#levels.length - 1; depth >= 0; depth--) {
       const { structure, at, counts } = this.#levels[depth] as Level;
       for (const index of structure.byTag.get(segment.tag) ?? []) {
         const node = structure.nodes[index] as NodeDef;
-        if (index < at || !fits(node, segment)) {
+        if (index < at || !values.fits(node)) {
           continue;
         }
         if ((counts[index] as number) < node.max) {
@@ -110,6 +118,37 @@ export class StructureChecker {
       }
     }
     return full;
+  }
+
+  /**
+   * For a segment that could come here if its value was another: which element, and what it may be. Without this
+   * the message would say that the segment is out of order, and that it can come.
+   */
+  #refusedValue(segment: Segment): { readonly element: number; readonly message: string } | null {
+    const values = new Set<string>();
+    let element = 0;
+    scan: for (const { structure, at, counts } of this.#levels) {
+      for (const index of structure.byTag.get(segment.tag) ?? []) {
+        const { when, max } = structure.nodes[index] as NodeDef;
+        if (when !== null && index >= at && (counts[index] as number) < max) {
+          element = when.element;
+          for (const value of when.is) {
+            values.add(value);
+            if (values.size > MAX_LISTED) {
+              break scan;
+            }
+          }
+        }
+      }
+    }
+    if (values.size === 0) {
+      return null;
+    }
+    const listed = [...values].slice(0, MAX_LISTED).join(", ");
+    return {
+      element,
+      message: `The ${segment.tag} segment has no place here with ${shown(segment.text(element) ?? "nothing")} in ${elementName(segment.tag, element)}: the places it could take ask for ${listed}${values.size > MAX_LISTED ? "..." : ""}.`,
+    };
   }
 
   /** The segment is at `place`: everything before it is over. */
@@ -127,6 +166,7 @@ export class StructureChecker {
         expected: times(node.max),
         found: times(seen),
         name: named(node),
+        ...(node.loop === null ? {} : { loop: node.loop }),
       });
     }
     if (node.loop !== null) {
@@ -172,6 +212,7 @@ export class StructureChecker {
    */
   #allowed(): string | null {
     const names: string[] = [];
+    let scanned = 0;
     scan: for (let depth = this.#levels.length - 1; depth >= 0; depth--) {
       const level = this.#levels[depth] as Level;
       for (let i = level.at; i < level.structure.nodes.length; i++) {
@@ -180,7 +221,12 @@ export class StructureChecker {
         if (count < node.max && !names.includes(named(node))) {
           names.push(named(node));
         }
-        if (names.length === MAX_LISTED || (node.required && count === 0)) {
+        scanned++;
+        if (
+          names.length === MAX_LISTED ||
+          scanned === MAX_SCANNED ||
+          (node.required && count === 0)
+        ) {
           break scan;
         }
       }
@@ -190,5 +236,24 @@ export class StructureChecker {
   }
 }
 
-const fits = (node: NodeDef, segment: Segment): boolean =>
-  node.when === null || node.when.is.has(segment.text(node.when.element) ?? "");
+/** The values of a segment that a `when` asks for, each read once however many places ask for it. */
+class Values {
+  readonly #segment: Segment;
+  readonly #read = new Map<number, string>();
+
+  constructor(segment: Segment) {
+    this.#segment = segment;
+  }
+
+  fits({ when }: NodeDef): boolean {
+    if (when === null) {
+      return true;
+    }
+    let value = this.#read.get(when.element);
+    if (value === undefined) {
+      value = this.#segment.text(when.element) ?? "";
+      this.#read.set(when.element, value);
+    }
+    return when.is.has(value);
+  }
+}

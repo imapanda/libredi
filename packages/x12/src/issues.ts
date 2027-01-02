@@ -332,7 +332,8 @@ export const ISSUE_CATALOGUE = {
     layer: "element",
     severity: "error",
     title: "A value is longer than its element allows",
-    meaning: "A value has more characters than its element allows; in a number, more digits.",
+    meaning:
+      "A value has more characters than its element allows; in a number, more digits. For an envelope segment, the limit is 80 characters: it is Libredi's own, far above any real value.",
     message: "The {tag} segment has {found} in {name}, which allows {expected} at most.",
     hint: "Shorten the value, or send it in an element that is long enough.",
     example: {
@@ -456,6 +457,9 @@ const MAX_SHOWN = 32;
 
 /** Characters that act on the text around them: control, format (direction, width zero), line breaks. */
 const ACTING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** Text without the characters that act: "?" stands for each, and for what was no text in the file. */
+export const inert = (text: string): string => text.replace(ACTING, "?").replaceAll("\ufffd", "?");
 
 /**
  * Text from the file, fit to be quoted in a message: cut after 32 characters, with "?" for what acts on a

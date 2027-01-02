@@ -1,9 +1,11 @@
 # yaml-language-server: $schema=../x12-schema.schema.json
 #
-# INVENTED. This is not an X12 transaction set and nothing in it comes from the X12 standard, which is
-# copyrighted and may not be redistributed (ADR 7). It mimics the shape of an order, a header, parties,
-# lines, a total, with segments, elements and codes that exist nowhere, to show the format and to test
-# Libredi. Write your own schema from the documents you have a right to use, and keep it to yourself.
+# INVENTED, and written without the X12 standard or any guide at hand: it is no X12 transaction set. Its
+# segments, elements and codes are made up. It has the parts any order has, a header, parties, lines and a
+# total, and lays out its answer in a way of its own, to show the format and to test Libredi.
+#
+# The content of the standard is copyrighted, and passing it on needs a licence (ADR 7). Write your own schema
+# from the documents you have a right to use, and keep it to yourself.
 formatVersion: 1
 name: Fictitious orders
 description: An invented order and its invented acknowledgement, in the version Q00100.
@@ -98,57 +100,62 @@ transactionSets:
           - { segment: QTX, max: 3 }
       - { segment: QTL, required: true }
 
+# The layout of a real acknowledgement is part of the standard, and looks different from this one.
 acknowledgement:
-  transactionSet: Q97
+  transactionSet: QRE
   group: QF
   statuses:
-    transactionSet: { accepted: YES, rejected: "NO" }
-    group: { accepted: YES, partlyAccepted: SOME, rejected: "NO" }
+    transactionSet: { accepted: TAKEN, rejected: REFUSED }
+    group: { accepted: TAKEN, partlyAccepted: PARTLY, rejected: REFUSED }
   errorCodes:
-    group: { GE_COUNT_MISMATCH: G1, GE_CONTROL_NUMBER_MISMATCH: G2, default: G9 }
-    transactionSet: { SE_COUNT_MISMATCH: T1, SE_CONTROL_NUMBER_MISMATCH: T2, withSegmentErrors: T5, default: T9 }
+    group: { GE_COUNT_MISMATCH: COUNT, GE_CONTROL_NUMBER_MISMATCH: NUMBER, default: OTHER }
+    transactionSet:
+      SE_COUNT_MISMATCH: COUNT
+      SE_CONTROL_NUMBER_MISMATCH: NUMBER
+      withSegmentErrors: CONTENT
+      default: OTHER
     segment:
-      MISSING_MANDATORY_SEGMENT: S1
-      UNKNOWN_SEGMENT: S2
-      withElementErrors: S8
-      default: S9
-    element: { MISSING_MANDATORY_ELEMENT: E1, UNKNOWN_CODE: E2, default: E9 }
+      MISSING_MANDATORY_SEGMENT: ABSENT
+      UNKNOWN_SEGMENT: STRANGER
+      withElementErrors: VALUES
+      default: OTHER
+    element: { MISSING_MANDATORY_ELEMENT: ABSENT, UNKNOWN_CODE: NOCODE, default: OTHER }
   segments:
     groupStart:
-      - tag: QAG
-        elements: [{ from: group.type }, { from: group.controlNumber }, { from: group.version }]
-    transactionSetStart:
-      - tag: QAT
-        elements: [{ from: transactionSet.type }, { from: transactionSet.controlNumber }]
+      - tag: QRG
+        elements:
+          - { text: RESULT }
+          - { from: group.version }
+          - { from: group.controlNumber }
+          - { from: group.type }
     segmentError:
-      - tag: QAS
+      - tag: QRS
         elements:
-          [
-            { from: segment.tag },
-            { from: segment.position },
-            { from: segment.loop },
-            { from: segment.error },
-          ]
+          - { from: segment.error }
+          - components: [{ from: segment.loop }, { from: segment.tag }]
+          - { from: segment.position }
+          - { from: transactionSet.controlNumber }
     elementError:
-      - tag: QAE
+      - tag: QRV
         elements:
-          - components:
-              - { from: element.position }
-              - { from: element.component }
-              - { from: element.repetition }
           - { from: element.id }
           - { from: element.error }
+          - { from: element.position }
+          - { from: element.repetition }
+          - { from: element.component }
     transactionSetEnd:
-      - tag: QAR
+      - tag: QRT
         elements:
+          - { from: transactionSet.controlNumber }
           - { from: transactionSet.status }
-          - { from: transactionSet.error }
-          - { from: transactionSet.error, number: 2 }
+          - { from: transactionSet.type }
+          - components:
+              [{ from: transactionSet.error }, { from: transactionSet.error, number: 2 }]
     groupEnd:
-      - tag: QAZ
+      - tag: QRF
         elements:
-          - { from: group.status }
-          - { from: group.declaredCount }
-          - { from: group.receivedCount }
-          - { from: group.acceptedCount }
           - { from: group.error }
+          - { from: group.acceptedCount }
+          - { from: group.receivedCount }
+          - { from: group.declaredCount }
+          - { from: group.status }

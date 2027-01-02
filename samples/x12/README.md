@@ -7,7 +7,7 @@ nesting of its envelope; invalid samples have one defect each, one for every cod
 segment of 256 KiB.
 
 **Nothing here is real, and only the layout of the envelope is X12.** The standard is copyrighted,
-and its segments, elements and codes may not be redistributed
+and passing on its segments, elements and codes needs a licence that Libredi does not have
 ([ADR 7](../../docs/adr/0007-standards-licensing.md)).
 
 ## Rules

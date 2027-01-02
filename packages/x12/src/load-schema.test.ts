@@ -24,7 +24,7 @@ describe("the fictitious schema", () => {
     expect(document).toEqual(before);
     const path = "../../../contracts/x12-schema/examples/fictitious-orders.x12-schema.yaml";
     const text = readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
-    expect(text).toContain("# INVENTED. This is not an X12 transaction set");
+    expect(text).toContain("# INVENTED, and written without the X12 standard");
   });
 });
 
@@ -73,6 +73,16 @@ describe("the shape of a document", () => {
       "/transactionSets/Q50/structure/2: must be either a `segment`, or a `loop` with its `structure` (the `when` of a loop goes to its first segment)",
     ],
     [
+      "a segment that is a loop too",
+      (d) => (d.transactionSets.Q50.structure[1].loop = "notes"),
+      "/transactionSets/Q50/structure/1: must be either a `segment`, or a `loop` with its `structure` (the `when` of a loop goes to its first segment)",
+    ],
+    [
+      "a loop that is a segment too",
+      (d) => (d.transactionSets.Q50.structure[3].segment = "QPT"),
+      "/transactionSets/Q50/structure/3: must be either a `segment`, or a `loop` with its `structure` (the `when` of a loop goes to its first segment)",
+    ],
+    [
       "a fact that does not exist",
       (d) => (d.acknowledgement.segments.groupStart[0].elements[0].from = "group.name"),
       "/acknowledgement/segments/groupStart/0/elements/0: must be a fact (`from`, one of those in the README), a `text`, or `components`",
@@ -104,6 +114,15 @@ describe("the shape of a document", () => {
       expect(others).toEqual([]);
       expect(problem).toMatch(/^\/segments\/QLN\/rules\/0: must be one rule/);
     }
+  });
+
+  it("reads a document with thousands of mistakes in one pass, and lists the first 100", () => {
+    const bad = (d: Loose): void => {
+      for (let i = 0; i < 64; i++) {
+        d.transactionSets[`Q${i}`] = { structure: Array(500).fill({ bogus: 1 }) };
+      }
+    };
+    expect(problems(bad)).toHaveLength(100);
   });
 
   it("refuses what is no document at all", () => {
@@ -187,7 +206,44 @@ describe("the meaning of a document", () => {
     [
       "a first segment that repeats",
       (d) => (d.transactionSets.Q50.structure[4].structure[0].max = 2),
-      "/transactionSets/Q50/structure/4/structure/0: the first segment of a loop opens it, and is there once in each: say how often the loop occurs on the loop itself",
+      "/transactionSets/Q50/structure/4/structure/0: the first segment of a loop opens it, and is there once in each: say on the loop itself whether it is required and how often it occurs",
+    ],
+    [
+      "a first segment that is required, which says nothing of the loop",
+      (d) => (d.transactionSets.Q50.structure[4].structure[0].required = true),
+      "/transactionSets/Q50/structure/4/structure/0: the first segment of a loop opens it, and is there once in each: say on the loop itself whether it is required and how often it occurs",
+    ],
+    [
+      "a place that the one before hides, as it takes any number",
+      (d) => {
+        d.transactionSets.Q50.structure[1].max = "unlimited";
+        d.transactionSets.Q50.structure.splice(2, 0, { segment: "QTX" });
+      },
+      "/transactionSets/Q50/structure/2: QTX can go to the place just before, which takes what is meant for this one: write them as one, or tell them apart with `when`",
+    ],
+    [
+      "a required place after an optional one for the same segment",
+      (d) => d.transactionSets.Q50.structure.splice(5, 0, { segment: "QTL" }),
+      "/transactionSets/Q50/structure/6: QTL can go to the place just before, which takes what is meant for this one: write them as one, or tell them apart with `when`",
+    ],
+    [
+      "a loop that another one hides",
+      (d) => {
+        delete d.transactionSets.Q50.structure[2].structure[0].when;
+        d.transactionSets.Q50.structure[2].required = false;
+        d.transactionSets.Q50.structure[3].required = true;
+      },
+      "/transactionSets/Q50/structure/3: QPT can go to the place just before, which takes what is meant for this one: write them as one, or tell them apart with `when`",
+    ],
+    [
+      "more implied decimals than digits",
+      (d) => Object.assign(d.elements.price, { maxLength: 1 }),
+      "/elements/price: impliedDecimals (2) is more than maxLength (1)",
+    ],
+    [
+      "a condition on a value that the element cannot have",
+      (d) => (d.transactionSets.Q50.structure[4].structure[0].when = { element: 1, is: ["ONE"] }),
+      '/transactionSets/Q50/structure/4/structure/0/when/is: "ONE" is not a value of "line-number": it must be a whole number',
     ],
     [
       "two loops of one name side by side",
@@ -211,27 +267,99 @@ describe("the meaning of a document", () => {
     ],
     [
       "a code for an issue that does not exist",
-      (d) => (d.acknowledgement.errorCodes.segment.UNKNOWN_THING = "S5"),
+      (d) => (d.acknowledgement.errorCodes.segment.UNKNOWN_THING = "CODE"),
       '/acknowledgement/errorCodes/segment/UNKNOWN_THING: "UNKNOWN_THING" is not a code of docs/x12-validation-errors.md',
     ],
     [
       "a special code at the wrong level",
-      (d) => (d.acknowledgement.errorCodes.element.withElementErrors = "S5"),
+      (d) => (d.acknowledgement.errorCodes.element.withElementErrors = "CODE"),
       '/acknowledgement/errorCodes/element/withElementErrors: "withElementErrors" is not a code of docs/x12-validation-errors.md',
     ],
   ] as [string, (document: Loose) => void, string][])("refuses %s", (_what, edit, problem) => {
     expect(problems(edit)).toEqual([problem]);
   });
 
-  it("accepts a first segment that says what it is anyway", () => {
+  it("accepts two places of one segment that cannot be taken for each other", () => {
+    const edits: ((d: Loose) => void)[] = [
+      // Both are required, so that the second one always has its own.
+      (d) => {
+        Object.assign(d.transactionSets.Q50.structure[1], { required: true });
+        d.transactionSets.Q50.structure.splice(2, 0, { segment: "QTX", required: true });
+      },
+      // The one that opens a loop is there once, and the next is another one.
+      (d) =>
+        d.transactionSets.Q50.structure[4].structure.splice(1, 0, {
+          segment: "QLN",
+          required: true,
+        }),
+    ];
+    for (const edit of edits) {
+      expect(problems(edit)).toEqual([]);
+    }
+  });
+
+  it.each([
+    [
+      "a code at a level where its issue is never found",
+      (d) => (d.acknowledgement.errorCodes.element.UNKNOWN_SEGMENT = "CODE"),
+      '/acknowledgement/errorCodes/element/UNKNOWN_SEGMENT: "UNKNOWN_SEGMENT" is never found at this level, but at: segment',
+    ],
+    [
+      "a code for an issue of a file that gets no answer",
+      (d) => (d.acknowledgement.errorCodes.group.MISSING_ISA = "CODE"),
+      '/acknowledgement/errorCodes/group/MISSING_ISA: "MISSING_ISA" is never told in an acknowledgement',
+    ],
+    [
+      "a fact where it is not known",
+      (d) => (d.acknowledgement.segments.groupStart[0].elements[1].from = "segment.tag"),
+      '/acknowledgement/segments/groupStart/0/elements/1: "segment.tag" is not known in groupStart: it would always be empty',
+    ],
+    [
+      "a fact where it is not known, inside a composite",
+      (d) =>
+        (d.acknowledgement.segments.segmentError[0].elements[1].components[0].from = "element.id"),
+      '/acknowledgement/segments/segmentError/0/elements/1/components/0: "element.id" is not known in segmentError: it would always be empty',
+    ],
+    [
+      "the second of a fact that there is one of",
+      (d) => (d.acknowledgement.segments.groupStart[0].elements[1].number = 2),
+      '/acknowledgement/segments/groupStart/0/elements/1: "group.version" has one value: `number` is for group.error and transactionSet.error',
+    ],
+    [
+      "a group that holds orders too, which nobody would acknowledge",
+      (d) => (d.acknowledgement.group = "QQQ"),
+      '/acknowledgement/group: "QQQ" is the group of the transaction set Q50 too, which would then never be acknowledged',
+    ],
+    [
+      "no segment at all",
+      (d) => (d.acknowledgement.segments = {}),
+      "/acknowledgement/segments: must NOT have fewer than 1 properties",
+    ],
+  ] as [string, (document: Loose) => void, string][])(
+    "refuses an acknowledgement with %s",
+    (_what, edit, problem) => {
+      expect(problems(edit)).toEqual([problem]);
+    },
+  );
+
+  it("accepts a description of the acknowledgement itself, in its group", () => {
     expect(
-      problems((d) =>
-        Object.assign(d.transactionSets.Q50.structure[4].structure[0], { required: true, max: 1 }),
-      ),
+      problems((d) => {
+        d.transactionSets.QRE = { group: "QF", structure: [{ segment: "QTL" }] };
+      }),
     ).toEqual([]);
   });
 
   it("limits how deep loops go and how large a structure is", () => {
+    let deep: Loose = { segment: "QTX" };
+    for (let depth = 0; depth < 20_000; depth++) {
+      deep = { loop: "deeper", structure: [{ segment: "QTX" }, deep] };
+    }
+    const document = { ...(fictitiousDocument() as Loose) };
+    document.transactionSets = { Q50: { structure: [deep] } };
+    expect(checkSchema(document)).toEqual([
+      { path: "", message: "the document is nested too deeply" },
+    ]);
     const nested = (depth: number): Loose =>
       depth === 0
         ? { segment: "QTX" }
@@ -249,7 +377,7 @@ describe("the meaning of a document", () => {
         }));
       }),
     ).toEqual([
-      "/transactionSets/Q50/structure: the structure has 10020 segments and loops, more than 10000",
+      "/transactionSets/Q50/structure: the structure has more than 10000 segments and loops",
     ]);
   });
 });

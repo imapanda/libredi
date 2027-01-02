@@ -1,7 +1,7 @@
 import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import shape from "../../../contracts/x12-schema/x12-schema.schema.json" with { type: "json" };
 import { checkValueOf } from "./elements.ts";
-import { isIssueCode } from "./issues.ts";
+import { isIssueCode, shown } from "./issues.ts";
 import {
   compileSchema,
   type ElementDocument,
@@ -9,8 +9,10 @@ import {
   type RuleDocument,
   type SchemaDocument,
   type SegmentDocument,
+  type TemplatePlace,
   type X12Schema,
 } from "./schema.ts";
+import { CODES_BY_LEVEL } from "./summary.ts";
 
 /*
  * Loading a schema the user wrote: the shape of the document against contracts/x12-schema, then what a
@@ -61,7 +63,15 @@ export function loadSchema(document: unknown): X12Schema {
 
 /** What is wrong with a document, or an empty list. */
 export function checkSchema(document: unknown): Problem[] {
-  const problems = checkShape(document);
+  let problems: Problem[];
+  try {
+    problems = checkShape(document);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return [{ path: "", message: "the document is nested too deeply" }];
+    }
+    throw error;
+  }
   // The rest reads the document as what it should be, and needs it to have the right shape.
   return problems.length > 0 ? problems : checkMeaning(document as SchemaDocument);
 }
@@ -106,13 +116,14 @@ function checkShape(document: unknown): Problem[] {
     return [];
   }
   const errors = compiled.errors ?? [];
-  const choices = errors.filter((error) => error.keyword === "oneOf").map((e) => e.instancePath);
+  const choices = new Set(
+    errors.filter((error) => error.keyword === "oneOf").map((error) => error.instancePath),
+  );
   const problems = new Map<string, Problem>();
   for (const error of errors) {
     const { instancePath, schemaPath, keyword } = error;
     const isOfBranch =
-      /\/(oneOf|then)\//.test(schemaPath) ||
-      choices.some((choice) => instancePath.startsWith(`${choice}/`));
+      /\/(oneOf|then)\//.test(schemaPath) || parentsOf(instancePath).some((at) => choices.has(at));
     if (keyword === "propertyNames" || isOfBranch) {
       continue; // said by the error of the name itself, or of the choice
     }
@@ -122,12 +133,21 @@ function checkShape(document: unknown): Problem[] {
   return [...problems.values()].slice(0, MAX_PROBLEMS);
 }
 
+/** `/a/b/c` is in `/a/b` and in `/a`. */
+function parentsOf(path: string): string[] {
+  const parents: string[] = [];
+  for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+    parents.push(path.slice(0, at));
+  }
+  return parents;
+}
+
 function describe(error: ErrorObject): string {
   const { keyword, params, propertyName } = error;
-  const name = propertyName === undefined ? "" : `"${propertyName}" `;
+  const name = propertyName === undefined ? "" : `"${shown(propertyName)}" `;
   switch (keyword) {
     case "additionalProperties":
-      return `unknown property "${String(params["additionalProperty"])}"`;
+      return `unknown property "${shown(String(params["additionalProperty"]))}"`;
     case "required":
       return `missing property "${String(params["missingProperty"])}"`;
     case "enum":
@@ -154,7 +174,7 @@ function describe(error: ErrorObject): string {
 
 type Add = (path: string, message: string) => void;
 
-/** A name as a step of a JSON Pointer. The names of a document have neither "~" nor "/". */
+/** The names of a document have neither "~" nor "/", so they are steps of a JSON Pointer as they are. */
 function checkMeaning(document: SchemaDocument): Problem[] {
   const problems: Problem[] = [];
   const add: Add = (path, message) => {
@@ -191,17 +211,20 @@ function checkMeaning(document: SchemaDocument): Problem[] {
   for (const [type, set] of Object.entries(document.transactionSets)) {
     checkStructure(`/transactionSets/${type}/structure`, set.structure, document, add);
   }
-  checkErrorCodes(document, add);
+  checkAcknowledgement(document, add);
   return problems;
 }
 
 const LENGTHS = { date: [6, 8], time: [4, 8] } as const;
 
 function checkElement(path: string, element: ElementDocument, add: Add): void {
-  const { type, minLength, maxLength } = element;
+  const { type, minLength, maxLength, impliedDecimals = 0 } = element;
   if (minLength > maxLength) {
     add(path, `minLength (${minLength}) is more than maxLength (${maxLength})`);
     return;
+  }
+  if (impliedDecimals > maxLength) {
+    add(path, `impliedDecimals (${impliedDecimals}) is more than maxLength (${maxLength})`);
   }
   if (type === "date" || type === "time") {
     const [least, most] = LENGTHS[type];
@@ -266,11 +289,22 @@ function checkStructure(
       add(at, `loops are nested more than ${MAX_DEPTH} deep`);
       return;
     }
+    if (count > MAX_NODES) {
+      return; // reported at the end
+    }
     const loops = new Set<string>();
     nodes.forEach((node, n) => {
       const here = `${at}/${n}`;
       count++;
       const opensLoop = inLoop && n === 0;
+      // The segment that opens the loop is there once, and takes nothing else.
+      const before = inLoop && n === 1 ? undefined : nodes[n - 1];
+      if (before !== undefined && hides(before, node)) {
+        add(
+          here,
+          `${openerOf(node)?.segment} can go to the place just before, which takes what is meant for this one: write them as one, or tell them apart with \`when\``,
+        );
+      }
       if (node.loop !== undefined) {
         if (loops.has(node.loop)) {
           add(`${here}/loop`, `there is another loop "${node.loop}" at this level`);
@@ -282,10 +316,10 @@ function checkStructure(
         walk(`${here}/structure`, node.structure ?? [], depth + 1, true);
         return;
       }
-      if (opensLoop && (node.required === false || (node.max ?? 1) !== 1)) {
+      if (opensLoop && (node.required !== undefined || node.max !== undefined)) {
         add(
           here,
-          "the first segment of a loop opens it, and is there once in each: say how often the loop occurs on the loop itself",
+          "the first segment of a loop opens it, and is there once in each: say on the loop itself whether it is required and how often it occurs",
         );
       }
       checkSegmentUse(here, node, document, add);
@@ -293,8 +327,26 @@ function checkStructure(
   };
   walk(path, structure, 1, false);
   if (count > MAX_NODES) {
-    add(path, `the structure has ${count} segments and loops, more than ${MAX_NODES}`);
+    add(path, `the structure has more than ${MAX_NODES} segments and loops`);
   }
+}
+
+/** The segment by which a node is known: itself, or the one that opens the loop. */
+const openerOf = (node: NodeDocument): NodeDocument | undefined =>
+  node.loop === undefined ? node : node.structure?.[0];
+
+/**
+ * Whether a segment goes to `first` although it may be meant for `second`, which comes right after it with the
+ * same tag: always when the first takes any number, and for a single one when only the second is required.
+ */
+function hides(first: NodeDocument, second: NodeDocument): boolean {
+  const [one, other] = [openerOf(first), openerOf(second)];
+  return (
+    one?.segment !== undefined &&
+    one.segment === other?.segment &&
+    one.when === undefined &&
+    (first.max === "unlimited" || (first.required !== true && second.required === true))
+  );
 }
 
 function checkSegmentUse(
@@ -324,8 +376,18 @@ function checkSegmentUse(
     );
     return;
   }
-  const codes = document.elements[position.element]?.codes;
+  const element = document.elements[position.element];
+  if (element === undefined) {
+    return; // reported with the segment
+  }
+  const { codes, type, minLength, maxLength } = element;
   if (codes === undefined) {
+    for (const value of node.when.is) {
+      const wrong = checkValueOf(value, { type, min: minLength, max: maxLength });
+      if (wrong !== null) {
+        add(`${path}/when/is`, `"${value}" is not a value of "${position.element}": ${wrong}`);
+      }
+    }
     return;
   }
   const known = new Set(Array.isArray(codes) ? (codes as readonly string[]) : Object.keys(codes));
@@ -334,19 +396,83 @@ function checkSegmentUse(
   }
 }
 
-function checkErrorCodes(document: SchemaDocument, add: Add): void {
-  for (const [level, codes] of Object.entries(document.acknowledgement?.errorCodes ?? {})) {
+type Level = keyof typeof CODES_BY_LEVEL;
+
+/** The codes that are no issues, by the level they are for. */
+const SPECIAL: Readonly<Record<Level, readonly string[]>> = {
+  group: ["default", "notTaken"],
+  transactionSet: ["default", "withSegmentErrors"],
+  segment: ["default", "withElementErrors"],
+  element: ["default"],
+};
+
+/** What is known at each place beside the facts of the group: elsewhere a fact would always be empty. */
+const FACTS: Readonly<Record<TemplatePlace, RegExp>> = {
+  groupStart: /^group\./,
+  transactionSetStart: /^(group|transactionSet)\./,
+  segmentError: /^(group|transactionSet|segment)\./,
+  elementError: /^(group|transactionSet|element)\.|^segment\.(tag|position|loop)$/,
+  transactionSetEnd: /^(group|transactionSet)\./,
+  groupEnd: /^group\./,
+};
+
+/** An acknowledgement in which something could never be written is a mistake that nobody would see. */
+function checkAcknowledgement(document: SchemaDocument, add: Add): void {
+  const { acknowledgement } = document;
+  if (acknowledgement === undefined) {
+    return;
+  }
+  const path = "/acknowledgement";
+  for (const [type, set] of Object.entries(document.transactionSets)) {
+    if (set.group === acknowledgement.group && type !== acknowledgement.transactionSet) {
+      add(
+        `${path}/group`,
+        `"${set.group}" is the group of the transaction set ${type} too, which would then never be acknowledged`,
+      );
+    }
+  }
+  for (const [level, codes] of Object.entries(acknowledgement.errorCodes ?? {})) {
     for (const code of Object.keys(codes)) {
-      const special =
-        code === "default" ||
-        (code === "withElementErrors" && level === "segment") ||
-        (code === "withSegmentErrors" && level === "transactionSet");
-      if (!special && !isIssueCode(code)) {
+      const at = `${path}/errorCodes/${level}/${code}`;
+      if (SPECIAL[level as Level].includes(code)) {
+        continue;
+      }
+      if (!isIssueCode(code)) {
+        add(at, `"${code}" is not a code of docs/x12-validation-errors.md`);
+      } else if (!CODES_BY_LEVEL[level as Level].has(code)) {
+        const levels = Object.entries(CODES_BY_LEVEL).filter(([, known]) => known.has(code));
         add(
-          `/acknowledgement/errorCodes/${level}/${code}`,
-          `"${code}" is not a code of docs/x12-validation-errors.md`,
+          at,
+          levels.length === 0
+            ? `"${code}" is never told in an acknowledgement`
+            : `"${code}" is never found at this level, but at: ${levels.map(([name]) => name).join(", ")}`,
         );
       }
     }
+  }
+  for (const [place, templates] of Object.entries(acknowledgement.segments)) {
+    templates.forEach(({ elements }, t) => {
+      elements.forEach((element, e) => {
+        const at = `${path}/segments/${place}/${t}/elements/${e}`;
+        const values = "components" in element ? element.components : [element];
+        values.forEach((value, c) => {
+          const here = "components" in element ? `${at}/components/${c}` : at;
+          if (!("from" in value)) {
+            return;
+          }
+          if (!FACTS[place as TemplatePlace].test(value.from)) {
+            add(here, `"${value.from}" is not known in ${place}: it would always be empty`);
+          } else if (
+            value.number !== undefined &&
+            !/^(group|transactionSet)\.error$/.test(value.from)
+          ) {
+            add(
+              here,
+              `"${value.from}" has one value: \`number\` is for group.error and transactionSet.error`,
+            );
+          }
+        });
+      });
+    });
   }
 }

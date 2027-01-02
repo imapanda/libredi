@@ -13,14 +13,17 @@ import { StructureChecker } from "./structure.ts";
 export class TransactionSetChecker implements EnvelopeListener {
   readonly #schemas: readonly X12Schema[];
   readonly #sink: IssueSink;
+  readonly #onChecked: () => void;
   #definition: TransactionSetDef | null = null;
   #structure: StructureChecker | null = null;
   /** The last segment seen, after which comes what is missing at the end of the file. */
   #last: Segment | null = null;
 
-  constructor(schemas: readonly X12Schema[], sink: IssueSink) {
+  /** `onChecked` is called for each transaction set that a schema describes, when it opens. */
+  constructor(schemas: readonly X12Schema[], sink: IssueSink, onChecked: () => void) {
     this.#schemas = schemas;
     this.#sink = sink;
+    this.#onChecked = onChecked;
   }
 
   openSet(st: Segment, gs: Segment | null): void {
@@ -38,6 +41,7 @@ export class TransactionSetChecker implements EnvelopeListener {
       }
       return;
     }
+    this.#onChecked();
     const group = gs?.element(1)?.text() ?? "";
     if (definition.group !== null && group !== "" && group !== definition.group) {
       this.#report(st, {

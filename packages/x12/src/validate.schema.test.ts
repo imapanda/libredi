@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type ValidationReport, validate } from "./index.ts";
+import { loadSchema } from "./load-schema.ts";
 import type { X12Schema } from "./schema.ts";
 import { fictitious, schemaOf } from "./testing/fictitious-schema.ts";
 import { bytesOf, GS, interchange, isa } from "./testing/helpers.ts";
@@ -7,6 +8,9 @@ import { readSample, samples } from "./testing/samples.ts";
 
 const check = (text: string, schema: X12Schema = fictitious): ValidationReport =>
   validate(bytesOf(text), { schemas: [schema] });
+
+// biome-ignore lint/suspicious/noExplicitAny: a document that the test takes apart
+type Loose = Record<string, any>;
 
 /** An interchange with one transaction set, its counts right. */
 const file = (body: readonly string[], type = "Q50"): string =>
@@ -151,6 +155,19 @@ describe("the structure", () => {
     ]);
   });
 
+  it("says which value is at fault when the segment could come with another", () => {
+    const text = [HEADER, BUYER.replace("BUYER", "BUYR"), LINE, "QTL*1"];
+    const schema = structuredClone(fictitious.document) as never as Loose;
+    schema["transactionSets"].Q50.structure[3].structure[0].when = { element: 1, is: ["SELLER"] };
+    const report = check(file(text), loadSchema(schema));
+    expect(report.issues[0]).toMatchObject({
+      code: "SEGMENT_OUT_OF_ORDER",
+      position: { segment: 5, element: 1 },
+      message:
+        "The QPT segment has no place here with BUYR in QPT01: the places it could take ask for BUYER, SELLER.",
+    });
+  });
+
   it("does not check the values of a segment that has no place", () => {
     expect(
       wrong([HEADER, BUYER, LINE, "QTL*1", "QPT*NOBODY"]).map((one) => one.split(":")[0]),
@@ -262,7 +279,11 @@ describe("the elements", () => {
       "VALUE_TOO_LONG",
       "7 digits in line number (QLN01), which allows 6 digits at most.",
     ],
-    ["QLN*1*12*EA*ITEM", "UNKNOWN_CODE", "the code EA in unit (QLN03), which is not in its list."],
+    [
+      "QLN*1*12*PIECE*ITEM",
+      "UNKNOWN_CODE",
+      "the code PIECE in unit (QLN03), which is not in its list.",
+    ],
     [
       "QLN*1*12*each*ITEM",
       "UNKNOWN_CODE",
@@ -354,6 +375,30 @@ describe("the elements", () => {
   ])("has %s as a time: %s", (time, right) => {
     const issues = wrong([`${HEADER}*${time}`, BUYER, LINE, "QTL*1"]);
     expect(issues.length === 0).toBe(right);
+  });
+
+  it("are read in one pass, however long a wrong value is", () => {
+    // A pattern that tries every way to cut the digits in two would take minutes here.
+    const digits = "1".repeat(250_000);
+    for (const value of [`${digits}x`, `-${digits}.${digits.slice(0, 9)}x`, digits]) {
+      expect(line(`QLN*1*${value.slice(0, 250_000)}x*EACH*ITEM`)).toHaveLength(1);
+      expect(line(`QLN*${value.slice(0, 250_000)}x*12*EACH*ITEM`)).toHaveLength(1);
+    }
+  });
+
+  it("do not mind separators and spaces that separate nothing", () => {
+    for (const text of [
+      "QLN*1*12*EACH*ITEM^",
+      "QLN*1*12*EACH*ITEM^^ ",
+      "QLN*1*12*EACH*ITEM:::",
+      "QLN*1*12*EACH*ITEM::: ",
+      "QLN*1: *12*EACH*ITEM",
+      "QLN*1*12*EACH*ITEM** *  ",
+    ]) {
+      expect(line(text), text).toEqual([]);
+    }
+    // A space that is not the one of ASCII is a character like any other.
+    expect(line("QLN*1*12*EACH*\u00a0")).toEqual([]);
   });
 
   it("is repeated as often as it may be, and each repetition is checked", () => {

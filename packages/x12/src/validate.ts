@@ -37,8 +37,10 @@ export interface ValidationReport {
   readonly errorCount: number;
   readonly warningCount: number;
   /**
-   * No error was found: the file can be read and its envelopes are well formed. Warnings do not count. It
-   * does not say that the qualifiers, versions and flags of the envelopes are the ones you expect.
+   * No error was found: the file can be read, its envelopes are well formed, and so are the transaction sets
+   * that were checked. Warnings do not count, and a transaction set that no schema describes is one: compare
+   * `checkedCount` with `transactionSetCount`. It does not say that the qualifiers, versions and flags of the
+   * envelopes are the ones you expect.
    */
   readonly valid: boolean;
   /**
@@ -52,8 +54,16 @@ export interface ValidationReport {
   readonly interchangeCount: number;
   readonly groupCount: number;
   readonly transactionSetCount: number;
+  /** The transaction sets that one of the schemas describes, and that were checked against it. */
+  readonly checkedCount: number;
   /** With `summary: true`, one record for each interchange; empty otherwise. */
   readonly interchanges: readonly InterchangeSummary[];
+  /**
+   * With `summary: true`, every interchange, group and transaction set that was read has its record. False for a
+   * file with more than 10,000 interchanges, or 100,000 groups and transaction sets: the rest was checked, and is
+   * in the counts and the issues only.
+   */
+  readonly summaryComplete: boolean;
 }
 
 const DEFAULT_MAX_ISSUES = 1000;
@@ -141,9 +151,14 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
   const schemas = options.schemas ?? [];
   const summaries = options.summary === true ? new Summaries() : null;
   const collector = new Collector(maxIssues, summaries);
-  // The summaries come last: what the schema says about the end of a transaction set is still about it.
+  let checkedCount = 0;
+  const onChecked = (): void => {
+    checkedCount++;
+    summaries?.setIsChecked();
+  };
+  // The summaries are around the others: what the schema says of a transaction set is filed under it.
   const envelope = new EnvelopeChecker(collector, [
-    ...(schemas.length > 0 ? [new TransactionSetChecker(schemas, collector)] : []),
+    ...(schemas.length > 0 ? [new TransactionSetChecker(schemas, collector, onChecked)] : []),
     ...(summaries === null ? [] : [summaries]),
   ]);
   const counts = { ISA: 0, GS: 0, ST: 0 };
@@ -177,6 +192,8 @@ export function validate(bytes: Uint8Array, options: ValidateOptions = {}): Vali
     interchangeCount: counts.ISA,
     groupCount: counts.GS,
     transactionSetCount: counts.ST,
+    checkedCount,
     interchanges: summaries?.list ?? [],
+    summaryComplete: summaries?.complete ?? false,
   };
 }

@@ -66,7 +66,7 @@ export interface TransactionSetDocument {
 /** What an acknowledgement can say: facts about what was received, by name. */
 export type Fact =
   | `group.${"type" | "controlNumber" | "version" | "status" | "error" | "declaredCount" | "receivedCount" | "acceptedCount"}`
-  | `transactionSet.${"type" | "controlNumber" | "convention" | "status" | "error"}`
+  | `transactionSet.${"type" | "controlNumber" | "convention" | "status" | "error" | "errorCount"}`
   | `segment.${"tag" | "position" | "loop" | "error"}`
   | `element.${"position" | "component" | "repetition" | "id" | "error"}`;
 
@@ -79,7 +79,9 @@ export interface SegmentTemplate {
 }
 
 export type ErrorCodes = Readonly<
-  Partial<Record<IssueCode | "default" | "withElementErrors" | "withSegmentErrors", string>>
+  Partial<
+    Record<IssueCode | "default" | "notTaken" | "withElementErrors" | "withSegmentErrors", string>
+  >
 >;
 
 /** Where in an acknowledgement a template is written. */
@@ -95,6 +97,7 @@ export interface AcknowledgementDocument {
   readonly transactionSet: string;
   readonly group: string;
   readonly version?: string;
+  readonly agency?: string;
   readonly statuses: {
     readonly transactionSet: { readonly accepted: string; readonly rejected: string };
     readonly group: {
@@ -189,8 +192,11 @@ export interface TransactionSetDef {
   readonly segments: ReadonlyMap<string, SegmentDef>;
 }
 
-/** A schema that was loaded. Made by `loadSchema` only. */
+declare const LOADED: unique symbol;
+
+/** A schema that was loaded. Made by `loadSchema` only: an object written by hand is no schema. */
 export interface X12Schema {
+  readonly [LOADED]: true;
   readonly document: SchemaDocument;
   readonly versions: ReadonlySet<string>;
   readonly transactionSets: ReadonlyMap<string, TransactionSetDef>;
@@ -258,7 +264,12 @@ export function compileSchema(document: SchemaDocument): X12Schema {
       segments: used,
     });
   }
-  return { document, versions: new Set(document.versions), transactionSets };
+  const loaded: Omit<X12Schema, typeof LOADED> = {
+    document,
+    versions: new Set(document.versions),
+    transactionSets,
+  };
+  return loaded as X12Schema;
 }
 
 function known<T>(definitions: ReadonlyMap<string, T>, id: string): T {

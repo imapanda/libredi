@@ -1,6 +1,6 @@
-import { gsData, type IsaAgreement, isaData, setData, trimmed } from "./envelope-data.ts";
-import { X12WriteError } from "./errors.ts";
-import type { IssueCode } from "./issues.ts";
+import { checkDate, gsData, type IsaAgreement, isaData, trimmed } from "./envelope-data.ts";
+import { X12WriteError, X12WriteErrorCode } from "./errors.ts";
+import { type IssueCode, inert, type ValidationIssue } from "./issues.ts";
 import type {
   AcknowledgementDocument,
   ErrorCodes,
@@ -30,14 +30,22 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
 /** What was decided of a group, or of an interchange. */
 export type Outcome = "accepted" | "partlyAccepted" | "rejected";
 
-/** Why an interchange gets no answer. */
+/** Why an interchange, or a group of it, gets no answer. */
 export type NotAnswered =
-  /** It holds no group, or none that says its number: there is nothing to name in an answer. */
+  /** The interchange holds no group. */
   | "no_group"
+  /**
+   * The group lacks what its answer must repeat: its number, or its agency or its version when the layout
+   * does not give them. Of an interchange: none of its groups can be answered, and one at least for this.
+   */
+  | "incomplete_group"
   /** It holds acknowledgements only, which are never acknowledged. */
   | "is_acknowledgement"
-  /** It is one of a file with too many groups and transaction sets for its summary to hold them all. */
-  | "too_many_transaction_sets"
+  /**
+   * It has more groups and transaction sets than a summary holds, or an answer: 300,000 segments and elements,
+   * or 16 MiB.
+   */
+  | "too_large"
   /** The answer could not be written, or would not be valid itself: see `problem`. */
   | "not_writable";
 
@@ -53,6 +61,12 @@ export interface AnswerOptions {
    * its numbers too.
    */
   readonly controlNumber: (level: "interchange" | "group", answered: InterchangeSummary) => string;
+  /**
+   * What to answer for a transaction set that no schema describes, in which nothing was looked at: there is no
+   * default, since a partner takes "accepted" for more than that. A group or an interchange with an error
+   * rejects it either way.
+   */
+  readonly notChecked: "accept" | "reject";
   /** The date and time of the answers. Default: now. They are written in UTC. */
   readonly now?: Date;
   /**
@@ -69,17 +83,15 @@ export interface AcknowledgeOptions extends AnswerOptions, Omit<ValidateOptions,
 export interface GroupAcknowledgement {
   readonly summary: GroupSummary;
   readonly outcome: Outcome;
-  /**
-   * The answer names this group. False for a group of acknowledgements, and for one that does not say its
-   * number, which an answer has no way to name; always false when there is no answer.
-   */
-  readonly answered: boolean;
+  /** Null when the answer names this group. Otherwise the partner hears nothing of it, and this is why. */
+  readonly notAnswered: NotAnswered | null;
   /** For each transaction set of the group, in order. */
   readonly accepted: readonly boolean[];
 }
 
 export interface InterchangeAcknowledgement {
   readonly summary: InterchangeSummary;
+  /** Of all its groups, those that get no answer included. */
   readonly outcome: Outcome;
   readonly groups: readonly GroupAcknowledgement[];
   /** The answer: an interchange of its own. Null when there is none, and `notAnswered` says why. */
@@ -91,8 +103,18 @@ export interface InterchangeAcknowledgement {
 
 export interface AcknowledgeResult {
   readonly report: ValidationReport;
-  /** One for each interchange of the file that could be opened. */
+  /** One for each interchange of the file that could be opened: see `stoppedBy` for the others. */
   readonly interchanges: readonly InterchangeAcknowledgement[];
+  /**
+   * What ended the reading of the file, or null when it was read to its end. An interchange whose ISA cannot
+   * be read, and everything after it, is in no answer: nobody can tell who sent it.
+   */
+  readonly stoppedBy: ValidationIssue | null;
+  /**
+   * Every interchange of the file is in `interchanges`, whole. False when `stoppedBy` ended the reading, and for
+   * a file with more interchanges, groups and transaction sets than a summary holds.
+   */
+  readonly complete: boolean;
 }
 
 /**
@@ -105,6 +127,8 @@ export function acknowledge(bytes: Uint8Array, options: AcknowledgeOptions): Ack
   const report = validate(bytes, { ...options, summary: true });
   return {
     report,
+    stoppedBy: report.stoppedBy,
+    complete: report.complete && report.summaryComplete,
     interchanges: report.interchanges.map((summary) =>
       acknowledgeInterchange(summary, { ...options, now }),
     ),
@@ -114,10 +138,11 @@ export function acknowledge(bytes: Uint8Array, options: AcknowledgeOptions): Ack
 /**
  * Answers an interchange from what its validation found, with one acknowledgement for each of its groups.
  *
- * - A transaction set with an error is rejected; a warning rejects nothing.
+ * - A transaction set with an error is rejected; a warning rejects nothing. `notChecked` says what becomes of
+ *   one that no schema describes.
  * - A group is accepted, partly accepted or rejected after its transaction sets. An error of its own (its GS,
  *   its GE, its count) rejects it whole, and so does an error of its interchange: a partner whose file was
- *   cut off sends it again whole.
+ *   cut off sends it again whole. `group.error` tells both.
  * - Groups of acknowledgements are not answered, or two gateways would answer each other for ever.
  * - The envelope of an answer is checked before it is given: one with any fault, two groups of the same
  *   number included, is `not_writable`. Whether its segments are what the partner expects is for the layout:
@@ -127,12 +152,12 @@ export function acknowledgeInterchange(
   summary: InterchangeSummary,
   options: AnswerOptions,
 ): InterchangeAcknowledgement {
-  const groups = summary.groups.map((group) =>
-    decide(group, options.rejected === true || summary.errorCount > 0),
-  );
+  const rejected = options.rejected === true || summary.errorCount > 0;
+  const quote = quoter(summary);
+  const groups = summary.groups.map((group) => decide(group, options, rejected, quote));
   const outcome = overall(
     groups.map((group) => group.outcome),
-    options.rejected === true || summary.errorCount > 0,
+    rejected,
   );
   const none = (
     notAnswered: NotAnswered,
@@ -140,23 +165,34 @@ export function acknowledgeInterchange(
   ): InterchangeAcknowledgement => ({
     summary,
     outcome,
-    groups,
+    groups: groups.map((group) => ({ ...group, notAnswered: group.notAnswered ?? notAnswered })),
     bytes: null,
     notAnswered,
     problem,
   });
   if (summary.truncated) {
-    return none("too_many_transaction_sets");
+    return none("too_large");
   }
-  const named = groups.filter((group) => group.summary.controlNumber !== "");
-  const answered = new Set(named.filter((group) => group.summary.type !== options.layout.group));
-  if (answered.size === 0) {
-    return none(named.length === 0 ? "no_group" : "is_acknowledgement");
+  const answered = groups.filter((group) => group.notAnswered === null);
+  if (answered.length === 0) {
+    return none(
+      groups.length === 0
+        ? "no_group"
+        : groups.some((group) => group.notAnswered === "incomplete_group")
+          ? "incomplete_group"
+          : "is_acknowledgement",
+    );
   }
   let bytes: Uint8Array;
   try {
-    bytes = write(summary, [...answered], options);
+    bytes = write(summary, answered, options);
   } catch (error) {
+    if (
+      error instanceof TooLarge ||
+      (error instanceof X12WriteError && error.code === X12WriteErrorCode.OutputTooLarge)
+    ) {
+      return none("too_large");
+    }
     if (error instanceof X12WriteError) {
       return none("not_writable", error.message);
     }
@@ -169,20 +205,32 @@ export function acknowledgeInterchange(
   return {
     summary,
     outcome,
-    groups: groups.map((group) => ({ ...group, answered: answered.has(group) })),
+    groups,
     bytes,
     notAnswered: null,
     problem: null,
   };
 }
 
-function decide(summary: GroupSummary, rejectedWhole: boolean): GroupAcknowledgement {
+function decide(
+  summary: GroupSummary,
+  { layout, notChecked }: AnswerOptions,
+  rejectedWhole: boolean,
+  quote: Quote,
+): GroupAcknowledgement {
   const isRejected = rejectedWhole || summary.errorCount > 0;
-  const accepted = summary.transactionSets.map((set) => !isRejected && set.errorCount === 0);
+  const accepted = summary.transactionSets.map(
+    (set) => !isRejected && set.errorCount === 0 && (set.checked || notChecked === "accept"),
+  );
+  const isComplete =
+    quote(summary.controlNumber) !== "" &&
+    agencyOf(summary, layout, quote) !== "" &&
+    versionOf(summary, layout, quote) !== "";
   return {
     summary,
     accepted,
-    answered: false,
+    notAnswered:
+      summary.type === layout.group ? "is_acknowledgement" : isComplete ? null : "incomplete_group",
     outcome: overall(
       accepted.map((one) => (one ? "accepted" : "rejected")),
       isRejected,
@@ -197,16 +245,57 @@ function overall(parts: readonly Outcome[], rejected: boolean): Outcome {
   return parts.every((part) => part === "accepted") ? "accepted" : "partlyAccepted";
 }
 
+const agencyOf = (group: GroupSummary, layout: AcknowledgementDocument, quote: Quote): string =>
+  layout.agency ?? quote(group.agency);
+const versionOf = (group: GroupSummary, layout: AcknowledgementDocument, quote: Quote): string =>
+  layout.version ?? quote(group.version);
+
 // --- Writing ----------------------------------------------------------------------------------
+
+/**
+ * Most segments and elements of an answer, about 50 MB of memory, and how many of them before the errors of
+ * the transaction sets are left out, so that what was decided of each can still be said. A file of a few
+ * thousand lines that are all wrong, and a layout with many elements, would otherwise fill the memory.
+ */
+const MAX_VALUES = 300_000;
+const MAX_VALUES_OF_ERRORS = 100_000;
+const MAX_BYTES = 16 * 1024 * 1024;
+
+class TooLarge extends Error {}
+
+/** The segments of an answer, counted as they come. */
+class Answer {
+  readonly segments: SegmentData[] = [];
+  #values = 0;
+
+  add(segment: SegmentData): void {
+    this.#values += 1 + (segment.elements?.length ?? 0);
+    if (this.#values > MAX_VALUES) {
+      throw new TooLarge();
+    }
+    this.segments.push(segment);
+  }
+
+  get hasRoomForErrors(): boolean {
+    return this.#values < MAX_VALUES_OF_ERRORS;
+  }
+}
+
+/** Each group of an answer holds one transaction set, which is its first. */
+const SET_NUMBER = "0001";
 
 function write(
   received: InterchangeSummary,
   groups: readonly GroupAcknowledgement[],
-  { layout, agreement, controlNumber, lineBreak, now = new Date() }: AnswerOptions,
+  options: AnswerOptions,
 ): Uint8Array {
+  const { layout, agreement, controlNumber, lineBreak, now = new Date() } = options;
+  checkDate(now); // before a number is taken for an answer that cannot be dated
   const { header } = received;
+  const quote = quoter(received);
   const interchangeNumber = controlNumber("interchange", received);
-  const segments: SegmentData[] = [
+  const answer = new Answer();
+  answer.add(
     isaData({
       ...agreement,
       sender: { qualifier: header.receiverQualifier, id: header.receiver },
@@ -217,56 +306,69 @@ function write(
       usage: header.usage,
       instead: header.repetition,
     }),
-  ];
+  );
   for (const group of groups) {
     const { summary } = group;
     const number = controlNumber("group", received);
-    segments.push(
+    answer.add(
       gsData({
         type: layout.group,
         // A group that does not name its applications is between the parties of the interchange.
-        sender: clean(summary.receiver) || header.receiver,
-        receiver: clean(summary.sender) || header.sender,
+        sender: quote(summary.receiver) || header.receiver,
+        receiver: quote(summary.sender) || header.sender,
         preparedAt: now,
         controlNumber: number,
-        agency: clean(summary.agency),
-        version: layout.version ?? clean(summary.version),
+        agency: agencyOf(summary, layout, quote),
+        version: versionOf(summary, layout, quote),
       }),
     );
-    // One by one: a group can have more segments than a call can have arguments.
-    for (const segment of setData(layout.transactionSet, "0001", undefined, body(group, layout))) {
-      segments.push(segment);
-    }
-    segments.push({ tag: "GE", elements: ["1", number] });
+    const first = answer.segments.length;
+    answer.add({ tag: "ST", elements: [layout.transactionSet, SET_NUMBER] });
+    writeGroup(answer, group, received, options, quote);
+    const count = answer.segments.length - first + 1;
+    answer.add({ tag: "SE", elements: [String(count), SET_NUMBER] });
+    answer.add({ tag: "GE", elements: ["1", number] });
   }
-  segments.push({ tag: "IEA", elements: [String(groups.length), interchangeNumber] });
-  return serializeData({
-    segments,
-    delimiters: received.delimiters,
-    encoding: received.encoding,
-    ...(lineBreak === undefined ? {} : { lineBreak }),
-  });
+  answer.add({ tag: "IEA", elements: [String(groups.length), interchangeNumber] });
+  return serializeData(
+    {
+      segments: answer.segments,
+      delimiters: received.delimiters,
+      encoding: received.encoding,
+      ...(lineBreak === undefined ? {} : { lineBreak }),
+    },
+    { maxBytes: MAX_BYTES },
+  );
 }
 
 type Facts = Readonly<Partial<Record<Fact, string | readonly string[]>>>;
 
 /** The segments between ST and SE. */
-function body(group: GroupAcknowledgement, layout: AcknowledgementDocument): SegmentData[] {
-  const segments: SegmentData[] = [];
+function writeGroup(
+  answer: Answer,
+  group: GroupAcknowledgement,
+  received: InterchangeSummary,
+  { layout, notChecked, rejected }: AnswerOptions,
+  quote: Quote,
+): void {
   const put = (place: TemplatePlace, facts: Facts): void => {
     for (const template of layout.segments[place] ?? []) {
-      segments.push(fill(template, facts));
+      answer.add(fill(template, facts));
     }
   };
   const { summary, accepted, outcome } = group;
   const codes = layout.errorCodes ?? {};
   const about: Facts = {
-    "group.type": clean(summary.type),
-    "group.controlNumber": clean(summary.controlNumber),
-    "group.version": clean(summary.version),
+    "group.type": quote(summary.type),
+    "group.controlNumber": quote(summary.controlNumber),
+    "group.version": quote(summary.version),
     "group.status": layout.statuses.group[outcome],
-    "group.error": codesOf(codes.group, summary.errors),
-    "group.declaredCount": clean(summary.declaredCount),
+    "group.error": groupErrors(
+      codes.group,
+      [...summary.errors, ...received.errors],
+      rejected === true,
+    ),
+    "group.declaredCount": quote(summary.declaredCount),
     "group.receivedCount": String(summary.transactionSets.length),
     "group.acceptedCount": String(accepted.filter((one) => one).length),
   };
@@ -274,15 +376,19 @@ function body(group: GroupAcknowledgement, layout: AcknowledgementDocument): Seg
   summary.transactionSets.forEach((set, i) => {
     const facts: Facts = {
       ...about,
-      "transactionSet.type": clean(set.type),
-      "transactionSet.controlNumber": clean(set.controlNumber),
-      "transactionSet.convention": clean(set.convention),
+      "transactionSet.type": quote(set.type),
+      "transactionSet.controlNumber": quote(set.controlNumber),
+      "transactionSet.convention": quote(set.convention),
       "transactionSet.status":
         layout.statuses.transactionSet[accepted[i] === true ? "accepted" : "rejected"],
-      "transactionSet.error": setErrors(set, codes.transactionSet),
+      "transactionSet.error": setErrors(set, codes.transactionSet, notChecked === "reject"),
+      "transactionSet.errorCount": String(set.errorCount),
     };
     put("transactionSetStart", facts);
     for (const { tag, position, loop, segmentErrors, elementErrors } of bySegment(set.details)) {
+      if (!answer.hasRoomForErrors) {
+        break;
+      }
       const at: Facts = {
         ...facts,
         "segment.tag": tag,
@@ -309,7 +415,6 @@ function body(group: GroupAcknowledgement, layout: AcknowledgementDocument): Seg
     put("transactionSetEnd", facts);
   });
   put("groupEnd", about);
-  return segments;
 }
 
 const codeOf = (codes: ErrorCodes | undefined, code: IssueCode): string =>
@@ -320,10 +425,34 @@ const codesOf = (codes: ErrorCodes | undefined, errors: readonly IssueCode[]): s
   ...new Set(errors.map((code) => codeOf(codes, code)).filter((code) => code !== "")),
 ];
 
+const some = (code: string | undefined): string[] => (code === undefined ? [] : [code]);
+
+/** The errors of a group and of the interchange around it, one of them being that nobody took the file. */
+const groupErrors = (
+  codes: ErrorCodes | undefined,
+  errors: readonly IssueCode[],
+  notTaken: boolean,
+): string[] => [
+  ...new Set([
+    ...codesOf(codes, errors),
+    ...(notTaken ? some(codes?.notTaken ?? codes?.default) : []),
+  ]),
+];
+
 /** The errors of a transaction set as a whole, one of them being that something in it is wrong. */
-function setErrors(set: TransactionSetSummary, codes: ErrorCodes | undefined): string[] {
-  const inside = set.detailCount > 0 ? codes?.withSegmentErrors : undefined;
-  return [...new Set([...codesOf(codes, set.errors), ...(inside === undefined ? [] : [inside])])];
+function setErrors(
+  set: TransactionSetSummary,
+  codes: ErrorCodes | undefined,
+  mustBeChecked: boolean,
+): string[] {
+  const errors: readonly IssueCode[] =
+    mustBeChecked && !set.checked ? [...set.errors, "TRANSACTION_SET_NOT_CHECKED"] : set.errors;
+  return [
+    ...new Set([
+      ...codesOf(codes, errors),
+      ...(set.detailCount > 0 ? some(codes?.withSegmentErrors) : []),
+    ]),
+  ];
 }
 
 interface SegmentErrors {
@@ -378,8 +507,20 @@ function filledIn(value: TemplateValue, facts: Facts): string {
   return (typeof fact === "string" ? [fact] : fact)[(value.number ?? 1) - 1] ?? "";
 }
 
-/** A value of the partner's file, fit to be sent back: what is not text is shown as "?". */
-function clean(text: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: what an answer must not hold
-  return text.trim() === "" ? "" : text.replace(/[\x00-\x1f\x7f-\x9f�]/g, "?");
+/** Writes a value of the partner's file so that it can be sent back. */
+type Quote = (text: string) => string;
+
+/**
+ * What cannot stand in an answer is shown as "?": what is no text, what acts on the text around it, and the
+ * delimiters, which an envelope element of the file can hold (a component separator) and no value may. A
+ * partner whose number reads "00?1" is better served than one who gets no answer.
+ */
+function quoter({ delimiters }: InterchangeSummary): Quote {
+  const separators = new Set(
+    Object.values(delimiters).flatMap((byte) => (byte === null ? [] : [String.fromCharCode(byte)])),
+  );
+  return (text) =>
+    text.trim() === ""
+      ? ""
+      : Array.from(inert(text), (one) => (separators.has(one) ? "?" : one)).join("");
 }

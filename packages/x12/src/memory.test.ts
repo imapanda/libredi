@@ -5,8 +5,8 @@ import { bytesOf, GS, interchange } from "./testing/helpers.ts";
 
 /*
  * Files made to fill the memory. A process that runs out of it ends, and with it everything else the
- * process was doing, so what matters is that it does not: each file is checked in a thread whose heap is a
- * quarter of what a worker of Libredi has.
+ * process was doing, so what matters is that it does not: each file is checked and answered in a thread whose
+ * heap is a quarter of what a worker of Libredi has.
  */
 const HEAP_MB = 64;
 
@@ -43,6 +43,19 @@ it.each([
   ["segments", order("QZ", 300_000)],
   ["transaction sets", interchange([GS, filled("ST", "~SE~ST"), "GE*1*1"])],
   ["groups", interchange(filled("GS", "~GE~GS").split("~"))],
+  ["interchanges", interchange([], 1).repeat(60_000)],
+  [
+    "numbered transaction sets",
+    interchange([
+      GS,
+      ...Array.from({ length: 200_000 }, (_none, i) => `ST*Q50*${i}~SE*2*${i}`),
+      "GE*200000*1",
+    ]),
+  ],
+  [
+    "long values of an envelope",
+    interchange([...Array(40).fill(`GS*QQQ*${"A".repeat(250_000)}~GE*0*1`)], 40),
+  ],
 ])(
   "reads as many %s as a file can hold",
   async (_what, text) => {

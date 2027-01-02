@@ -314,8 +314,8 @@
           }
         },
         "oneOf": [
-          { "required": ["segment"], "properties": { "structure": false } },
-          { "required": ["loop", "structure"], "properties": { "when": false } }
+          { "required": ["segment"], "properties": { "loop": false, "structure": false } },
+          { "required": ["loop", "structure"], "properties": { "segment": false, "when": false } }
         ]
       }
     },
@@ -339,6 +339,11 @@
           "description": "The eighth element of the GS it travels in. Default: the version of the group it answers.",
           "type": "string",
           "pattern": "^[A-Z0-9]{1,12}$"
+        },
+        "agency": {
+          "description": "The seventh element of the GS it travels in. Default: the one of the group it answers.",
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,6}$"
         },
         "statuses": {
           "description": "The codes for what was decided.",
@@ -372,7 +377,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "group": { "$ref": "#/$defs/errorCodes" },
+            "group": {
+              "description": "Also `notTaken`, for a group that is right in a file that the receiver did not take.",
+              "$ref": "#/$defs/errorCodes"
+            },
             "transactionSet": {
               "description": "Also `withSegmentErrors`, for a transaction set that has something wrong inside it.",
               "$ref": "#/$defs/errorCodes"
@@ -387,6 +395,7 @@
         "segments": {
           "description": "The segments to write, ST and SE left out. Those of `segmentError` are written for each segment at fault and each thing wrong with it, and those of `elementError` after it for each element at fault.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": false,
           "properties": {
             "groupStart": { "$ref": "#/$defs/templates" },
@@ -402,7 +411,7 @@
     "errorCodes": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^([A-Z]+(_[A-Z]+)+|default|withElementErrors|withSegmentErrors)$"
+        "pattern": "^([A-Z]+(_[A-Z]+)+|default|notTaken|withElementErrors|withSegmentErrors)$"
       },
       "additionalProperties": { "$ref": "#/$defs/code" }
     },
@@ -466,6 +475,7 @@
                 "transactionSet.convention",
                 "transactionSet.status",
                 "transactionSet.error",
+                "transactionSet.errorCount",
                 "segment.tag",
                 "segment.position",
                 "segment.loop",

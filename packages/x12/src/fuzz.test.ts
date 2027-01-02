@@ -16,6 +16,7 @@ import {
 } from "./index.ts";
 import { loadSchema, X12SchemaError } from "./load-schema.ts";
 import type { X12Schema } from "./schema.ts";
+import { CODES_BY_LEVEL } from "./summary.ts";
 import { fictitious, fictitiousDocument } from "./testing/fictitious-schema.ts";
 import { bytesOf, isa } from "./testing/helpers.ts";
 import { readSample, samples } from "./testing/samples.ts";
@@ -129,6 +130,7 @@ const answers: Omit<AcknowledgeOptions, "controlNumber"> = {
     password: { qualifier: "Q0" },
     acknowledgementRequest: "Q",
   },
+  notChecked: "accept",
   now: new Date("2030-10-16T09:05:59Z"),
 };
 
@@ -361,12 +363,27 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
           ),
         0,
       );
+      for (const { summary } of interchanges) {
+        for (const group of summary.groups) {
+          expect([...CODES_BY_LEVEL.group]).toEqual(
+            expect.arrayContaining([...summary.errors, ...group.errors]),
+          );
+          for (const set of group.transactionSets) {
+            expect([...CODES_BY_LEVEL.transactionSet]).toEqual(
+              expect.arrayContaining([...set.errors]),
+            );
+            for (const { level, code } of set.details) {
+              expect(CODES_BY_LEVEL[level].has(code), `${level} ${code}`).toBe(true);
+            }
+          }
+        }
+      }
       // Only what is wrong before the first ISA, or between two interchanges, is in no summary.
       expect(report.errorCount - counted).toBeGreaterThanOrEqual(0);
       expect(report.errorCount - counted).toBeLessThanOrEqual(report.stoppedBy === null ? 0 : 1);
       for (const one of interchanges) {
         expect(one.bytes === null).toBe(one.notAnswered !== null);
-        expect(one.groups.some((group) => group.answered)).toBe(one.bytes !== null);
+        expect(one.groups.some((group) => group.notAnswered === null)).toBe(one.bytes !== null);
         for (const group of one.groups) {
           expect(group.outcome === "accepted").toBe(
             !rejected &&
@@ -380,9 +397,9 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
         }
         expect(validate(one.bytes, { encoding: chosen }).issues).toEqual([]);
         const named = [...readSegments(one.bytes, { encoding: chosen })].filter(
-          (segment) => segment.tag === "QAG",
+          (segment) => segment.tag === "QRG",
         );
-        expect(named).toHaveLength(one.groups.filter((group) => group.answered).length);
+        expect(named).toHaveLength(one.groups.filter((group) => group.notAnswered === null).length);
       }
     },
   );

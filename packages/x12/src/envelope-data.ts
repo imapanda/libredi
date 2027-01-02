@@ -43,8 +43,8 @@ export interface GsSettings {
   readonly version: string;
 }
 
-/** `CCYYMMDD` and `HHMM`, in UTC. */
-function written(date: Date): { readonly day: string; readonly time: string } {
+/** Throws a `RangeError` for a date that an envelope cannot say. */
+export function checkDate(date: Date): void {
   if (
     Number.isNaN(date.getTime()) ||
     date.getUTCFullYear() < 1000 ||
@@ -54,6 +54,11 @@ function written(date: Date): { readonly day: string; readonly time: string } {
       `the date of an envelope must be between the years 1000 and 9999, not ${date}`,
     );
   }
+}
+
+/** `CCYYMMDD` and `HHMM`, in UTC. */
+function written(date: Date): { readonly day: string; readonly time: string } {
+  checkDate(date);
   const text = date.toISOString();
   return { day: text.slice(0, 10).replaceAll("-", ""), time: text.slice(11, 16).replace(":", "") };
 }
@@ -99,21 +104,6 @@ export function gsData(settings: GsSettings): SegmentData {
       settings.version,
     ],
   };
-}
-
-/** A transaction set with its ST and SE, which counts its segments. */
-export function setData(
-  type: string,
-  controlNumber: string,
-  convention: string | undefined,
-  body: readonly SegmentData[],
-): SegmentData[] {
-  const st = convention === undefined ? [type, controlNumber] : [type, controlNumber, convention];
-  return [
-    { tag: "ST", elements: st },
-    ...body,
-    { tag: "SE", elements: [String(body.length + 2), controlNumber] },
-  ];
 }
 
 /** Without the empty ones at the end, which say nothing. */
