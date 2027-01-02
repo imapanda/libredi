@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP goods received (CSV) to canonical receiving advice
+description: >-
+  Reads one receipt of the ERP's goods received file (its H row, its R rows, its L rows and its D
+  rows) and builds the canonical receiving advice. Quantities are copied as the ERP counted them:
+  nothing is computed here. Refused: a D row whose line is not in the receipt, a line number given
+  twice, and a line that is damaged, expired or wrong without the quantity accepted.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: goods-received
+    version: "1"
+  canonical:
+    documentType: receivingAdvice
+    schemaVersion: 1
+lookups:
+  kinds:
+    DESPATCH: despatchAdvice
+    ORDER: order
+  reasons:
+    SHORT: missing
+    OVER: excess
+    DAMAGED: damaged
+    EXPIRED: expired
+    UNANNOUNCED: notAnnounced
+    WRONG: wrongProduct
+    LATE: late
+fields:
+  documentType:
+    expression: '"receivingAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      ($known := lines{$string(line): true};
+      $lost := discrepancies[$not($exists($lookup($known, $string(line))))];
+      $exists($lost)
+        ? $error("receipt " & header.receiptNumber & " has a D row for line " & $lost[0].line & ", which has no L row")
+        : $count($keys($known)) < $count(lines)
+          ? $error("receipt " & header.receiptNumber & " has two L rows with the same line number")
+          : header.receiptNumber)
+  issueDate:
+    expression: header.issueDate
+  receivedDate:
+    expression: header.receivedDate
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: header.buyerGln }
+      supplier:
+        fields:
+          gln: { expression: header.supplierGln }
+      shipTo:
+        fields:
+          gln: { expression: header.shipToGln }
+  references:
+    forEach: references
+    fields:
+      type:
+        expression: '$lookup($lookups.kinds, kind) ?? $error("unknown reference kind " & kind)'
+      value: { expression: number }
+  lines:
+    forEach: >-
+      ($byLine := discrepancies{$string(line): [$]};
+      lines.{"row": $, "discrepancies": $lookup($byLine, $string(line))})
+    note: An L row with its D rows, found by the number of the line.
+    fields:
+      lineNumber: { expression: row.line }
+      product:
+        fields:
+          gtin: { expression: row.gtin }
+          supplierItemId: { expression: row.supplierItem }
+      despatchedQuantity:
+        fields:
+          value: { expression: row.despatched }
+          unit: { expression: 'row.despatched ? row.unit' }
+      receivedQuantity:
+        fields:
+          value: { expression: row.received }
+          unit: { expression: row.unit }
+      acceptedQuantity:
+        fields:
+          value:
+            expression: >-
+              ($doubt := discrepancies[reason in ["DAMAGED", "EXPIRED", "WRONG"]];
+              $exists($doubt) and $not($exists(row.accepted))
+                ? $error("line " & row.line & " is " & $doubt[0].reason & " and does not say how much of it is accepted")
+                : row.accepted)
+          unit: { expression: 'row.accepted ? row.unit' }
+      discrepancies:
+        forEach: '($unit := row.unit; discrepancies.{"item": $, "unit": $unit})'
+        fields:
+          reason:
+            expression: '$lookup($lookups.reasons, item.reason) ?? $error("unknown reason " & item.reason)'
+          quantity:
+            fields:
+              value: { expression: item.quantity }
+              unit: { expression: 'item.quantity ? unit' }
+      sscc:
+        expression: 'row.sscc ? $split(row.sscc, " ")[$ != ""][]'
+        note: The units a line arrived on, with a space between, in one column.
+      batchNumber: { expression: row.batch }
+fixtures:
+  - name: a line accepted in part
+    input:
+      header:
+        receiptNumber: REC-0101
+        issueDate: "2030-10-21"
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"
+      references:
+        - { kind: DESPATCH, number: DES-0001 }
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          despatched: "48"
+          received: "48"
+          accepted: "42"
+          unit: PCE
+          sscc: 395200000000000012 395200000000000029
+      discrepancies:
+        - { line: 1, reason: DAMAGED, quantity: "6" }
+    expected:
+      documentType: receivingAdvice
+      schemaVersion: 1
+      documentNumber: REC-0101
+      issueDate: "2030-10-21"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: despatchAdvice, value: DES-0001 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          despatchedQuantity: { value: "48", unit: PCE }
+          receivedQuantity: { value: "48", unit: PCE }
+          acceptedQuantity: { value: "42", unit: PCE }
+          discrepancies: [{ reason: damaged, quantity: { value: "6", unit: PCE } }]
+          sscc: ["395200000000000012", "395200000000000029"]
