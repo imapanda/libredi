@@ -22,6 +22,7 @@ writeFileSync(
 case "$*" in
   "compose config --format json") [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1; printf '%s' "$STUB_CONFIG" ;;
   "ps --quiet --filter label=com.docker.compose.service=as2-gateway") printf '%s' "\${STUB_AS2:-}" ;;
+  "ps --quiet --filter label=com.docker.compose.service=as2-receiver") printf '%s' "\${STUB_AS2_RECEIVER:-}" ;;
   "compose ps --quiet connectors") printf '%s\\n' \${STUB_IDS-c1} ;;
   *".Config.Env"*) printf 'PATH=/bin\\n%s\\n' "\${STUB_ENV-LIBREDI_SHADOW_DIR=/var/lib/libredi/shadow}" ;;
   *".State.Status"*) echo "\${STUB_STATE-running}" ;;
@@ -135,6 +136,11 @@ describe("scripts/check-shadow.sh", () => {
       "an AS2 gateway that still runs",
       { STUB_AS2: "g1" },
       "an AS2 gateway runs on this machine (g1",
+    ],
+    [
+      "a replica of it that only receives, alone",
+      { STUB_AS2_RECEIVER: "r1" },
+      "an AS2 gateway runs on this machine (r1",
     ],
     ["a stack that cannot be read", { STUB_CONFIG_FAILS: "1" }, "cannot read the stack"],
     ["connectors that run without it", { STUB_ENV: "" }, "stop them now"],

@@ -89,7 +89,11 @@ fi
 # 2. What runs: each replica of the connectors, with the variable and the networks it started with, and
 # no AS2 gateway, which could have been started before its profile was taken out.
 if [ -n "$running" ]; then
-  gateways=$(timeout "$limit" docker ps --quiet --filter label=com.docker.compose.service=as2-gateway 2>/dev/null) || gateways=unknown
+  gateways=""
+  for service in as2-gateway as2-receiver; do # both answer, and two labels in one call must both match
+    found=$(timeout "$limit" docker ps --quiet --filter "label=com.docker.compose.service=$service" 2>/dev/null) || found=unknown
+    gateways="$gateways${gateways:+${found:+ }}$found"
+  done
   [ -z "$gateways" ] || problem "an AS2 gateway runs on this machine ($(printf '%s' "$gateways" | tr '\n' ' ')), and answers the partners: docker stop"
   ids=$(timeout "$limit" docker compose ps --quiet connectors 2>/dev/null) || ids=""
   [ -n "$ids" ] || problem "the connectors do not run: docker compose logs connectors"
