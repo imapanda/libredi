@@ -44,7 +44,7 @@ of Libredi ([install](install.md)). Then:
 
    The image is built on your machine, from the sources of OpenAS2: none is published.
 
-The gateway needs 1,280 MiB of memory. With the overlay, the proxy gives every request 15 minutes to
+The gateway needs 1.5 GiB of memory. With the overlay, the proxy gives every request 15 minutes to
 arrive instead of 30 seconds, as a large file over a slow line takes minutes:
 `LIBREDI_PROXY_BODY_TIMEOUT` sets another limit.
 
@@ -180,7 +180,7 @@ A replay sends a new message, with another Message-ID.
 
 - **70 MiB** for a message, which is a file of 50 MiB in base64. To raise it:
   `LIBREDI_AS2_MAX_BYTES` and `LIBREDI_AS2_HEAP` (ten times as much, and 64 MiB), the gateway's
-  `mem_limit` in a `compose.override.yaml` (512 MiB more than the heap), `LIBREDI_AS2_MAX_BODY` for
+  `mem_limit` in a `compose.override.yaml` (768 MiB more than the heap), `LIBREDI_AS2_MAX_BODY` for
   the proxy, and `LIBREDI_PARTNER_MAX_FILE_BYTES`.
 - **Large files go one at a time** in each direction, and wait on the disk until then.
 - **One gateway sends.** `LIBREDI_AS2_RECEIVERS=2` adds two that only receive, so that partners are

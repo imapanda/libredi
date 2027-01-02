@@ -81,7 +81,7 @@ describe("compose.as2.yaml", () => {
     const heap = mebibytes(byDefault(gateway.environment?.AS2_HEAP));
     const largest = Number(byDefault(gateway.environment?.AS2_MAX_BYTES)) / 2 ** 20;
     expect(heap).toBeGreaterThanOrEqual(64 + 10 * largest);
-    expect(mebibytes(gateway.mem_limit)).toBeGreaterThanOrEqual(heap + 512);
+    expect(mebibytes(gateway.mem_limit)).toBeGreaterThanOrEqual(heap + 768);
     expect(gateway.pids_limit).toBeGreaterThanOrEqual(3 * 500 + 400); // 500 partners
     expect(Number.parseInt(gateway.stop_grace_period ?? "", 10)).toBeGreaterThanOrEqual(35);
     // The image and the README have the same defaults.

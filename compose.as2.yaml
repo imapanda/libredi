@@ -60,9 +60,9 @@ x-as2-gateway: &as2-gateway
   security_opt: ["no-new-privileges:true"]
   # It ends what it is sending: 25 seconds at most.
   stop_grace_period: 40s
-  # The heap (AS2_HEAP), and as much again as Java and its threads take with 500 partners.
-  mem_limit: 1280m
-  memswap_limit: 1280m
+  # The heap (AS2_HEAP), and as much again: what Java and its threads take with 500 partners.
+  mem_limit: 1536m
+  memswap_limit: 1536m
   cpus: 2
   # Three threads for a partner that is busy, and a few hundred for what comes in.
   pids_limit: 2048
