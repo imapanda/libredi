@@ -177,8 +177,8 @@ database, read-only):
   ([partners kept apart](sftp-gateway.md#partners-kept-apart)).
 - **No file replaced**: a user that may `overwrite` in `in/` is a problem: its next file of the same
   name replaces one that nobody took yet, and that order is lost (#661). `scripts/sftp-gateway.sh
-  user <name>` gives the user its permissions again. A user that may make folders in `in/` is a note:
-  nothing looks for files there.
+  user <name>` gives the user its permissions again. Once the sweeper has its account, a user that may
+  make folders in `in/` is a note: nothing looks for files there.
 - **The rules** of the gateway are in SFTPGo's database, which an upgrade does not change: when they
   are not those of this version, it is a problem, and `scripts/sftp-gateway.sh rules` updates them.
 - **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file whose call of the
