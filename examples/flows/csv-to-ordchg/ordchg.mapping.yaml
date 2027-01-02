@@ -1,0 +1,204 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical order change to the supplier's ORDCHG (EDIFACT D.96A)
+description: >-
+  Writes the order change that a fictitious supplier reads: the number and the date of the change,
+  the order it is about, the new delivery date, the parties, and per line the action and the values
+  after the change, with the quantity before it. A replacement gives the whole order again. A note longer than the 70 characters of one line
+  of FTX is refused rather than cut. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: ORDCHG
+    version: D.96A
+  canonical:
+    documentType: orderChange
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    change: "4"
+    replacement: "5"
+    cancellation: "1"
+  lineActions:
+    added: "1"
+    cancelled: "2"
+    changed: "3"
+    unchanged: "4"
+  referenceQualifiers:
+    order: "ON"
+    contract: CT
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"230"' }
+      e2: { expression: documentNumber }
+      e3: { expression: "$lookup($lookups.messageFunctions, changeKind)" }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        requestedDeliveryDate
+          ? {"e1": {"c1": "2", "c2": $replace(requestedDeliveryDate, "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  FTX:
+    forEach: notes
+    fields:
+      e1: { expression: '"AAI"' }
+      e4:
+        fields:
+          c1:
+            expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+  SG1:
+    forEach: references
+    fields:
+      RFF:
+        fields:
+          e1:
+            fields:
+              c1:
+                expression: >-
+                  $lookup($lookups.referenceQualifiers, type)
+                  ?? $error("no reference qualifier agreed for " & type)
+              c2: { expression: value }
+      DTM:
+        expression: 'date ? [{"e1": {"c1": "171", "c2": $replace(date, "-", ""), "c3": "102"}}]'
+  SG3:
+    forEach: >-
+      [
+        {"qualifier": "BY", "party": parties.buyer},
+        {"qualifier": "SU", "party": parties.supplier},
+        {"qualifier": "DP", "party": parties.shipTo},
+        {"qualifier": "IV", "party": parties.invoicee}
+      ][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1: { expression: party.gln }
+              c3: { expression: 'party.gln ? "9"' }
+          e4:
+            fields:
+              c1: { expression: party.name }
+  SG8:
+    expression: 'currency ? [{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "9"}}}]'
+  SG26:
+    forEach: lines
+    fields:
+      LIN:
+        fields:
+          e1: { expression: $string(lineNumber) }
+          e2: { expression: 'action ? $lookup($lookups.lineActions, action)' }
+          e3:
+            fields:
+              c1: { expression: product.gtin }
+              c2: { expression: 'product.gtin ? "EN"' }
+      PIA:
+        expression: 'product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]'
+      IMD:
+        expression: 'product.description ? [{"e1": "F", "e3": {"c4": product.description}}]'
+      QTY:
+        expression: >-
+          $exists(quantity) or $exists(previousQuantity)
+            ? [
+                quantity ? {"e1": {"c1": "21", "c2": quantity.value, "c3": quantity.unit}},
+                previousQuantity
+                  ? {"e1": {"c1": "18", "c2": previousQuantity.value, "c3": previousQuantity.unit}}
+              ]
+      DTM:
+        expression: >-
+          requestedDeliveryDate
+            ? [{"e1": {"c1": "2", "c2": $replace(requestedDeliveryDate, "-", ""), "c3": "102"}}]
+      FTX:
+        forEach: notes
+        fields:
+          e1: { expression: '"AAI"' }
+          e4:
+            fields:
+              c1:
+                expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+      SG30:
+        expression: >-
+          unitPrice
+            ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount, "c5": unitPrice.basisQuantity}}}]
+        note: In D.96A the price of a line is a group of its own, SG30, which PRI opens.
+  UNS:
+    fields:
+      e1: { expression: '"S"' }
+  CNT:
+    expression: 'lines ? [{"e1": {"c1": "2", "c2": $string($count(lines))}}]'
+    note: Control total 2, the number of lines.
+fixtures:
+  - name: a line changed and one cancelled
+    input:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: change
+      documentNumber: POC-0200
+      issueDate: "2030-10-17"
+      requestedDeliveryDate: "2030-10-24"
+      parties:
+        buyer: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: order, value: PO-0100, date: "2030-10-15" }]
+      lines:
+        - lineNumber: 1
+          action: changed
+          product: { gtin: "9520000010010", supplierItemId: SUP-001 }
+          quantity: { value: "18", unit: PCE }
+          previousQuantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }
+        - lineNumber: 3
+          action: cancelled
+          product: { gtin: "9520000010034" }
+          notes: [NO LONGER IN THE RANGE]
+    expected:
+      BGM: { e1: { c1: "230" }, e2: POC-0200, e3: "4" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301017", c3: "102" } }
+        - { e1: { c1: "2", c2: "20301024", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: "ON", c2: PO-0100 } }
+          DTM: [{ e1: { c1: "171", c2: "20301015", c3: "102" } }]
+      SG3:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG26:
+        - LIN: { e1: "1", e2: "3", e3: { c1: "9520000010010", c2: EN } }
+          PIA: [{ e1: "1", e2: { c1: SUP-001, c2: SA } }]
+          QTY:
+            - { e1: { c1: "21", c2: "18", c3: PCE } }
+            - { e1: { c1: "18", c2: "12", c3: PCE } }
+          SG30: [{ PRI: { e1: { c1: AAA, c2: "1.00" } } }]
+        - LIN: { e1: "3", e2: "2", e3: { c1: "9520000010034", c2: EN } }
+          FTX: [{ e1: AAI, e4: { c1: NO LONGER IN THE RANGE } }]
+      UNS: { e1: S }
+      CNT:
+        - { e1: { c1: "2", c2: "2" } }
+  - name: an order cancelled as a whole
+    input:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: cancellation
+      documentNumber: POC-0201
+      issueDate: "2030-10-18"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: order, value: PO-0101 }]
+    expected:
+      BGM: { e1: { c1: "230" }, e2: POC-0201, e3: "1" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301018", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: "ON", c2: PO-0101 } }
+      SG3:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      UNS: { e1: S }

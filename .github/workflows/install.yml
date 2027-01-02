@@ -52,7 +52,6 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      packages: read # to pull the published images while a package is still private
     strategy:
       fail-fast: false
       matrix:
@@ -70,17 +69,16 @@ jobs:
           VERSION: ${{ inputs.version }}
           IMAGES: ${{ inputs.images }}
           UPGRADE_FROM: ${{ inputs.upgrade_from }}
-          GHCR_TOKEN: ${{ (inputs.version != '' || inputs.images != '' || inputs.upgrade_from != '') && secrets.GITHUB_TOKEN || '' }}
         run: |
           if [ -n "$UPGRADE_FROM" ]; then
             set -- --upgrade-from "$UPGRADE_FROM"
             [ -z "$VERSION" ] || set -- "$@" --version "$VERSION"
             [ -z "$IMAGES" ] || set -- "$@" --images "$IMAGES"
-            GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh "$@"
+            scripts/test-install.sh "$@"
           elif [ -n "$VERSION" ]; then
-            GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --version "$VERSION"
+            scripts/test-install.sh --version "$VERSION"
           elif [ -n "$IMAGES" ]; then
-            GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --images "$IMAGES"
+            scripts/test-install.sh --images "$IMAGES"
           else
             scripts/test-install.sh
           fi
