@@ -240,6 +240,8 @@ export class Database {
   readonly #waiting = new Map<string, Waiting[]>();
   readonly #sessions = new Set<Session>();
   #transactions = 0;
+  #lastMoment = 0;
+  #sameMoment = 0;
   #moments = 0;
   #serial = 0;
 
@@ -248,9 +250,15 @@ export class Database {
     this.interpret = interpret;
   }
 
-  /** clock_timestamp(), in ms since 1970. */
+  /**
+   * clock_timestamp(), in ms since 1970. Many statements run at one moment of the simulation, and
+   * none at one moment of a real clock: each call is a microsecond after the one before.
+   */
   clock(): number {
-    return this.simulation.clockOf("database");
+    const now = this.simulation.clockOf("database");
+    this.#sameMoment = now === this.#lastMoment ? this.#sameMoment + 1 : 0;
+    this.#lastMoment = now;
+    return now + this.#sameMoment / 1000;
   }
 
   /** The next number of an identity column: never given back, whatever the transaction becomes. */

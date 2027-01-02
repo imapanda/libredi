@@ -257,12 +257,16 @@ function storyOf(
         as("send", async (client) => {
           await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group });
         }),
-      () =>
-        statement("SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
-          MESSAGES_QUEUE,
-          pick("lease", [0, 600]),
-          pick("batch", [1, 2]),
-        ]),
+      () => {
+        const { says, run } = statement(
+          "SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)",
+          [MESSAGES_QUEUE, pick("lease", [0, 600]), pick("batch", [1, 2])],
+        );
+        // It takes the first jobs by their id, and gives them in the order of the plan.
+        const byId = (a: { msg_id?: string }, b: { msg_id?: string }) =>
+          Number(a.msg_id) - Number(b.msg_id);
+        return as(says, async (client) => (await run(client)).sort(byId));
+      },
       () =>
         statement(
           `DELETE FROM pgmq."q_messages" WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,

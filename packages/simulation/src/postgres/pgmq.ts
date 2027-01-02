@@ -27,7 +27,7 @@ export async function send(
     id,
     readCount: 0,
     visibleAt: now + delaySeconds * 1000,
-    enqueuedAt: now,
+    enqueuedAt: tx.startedAt,
     lastReadAt: null,
     message,
     headers,
@@ -120,8 +120,9 @@ export function claim(
     : (["fresh", "read"] as const);
   const found = ready(first);
   return (found.length > 0 ? found : ready(second)).map((job) => {
-    const visibleAt = now + asked.leaseSeconds * 1000;
-    const leased = { ...job, readCount: job.readCount + 1, visibleAt, lastReadAt: now };
+    const at = tx.database.clock();
+    const visibleAt = at + asked.leaseSeconds * 1000;
+    const leased = { ...job, readCount: job.readCount + 1, visibleAt, lastReadAt: at };
     tx.put(table, String(job.id), leased);
     return { ...leased, again: wasRead(job) };
   });
