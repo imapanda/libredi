@@ -1,0 +1,22 @@
+{
+  "sample": "ge-control-number-mismatch.x12",
+  "kind": "invalid",
+  "description": "GE has another control number than GS.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "GE_CONTROL_NUMBER_MISMATCH",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 10,
+        "tag": "GE",
+        "element": 2,
+        "component": null
+      },
+      "expected": "1",
+      "found": "2"
+    }
+  ]
+}
