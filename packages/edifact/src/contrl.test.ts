@@ -125,6 +125,22 @@ describe("a CONTRL written from what a validation found", () => {
     },
   );
 
+  it("is the same from the report of a validation, which reads the file no more", () => {
+    for (const [name, [where, original], reference] of ANSWERS) {
+      const bytes = readSample(where, original);
+      const options = { reference, now: NOW, always: true };
+      const report = validate(bytes, { summary: true });
+      const answered = acknowledge(report, options);
+      expect(answered.report, name).toBe(report);
+      expect(answered, name).toEqual(acknowledge(bytes, options));
+    }
+    // A report that kept no interchange would answer nothing, and say nothing of it.
+    const [, [where, original]] = ANSWERS[0] as (typeof ANSWERS)[number];
+    expect(() =>
+      acknowledge(validate(readSample(where, original)), { reference: "C1", always: true }),
+    ).toThrow("summary: true");
+  });
+
   it("is a file that validates, with a registry or without, and reads back as what it says", () => {
     for (const [name, [where, original], reference, outcome] of ANSWERS) {
       const [answer] = acknowledge(readSample(where, original), {

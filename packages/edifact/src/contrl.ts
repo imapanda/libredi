@@ -382,7 +382,7 @@ export interface AcknowledgeOptions extends Omit<ContrlOptions, "reference"> {
    * function is called only for an interchange that will be answered, once.
    */
   readonly reference: string | ((summary: InterchangeSummary) => string);
-  /** How to validate: registries, code lists, memory budget. */
+  /** How to validate the file, when it is not a report: registries, code lists, memory budget. */
   readonly validate?: Omit<ValidateOptions, "summary">;
 }
 
@@ -396,9 +396,19 @@ export interface AcknowledgeResult {
   readonly report: ValidationReport;
 }
 
-/** Validates a file and answers each interchange in it. The file is read once, a message at a time. */
-export function acknowledge(bytes: Uint8Array, options: AcknowledgeOptions): AcknowledgeResult {
-  const report = validate(bytes, { ...options.validate, summary: true });
+/**
+ * Answers each interchange of a file: validates it, read once, a message at a time; or takes the
+ * report of a validation that was made, with `summary: true`, and reads nothing again. The time of a
+ * validation is that of the file, and nothing else runs in the process meanwhile.
+ */
+export function acknowledge(
+  file: Uint8Array | ValidationReport,
+  options: AcknowledgeOptions,
+): AcknowledgeResult {
+  const report = "issues" in file ? file : validate(file, { ...options.validate, summary: true });
+  if (report.interchangeCount > 0 && report.interchanges.length === 0) {
+    throw new TypeError("the validation kept no summary of the interchanges (summary: true)");
+  }
   const { reference, validate: _validate, ...rest } = options;
   const interchanges = report.interchanges.map((summary): Acknowledged => {
     const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);

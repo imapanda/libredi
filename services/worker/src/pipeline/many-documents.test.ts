@@ -272,6 +272,54 @@ describe("a file of many orders", () => {
     expect(await csvOf(run.delivered)).toBe(expectedCsv(105, 1));
   });
 
+  it("is validated once, for its check and for the CONTRL it asks for", async () => {
+    /** The file as the archive gives it, counting the parts that are taken of it. */
+    let parts = 0;
+    class Counted extends Uint8Array {
+      static override get [Symbol.species]() {
+        return Uint8Array;
+      }
+      override subarray(from?: number, to?: number) {
+        parts++;
+        return new Uint8Array(this.buffer, this.byteOffset, this.byteLength).subarray(from, to);
+      }
+    }
+    const text = new TextDecoder().decode(ordersFile(120, 20));
+    const readOf = async (request: string) => {
+      const file = new TextEncoder().encode(text.replace(/(UNB[^']*)'/, `$1${request}'`));
+      const archive = await countingArchive();
+      try {
+        parts = 0;
+        const { transitions, delivered } = await runFile(
+          file,
+          {
+            ...archive,
+            get: async (sha256) => {
+              const bytes = await archive.get(sha256);
+              return bytes.length === file.length ? new Counted(bytes) : bytes;
+            },
+          },
+          countingTranslator(archive),
+          {
+            flow: () => ({ ...ordersFlow, acknowledgements: { endpoint: "partner" } }),
+            references: new MemoryReferences(),
+          },
+        );
+        expect(transitions).toEqual(DONE);
+        return { parts, files: delivered.length };
+      } finally {
+        await archive.close();
+      }
+    };
+    const silent = await readOf("");
+    const asks = await readOf("++++1");
+    expect([silent.files, asks.files]).toEqual([1, 2]);
+    expect(silent.parts).toBeGreaterThan(5000);
+    // And no more for the CONTRL than a part for each message: a second validation takes as many as
+    // the first.
+    expect(asks.parts).toBeLessThan(silent.parts * 1.05);
+  });
+
   /** The whole pipeline in a process of its own, whose heap is limited, and the memory it took. */
   async function inSmallHeap(orders: number, lines: number, heapMiB: number) {
     const script = `

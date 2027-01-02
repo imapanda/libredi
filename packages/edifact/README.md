@@ -544,8 +544,9 @@ const { acknowledgements, complete, stopped } = readContrl(contrlBytes);
 const { correlations, pending } = correlate(acknowledgements, sent);
 ```
 
-**Writing (#49).** `acknowledge(bytes, options)` validates the file with `summary: true` and builds
-one CONTRL per interchange it could read, with `contrl(summary, options)` (or `contrlData`, the
+**Writing (#49).** `acknowledge(file, options)` validates the file with `summary: true`, or takes the
+report of a validation made with it, so that a file is not read again, and builds one CONTRL per
+interchange it could read, with `contrl(summary, options)` (or `contrlData`, the
 same as data to change before it is written with `serializeData`). The layout is the one of the
 CONTRL samples of the corpus, and the generated CONTRL is, byte for byte, the sample for the
 interchange it answers (a test for each of the four): `UNB` (sender and recipient swapped, its own
