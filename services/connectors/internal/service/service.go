@@ -76,6 +76,7 @@ type Service struct {
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+	elsewhere    elsewhere // the environments other deployments serve
 
 	checker     *certcheck.Checker // nil without endpoints to check
 	perEndpoint int                // deliveries to one endpoint at once, per replica
@@ -351,6 +352,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
+		s.elsewhere.from = time.Now()
+		if leases, ok := leaser.(*lease.Postgres); ok {
+			there := &lease.Presence{Leases: leases}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				started := time.Now()
+				s.lookElsewhere(ctx, there, func() bool {
+					return s.consumer.Taking(takingWithin) || time.Since(started) < takingWithin
+				})
+			})
+		}
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -432,8 +443,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			"remoteName", remotePath)
 	}
 	onError := func(err error) {
-		counted.failed()
-		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+		counted.stopped(context.Background(), "poll failed", err)
 		s.refused(env, e.Name, err)
 	}
 	switch e.Kind {
@@ -476,12 +486,14 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
-				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), e.Name, counted.failed, w.Scan)
+				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), func(ctx context.Context, err error) {
+					counted.stopped(ctx, "scan failed", err)
+				}, w.Scan)
 			})
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
@@ -574,7 +586,12 @@ func (s *Service) intakeAnswered(f intake.File, err error) {
 		return
 	}
 	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.RefusesTheCaller() {
+	switch {
+	case !errors.As(err, &refused):
+	case refused.TurnedOff():
+		// As an administrator wants: counted apart, without an alert.
+		s.metrics.intakeTurnedOff.Inc(f.EndpointID, f.Environment)
+	case refused.RefusesTheCaller():
 		s.metrics.intakeRefusals.Inc(f.EndpointID, f.Environment)
 	}
 }
@@ -588,6 +605,7 @@ func (s *Service) startRefusals(cfg *Config) {
 	for _, e := range cfg.Endpoints {
 		if e.Poll != nil {
 			s.metrics.intakeRefusals.Add(0, e.Name, cfg.EndpointEnvironment(e))
+			s.metrics.intakeTurnedOff.Add(0, e.Name, cfg.EndpointEnvironment(e))
 		}
 	}
 	if g := cfg.SFTPGateway; g != nil {
@@ -600,16 +618,29 @@ func (s *Service) startRefusals(cfg *Config) {
 	}
 }
 
+// turnedOff reports whether all that err holds is the api's refusal of what an administrator turned
+// off: the poll that ends with it went as it should, for as long as they want.
+func turnedOff(err error) bool {
+	switch e := err.(type) { // each branch of a joined error is looked at: errors.As stops at the first
+	case *intake.StatusError:
+		return e.TurnedOff()
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(one error) bool { return !turnedOff(one) })
+	case interface{ Unwrap() error }:
+		return turnedOff(e.Unwrap())
+	}
+	return false
+}
+
 // every runs scan, which takes the lease key and rests, every interval until ctx is done: once an
 // interval for all the replicas (lease.Every). A turn that is another replica's is silent, and no
-// error stops it: it is logged under name and counted by failed.
-func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration, name string,
-	failed func(), scan func(context.Context) ([]dropfolder.Received, error)) {
+// error stops it: stopped logs and counts it.
+func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration,
+	stopped func(context.Context, error), scan func(context.Context) ([]dropfolder.Received, error)) {
 	_ = lease.Every(ctx, leases, key, owner, interval, func(ctx context.Context) (time.Duration, error) {
 		_, err := scan(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			failed()
-			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
+			stopped(ctx, err)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		return retry.Wait(err, interval), retry.NotPermanent(err)
@@ -823,16 +854,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
-		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here once no deployment took it for foreignWait, or at once when the
-		// queue gives no time of sending.
+		// counted; it fails here once no deployment that takes them was there for foreignWait (#872),
+		// or at once when the queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
 			giveBackDelay(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
-		for _, other := range []string{"test", "production"} {
+		for _, other := range environments {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
@@ -1082,7 +1113,14 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", s.metrics.sweepFailed, sweep)
+		s.every(ctx, leaser, leaseKey, owner, interval, func(ctx context.Context, err error) {
+			log := obs.LogWarn
+			if !turnedOff(err) {
+				s.metrics.sweepFailed()
+				log = obs.LogError
+			}
+			log(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+		}, sweep)
 	})
 	return nil
 }

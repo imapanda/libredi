@@ -121,6 +121,20 @@ func TestRecordLeavesOutAnUnknownPartnerAndSendsNoTraceWithoutOne(t *testing.T) 
 	}
 }
 
+// A part of a mail may have no name. The api refuses an empty one, as it would a request it does not
+// understand: it is left out (#908).
+func TestRecordLeavesOutTheNameOfAFileWithoutOne(t *testing.T) {
+	fake := &capture{status: http.StatusCreated, body: `{"id":"msg-1"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k", EndpointID: "ep"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fake.bodies[0], "remoteName") {
+		t.Errorf("sent %s", fake.bodies[0])
+	}
+}
+
 func TestRecordKeepsThePathOfTheServer(t *testing.T) {
 	for _, suffix := range []string{"", "/"} {
 		fake := &capture{status: http.StatusCreated, body: `{"id":"m"}`}
@@ -166,6 +180,27 @@ func TestRecordClassifiesTheAnswers(t *testing.T) {
 		}
 		if err != nil && err.Error() != fmt.Sprintf("intake answered %d", status) {
 			t.Errorf("status %d: message %q", status, err)
+		}
+	}
+}
+
+// What an administrator turned off in the api is no fault of the connectors: the file waits, and no
+// refusal of the caller is counted, whose alert would hide a real one.
+func TestRecordTellsWhatIsTurnedOff(t *testing.T) {
+	for code, off := range map[string]bool{"ENDPOINT_DISABLED": true, "PARTNER_INACTIVE": true, "IDEMPOTENCY_KEY_REUSED": false, "": false} {
+		srv := httptest.NewServer(&capture{status: http.StatusConflict, body: `{"type":"about:blank","title":"Conflict","status":409,"code":"` + code + `"}`})
+		_, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1})
+		srv.Close()
+		var refused *StatusError
+		if !errors.As(err, &refused) {
+			t.Fatalf("%q: got %v", code, err)
+		}
+		if refused.TurnedOff() != off || refused.RefusesTheCaller() == off || (refused.Code() == "INTAKE_TURNED_OFF") != off {
+			t.Errorf("%q: turned off %v, the caller's %v, %s", code, refused.TurnedOff(), refused.RefusesTheCaller(), refused.Code())
+		}
+		classified := Classify(err)
+		if _, later := retry.AfterOf(classified); !later || retry.IsPermanent(classified) {
+			t.Errorf("%q: the file does not wait: %v", code, classified)
 		}
 	}
 }

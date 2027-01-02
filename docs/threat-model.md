@@ -189,9 +189,12 @@ On `main`:
   server makes to the api, up to its limit; never secrets, file contents, e-mail addresses or the
   URLs of webhooks (it does keep names, ids, the short parameters of an MCP call and the note of a
   person who acknowledges an alert); no write route; an admin page in the console. Every write route
-  declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
-  replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
-  period (#460).
+  declares its entry, and a test fails otherwise (#460); a change of the configuration, of a token or
+  of the alert settings is made with its entry or not at all, and a promotion has one in each of the
+  two environments (#696), while a file received, a replay, a connection test and the reading of a
+  specification go on when theirs cannot be written, with an error in the api's log; the log is in
+  the database, shared by the replicas and append-only for the api (#484). API tokens rotate without
+  downtime, with a grace period (#460).
 - **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
   `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
   `Authentication-Results` headers it writes at the top of the mail with its configured
