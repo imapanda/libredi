@@ -40,4 +40,11 @@ describe("diffJson", () => {
       }),
     );
   });
+
+  it("lists as many differences as there are, more than one call takes arguments", () => {
+    const lines = (unit: string) => ({ lines: Array.from({ length: 200_000 }, () => ({ unit })) });
+    const differences = diffJson(lines("EA"), lines("PCE"));
+    expect(differences).toHaveLength(200_000);
+    expect(differences.at(-1)).toMatchObject({ path: "lines[199999].unit", kind: "changed" });
+  });
 });
