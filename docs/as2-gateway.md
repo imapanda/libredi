@@ -29,7 +29,9 @@ of Libredi ([install](install.md)). Then:
 
    Keep the overlays and the profiles you have already; `compose.as2.yaml` comes after
    `compose.images.yaml`. Behind a proxy of yours, the name in the address is also one of
-   `LIBREDI_HOSTS`: Libredi refuses (HTTP 421) a request for a name it does not know.
+   `LIBREDI_HOSTS`: Libredi refuses (HTTP 421) a request for a name it does not know. Your proxy
+   then lets through bodies of 70 MiB that take minutes, and is the only one in
+   `LIBREDI_TRUSTED_PROXIES`, or all your partners count as one address for the limit of requests.
 
 2. Run `scripts/init-env.sh`: it creates the folder of the messages on their way (`./data/as2`).
 
@@ -113,7 +115,7 @@ than the one that carried them:
      }'
    ```
 
-3. Within half a minute the gateway knows the partner. Ask it to send a test file, then send one
+3. Within a minute the gateway knows the partner. Ask it to send a test file, then send one
    with a flow whose destination is the endpoint. The connection test of the console does not cover
    AS2: these two files are the test.
 
@@ -123,7 +125,7 @@ transport, and go through its inbound flows. An endpoint both sends and receives
 | Setting | Default | |
 | --- | --- | --- |
 | `url` | | Where the partner receives. HTTPS; HTTP needs `"allowHttp": true` |
-| `as2From`, `as2To` | | Your identifier and the partner's. Two endpoints in use never have the same pair, in one environment or in two: a message names nothing else. For tests with the same partner, take another identifier of yours, such as `LIBREDI-TEST` |
+| `as2From`, `as2To` | | Your identifier and the partner's. Two endpoints in use never have the same pair, either way round, in one environment or in two: a message names nothing else. For tests with the same partner, take another identifier of yours, such as `LIBREDI-TEST` |
 | `receipt` | `sync` | `async` when the partner sends its receipts later |
 | `receiptUrl` | | Where the partner takes our receipts that come later, when it is another host than `url`. A message never decides that alone |
 | `compress` | `false` | Compress before signing |
@@ -170,6 +172,26 @@ make it current, and delete the previous one later.
 
 If a partner was not ready, make the previous one current again: the same call, with its `id`.
 `GET …/as2-certificates` lists them, with their `id`, their state and their end.
+
+## Keys and incidents
+
+- **The sealing keys come first.** The api refuses a private key until the installation has them
+  ([operations](operations.md#the-sealing-keys-of-the-secrets)). They are not in a backup of the
+  database: without them, the AS2 keys in it cannot be opened, so keep them apart, and safe.
+- **A private key that others may have** is not one to change at ease: add a new certificate, make
+  it the current one, delete the other at once rather than later, and tell your partners by
+  telephone. Messages they still encrypt to it are refused until they have the new one.
+- **A partner's key that others may have**: the same, from your side. Delete its certificate as soon
+  as the new one is current; to stop everything meanwhile, disable the endpoint.
+- **A deleted key** leaves the gateway within three minutes, and stays, sealed, in the backups you
+  made before.
+- **Compare fingerprints** without their colons and capitals. The api gives the one of
+  `openssl x509 -in acme.pem -noout -fingerprint -sha256 | cut -d = -f 2 | tr -d : | tr A-F a-f`.
+- **`./data/as2` holds the files themselves**, like the archive: the same disk, encrypted if that
+  one is. Our private keys are in the memory of the machine, which may swap to a disk: encrypt it
+  too, or have no swap.
+- **Test and production share the gateway.** Their certificates and identifiers are their own, and
+  an endpoint of test never takes the messages of one of production.
 
 ## What a message says
 
