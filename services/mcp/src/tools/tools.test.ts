@@ -159,6 +159,18 @@ describe("partners and endpoints", () => {
     expect(tested).toMatch(/^Every step passed, in 12 ms\./);
     expect(dataOf(tested)).toContainEqual(expect.objectContaining({ step: "write" }));
   });
+
+  it("tests an account of the SFTP gateway, and no AS2 station", async () => {
+    const made = async (kind: string) =>
+      idIn(await ok(admin, "create_endpoint", { name: `partner-${kind}`, kind }));
+    const [gateway, station] = [await made("sftp-folder"), await made("as2")];
+    expect(await ok(operator, "test_endpoint", { id: gateway, dry_run: true })).toContain(
+      `connect to endpoint ${gateway}`,
+    );
+    expect(await refused(operator, "test_endpoint", { id: station, dry_run: true })).toContain(
+      "an endpoint of kind as2 cannot be tested",
+    );
+  });
 });
 
 describe("mappings and flows", () => {

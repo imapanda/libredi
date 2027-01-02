@@ -34,6 +34,7 @@ const TESTABLE: readonly string[] = [
   "http-webhook",
   "mailbox",
   "local-folder",
+  "sftp-folder",
 ];
 
 const name = z
@@ -251,7 +252,7 @@ export function registerEndpointTools(tools: Toolbox): void {
     name: "test_endpoint",
     title: "Test the connection to an endpoint, in test",
     description:
-      "Connects to an endpoint of a test environment as a transfer would, step by step (name resolution, TCP, TLS or SSH host key, authentication, listing the folder), and says which step failed and why. Use it after creating or changing an endpoint, or when files do not come in or go out. With `write`, it also creates a temporary file there and removes it. `sftp-folder` and `as2` endpoints cannot be tested.",
+      "Connects to an endpoint of a test environment as a transfer would, step by step (name resolution, TCP, TLS or SSH host key, authentication, listing the folder), and says which step failed and why. Use it after creating or changing an endpoint, or when files do not come in or go out. With `write`, it also creates a temporary file there and removes it. For an `sftp-folder`, an account on Libredi's own SFTP server, it says whether the account is set: its folders, and how many files wait there for the partner; not whether the partner can log in. `as2` endpoints cannot be tested.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the endpoint, from list_endpoints."),
