@@ -2,8 +2,8 @@ import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { Fragment, useMemo } from "react";
-import { BusyButton } from "../focus.tsx";
+import { Fragment, type ReactNode, useId, useMemo, useState } from "react";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -162,8 +162,6 @@ export function PromotionPage() {
     no: t("promotion.no"),
   });
   const changes = rows.filter((row) => row.changed).length;
-  const nameOf = (row: DiffRow) =>
-    [t(`promotion.field.${row.field}`), ...(row.path === undefined ? [] : [row.path])].join(" ");
   const refused =
     promote.error instanceof ApiError && promote.error.status === 422
       ? (promote.error.problem?.["promotion"] as Report | undefined)
@@ -190,48 +188,7 @@ export function PromotionPage() {
       {partnerCopied && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
       )}
-      <table className="compare">
-        <caption className="visually-hidden">{t("promotion.diffCaption")}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{t("promotion.column.field")}</th>
-            <th scope="col">{t("promotion.column.production")}</th>
-            <th scope="col">{t("promotion.column.test")}</th>
-            <th scope="col">{t("promotion.column.change")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.slice(0, MOST_PARTS).map((row) => (
-            <tr
-              key={`${row.field}-${row.path ?? ""}`}
-              className={row.changed ? "changed" : undefined}
-            >
-              <th scope="row">
-                {t(`promotion.field.${row.field}`)}
-                {row.path !== undefined && (
-                  <>
-                    {" "}
-                    <code>{row.path}</code>
-                  </>
-                )}
-              </th>
-              <td>
-                <Value
-                  text={row.production}
-                  of={`${nameOf(row)}, ${t("promotion.column.production")}`}
-                />
-              </td>
-              <td>
-                <Value text={row.test} of={`${nameOf(row)}, ${t("promotion.column.test")}`} />
-              </td>
-              <td>{t(row.changed ? "promotion.changed" : "promotion.same")}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {rows.length > MOST_PARTS && (
-        <p>{t("promotion.partsMore", { shown: MOST_PARTS, count: rows.length })}</p>
-      )}
+      <FlowChanges rows={rows} />
       <h2>{t("promotion.fieldsTitle")}</h2>
       {steps.map(({ step, before }) => {
         const name =
@@ -397,12 +354,104 @@ function Value({ text, of }: { text: string | undefined; of: string }) {
   );
 }
 
-/** Shown at most: a lookup table may have thousands of entries. */
+/** Shown at first: a lookup table may have thousands of entries. */
 const MOST_PARTS = 200;
+
+/**
+ * The first changes of a list, and the button for the others: whoever promotes can see all that
+ * differs, and the button to promote stays in reach.
+ */
+function useFirst<T>(changes: readonly T[]): {
+  readonly shown: readonly T[];
+  readonly more: ReactNode;
+} {
+  const { t } = useI18n();
+  const id = useId();
+  const focusNext = useFocusNext();
+  const [all, setAll] = useState(false);
+  const count = changes.length;
+  if (count <= MOST_PARTS) return { shown: changes, more: null };
+  return {
+    shown: all ? changes : changes.slice(0, MOST_PARTS),
+    more: (
+      <>
+        <p id={id} tabIndex={-1}>
+          {t(all ? "promotion.partsAll" : "promotion.partsMore", { shown: MOST_PARTS, count })}
+        </p>
+        {!all && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setAll(true);
+              // The button goes: the focus goes to the count.
+              focusNext(id);
+            }}
+          >
+            {t("promotion.partsShowAll", { count })}
+          </button>
+        )}
+      </>
+    ),
+  };
+}
+
+/** The fields of the flow on both sides, and each of its settings that changes. */
+function FlowChanges({ rows }: { rows: readonly DiffRow[] }) {
+  const { t } = useI18n();
+  const { shown, more } = useFirst(rows);
+  const nameOf = (row: DiffRow) =>
+    [t(`promotion.field.${row.field}`), ...(row.path === undefined ? [] : [row.path])].join(" ");
+  return (
+    <>
+      <table className="compare">
+        <caption className="visually-hidden">{t("promotion.diffCaption")}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t("promotion.column.field")}</th>
+            <th scope="col">{t("promotion.column.production")}</th>
+            <th scope="col">{t("promotion.column.test")}</th>
+            <th scope="col">{t("promotion.column.change")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((row) => (
+            <tr
+              key={`${row.field}-${row.path ?? ""}`}
+              className={row.changed ? "changed" : undefined}
+            >
+              <th scope="row">
+                {t(`promotion.field.${row.field}`)}
+                {row.path !== undefined && (
+                  <>
+                    {" "}
+                    <code>{row.path}</code>
+                  </>
+                )}
+              </th>
+              <td>
+                <Value
+                  text={row.production}
+                  of={`${nameOf(row)}, ${t("promotion.column.production")}`}
+                />
+              </td>
+              <td>
+                <Value text={row.test} of={`${nameOf(row)}, ${t("promotion.column.test")}`} />
+              </td>
+              <td>{t(row.changed ? "promotion.changed" : "promotion.same")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {more}
+    </>
+  );
+}
 
 /** What changes in a mapping besides its fields: its tables, its fixtures, the rest. */
 function PartChanges({ name, parts }: { name: string; parts: readonly PartChange[] }) {
   const { t } = useI18n();
+  const { shown, more } = useFirst(parts);
   if (parts.length === 0) return null;
   return (
     <>
@@ -418,7 +467,7 @@ function PartChanges({ name, parts }: { name: string; parts: readonly PartChange
           </tr>
         </thead>
         <tbody>
-          {parts.slice(0, MOST_PARTS).map((change) => (
+          {shown.map((change) => (
             <tr key={`${change.part}-${change.name}`}>
               <td>{t(`promotion.part.${change.part}`)}</td>
               <th scope="row">
@@ -442,9 +491,7 @@ function PartChanges({ name, parts }: { name: string; parts: readonly PartChange
           ))}
         </tbody>
       </table>
-      {parts.length > MOST_PARTS && (
-        <p>{t("promotion.partsMore", { shown: MOST_PARTS, count: parts.length })}</p>
-      )}
+      {more}
     </>
   );
 }

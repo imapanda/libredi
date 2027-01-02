@@ -212,7 +212,7 @@ export const fr: Messages = {
   "flows.promoteLabel": "Promouvoir le flux «\u00A0{name}\u00A0» en production",
   "flows.promoted": "Promu\u00A0: la production utilise maintenant ce flux.",
   "flows.promotedDisabled":
-    "Promu, désactivé\u00A0: la production ne prend aucun fichier de ce message tant qu’il n’est pas activé en test, puis promu à nouveau.",
+    "Promu, désactivé\u00A0: en production, les fichiers de ce message échouent tant qu’il n’est pas activé en test, puis promu à nouveau, et ils ne peuvent pas être rejoués.",
   "flows.promoteError": "Le flux n’a pas pu être promu.",
   "flows.refused": "Promotion refusée, rien n’a été modifié\u00A0:",
   "flows.fixtureFailed":
@@ -329,6 +329,8 @@ export const fr: Messages = {
   "promotion.versionError":
     "Une version de ce mapping n’a pas pu être chargée\u00A0: ce qui change ne peut pas être montré, et le flux ne peut pas être promu.",
   "promotion.partsOf": "Tables, jeux d’essai et reste du mapping «\u00A0{name}\u00A0»",
+  "promotion.partsAll": "Les {count} changements sont tous affichés.",
+  "promotion.partsShowAll": "Afficher les {count} changements",
   "promotion.partsMore": "Les {shown} premiers changements sont affichés, sur {count}.",
   "promotion.column.part": "Partie",
   "promotion.part.lookup": "Table de correspondance",

@@ -329,6 +329,11 @@ describe("the promotion of a flow", () => {
       ...stamp,
     });
   };
+  const partnerOf = (api: Api) => {
+    const [partner] = api.config.partners;
+    if (partner === undefined) throw new Error("no partner");
+    return partner;
+  };
   const promote = async (user: ReturnType<typeof userEvent.setup>) => {
     await screen.findByText(/^Every fixture passes/);
     await user.click(screen.getByRole("button", { name: "Promote to production" }));
@@ -341,6 +346,34 @@ describe("the promotion of a flow", () => {
     await promote(user);
     expect(confirm.mock.calls[0]?.[0]).toMatch(/it is disabled in production too/);
     expect(await screen.findByText(/^Promoted, disabled: /)).toBeTruthy();
+  });
+
+  it("lets whoever signs see every setting that changes, however many", async () => {
+    const settings = (width: number) => ({
+      format: Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`f${i}`, width])),
+    });
+    const { user } = await open("/flows/10/promotion", (api) => {
+      promotable(true)(api);
+      const flow = api.config.flows[0];
+      if (flow === undefined) throw new Error("no flow");
+      flow.settings = settings(2);
+      api.config.partners.push({ ...partnerOf(api), id: "2", environment: "production" });
+      api.config.flows.push({
+        ...flow,
+        id: "20",
+        partnerId: "2",
+        environment: "production",
+        settings: settings(1),
+      });
+    });
+    const table = await screen.findByRole("table", {
+      name: "Differences between test and production",
+    });
+    const rows = () => within(table).getAllByRole("rowheader").length;
+    expect(rows()).toBe(200);
+    await user.click(screen.getByRole("button", { name: "Show all 257 changes" }));
+    expect(rows()).toBe(257);
+    expect(document.activeElement?.textContent).toBe("All 257 changes are shown.");
   });
 
   it("whose answer is lost is not said to have failed, and production is read again", async () => {

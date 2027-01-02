@@ -208,7 +208,7 @@ export const en = {
   "flows.promoteLabel": "Promote the flow “{name}” to production",
   "flows.promoted": "Promoted: production now uses this flow.",
   "flows.promotedDisabled":
-    "Promoted, disabled: production takes no file of this message until it is enabled in test and promoted again.",
+    "Promoted, disabled: in production, the files of this message fail until it is enabled in test and promoted again, and they cannot be replayed.",
   "flows.promoteError": "The flow could not be promoted.",
   "flows.refused": "Promotion refused, nothing was changed:",
   "flows.fixtureFailed": "Mapping “{mapping}”: the fixture “{fixture}” fails.",
@@ -321,6 +321,8 @@ export const en = {
   "promotion.versionError":
     "A version of this mapping could not be loaded: what changes cannot be shown, and the flow cannot be promoted.",
   "promotion.partsOf": "Tables, fixtures and the rest of the mapping “{name}”",
+  "promotion.partsAll": "All {count} changes are shown.",
+  "promotion.partsShowAll": "Show all {count} changes",
   "promotion.partsMore": "The first {shown} changes are shown, of {count}.",
   "promotion.column.part": "Part",
   "promotion.part.lookup": "Lookup table",
