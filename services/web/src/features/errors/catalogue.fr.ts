@@ -179,6 +179,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
 };
 
 export const MAPPING_GUIDE_FR: Record<MappingErrorCode, Guide> = {
+  INVALID_MAPPING: {
+    title: "Le mapping n’a pas la structure attendue",
+    hint: "Un champ a soit une expression, soit des champs à lui, jamais les deux ni aucun, et une table de correspondance ne contient que du texte. Ouvrir le mapping dans l’éditeur, corriger le champ indiqué, puis relancer les fixtures.",
+  },
   INVALID_EXPRESSION: {
     title: "Une expression du mapping n’est pas du JSONata valide",
     hint: "Ouvrir le mapping dans l’éditeur : le champ y est signalé, avec la ligne et la colonne où l’expression cesse d’avoir un sens. La corriger, puis relancer les fixtures.",

@@ -1,0 +1,22 @@
+{
+  "sample": "iea-control-number-mismatch.x12",
+  "kind": "invalid",
+  "description": "IEA has another control number than ISA.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "IEA_CONTROL_NUMBER_MISMATCH",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 11,
+        "tag": "IEA",
+        "element": 2,
+        "component": null
+      },
+      "expected": "000000001",
+      "found": "000000009"
+    }
+  ]
+}
