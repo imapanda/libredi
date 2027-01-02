@@ -33,16 +33,22 @@ done
 metrics=""
 left=$#
 while [ "$left" -gt 0 ]; do
-  if [ "$1" = --metrics ]; then
-    [ "$left" -ge 2 ] && [ -n "$2" ] || { echo "check-archive: --metrics takes a folder." >&2; exit 2; }
-    metrics=$2
-    shift 2
-    left=$((left - 2))
-  else
-    set -- "$@" "$1"
-    shift
-    left=$((left - 1))
-  fi
+  option=$1
+  shift
+  left=$((left - 1))
+  case "$option" in
+    --metrics | --metrics=*)
+      if [ "$option" != --metrics ]; then
+        metrics=${option#*=}
+      elif [ "$left" -gt 0 ]; then
+        metrics=$1
+        shift
+        left=$((left - 1))
+      fi
+      [ -n "$metrics" ] || { echo "check-archive: --metrics takes a folder." >&2; exit 2; }
+      ;;
+    *) set -- "$@" "$option" ;;
+  esac
 done
 if [ -n "$metrics" ]; then
   [ -d "$metrics" ] && [ -w "$metrics" ] || {
@@ -104,15 +110,20 @@ docker compose run --rm --no-deps --no-TTY --name "${COMPOSE_PROJECT_NAME:-libre
 # of the same. Fails when there is none, or half of one.
 publish() {
   [ "$(tail -n 1 "$written")" = "# end" ] || return 1
-  name=$(sed -n '1s/^# check \([a-z0-9_]*\)$/\1/p' "$written")
+  head -n 1 "$written" | grep -q '^# check [a-z0-9_]*$' || return 1
+  name=$(sed -n '1s/^# check //p' "$written")
   file="$metrics/libredi_archive_check${name:+_$name}"
+  case "$name" in
+    # It stopped as the one before it, which may have found something: this one did not.
+    *unfinished) if [ "$status" != 1 ] && [ -e "$file.prom" ]; then return 0; fi ;;
+  esac
   chmod 0644 "$written" && mv "$written" "$file.prom" || return 1
   case "$name" in
     *unfinished) ;;
     # Every file was read: nothing that another check had found is still to tell.
     read) find "$metrics" -maxdepth 1 -name 'libredi_archive_check*.prom' ! -name "${file##*/}.prom" -delete ;;
     *) rm -f "${file}_unfinished.prom" ;;
-  esac
+  esac || echo "check-archive: older results in $metrics could not be removed, and are still told" >&2
 }
 case "$status" in
   0 | 2) ;;

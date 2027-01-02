@@ -147,7 +147,7 @@ exit "\${STUB_STATUS:-0}"
       check([...args, "--metrics", folder_], { STUB_METRICS: result(name), STUB_STATUS: status });
 
     it("keeps a file for each part, readable by node_exporter, and passes the other options on", () => {
-      const args = ["--read", "--metrics", folder_, "--part", "3/30"];
+      const args = ["--read", `--metrics=${folder_}`, "--part", "3/30"];
       expect(check(args, { STUB_METRICS: result("3_of_30_read") }).status).toBe(0);
       expect(files()).toEqual(["libredi_archive_check_3_of_30_read.prom"]);
       const file = join(folder_, files()[0] as string);
@@ -180,6 +180,11 @@ exit "\${STUB_STATUS:-0}"
           `libredi_archive_check_${stopped}.prom`,
         ]);
       }
+      // It stops again, before it finds again what it had found.
+      const unfinished = join(folder_, `libredi_archive_check_${stopped}.prom`);
+      writeFileSync(unfinished, "metric 2\n");
+      expect(made([], stopped, "2").status).toBe(2);
+      expect(readFileSync(unfinished, "utf8")).toBe("metric 2\n");
       // Reading every file, and not to the end, stands for nothing.
       made([], "read_unfinished", "3");
       expect(files()).toHaveLength(4);
@@ -197,7 +202,7 @@ exit "\${STUB_STATUS:-0}"
       const last = join(folder_, "libredi_archive_check.prom");
       writeFileSync(last, "metric 0\n");
       // None: an image that is older than the script, or Docker that fails; and half of one.
-      for (const written of ["", "# check \nmetric 1\nmetr"]) {
+      for (const written of ["", "# check \nmetric 1\nmetr", "# a check\nmetric 1\n# end"]) {
         for (const [status, code] of [
           ["0", 2],
           ["2", 2],
@@ -214,7 +219,9 @@ exit "\${STUB_STATUS:-0}"
       expect(readFileSync(last, "utf8")).toBe("metric 0\n");
 
       expect(check(["--metrics", join(folder, "nowhere")]).stderr).toContain("cannot write");
-      for (const args of [["--metrics"], ["--metrics", ""]]) expect(check(args).status).toBe(2);
+      for (const args of [["--metrics"], ["--metrics", ""], ["--metrics="]]) {
+        expect(check(args).stderr).toContain("--metrics takes a folder");
+      }
     });
 
     it("tells what was found when it is stopped with the check", async () => {
