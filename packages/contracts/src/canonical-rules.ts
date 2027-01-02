@@ -106,10 +106,10 @@ class Sum {
 let lastCurrency = { code: "EUR", decimals: CENTS };
 
 /**
- * The decimals that the amounts of an invoice are rounded to: two, three for a currency of
- * thousandths such as the Tunisian dinar, none for one without a smaller unit, such as the CFP
- * franc, when its totals have none either. The currency says so, not the amounts: 100.00 euros is
- * no less exact than 100.01.
+ * The decimals that the amounts of an invoice are rounded to: two, unless its currency has another
+ * number and its totals use it. Thousandths for a Tunisian dinar whose totals have some: an ERP that
+ * keeps two decimals for every currency rounds its dinars to the cent. None for a CFP franc whose
+ * totals have none. The currency decides, not the amounts alone: 100.00 euros is as exact as 100.01.
  */
 function decimalsOf(invoice: Invoice): number {
   const { currency, totals, taxSubtotals } = invoice;
@@ -118,13 +118,15 @@ function decimalsOf(invoice: Invoice): number {
     const { maximumFractionDigits = CENTS } = format.resolvedOptions();
     lastCurrency = { code: currency, decimals: maximumFractionDigits };
   }
-  if (lastCurrency.decimals > 0) return Math.max(CENTS, lastCurrency.decimals);
-  const whole = (amount: string) => !isFiner(exact(amount), 0);
+  const { decimals } = lastCurrency;
+  if (decimals === CENTS) return CENTS;
   const { netTotal, taxTotal, grossTotal } = totals;
-  return [netTotal, taxTotal, grossTotal].every(whole) &&
-    taxSubtotals.every((one) => whole(one.taxableAmount) && whole(one.taxAmount))
-    ? 0
-    : CENTS;
+  const amounts = [netTotal, taxTotal, grossTotal];
+  for (const { taxableAmount, taxAmount } of taxSubtotals) amounts.push(taxableAmount, taxAmount);
+  const coarser = Math.min(decimals, CENTS);
+  const someFiner = amounts.some((amount) => isFiner(exact(amount), coarser));
+  // Finer than the cent: thousandths. Finer than the franc: cents, whatever the currency says.
+  return someFiner ? Math.max(decimals, CENTS) : coarser;
 }
 
 /**

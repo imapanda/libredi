@@ -194,6 +194,17 @@ describe("the rules between the fields of an invoice", () => {
 
   const withTotals = (document: Json, totals: Json): Json => ({ ...document, totals });
 
+  it("takes random invoices by the thousand, in every currency they are drawn in (gate)", () => {
+    for (const values of ["any", "ordinary"] as const) {
+      fc.assert(
+        fc.property(canonicalDocuments("invoice", { values }), (document) => {
+          expect(check(document)).toBeNull();
+        }),
+        { numRuns: 2000 },
+      );
+    }
+  });
+
   it("adds amounts exactly, where binary floats would not", () => {
     // 0.1 + 0.2 is 0.30000000000000004 in floats.
     const lines = ["0.10", "0.20"].map((lineAmount, i) => ({
@@ -207,6 +218,14 @@ describe("the rules between the fields of an invoice", () => {
     const taxSubtotals = [{ category: "exempt", taxableAmount: "0.30", taxAmount: "0.00" }];
     expect(check(withTotals({ ...bare, lines, taxSubtotals }, totals))).toBeNull();
   });
+
+  /** An amount with `more` of its last decimal. */
+  const moved = (amount: string, more: bigint): string => {
+    const decimals = amount.length - amount.indexOf(".") - 1;
+    const units = BigInt(amount.replace(".", "")) + more;
+    const digits = (units < 0n ? -units : units).toString().padStart(decimals + 1, "0");
+    return `${units < 0n ? "-" : ""}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
+  };
 
   /** An invoice of lines of one rate, with the given base and tax. */
   const ofLines = (
@@ -271,7 +290,13 @@ describe("the rules between the fields of an invoice", () => {
       rule: "taxAmount",
       message: "it is 21.00, and standard at 20 % of 100.00 is 20.00",
     });
-    // A currency of thousandths: 19 % of 10.555 is 2.00545.
+    // An ERP that keeps two decimals for every currency: 5.5 % of 38761.76 is 2131.8968 (gate).
+    const dinars = (tax: string, gross: string) =>
+      check(ofLines(["38761.76"], "38761.76", tax, gross, "5.5", "LYD"));
+    expect(dinars("2131.90", "40893.66")).toBeNull();
+    expect(dinars("2131.89", "40893.65")).toBeNull();
+    expect(dinars("2131.85", "40893.61")).toMatchObject({ rule: "taxAmount" });
+    // One that keeps three: 19 % of 10.555 is 2.00545.
     expect(check(ofLines(["10.555"], "10.555", "2.005", "12.560", "19", "TND"))).toBeNull();
     expect(check(ofLines(["10.555"], "10.556", "2.005", "12.561", "19", "TND"))).toMatchObject({
       rule: "netTotal",
@@ -405,9 +430,7 @@ describe("the rules between the fields of an invoice", () => {
         // Six cents more: past the five that a few roundings make, and no sum of rounded taxes.
         const changed = subtotals.map((subtotal, i) => {
           if (i !== at) return subtotal;
-          const units = BigInt((subtotal["taxAmount"] as string).replace(".", "")) + 6n;
-          const digits = (units < 0n ? -units : units).toString().padStart(3, "0");
-          const taxAmount = `${units < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+          const taxAmount = moved(subtotal["taxAmount"] as string, 6n);
           return { ...subtotal, taxAmount };
         });
         expect(check({ ...document, taxSubtotals: changed })).toMatchObject({
@@ -420,18 +443,13 @@ describe("the rules between the fields of an invoice", () => {
   });
 
   it("refuses an invoice whose net, tax or gross total is a cent off, whatever the invoice", () => {
-    const off = (amount: string) => {
-      const units = BigInt(amount.replace(".", "")) + 1n;
-      const digits = (units < 0n ? -units : units).toString().padStart(3, "0");
-      return `${units < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
-    };
     fc.assert(
       fc.property(
         canonicalDocuments("invoice"),
         fc.constantFrom("netTotal", "taxTotal", "grossTotal", "payableAmount"),
         (document, name) => {
           const totals = document["totals"] as Record<string, string>;
-          const wrong = { ...totals, [name]: off(totals[name] as string) };
+          const wrong = { ...totals, [name]: moved(totals[name] as string, 1n) };
           expect(check({ ...document, totals: wrong })).not.toBeNull();
         },
       ),

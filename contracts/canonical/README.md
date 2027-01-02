@@ -109,9 +109,10 @@ the place, and the name of the rule. Amounts are added exactly, never as binary 
   most. Or exactly the tax of each line, rounded to the nearest cent or cut, then added: a thousand
   lines of 0.33 at 20 % make 70.00 or 60.00 that way, and 66.00 at once. All three are taken, and
   68.00 is not.
-- **Currencies.** The cent is the smallest unit of the currency: a thousandth for the Tunisian
-  dinar, and the franc for the CFP franc, when the totals have no decimals. The currency decides,
-  not the amounts: 100.00 euros is as exact as 100.01.
+- **Currencies.** The cent is a cent, unless the currency has another smallest unit and the totals
+  use it: the thousandth of a Tunisian dinar whose totals have thousandths, the franc of a CFP franc
+  whose totals have no decimals. An ERP that keeps two decimals for its dinars rounds to the cent.
+  The currency decides, not the amounts alone: 100.00 euros is as exact as 100.01.
 - **A rate that is not given.** When an adjustment has no `tax`, or a `standard` tax no `rate`, the
   base of each rate is not known: `taxableAmount` and `subtotalOfEachRate` are not checked. The
   others are, `taxAmount` within the same five cents: what the lines of a rate leave of its base

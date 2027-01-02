@@ -103,22 +103,43 @@ function arbitraryOf(
   }
 }
 
-const cents = (units: bigint): string => {
-  const digits = (units < 0n ? -units : units).toString().padStart(3, "0");
-  return `${units < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+/** An amount of `units` of the smallest unit of a currency of `decimals` decimals, two or three. */
+const amountOf = (units: bigint, decimals: number): string => {
+  const digits = (units < 0n ? -units : units).toString().padStart(decimals + 1, "0");
+  return `${units < 0n ? "-" : ""}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`;
 };
+
+/**
+ * The currencies of random invoices, with the decimals their amounts are written with: those of
+ * thousandths both ways, as an ERP that keeps two decimals for every currency writes them (#815).
+ */
+const CURRENCIES = [
+  ["EUR", 2],
+  ["USD", 2],
+  ["XPF", 2],
+  ["TND", 2],
+  ["TND", 3],
+  ["LYD", 2],
+  ["KWD", 3],
+] as const;
 
 interface Taxed {
   tax: { category: string; rate?: string };
 }
 
 /** An invoice with the amounts of its lines in cents, and the taxes and totals they make. */
-function addedUp(invoice: Json, amounts: readonly number[], rates: readonly number[]): Json {
+function addedUp(
+  invoice: Json,
+  amounts: readonly number[],
+  rates: readonly number[],
+  [currency, decimals]: (typeof CURRENCIES)[number],
+): Json {
+  const cents = (units: bigint) => amountOf(units, decimals);
   const at = (list: readonly number[], index: number) => list[index % list.length] as number;
   // The categories of the document are kept; a rate goes with the standard one only.
   const taxOf = (tax: Json | undefined, index: number) =>
     (tax?.["category"] ?? "standard") === "standard"
-      ? { category: "standard", rate: cents(BigInt(at(rates, index))) }
+      ? { category: "standard", rate: amountOf(BigInt(at(rates, index)), 2) }
       : { category: tax?.["category"] as string };
   const bases = new Map<string, { base: bigint } & Taxed>();
   let net = 0n;
@@ -143,7 +164,7 @@ function addedUp(invoice: Json, amounts: readonly number[], rates: readonly numb
   });
   let taxTotal = 0n;
   const taxSubtotals = [...bases.values()].map(({ base, tax }) => {
-    // Rounded to the cent, towards zero: within the half cent that each amount allows.
+    // Rounded to the smallest unit, towards zero: what each amount and the total allow.
     const due = (base * BigInt(Math.round(Number(tax.rate ?? "0") * 100))) / 10_000n;
     taxTotal += due;
     return { ...tax, taxableAmount: cents(base), taxAmount: cents(due) };
@@ -154,6 +175,7 @@ function addedUp(invoice: Json, amounts: readonly number[], rates: readonly numb
   const rounding = roundingAmount === undefined ? undefined : BigInt(at(amounts, 4) % 5);
   return {
     ...invoice,
+    currency,
     lines,
     ...(adjustments === undefined ? {} : { adjustments }),
     taxSubtotals,
@@ -238,13 +260,18 @@ export function canonicalDocuments(
   if (schema === undefined) throw new Error(`no canonical ${documentType}`);
   const documents = arbitraryOf(schema, schema, options, 0) as fc.Arbitrary<Json>;
   if (documentType === "invoice") {
+    // Ordinary amounts have two decimals: a format of two refuses a thousandth, in words.
+    const currencies = CURRENCIES.filter(
+      ([, decimals]) => options.values !== "ordinary" || decimals === 2,
+    );
     return fc
       .tuple(
         documents,
         fc.array(fc.integer({ min: -9_999_999, max: 9_999_999 }), { minLength: 11, maxLength: 11 }),
         fc.array(fc.constantFrom(2000, 1000, 550, 210, 0), { minLength: 5, maxLength: 5 }),
+        fc.constantFrom(...currencies),
       )
-      .map(([invoice, amounts, rates]) => addedUp(invoice, amounts, rates));
+      .map(([invoice, amounts, rates, currency]) => addedUp(invoice, amounts, rates, currency));
   }
   return documents.map(MADE_TRUE[documentType] ?? ((document) => document));
 }
