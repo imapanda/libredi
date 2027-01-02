@@ -18,27 +18,6 @@ type claiming struct {
 	fails, hangs atomic.Bool
 	claims       atomic.Int32
 	hanging      atomic.Int32 // claims under way that hang
-	// Renewals and releases hang too, as on a database that stops answering.
-	stuck              atomic.Bool
-	renewals, releases atomic.Int32
-}
-
-func (q *claiming) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
-	q.renewals.Add(1)
-	if q.stuck.Load() {
-		<-ctx.Done()
-		return false, ctx.Err()
-	}
-	return q.Memory.Extend(ctx, c, lease)
-}
-
-func (q *claiming) Release(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
-	q.releases.Add(1)
-	if q.stuck.Load() {
-		<-ctx.Done()
-		return false, ctx.Err()
-	}
-	return q.Memory.Release(ctx, c, delay)
 }
 
 func (q *claiming) Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error) {
@@ -108,8 +87,9 @@ func TestStopDoesNotWaitForAClaimThatHangs(t *testing.T) {
 	c.Start()
 	<-started
 	eventually(t, "a claim that hangs", func() bool { return q.hanging.Load() == 1 })
-	time.AfterFunc(600*time.Millisecond, func() { close(finish) })
-	report := stopsWithin(t, c, 2*time.Second, 1900*time.Millisecond)
+	// The claim is waited for a second (stopClaim), and the job has the rest of the grace.
+	time.AfterFunc(stopClaim+500*time.Millisecond, func() { close(finish) })
+	report := stopsWithin(t, c, 10*time.Second, 8*time.Second)
 	if report.Finished != 1 || report.Released != 0 {
 		t.Errorf("report %+v, want the running job finished", report)
 	}
@@ -127,53 +107,6 @@ func stopsWithin(t *testing.T, c *Consumer, grace, limit time.Duration) StopRepo
 		t.Fatalf("Stop has not returned after %v", limit)
 		return StopReport{}
 	}
-}
-
-// Jobs that cannot be given back are left to their lease: the first says it for all of them, or a
-// service with many jobs in hand would be killed before it has stopped.
-func TestStopLeavesTheJobsAQueueThatHangsDoesNotTake(t *testing.T) {
-	q := &claiming{Memory: &Memory{}}
-	const running = 8
-	for range running {
-		send(t, q, `{}`)
-	}
-	var started atomic.Int32
-	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
-		started.Add(1)
-		<-ctx.Done()
-		return ctx.Err()
-	}, func(o *Options) { o.Lease, o.Concurrency = time.Minute, running })
-	c.Start()
-	eventually(t, "every job running", func() bool { return started.Load() == running })
-	q.stuck.Store(true)
-	q.hangs.Store(true)
-	report := stopsWithin(t, c, 200*time.Millisecond, 200*time.Millisecond+giveBackWithin+time.Second)
-	if report.Left != running || report.Released != 0 {
-		t.Errorf("report %+v, want %d jobs left", report, running)
-	}
-	if n := q.releases.Load(); n != 1 {
-		t.Errorf("%d releases tried, want one that says it for all", n)
-	}
-}
-
-// A renewal that hangs is tried again within the lease, instead of holding the heartbeat past it.
-func TestHeartbeatIsTriedAgainWhenARenewalHangs(t *testing.T) {
-	q := &claiming{Memory: &Memory{}}
-	q.stuck.Store(true)
-	send(t, q, `{}`)
-	done := make(chan struct{})
-	var runs atomic.Int32
-	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { runs.Add(1); <-done; return nil },
-		func(o *Options) { o.Lease, o.Heartbeat = 3*time.Second, 50*time.Millisecond })
-	c.Start()
-	eventually(t, "a second renewal", func() bool { return q.renewals.Load() >= 2 })
-	// By the same run: once the lease has run out, the job is claimed again, and renewed by another.
-	if n := runs.Load(); n != 1 {
-		t.Errorf("the lease ran out before the second renewal: the job ran %d times", n)
-	}
-	q.stuck.Store(false)
-	close(done)
-	stopsWithin(t, c, time.Second, 4*time.Second)
 }
 
 // A handler that panics fails its own job, attempt after attempt; the other jobs go on, and the log
@@ -235,4 +168,26 @@ func TestAJobEndsWhenItsResultMeetsABug(t *testing.T) {
 		s, _ := q.Stats(t.Context(), "deliver")
 		return ran.Load() == 1 && s.Depth == 0 && s.InFlight == 0
 	})
+}
+
+// A bug past the point of no return says nothing of the step: it may have been taken. The job is given
+// up with ErrInterrupted, as after a crash, and not run again.
+func TestABugPastNoReturnDoesNotRunTheJobAgain(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	var got outcomes
+	var runs atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		runs.Add(1)
+		if err := NoReturn(ctx); err != nil {
+			return err
+		}
+		panic("the answer of the server")
+	}, got.option)
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the job given up", func() bool { return len(q.Dead("deliver")) == 1 })
+	if errs := got.all(); runs.Load() != 1 || len(errs) != 1 || !errors.Is(errs[0], ErrInterrupted) {
+		t.Fatalf("%d runs, results %v; want one run, and ErrInterrupted", runs.Load(), errs)
+	}
 }

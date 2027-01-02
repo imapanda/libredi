@@ -4,7 +4,8 @@
 // later statement, so a holder that lost its lease changes nothing; failures are retried
 // with backoff, then dead-lettered; a stopping consumer gives its jobs back.
 //
-// Delivery is at least once: a handler must be safe to run twice.
+// Delivery is at least once: a handler must be safe to run twice, or call NoReturn before the step
+// that is not.
 package jobs
 
 import (
@@ -31,6 +32,9 @@ type ClaimedJob struct {
 	Message     json.RawMessage // the job envelope (contracts/jobs/job-envelope.schema.json)
 	EnqueuedAt  time.Time
 	LeaseEndsAt time.Time
+	// Committed says that an earlier claim called Commit and did not end the job, nor give it back:
+	// what it was doing may be done.
+	Committed bool
 }
 
 // Stats describes a queue.
@@ -52,12 +56,15 @@ type Outgoing struct {
 	Message json.RawMessage
 }
 
-// Queue is the port the consumer takes jobs through. Extend, Complete, Release, Defer and
+// Queue is the port the consumer takes jobs through. Extend, Commit, Complete, Release, Defer and
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
+	// Commit is Extend, and marks the job: its holder is about to do what must not be done twice. The
+	// mark goes with Release and Defer, whose caller knows that it was not done.
+	Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)
 	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
 	// Defer gives the job back for delay as if this claim had not happened: the attempt is

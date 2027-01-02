@@ -189,9 +189,11 @@ service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
 only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
+behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
+the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
+other. The other services are stubs that answer `GET /healthz` only. Business logic comes with the
+milestones of the [roadmap](roadmap.md).
 
 ### Who may send a file as a partner
 

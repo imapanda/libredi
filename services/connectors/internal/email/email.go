@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
@@ -113,42 +114,52 @@ func Allowed(address string, patterns []string) bool {
 // makes the next read or write fail instead of blocking the poll or the submission.
 type idleConn struct {
 	net.Conn
-	idle time.Duration
+	idle atomic.Int64 // a time.Duration
+	cut  atomic.Bool  // a write failed: what it held did not leave whole
 }
 
-func (c idleConn) Read(b []byte) (int, error) {
-	_ = c.SetReadDeadline(time.Now().Add(c.idle))
+// wait sets how long the next reads and writes may take.
+func (c *idleConn) wait(d time.Duration) { c.idle.Store(int64(d)) }
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(time.Duration(c.idle.Load())))
 	return c.Conn.Read(b)
 }
 
-func (c idleConn) Write(b []byte) (int, error) {
-	_ = c.SetWriteDeadline(time.Now().Add(c.idle))
-	return c.Conn.Write(b)
+func (c *idleConn) Write(b []byte) (int, error) {
+	_ = c.SetWriteDeadline(time.Now().Add(time.Duration(c.idle.Load())))
+	n, err := c.Conn.Write(b)
+	if err != nil {
+		c.cut.Store(true)
+	}
+	return n, err
 }
 
 // SetReadDeadline takes an earlier deadline than the idle timeout gives, never a later one: the IMAP
 // library sets its own, of 30 s and more, from another goroutine than the one that reads, which
 // would otherwise undo the endpoint's timeout in the middle of a read.
-func (c idleConn) SetReadDeadline(t time.Time) error { return c.Conn.SetReadDeadline(c.atMost(t)) }
+func (c *idleConn) SetReadDeadline(t time.Time) error { return c.Conn.SetReadDeadline(c.atMost(t)) }
 
 // SetWriteDeadline is SetReadDeadline for writes.
-func (c idleConn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(c.atMost(t)) }
+func (c *idleConn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(c.atMost(t)) }
 
 // SetDeadline is both.
-func (c idleConn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(c.atMost(t)) }
+func (c *idleConn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(c.atMost(t)) }
 
-func (c idleConn) atMost(t time.Time) time.Time {
-	latest := time.Now().Add(c.idle)
+func (c *idleConn) atMost(t time.Time) time.Time {
+	latest := time.Now().Add(time.Duration(c.idle.Load()))
 	if t.IsZero() || t.After(latest) {
 		return latest
 	}
 	return t
 }
 
-func dialIdle(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleConn, error) {
 	conn, err := egress.Dial(ctx, "tcp", addr, timeout) // refuses internal addresses once the policy is set
 	if err != nil {
 		return nil, err
 	}
-	return idleConn{Conn: conn, idle: timeout}, nil
+	c := &idleConn{Conn: conn}
+	c.wait(timeout)
+	return c, nil
 }

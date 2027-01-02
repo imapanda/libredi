@@ -97,9 +97,10 @@ no file over the largest `maxFileBytes` of the configuration.
 A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
-poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
-an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
-reported once.
+poll (at most 8 such cuts a poll). A message whose connection is lost half-way stays unread for
+the next poll, and does not hold the others back: the poll goes on with them through a new
+connection. A message within the limit is held while it is read, and an attachment over the
+endpoint's `maxFileBytes` sends the message to the error mailbox, reported once.
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -456,9 +457,9 @@ already had never drops the second file of a message.
 
 A delivery is completed in the database once its file is sent. When that statement fails
 (PostgreSQL restarting, a dropped connection), the connectors try it again with the same
-claim, every 200 ms up to every 5 s, while they keep the job's lease: the job is not taken
-again, and its file not sent again, unless the replica stops or loses the lease meanwhile.
-A stopping replica leaves such a job to its lease rather than giving it back at once. The
+claim, every 200 ms up to every 5 s, and keep renewing the job's lease: the job is not taken
+again, and its file not sent again, unless the replica stops or another one takes the job
+meanwhile. A stopping replica leaves such a job to its lease rather than giving it back at once. The
 log line `job done but not completed` says which jobs wait.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
@@ -472,9 +473,38 @@ must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
 
-A mail is sent once: when the relay has accepted it (its answer to the end of the data), an
-error that follows, such as a `QUIT` that fails because the relay closed the connection, is
-ignored instead of sending the mail again.
+A mail goes to every address of `to`, or to none: when the mail server refuses one of them, nothing
+is sent. `to` and `from` take plain addresses, with a name or not
+(`Orders <orders@partner.example>`). The login uses `PLAIN`, or `LOGIN` with a server that only
+offers that one. The file goes from the archive to the mail server as it is read, never held in
+memory. The connectors read it once before they connect, so a file missing or damaged in the archive
+is known before anything is sent. A mail over the size the server announces (`SIZE`) is not sent
+(`TOO_LARGE`); a mail is a third larger than its file.
+
+**A mail is not sent twice.** SMTP has one moment when the sender cannot know: it sent the end of the
+mail, and no answer came. The connectors:
+
+- wait 10 minutes for that answer, as
+  [RFC 5321](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.2.6) asks, since a server may scan
+  a mail or hand it on before it answers. Before that, a server that says nothing for the endpoint's
+  `timeout` (30 s) is given up, and so is a mail whose tries take more than 5 minutes in all, and a
+  second for each 100 KiB of it;
+- check, just before the end of the mail, that the delivery is still theirs, and give it up if not:
+  a mail without its end is no mail;
+- try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
+  and after a 4xx answer to the end itself: the server said it did not take the mail;
+- do **not** try again when no answer came, or when the connectors were stopped during that wait: the
+  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+  [send the delivery again](operations.md#the-dead-letter-queue).
+
+Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
+The job is marked in the queue just before the end of the mail. So after a crash (a power cut, a
+process killed), or a database out of reach for longer than the lease of the job (30 s), the next
+claim of the job does not send the mail again either: the message fails as `UNCONFIRMED`, even if the
+mail server had just taken it, or had not been sent the end of it yet.
+
+A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
+`REJECTED` for the rest.
 
 ## Outbound destinations
 
@@ -524,8 +554,9 @@ the `deliveryId` (the id of the `transport.deliver` job in its queue), the file 
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
 `FILE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`,
-`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or the
-partner's answer, which stays in the debug logs.
+`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`; for a mail also `UNCONFIRMED`, `TOO_LARGE` and
+`AUTHENTICATION_FAILED`) and a generic text: no data from the file or the partner's answer, which
+stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys
@@ -613,7 +644,8 @@ service restarted; this check then reads the key the server presents and alerts 
   without the file's time) is answered by a listing of the folder, as without MLST.
 - **A slow or silent partner server for deliveries:**
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
-    never all of them;
+    never all of them (two endpoints on one server that no longer answers can: give a mail server
+    one endpoint, or `deliver.concurrency` more workers);
   - a job beyond is given back without its attempts running out (`deferred` in
     `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
     at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
@@ -625,15 +657,35 @@ service restarted; this check then reads the key the server presents and alerts 
 
   One poll runs at a time per endpoint, under its lease.
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
-  `timeout` while idle.
+  `timeout` while idle. A mail may take longer: a second more for each 100 KiB, and 10 minutes for
+  the last answer of its server ([files out](#files-out)). A webhook that reads the file and does
+  not confirm it gets it again, under the same `Idempotency-Key`; once it has confirmed it, nothing
+  that goes wrong on the connection sends it again. A mail without that answer is not sent again.
+- **PostgreSQL that stops answering** with its connections open holds nothing either:
+  - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
+    the connectors take and give back jobs again once it answers;
+  - a replica that stops waits for it a second for a claim under way and five to give its jobs
+    back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
+    log line `jobs stopped` counts them (`left`). During those five seconds, a mail that waits for
+    the last answer of its server has three to end (`completing` counts those that did not);
+  - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
+    another replica may have the job by then, and runs again. One that was sent and waits for
+    its completion is not: it is completed with its claim once PostgreSQL answers. Nor is a mail
+    that waits for the last answer of its server: no other replica sends it.
+- **A file written again under the same name** while the intake records it, on a partner's
+  server or in a drop folder, is another file: it stays where it is, and is taken once stable. In
+  the marker mode, the connectors remove the marker that announced the first file, unless it was
+  written again too: the second file waits for its own marker (`scan failed` says so once).
 
 `services/connectors/internal/outages/outages_test.go` puts every transport in front of a server that
 refuses, says nothing, answers something else, resets, or sends a byte now and then for ever: each
 call ends in its time, and leaves no goroutine behind.
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
-download or an upload. `scripts/test-connectors-resilience.sh` does the same with real
-servers in containers.
+download or an upload. The `*fault_test.go` files serve FTP, IMAP, SMTP and webhook servers
+that cut a transfer, lie about its size or never confirm it, and `internal/jobs/stall_test.go`
+cuts the network in front of a real PostgreSQL. `scripts/test-connectors-resilience.sh` does
+the same with real partner servers in containers.
 
 ## Observability
 

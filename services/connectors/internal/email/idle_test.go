@@ -19,7 +19,8 @@ func TestTheEndpointsTimeoutIsTheLongestDeadline(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client, server := net.Pipe()
 			defer func() { _, _ = client.Close(), server.Close() }()
-			c := idleConn{Conn: client, idle: 200 * time.Millisecond}
+			c := &idleConn{Conn: client}
+			c.idle.Store(int64(200 * time.Millisecond))
 			read := make(chan error, 1)
 			go func() {
 				_, err := c.Read(make([]byte, 1))
@@ -43,7 +44,8 @@ func TestTheEndpointsTimeoutIsTheLongestDeadline(t *testing.T) {
 	// An earlier one is kept.
 	client, server := net.Pipe()
 	defer func() { _, _ = client.Close(), server.Close() }()
-	c := idleConn{Conn: client, idle: time.Hour}
+	c := &idleConn{Conn: client}
+	c.idle.Store(int64(time.Hour))
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		_ = c.SetReadDeadline(time.Now())

@@ -71,7 +71,7 @@ func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease tim
 	}
 	vt := max(1, int(math.Ceil(seconds(lease))))
 	rows, err := p.Pool.Query(ctx,
-		"select msg_id, read_ct, enqueued_at, vt, message from pgmq.read($1::text, $2::integer, $3::integer)",
+		"select msg_id, read_ct, enqueued_at, vt, message, coalesce(headers ? '"+committed+"', false) from pgmq.read($1::text, $2::integer, $3::integer)",
 		queue, vt, limit)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: claim from %s: %w", queue, err)
@@ -82,7 +82,7 @@ func (p *Postgres) Claim(ctx context.Context, queue string, limit int, lease tim
 		var id int64
 		var j ClaimedJob
 		var msg []byte
-		if err := rows.Scan(&id, &j.Attempt, &j.EnqueuedAt, &j.LeaseEndsAt, &msg); err != nil {
+		if err := rows.Scan(&id, &j.Attempt, &j.EnqueuedAt, &j.LeaseEndsAt, &msg, &j.Committed); err != nil {
 			return nil, err
 		}
 		j.Queue, j.ID, j.Message = queue, strconv.FormatInt(id, 10), msg
@@ -99,8 +99,11 @@ func msgID(c Claim) (int64, error) {
 	return id, nil
 }
 
-// setVT moves the end of a held claim's lease to now + d.
-func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, error) {
+// committed is the key of the headers of a job that marks it (Commit).
+const committed = "committed"
+
+// setVT moves the end of a held claim's lease to now + d, and sets what else is given.
+func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration, also string) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
 		return false, err
@@ -109,7 +112,7 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 	if err != nil {
 		return false, err
 	}
-	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)
+	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)`+also+`
 		where msg_id = $1 and read_ct = $2`, id, c.Attempt, seconds(d))
 	if err != nil {
 		return false, err
@@ -119,10 +122,15 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 
 // Extend implements Queue.
 func (p *Postgres) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
-	return p.setVT(ctx, c, lease)
+	return p.setVT(ctx, c, lease, "")
 }
 
-// Defer implements Queue: read_ct goes back to what it was before the claim.
+// Commit implements Queue.
+func (p *Postgres) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	return p.setVT(ctx, c, lease, `, headers = coalesce(headers, '{}') || '{"`+committed+`": true}'`)
+}
+
+// Defer implements Queue: read_ct goes back to what it was before the claim, and the mark of Commit goes.
 func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
@@ -133,7 +141,7 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 		return false, err
 	}
 	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3),
-		read_ct = read_ct - 1 where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
+		read_ct = read_ct - 1, headers = headers - '`+committed+`' where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
 	if err != nil {
 		return false, err
 	}
@@ -142,7 +150,7 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 
 // Release implements Queue.
 func (p *Postgres) Release(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
-	return p.setVT(ctx, c, delay)
+	return p.setVT(ctx, c, delay, `, headers = headers - '`+committed+`'`)
 }
 
 // remove deletes a held claim, inside tx, and returns its message; ok is false when the

@@ -285,7 +285,8 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 }
 
 // session processes, through one connection, the unseen messages not tried yet. cut is true
-// when it closed the connection in the middle of a message.
+// when it closed the connection, or lost it, in the middle of a message: the poll goes on with
+// the others, so that a message a server cannot send does not hold them back.
 func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]bool) (got []Received, cut bool, err error) {
 	c := p.Config
 	client, conn, err := p.dial(ctx)
@@ -362,7 +363,10 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		if err != nil {
 			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err)))
 		}
-		if errors.Is(err, errConnectionCut) {
+		if errors.Is(err, errConnectionLost) {
+			p.stopped[uid] = true // last in the next poll: a poll connects again so many times only
+		}
+		if errors.Is(err, errConnectionCut) || errors.Is(err, errConnectionLost) {
 			return got, true, errors.Join(errs...)
 		}
 	}
@@ -431,10 +435,24 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		p.cut = append(p.cut, uid)
 		return fmt.Errorf("%w: %w", errConnectionCut, err)
 	}
-	if closeErr := fetch.Close(); err == nil {
+	if errors.Is(err, errNoBody) {
+		// Nothing was being read: the end of the fetch says whether the server answered so.
+		closeErr := fetch.Close()
+		if closeErr == nil {
+			return fmt.Errorf("fetch body: %w", err)
+		}
 		err = closeErr
 	}
 	if err != nil {
+		// The connection failed in the middle of the message. The client goes first: until its
+		// reader has stopped, closing the fetch would read the rest of the message next to it.
+		// (Above, that reader waits for a literal that nobody reads any more: the fetch goes first.)
+		_ = conn.Close()
+		_ = client.Close()
+		_ = fetch.Close()
+		return fmt.Errorf("fetch body: %w: %w", errConnectionLost, err)
+	}
+	if err := fetch.Close(); err != nil {
 		return fmt.Errorf("fetch body: %w", err)
 	}
 	// An "unknown charset" error is not one: see nextPart.
@@ -541,7 +559,7 @@ func (r refusedFile) Code() string { return "FILE_REFUSED" }
 // archive.ErrTooLarge, read no further than the limit.
 func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 	if msg == nil {
-		return nil, errors.New("no message")
+		return nil, errNoBody
 	}
 	for item := msg.Next(); item != nil; item = msg.Next() {
 		b, ok := item.(imapclient.FetchItemDataBodySection)
@@ -549,15 +567,22 @@ func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 			continue
 		}
 		if b.Literal == nil {
-			return nil, errors.New("no body")
+			return nil, errNoBody
 		}
 		if b.Literal.Size() > limit {
 			return nil, fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, b.Literal.Size(), limit)
 		}
-		return io.ReadAll(archive.AtMost(b.Literal, limit))
+		raw, err := io.ReadAll(archive.AtMost(b.Literal, limit))
+		if err == nil && int64(len(raw)) < b.Literal.Size() {
+			err = io.ErrUnexpectedEOF // the client ends a literal cut short as one read whole
+		}
+		return raw, err
 	}
-	return nil, errors.New("no body")
+	return nil, errNoBody
 }
+
+// errNoBody is a fetch that ended without the body of the message.
+var errNoBody = errors.New("the server sent no body for the message")
 
 // authenticated reports whether the sender of a mail is checked, and why not.
 func (p *Poller) authenticated(h mail.Header, from string) (bool, string) {
@@ -798,6 +823,10 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 		return wait, err
 	})
 }
+
+// errConnectionLost ends a session whose connection failed in the middle of a message, which stays
+// unseen for the next poll.
+var errConnectionLost = errors.New("connection lost in the middle of the message: left for the next poll")
 
 // errConnectionCut ends a session whose connection was closed in the middle of a message.
 var errConnectionCut = errors.New("connection closed in the middle of a message over its limit: to the error mailbox through the next connection")
