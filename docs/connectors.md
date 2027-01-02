@@ -360,7 +360,11 @@ The check relies on that server, which must do four things:
 Either of the first two keeps out the headers a sender wrote; a server that does neither for some
 mail lets one of them be the topmost. Check both: each protects when the other fails, for example
 while the filter that writes the headers is stopped. To see what your server writes, open the source
-of a mail it received, and read its headers from the top.
+of a mail it received, and read its headers from the top. When a mail of an allowed sender came with
+a header of the server's own id, below the server's, the log says so once a day (`OWN_RESULTS_LET_IN`)
+and `libredi_connector_mails_own_results_let_in_total` counts it: the second setting is missing, or
+the mail went through the server twice. The mail itself is checked as any other. With
+`"authServId": "none"` nothing tells these headers, and none is counted.
 
 For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
 `dkim`, it must hold a pass for a signature whose domain is the From domain or a parent of it
@@ -815,6 +819,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
+| `libredi_connector_mails_own_results_let_in_total` | counter | `endpoint`, `environment`: mails that came with an `Authentication-Results` header of the mail server's own id ([files in](#files-in)) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |

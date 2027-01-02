@@ -142,6 +142,39 @@ func Authenticated(fields []Field, fromDomain, authServID, method string) (bool,
 	return false, ReasonNoVerdict
 }
 
+// letIn reports whether the mail came with an Authentication-Results header that carries authServID: one
+// below those that Authenticated takes for the receiving server's. It decides nothing about the mail, and
+// says that the server does not remove these headers, as it should, or that the mail went through it
+// twice. A server that writes no id gives nothing to tell them by.
+func letIn(fields []Field, authServID string) bool {
+	if authServID == "" || authServID == NoAuthServID {
+		return false
+	}
+	ours, below := false, false
+	for _, f := range fields {
+		switch {
+		case strings.EqualFold(f.Name, "Received"):
+			below = ours
+		case !strings.EqualFold(f.Name, "Authentication-Results"):
+		case len(f.Value) > maxResultsHeader:
+			below = ours
+		default:
+			id, _, _ := parseResults(f.Value)
+			switch same := strings.EqualFold(id, authServID); {
+			case same && below:
+				return true
+			case same:
+				ours = true
+			case !ours:
+				return false // the topmost is another server's: authServId may not be the right one
+			default:
+				below = true
+			}
+		}
+	}
+	return false
+}
+
 // resinfo is one result of an Authentication-Results header: "dkim=pass header.d=partner.example".
 type resinfo struct {
 	method, result string

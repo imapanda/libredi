@@ -205,6 +205,9 @@ type Poller struct {
 	// too many, or not a mail that can be read) or a file refused for good, once it is in the error
 	// mailbox.
 	SetAside func()
+	// LetIn, when set, is told of each mail of an allowed sender that came with an Authentication-Results
+	// header of our mail server's own id, which that server should have removed. The mail is checked as any.
+	LetIn func()
 	// Polled, when set, is told of each poll that went through every unseen message, or that started on
 	// messages for as long as it may, clean when none failed. Not of one that stopped on the way: the
 	// server or the intake no longer answered.
@@ -647,6 +650,9 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	case head.size > limit:
 		p.tooLarge("message", head.size)
 		return refuse(fmt.Errorf("message of %d bytes over the %d limit", head.size, limit))
+	}
+	if p.LetIn != nil && p.Config.Authentication() != AuthNone && letIn(fieldsOf(header), p.Config.AuthServID) {
+		p.LetIn()
 	}
 	// Before the body, which may be large, is asked for.
 	if ok, why := p.authenticated(header, from, single); !ok {

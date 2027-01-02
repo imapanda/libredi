@@ -728,3 +728,54 @@ func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
 		t.Fatalf("Errors holds %v (%v)", st, err)
 	}
 }
+
+// A header of our server's id that came with the mail is told of, and changes nothing for the mail.
+func TestHeadersOfOurIDThatCameWithTheMail(t *testing.T) {
+	const ours, other = "mx.libredi.test; dmarc=pass header.from=partner.test", "mx.partner.test; dkim=pass header.d=partner.test"
+	received := Field{"Received", "from mail.partner.test by mx.libredi.test"}
+	results := func(v string) Field { return Field{"Authentication-Results", v} }
+	for name, c := range map[string]struct {
+		fields []Field
+		want   bool
+	}{
+		"only ours at the top":            {[]Field{results(ours), results(ours), received, received}, false},
+		"ours below our own Received":     {[]Field{received, results(ours), received}, false},
+		"the partner's own":               {[]Field{results(ours), received, results(other)}, false},
+		"with the mail":                   {[]Field{results(ours), received, results(ours)}, true},
+		"with the mail, in capitals":      {[]Field{results(ours), {"RECEIVED", "x"}, {"authentication-results", strings.ToUpper(ours)}}, true},
+		"with the mail, a result unread":  {[]Field{results(ours), received, results("mx.libredi.test; (")}, true},
+		"behind another server's":         {[]Field{results(ours), results(other), results(ours)}, true},
+		"behind one that is not read":     {[]Field{results(ours), results(strings.Repeat("a", maxResultsHeader+1)), results(ours)}, true},
+		"after several Received":          {[]Field{results(ours), received, received, results(other), received, results(ours)}, true},
+		"another server's is the topmost": {[]Field{results(other), received, results(ours)}, false},
+		"no header":                       {[]Field{received}, false},
+	} {
+		if got := letIn(c.fields, "mx.libredi.test"); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+	// A server that writes no id: a partner whose server writes none either sends such headers with each mail.
+	const bare = "dmarc=pass header.from=partner.test"
+	if letIn([]Field{results(bare), received, results(bare)}, NoAuthServID) {
+		t.Error("told of a header without an id")
+	}
+}
+
+func TestIMAPTellsOfTheHeadersOfOurIDThatCameWithAMail(t *testing.T) {
+	const verdict = "mx.libredi.test; dmarc=pass header.from=partner.test"
+	cfg, _ := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", []string{verdict}, "one"),
+		signedMessage(t, "orders@partner.test", "2@partner.test", []string{verdict, "mx.partner.test; dkim=pass header.d=partner.test", verdict}, "two"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := 0
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	p.LetIn = func() { told++ }
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 2 || told != 1 {
+		t.Fatalf("got %+v, %v, told %d times; want both mails, and one told of", got, err, told)
+	}
+}

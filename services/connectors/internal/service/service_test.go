@@ -783,6 +783,36 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 	none.mailRefused(none.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
 }
 
+// A mail server that lets in headers with its own id is counted for each mail, and said once a day.
+func TestResultsLetInAreCountedAndSaidOnceADay(t *testing.T) {
+	var logs strings.Builder
+	registry := obs.NewRegistry()
+	now := time.Unix(1_800_000_000, 0)
+	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry, 1), now: func() time.Time { return now }}
+	mailbox := s.endpoint("test", "partner-mail")
+	mailbox.mailbox()
+	count := func(n string) {
+		t.Helper()
+		if want := `libredi_connector_mails_own_results_let_in_total{endpoint="partner-mail",environment="test"} ` + n; !strings.Contains(registry.Render(), want) {
+			t.Errorf("no %s in %s", want, registry.Render())
+		}
+	}
+	count("0") // Prometheus sees the first
+	told := s.resultsLetIn(mailbox)
+	for range 3 {
+		told()
+		now = now.Add(11 * time.Hour)
+	}
+	count("3")
+	if n := strings.Count(logs.String(), `"errorCode":"OWN_RESULTS_LET_IN"`); n != 1 {
+		t.Errorf("said %d times in 22 hours", n)
+	}
+	told() // 33 hours after the first
+	if n := strings.Count(logs.String(), `"errorCode":"OWN_RESULTS_LET_IN"`); n != 2 {
+		t.Errorf("said %d times in 33 hours", n)
+	}
+}
+
 // A mail whose end is sent when the service stops, and that the mail server has not answered yet, is
 // not given back to be sent a second time by the next replica: its message fails, and says that a
 // person has to ask the recipient (#723).
