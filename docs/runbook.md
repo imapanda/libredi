@@ -79,7 +79,8 @@ needs someone now, even at night; `warning` the same day.
 
 - **Means**: the connectors refuse the server of an endpoint: its certificate is not trusted, or
   its SFTP host key is not the pinned one. Its transfers are refused until it is fixed.
-- **Confirm**: the in-app alert of that endpoint (certificate-untrusted, host-key-changed), or
+- **Confirm**: the `error` line of the connectors' log that names the endpoint
+  (`docker compose logs connectors | grep -E 'certificate-untrusted|host-key-changed'`), or
   `libredi_connector_endpoint_untrusted{endpoint="<id>"}` in Prometheus.
 - **Do**: [a certificate or a host key](operations.md#a-certificate-or-a-host-key): check with the
   partner, by another channel, before trusting a new certificate or host key.
@@ -118,7 +119,7 @@ needs someone now, even at night; `warning` the same day.
 
 - **Means**: for an hour, the connectors' sweeper has not been able to look at the files of one or
   more users of `sftpGateway`. Uploads still go through the hook; one whose hook call fails waits in
-  the user's `in/`.
+  the user's `in/.waiting/`.
 - **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
   - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
     folder is elsewhere;

@@ -332,10 +332,12 @@ or breaks stays in `in/` cut short, and would be recorded as it is.
   other failure (the intake, the archive or SFTPGo unavailable) leaves the file for the next
   sweep, however many times (#510): after an outage of the api, the files are recorded.
 - When the api refuses the connectors rather than the file (#648), the files stay and the
-  sweep of that user stops: their token expired or was revoked, the api does not have the endpoint
-  or the partner that `sftpGateway` names, `endpoints` does not name the user. They are recorded
-  once it is fixed. `libredi_connector_intake_refusals_total` counts them at each sweep, and the
-  alert `LibrediIntakeRefused` fires.
+  sweep of that user stops: their token expired or was revoked, or the api does not have the endpoint
+  or the partner that `sftpGateway` names. They are recorded once it is fixed.
+  `libredi_connector_intake_refusals_total` counts them at each sweep, and the alert
+  `LibrediIntakeRefused` fires. The files of a user that `endpoints` does not name wait the same way,
+  but no alert says so yet ([#855](https://github.com/imapanda/libredi/issues/855)): only an `error`
+  line of the log, with the user.
 - **A user the sweeper cannot look at** is logged once, at the `warn` level. With the sweeper's
   account, it is a user without an `in/` where the account looks (`SFTPGO_NO_IN_FOLDER`), swept as
   soon as the folder is there. Without the account, it is a user SFTPGo refuses, because it does not
