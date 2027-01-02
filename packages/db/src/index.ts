@@ -18,6 +18,7 @@ export {
   LOGINS_LOCK,
   type Login,
   LoginError,
+  type LoginLimits,
   loginsFromEnv,
   SERVICE_LOGINS,
   scramVerifier,

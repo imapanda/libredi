@@ -27,10 +27,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
+	"github.com/imapanda/libredi/services/connectors/internal/database"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
@@ -155,7 +155,7 @@ func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string
 		return nil, nil, err
 	}
 	// The stored secrets are read at start and when an endpoint changes: two connections are plenty.
-	pool, err := newPool(ctx, string(dsn), sealedStoreConnections)
+	pool, err := database.Open(ctx, string(dsn), sealedStoreConnections, database.Limits{})
 	if err != nil {
 		return nil, nil, fmt.Errorf("database: %w", err)
 	}
@@ -236,6 +236,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("database: %w", err)
 		}
+		database.Configure(pgcfg, database.Limits{})
 		leases := &lease.Postgres{Config: pgcfg} // one connection, whatever the endpoints
 		s.closers = append(s.closers, leases.Close)
 		leaser = leases
@@ -244,7 +245,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if cfg.Deliver != nil {
 			size += deliverConnections(cfg.Deliver.Concurrency)
 		}
-		pool, err := newPool(ctx, string(dsn), size)
+		pool, err := database.Open(ctx, string(dsn), size, database.Limits{})
 		if err != nil {
 			return nil, fmt.Errorf("database: %w", err)
 		}
@@ -1009,7 +1010,8 @@ func (s *Service) refused(environment, endpoint string, err error) {
 	s.checks.Go(func() {
 		ctx, cancel := context.WithTimeout(base, time.Minute)
 		defer cancel()
-		if err := s.checker.CheckEndpoint(ctx, environment, endpoint); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+		err := obs.Caught(func() error { return s.checker.CheckEndpoint(ctx, environment, endpoint) })
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			obs.LogWarn(ctx, s.log, "could not check the endpoint's host key or certificate", err, "endpoint", endpoint, "environment", environment)
 		}
 	})
@@ -1295,15 +1297,4 @@ func deliverConnections(concurrency int) int32 {
 		concurrency = 4 // the default of jobs.Consumer
 	}
 	return int32(min(concurrency, 64) + 2)
-}
-
-// newPool opens a pool of at most size connections: every one counts against PostgreSQL's
-// max_connections, with those of the other services and replicas (docs/operations.md#connections).
-func newPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	cfg.MaxConns = size
-	return pgxpool.NewWithConfig(ctx, cfg)
 }
