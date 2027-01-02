@@ -255,9 +255,17 @@ describe("partners and endpoints", () => {
   });
 
   it("tests an account of the SFTP gateway, and no AS2 station", async () => {
-    const made = async (kind: string) =>
-      idIn(await ok(admin, "create_endpoint", { name: `partner-${kind}`, kind }));
-    const [gateway, station] = [await made("sftp-folder"), await made("as2")];
+    const partnerId = idIn(await ok(admin, "create_partner", { name: "Sample Station" }));
+    const made = async (kind: string, settings = {}) =>
+      idIn(
+        await ok(admin, "create_endpoint", { name: `partner-${kind}`, kind, partnerId, settings }),
+      );
+    const gateway = await made("sftp-folder");
+    const station = await made("as2", {
+      url: "https://as2.example.com/",
+      as2From: "LIBREDI",
+      as2To: "SAMPLE-STATION",
+    });
     expect(await ok(operator, "test_endpoint", { id: gateway, dry_run: true })).toContain(
       `connect to endpoint ${gateway}`,
     );

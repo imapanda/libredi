@@ -160,7 +160,13 @@ describe("testing the connection to an endpoint", () => {
       fetch: connectors.fetch,
     });
     const { test, configuration } = await setup(tester);
-    const station = await configuration.createEndpoint("test", { name: "as2", kind: "as2" });
+    const partner = await configuration.createPartner("test", { name: "Sample Retail" });
+    const station = await configuration.createEndpoint("test", {
+      partnerId: partner.id,
+      name: "retail-as2",
+      kind: "as2",
+      settings: { url: "https://as2.example.com/", as2From: "LIBREDI", as2To: "SAMPLE-RETAIL" },
+    });
     const response = await test(station.id);
     expect(response.statusCode).toBe(422);
     expect(response.json().detail).toMatch(/AS2/);
