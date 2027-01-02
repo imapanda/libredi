@@ -51,9 +51,17 @@ fields:
         : BGM.e2
   issueDate:
     expression: >-
-      DTM.e1[c1 = "137"].(c3 = "102"
-        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "50"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
   receivedDate:
     expression: >-
       DTM.e1[c1 = "50"].(c3 = "102"
@@ -63,7 +71,15 @@ fields:
     fields:
       buyer:
         fields:
-          gln: { expression: 'SG4.NAD[e1 = "BY"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG4.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG4.NAD[e1 = "BY"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
       supplier:
         fields:
           gln: { expression: 'SG4.NAD[e1 = "SU"].e2.c1' }
@@ -113,7 +129,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'line.LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'line.PIA.e2[c2 = "SA"].c1' }
+          supplierItemId: { expression: 'line.PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'line.PIA.*[c2 = "IN"].c1' }
       despatchedQuantity:
         fields:
           value: { expression: 'line.QTY.e1[c1 = "12"].c2' }
@@ -163,7 +180,7 @@ fields:
       batchNumber:
         expression: >-
           ($batches := line.SG26.GIN[e1 = "BX"];
-          $count($batches) > 1 or $exists($batches.e3) or $exists($batches.e2.c2)
+          $count($batches) > 1 or $exists([$batches.e2.c2, $batches.e3, $batches.e4, $batches.e5, $batches.e6][0])
             ? $error("line " & line.LIN.e1 & " gives several batches: not supported")
             : $batches.e2.c1)
 fixtures:

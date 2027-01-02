@@ -31,7 +31,7 @@ How much one machine carries, and what limits it, is measured in [performance](p
   offer wait for milestone 10. v1.0 runs on one machine; replicas of a service on it are
   supported.
 - **Receiving webhooks**: Libredi sends them, partners cannot post files to it yet.
-- **Other syntaxes** (X12, AS4 and Peppol) and more messages (PRICAT, INVRPT, SLSRPT, REMADV...)
+- **Other syntaxes** (X12, AS4 and Peppol) and more messages (IFTMIN)
   come later ([roadmap](roadmap.md)).
 
 ## Before relying on it

@@ -1,0 +1,29 @@
+# A reference flow: the payments the ERP makes to a supplier, as CSV, to the REMADV messages the
+# fictitious supplier reads. Run it with
+#   libredi convert examples/flows/csv-to-remadv/fixtures/rem-0101.csv \
+#     --flow examples/flows/csv-to-remadv/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000965
+formatVersion: 1
+name: ERP supplier payments to the supplier
+description: >-
+  Reads the supplier payments file of the ERP, turns each payment into a canonical remittance
+  advice (an ERP mapping), then into a REMADV D.96A message (the supplier's mapping), in one
+  interchange. It announces a payment that the bank makes: it does not make one.
+mappings:
+  - supplier-payments.mapping.yaml
+  - remadv.mapping.yaml
+format: supplier-payments.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000011", qualifier: "14" }
+  recipient: { id: "9520000000035", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: an invoice paid less a deduction, and a credit note taken off
+    input:
+      supplier-payments.csv: fixtures/rem-0101.csv
+    reference: IC000965
+    preparedAt: "2030-11-24T07:00"
+    expected: fixtures/rem-0101.edi

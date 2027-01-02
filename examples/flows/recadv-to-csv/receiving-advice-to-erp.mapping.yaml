@@ -6,7 +6,9 @@ description: >-
   documents it answers, one line per product with what was despatched, received and accepted, and
   one row per discrepancy with the number of its line. What this file has no place for is refused
   rather than left out: notes, a second unit in a line, and an advice that replaces or cancels an
-  earlier one, since the ERP would book it as another receipt.
+  earlier one, since the ERP would book it as another receipt. Left out: where the goods came from,
+  the dates of the references, the description of a product and the buyer's own number for it, which
+  goes with its GTIN or the supplier's number: a product that has neither is refused.
 version: 1
 flow:
   direction: outbound
@@ -36,7 +38,7 @@ fields:
         expression: >-
           documentFunction in ["replacement", "cancellation"]
             ? $error("receipt " & documentNumber & " is a " & documentFunction & ", and the ERP only books new ones")
-            : $exists(notes) or $exists(lines.notes)
+            : $exists([notes, lines.notes, lines.discrepancies.note][0])
               ? $error("receipt " & documentNumber & " has notes, which this file has no column for")
               : documentNumber
       issueDate: { expression: "$substring(issueDate, 0, 10)" }
@@ -54,7 +56,11 @@ fields:
     forEach: lines
     fields:
       line: { expression: lineNumber }
-      gtin: { expression: product.gtin }
+      gtin:
+        expression: >-
+          $exists([product.gtin, product.supplierItemId][0])
+            ? product.gtin
+            : $error("line " & lineNumber & " names its product by neither a GTIN nor the number of its supplier, and the ERP knows it by these")
       supplierItem: { expression: product.supplierItemId }
       despatched: { expression: despatchedQuantity.value }
       received: { expression: receivedQuantity.value }

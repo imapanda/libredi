@@ -57,21 +57,40 @@ fields:
         : BGM.e2
   issueDate:
     expression: >-
-      DTM.e1[c1 = "137"].(c3 = "102"
-        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "2"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
   requestedDeliveryDate:
     expression: >-
       DTM.e1[c1 = "2"].(c3 = "102"
         ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
         : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
   currency:
-    expression: SG8.CUX.e1[c1 = "2"].c2
+    expression: >-
+      $count(SG8) > 1 or $exists(SG8.CUX.e2)
+        ? $error("the change " & BGM.e2 & " gives several currencies, and this mapping reads one")
+        : SG8.CUX.e1[c1 = "2"].c2
   parties:
     fields:
       buyer:
         fields:
-          gln: { expression: 'SG3.NAD[e1 = "BY"].e2.c1' }
+          gln:
+            expression: >-
+              (
+                $other := (SG3.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG3.NAD[e1 = "BY"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
           name: { expression: 'SG3.NAD[e1 = "BY"].e4.c1' }
       supplier:
         fields:
@@ -118,7 +137,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'PIA.e2[c2 = "SA"].c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
           description: { expression: 'IMD[e1 = "F"].e3.c4' }
       quantity:
         fields:
@@ -153,9 +173,14 @@ fields:
           basisQuantity: { expression: 'SG30.PRI.e1[c1 = "AAA"].c5' }
       requestedDeliveryDate:
         expression: >-
-          DTM.e1[c1 = "2"].(c3 = "102"
-            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-            : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
+          (
+            $unread := DTM.e1[$not(c1 = "2")];
+            $exists($unread)
+              ? $error("line " & LIN.e1 & " gives a date that this mapping does not read: DTM " & $unread[0].c1)
+              : DTM.e1.(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
+          )
       notes:
         expression: 'FTX.$join(e4.*, " ")[]'
 fixtures:

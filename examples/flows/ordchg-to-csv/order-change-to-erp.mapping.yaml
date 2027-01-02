@@ -5,9 +5,10 @@ description: >-
   Turns a canonical order change into what the ERP of the supplier imports: a header that says
   which order is changed, replaced or cancelled, then its lines. The notes of a header or of a line
   go in one column, with a slash between them. The names of the parties are not written: the ERP
-  knows them by their GLN. Refused, as this file has no place for it: a change about several orders
-  or that refers to something else, an invoicee, a price for more than one unit and a line in
-  several units.
+  knows them by their GLN. Nor is the buyer's own number of a product, which goes with its GTIN or
+  the supplier's number: a product that has neither is refused. Refused too, as this file has no
+  place for it: a change about several orders or that refers to something else, an invoicee, a price
+  for more than one unit and a line in several units.
 version: 1
 flow:
   direction: outbound
@@ -54,7 +55,11 @@ fields:
     fields:
       action: { expression: 'action ? $lookup($lookups.actions, action)' }
       line: { expression: lineNumber }
-      gtin: { expression: product.gtin }
+      gtin:
+        expression: >-
+          $exists([product.gtin, product.supplierItemId][0])
+            ? product.gtin
+            : $error("line " & lineNumber & " names its product by neither a GTIN nor the number of its supplier, and the ERP knows it by these")
       supplierItem: { expression: product.supplierItemId }
       description: { expression: product.description }
       quantity: { expression: quantity.value }
@@ -117,3 +122,20 @@ fixtures:
           unit: PCE
           unitPrice: "1.00"
         - { action: DEL, line: 3, gtin: "9520000010034" }
+  - name: an order cancelled as a whole
+    input:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: cancellation
+      documentNumber: POC-0101
+      issueDate: "2030-10-18"
+      parties: { buyer: { gln: "9520000000011" }, supplier: { gln: "9520000000035" } }
+      references: [{ type: order, value: PO-0101 }]
+    expected:
+      header:
+        kind: CAN
+        changeNumber: POC-0101
+        changeDate: "2030-10-18"
+        orderNumber: PO-0101
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"

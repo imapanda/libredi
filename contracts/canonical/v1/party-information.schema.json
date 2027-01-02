@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/party-information.schema.json",
+  "title": "PartyInformation",
+  "description": "The companies and locations one side of a trade tells the other about: where to deliver, whom to invoice, whom to call (canonical document, version 1). `listKind` says whether it replaces what the recipient knew of the sender (`full`) or only says what changes (`changes`).",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "partyInformation" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "listKind": {
+      "description": "`full` replaces every location the recipient knew of the sender, `changes` says what changes and nothing else.",
+      "enum": ["full", "changes"]
+    },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "parties": {
+      "description": "`sender` and `recipient` of the information, which is about the parties of the lines.",
+      "type": "object",
+      "properties": {
+        "sender": { "$ref": "common.schema.json#/$defs/party" },
+        "recipient": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["sender", "recipient"],
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Other documents this one is about, such as the contract.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "The companies and locations, one line per role.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
+  },
+  "required": [
+    "documentType",
+    "schemaVersion",
+    "listKind",
+    "documentNumber",
+    "issueDate",
+    "parties",
+    "lines"
+  ],
+  "if": { "properties": { "listKind": { "const": "changes" } } },
+  "then": {
+    "properties": {
+      "lines": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": { "action": {} },
+          "required": ["action"]
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "lines": {
+        "type": "array",
+        "items": { "type": "object", "properties": { "action": false } }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "PartyLine",
+      "description": "A company or a location in one role; the same one in two roles is two lines. `action` says what happens to it in a list of changes, which always gives it. `parentGln` is the GLN of the company a location belongs to.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "action": {
+          "description": "What happens to the company or the location, in a list of changes only.",
+          "enum": ["added", "changed", "removed", "unchanged"]
+        },
+        "role": {
+          "description": "What the company or the location is to the trade. The `notes` of the line say what an `other` role is.",
+          "enum": [
+            "buyer",
+            "supplier",
+            "shipTo",
+            "shipFrom",
+            "invoicee",
+            "payer",
+            "payee",
+            "headOffice",
+            "warehouse",
+            "pointOfSale",
+            "other"
+          ]
+        },
+        "party": { "$ref": "common.schema.json#/$defs/party" },
+        "parentGln": { "$ref": "common.schema.json#/$defs/gln" },
+        "validFrom": { "$ref": "common.schema.json#/$defs/date" },
+        "validTo": { "$ref": "common.schema.json#/$defs/date" },
+        "contacts": {
+          "description": "Whom to reach there, one entry per purpose.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/contact" }
+        },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "role", "party"],
+      "additionalProperties": false
+    },
+    "contact": {
+      "title": "Contact",
+      "description": "Whom to reach about what: a service rather than a person wherever one exists, since the name of a person is personal data.",
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "description": "What the contact is for.",
+          "enum": ["orders", "deliveries", "invoices", "payments", "edi", "other"]
+        },
+        "name": { "$ref": "common.schema.json#/$defs/text" },
+        "phone": { "$ref": "common.schema.json#/$defs/identifier" },
+        "email": { "$ref": "common.schema.json#/$defs/identifier" }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    }
+  }
+}

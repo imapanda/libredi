@@ -1,0 +1,20 @@
+# A reference flow: the payments a fictitious retailer announces, in EDIFACT, to the customer
+# payments file of the supplier's ERP. Run it with
+#   libredi convert examples/flows/remadv-to-csv/fixtures/rem-0001.edi \
+#     --flow examples/flows/remadv-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Retailer remittance advices to the ERP
+description: >-
+  Reads the REMADV D.96A messages of a fictitious retailer, turns each into a canonical remittance
+  advice (the retailer's mapping), then into the customer payments of the ERP (an ERP mapping):
+  one H row per payment, one L row per invoice or credit note it settles and one D row per
+  deduction, so that the ERP can match the payment with its invoices.
+mappings:
+  - remadv.mapping.yaml
+  - remittance-advice-to-erp.mapping.yaml
+format: customer-payments.csv.yaml
+fixtures:
+  - name: an invoice paid less a deduction, and a credit note taken off
+    input: fixtures/rem-0001.edi
+    expected:
+      customer-payments.csv: fixtures/rem-0001.customer-payments.csv

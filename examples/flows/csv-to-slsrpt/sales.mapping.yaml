@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP sales (CSV) to canonical sales report
+description: >-
+  Reads the rows of one sales report of the ERP, one per product and point of sale, and builds the
+  canonical sales report. The lines are numbered in the order of the rows. Refused: a price or an
+  amount without its currency, and rows that do not agree on the dates, the currency or the parties
+  of the report.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: sales
+    version: "1"
+  canonical:
+    documentType: salesReport
+    schemaVersion: 1
+fields:
+  documentType:
+    expression: '"salesReport"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      $count($distinct(rows.$join([issue_date, period_start, period_end, currency ?? "none", reporter_gln, recipient_gln], " "))) > 1
+        ? $error("the rows of report " & rows[0].report_number & " do not agree on its dates, its currency or its parties")
+        : rows[0].report_number
+  issueDate:
+    expression: rows[0].issue_date
+  periodStart:
+    expression: rows[0].period_start
+  periodEnd:
+    expression: rows[0].period_end
+  currency:
+    expression: >-
+      $exists(rows.retail_price) or $exists(rows.sales_amount)
+        ? rows[0].currency ?? $error("report " & rows[0].report_number & " gives prices or amounts, and no currency")
+        : rows[0].currency
+  parties:
+    fields:
+      reporter:
+        fields:
+          gln: { expression: 'rows[0].reporter_gln' }
+      recipient:
+        fields:
+          gln: { expression: 'rows[0].recipient_gln' }
+  lines:
+    forEach: rows
+    fields:
+      lineNumber: { expression: $index + 1 }
+      location:
+        fields:
+          gln: { expression: location_gln }
+      product:
+        fields:
+          gtin: { expression: gtin }
+          supplierItemId: { expression: supplier_item }
+          description: { expression: description }
+      periodStart: { expression: sold_from }
+      periodEnd: { expression: sold_to }
+      soldQuantity:
+        fields:
+          value: { expression: sold }
+          unit: { expression: unit }
+      returnedQuantity:
+        fields:
+          value: { expression: returned }
+          unit: { expression: 'returned ? unit' }
+      retailPrice: { expression: retail_price }
+      salesAmount: { expression: sales_amount }
+fixtures:
+  - name: a product sold at a store on one day
+    input:
+      rows:
+        - report_number: SLS-0101
+          issue_date: "2030-11-04"
+          period_start: "2030-10-28"
+          period_end: "2030-11-03"
+          currency: EUR
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000042"
+          sold_from: "2030-10-28"
+          sold_to: "2030-10-28"
+          gtin: "9520000010010"
+          sold: "47"
+          returned: "1"
+          unit: PCE
+          retail_price: "1.89"
+          sales_amount: "88.83"
+    expected:
+      documentType: salesReport
+      schemaVersion: 1
+      documentNumber: SLS-0101
+      issueDate: "2030-11-04"
+      periodStart: "2030-10-28"
+      periodEnd: "2030-11-03"
+      currency: EUR
+      parties: { reporter: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          location: { gln: "9520000000042" }
+          product: { gtin: "9520000010010" }
+          periodStart: "2030-10-28"
+          periodEnd: "2030-10-28"
+          soldQuantity: { value: "47", unit: PCE }
+          returnedQuantity: { value: "1", unit: PCE }
+          retailPrice: "1.89"
+          salesAmount: "88.83"

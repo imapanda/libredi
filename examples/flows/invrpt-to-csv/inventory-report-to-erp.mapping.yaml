@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical inventory report to the partner stock file of the ERP
+description: >-
+  Turns a canonical inventory report into what the ERP of the recipient imports: one row per
+  quantity, with the product and the location it is about. The supplier and the buyer are not
+  written: the reporter and the recipient say who holds the stock. Nor is the buyer's own number of
+  a product, which goes with its GTIN or the supplier's number: a product that has neither is
+  refused. Refused too, as this file has no place for it: notes, references, a location without its
+  GLN, and a report that replaces or cancels an earlier one.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: partner-stock
+    version: "1"
+  canonical:
+    documentType: inventoryReport
+    schemaVersion: 1
+lookups:
+  states:
+    onHand: ON_HAND
+    available: AVAILABLE
+    reserved: RESERVED
+    blocked: BLOCKED
+    damaged: DAMAGED
+    inTransit: IN_TRANSIT
+    onOrder: ON_ORDER
+    minimum: MINIMUM
+    maximum: MAXIMUM
+fields:
+  rows:
+    forEach: >-
+      documentFunction in ["replacement", "cancellation"]
+        ? $error("report " & documentNumber & " is a " & documentFunction & ", and the ERP only imports new ones")
+        : $exists([notes, lines.notes, references][0])
+          ? $error("report " & documentNumber & " has notes or references, which this file has no column for")
+          : lines.($line := $; quantities.{"line": $line, "stock": $})
+    fields:
+      report_number: { expression: $root.documentNumber }
+      issue_date: { expression: "$substring($root.issueDate, 0, 10)" }
+      stock_date: { expression: "$substring($root.stockDate, 0, 10)" }
+      reporter_gln: { expression: $root.parties.reporter.gln }
+      recipient_gln: { expression: $root.parties.recipient.gln }
+      location_gln:
+        expression: >-
+          $exists(line.location) and $not($exists(line.location.gln))
+            ? $error("line " & line.lineNumber & " is at a location without a GLN, and the ERP knows its locations by it")
+            : line.location.gln
+      line: { expression: line.lineNumber }
+      gtin:
+        expression: >-
+          $exists([line.product.gtin, line.product.supplierItemId][0])
+            ? line.product.gtin
+            : $error("line " & line.lineNumber & " names its product by neither a GTIN nor the number of its supplier, and the ERP knows it by these")
+      supplier_item: { expression: line.product.supplierItemId }
+      description: { expression: line.product.description }
+      state: { expression: "$lookup($lookups.states, stock.kind)" }
+      quantity: { expression: stock.quantity.value }
+      unit: { expression: stock.quantity.unit }
+      batch: { expression: stock.batchNumber }
+      expiry_date: { expression: stock.expiryDate }
+fixtures:
+  - name: a product on hand at a depot and on order
+    input:
+      documentType: inventoryReport
+      schemaVersion: 1
+      documentNumber: INV-0001
+      issueDate: "2030-10-31T20:00:00+01:00"
+      stockDate: "2030-10-31"
+      parties:
+        reporter: { gln: "9520000000011" }
+        recipient: { gln: "9520000000035" }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034" }
+          location: { gln: "9520000000028" }
+          quantities:
+            - kind: onHand
+              quantity: { value: "40", unit: PCE }
+              batchNumber: LOT-0001
+              expiryDate: "2031-06-30"
+            - { kind: onOrder, quantity: { value: "24", unit: PCE } }
+    expected:
+      rows:
+        - report_number: INV-0001
+          issue_date: "2030-10-31"
+          stock_date: "2030-10-31"
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000028"
+          line: 1
+          gtin: "9520000010034"
+          state: ON_HAND
+          quantity: "40"
+          unit: PCE
+          batch: LOT-0001
+          expiry_date: "2031-06-30"
+        - report_number: INV-0001
+          issue_date: "2030-10-31"
+          stock_date: "2030-10-31"
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000028"
+          line: 1
+          gtin: "9520000010034"
+          state: ON_ORDER
+          quantity: "24"
+          unit: PCE

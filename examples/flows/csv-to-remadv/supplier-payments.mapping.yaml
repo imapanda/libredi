@@ -1,0 +1,131 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP supplier payments (CSV) to canonical remittance advice
+description: >-
+  Reads one payment of the ERP's supplier payments file (its H row, its L rows and its D rows) and
+  builds the canonical remittance advice. Amounts are copied as the ERP computed them: nothing is
+  added up here. Refused: a D row whose line is not in the payment, a line number given twice, a
+  negative amount, since the kind of a document says which way it goes, and a code this file does
+  not define.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: supplier-payments
+    version: "1"
+  canonical:
+    documentType: remittanceAdvice
+    schemaVersion: 1
+lookups:
+  methods:
+    TRANSFER: creditTransfer
+    DEBIT: directDebit
+    CHEQUE: cheque
+    CARD: card
+    OTHER: other
+  kinds:
+    INV: invoice
+    CRN: creditNote
+    DBN: debitNote
+  reasons:
+    DISCOUNT: discount
+    SHORT: shortDelivery
+    DAMAGED: damagedGoods
+    RETURNED: returnedGoods
+    PRICE: priceDifference
+    INVOICE_ERROR: invoiceError
+    LATE: lateDelivery
+    BANK: bankCharges
+    OFFSET: offset
+    OTHER: other
+fields:
+  documentType:
+    expression: '"remittanceAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      ($known := lines{$string(line): true};
+      $lost := deductions[$not($exists($lookup($known, $string(line))))];
+      $exists($lost)
+        ? $error("payment " & header.remittanceNumber & " has a D row for line " & $lost[0].line & ", which has no L row")
+        : $count($keys($known)) < $count(lines)
+          ? $error("payment " & header.remittanceNumber & " has two L rows with the same line number")
+          : "-" in [header.amount, lines.due, lines.paid, deductions.amount].$substring($, 0, 1)
+            ? $error("payment " & header.remittanceNumber & " has a negative amount")
+            : header.remittanceNumber)
+  issueDate:
+    expression: header.issueDate
+  currency:
+    expression: header.currency
+  parties:
+    fields:
+      payer:
+        fields:
+          gln: { expression: header.payerGln }
+      payee:
+        fields:
+          gln: { expression: header.payeeGln }
+  payment:
+    fields:
+      date: { expression: header.paymentDate }
+      amount: { expression: header.amount }
+      method:
+        expression: >-
+          header.method
+            ? $lookup($lookups.methods, header.method) ?? $error("unknown method of payment " & header.method)
+      reference: { expression: header.paymentReference }
+      payeeIban: { expression: header.payeeIban }
+  lines:
+    forEach: >-
+      ($byLine := deductions{$string(line): [$]};
+      lines.{"row": $, "deductions": $lookup($byLine, $string(line))})
+    note: An L row with its D rows, found by the number of the line.
+    fields:
+      lineNumber: { expression: row.line }
+      document:
+        fields:
+          kind:
+            expression: '$lookup($lookups.kinds, row.kind) ?? $error("line " & row.line & ": unknown kind of document " & row.kind)'
+          number: { expression: row.documentNumber }
+          date: { expression: row.documentDate }
+      dueAmount: { expression: row.due }
+      paidAmount: { expression: row.paid }
+      deductions:
+        forEach: deductions
+        fields:
+          reason:
+            expression: '$lookup($lookups.reasons, reason) ?? $error("unknown reason of a deduction " & reason)'
+          amount: { expression: amount }
+          note: { expression: note }
+fixtures:
+  - name: an invoice paid less a discount
+    input:
+      header:
+        remittanceNumber: REM-0101
+        issueDate: "2030-11-24"
+        payerGln: "9520000000011"
+        payeeGln: "9520000000035"
+        paymentDate: "2030-11-25"
+        method: TRANSFER
+        currency: EUR
+        amount: "160.00"
+      lines:
+        - { line: 1, kind: INV, documentNumber: INV-2030-0001, due: "162.36", paid: "160.00" }
+      deductions:
+        - { line: 1, reason: DISCOUNT, amount: "2.36" }
+    expected:
+      documentType: remittanceAdvice
+      schemaVersion: 1
+      documentNumber: REM-0101
+      issueDate: "2030-11-24"
+      currency: EUR
+      parties: { payer: { gln: "9520000000011" }, payee: { gln: "9520000000035" } }
+      payment: { date: "2030-11-25", amount: "160.00", method: creditTransfer }
+      lines:
+        - lineNumber: 1
+          document: { kind: invoice, number: INV-2030-0001 }
+          dueAmount: "162.36"
+          paidAmount: "160.00"
+          deductions: [{ reason: discount, amount: "2.36" }]

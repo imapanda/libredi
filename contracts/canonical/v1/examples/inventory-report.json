@@ -1,0 +1,94 @@
+{
+  "documentType": "inventoryReport",
+  "schemaVersion": 1,
+  "documentNumber": "INV-0001",
+  "issueDate": "2030-10-31T20:00:00+01:00",
+  "stockDate": "2030-10-31",
+  "parties": {
+    "reporter": {
+      "gln": "9520000000011",
+      "name": "SAMPLE RETAIL SA"
+    },
+    "recipient": {
+      "gln": "9520000000035"
+    },
+    "supplier": {
+      "gln": "9520000000035"
+    },
+    "buyer": {
+      "gln": "9520000000011"
+    }
+  },
+  "lines": [
+    {
+      "lineNumber": 1,
+      "product": {
+        "gtin": "9520000010010",
+        "supplierItemId": "SUP-001"
+      },
+      "location": {
+        "gln": "9520000000028",
+        "name": "SAMPLE DEPOT NORD"
+      },
+      "quantities": [
+        {
+          "kind": "onHand",
+          "quantity": {
+            "value": "120",
+            "unit": "PCE"
+          }
+        },
+        {
+          "kind": "available",
+          "quantity": {
+            "value": "96",
+            "unit": "PCE"
+          }
+        },
+        {
+          "kind": "reserved",
+          "quantity": {
+            "value": "24",
+            "unit": "PCE"
+          }
+        },
+        {
+          "kind": "onOrder",
+          "quantity": {
+            "value": "240",
+            "unit": "PCE"
+          }
+        }
+      ]
+    },
+    {
+      "lineNumber": 2,
+      "product": {
+        "gtin": "9520000010034"
+      },
+      "location": {
+        "gln": "9520000000028"
+      },
+      "quantities": [
+        {
+          "kind": "onHand",
+          "quantity": {
+            "value": "40",
+            "unit": "PCE"
+          },
+          "batchNumber": "LOT-0001",
+          "expiryDate": "2031-06-30"
+        },
+        {
+          "kind": "onHand",
+          "quantity": {
+            "value": "12",
+            "unit": "PCE"
+          },
+          "batchNumber": "LOT-0002",
+          "expiryDate": "2031-07-31"
+        }
+      ]
+    }
+  ]
+}

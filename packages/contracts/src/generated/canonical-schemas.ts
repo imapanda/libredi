@@ -1371,6 +1371,967 @@ export const canonicalSchemas: {
           "additionalProperties": false
         }
       }
+    },
+    "priceCatalogue": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/price-catalogue.schema.json",
+      "title": "PriceCatalogue",
+      "description": "The products a supplier sells to a buyer, with their prices and ordering conditions (canonical document, version 1). `catalogueKind` says whether it replaces what the buyer knew (`full`) or only says what changes (`changes`).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "priceCatalogue"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "catalogueKind": {
+          "description": "`full` replaces every price and product the buyer knew, `changes` says what changes and nothing else.",
+          "enum": [
+            "full",
+            "changes"
+          ]
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "validFrom": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "validTo": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "description": "`buyer` is absent from a catalogue that is the same for every buyer.",
+          "type": "object",
+          "properties": {
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Other documents this one is about, such as the contract.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "The products, one line each.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "catalogueKind",
+        "documentNumber",
+        "issueDate",
+        "currency",
+        "parties",
+        "lines"
+      ],
+      "if": {
+        "properties": {
+          "catalogueKind": {
+            "const": "changes"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {}
+              },
+              "required": [
+                "action"
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": false
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "CatalogueLine",
+          "description": "A product. `action` says what happens to it in a catalogue of changes (`withdrawn`: no longer sold) and is absent from a full one. `validFrom` and `validTo` are those of the product when they differ from the catalogue's.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "action": {
+              "description": "What happens to the product, in a catalogue of changes only.",
+              "enum": [
+                "added",
+                "changed",
+                "withdrawn",
+                "unchanged"
+              ]
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "brand": {
+              "$ref": "common.schema.json#/$defs/text"
+            },
+            "validFrom": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "validTo": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "prices": {
+              "description": "The prices of the product: one for each kind, quantity and period.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/price"
+              }
+            },
+            "tax": {
+              "$ref": "common.schema.json#/$defs/tax"
+            },
+            "ordering": {
+              "title": "OrderingConditions",
+              "description": "How the product is ordered: the least quantity of an order, and how many consumer units one ordered unit holds.",
+              "type": "object",
+              "properties": {
+                "minimumQuantity": {
+                  "$ref": "common.schema.json#/$defs/unsignedQuantity"
+                },
+                "unitsPerPackage": {
+                  "$ref": "common.schema.json#/$defs/unsignedQuantity"
+                }
+              },
+              "minProperties": 1,
+              "additionalProperties": false
+            },
+            "countryOfOrigin": {
+              "$ref": "common.schema.json#/$defs/country"
+            },
+            "netWeight": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "grossWeight": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product"
+          ],
+          "additionalProperties": false
+        },
+        "price": {
+          "title": "CataloguePrice",
+          "description": "A price of `basisQuantity` units (one when absent) in the currency of the catalogue: `net` is what the buyer pays before tax, `gross` the price before its discounts, `promotional` a net price for a time, `suggestedRetail` the price advised to the consumer, tax included. `minimumQuantity` is the quantity from which it applies.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "description": "What the price is: net, gross, promotional, or advised to the consumer.",
+              "enum": [
+                "net",
+                "gross",
+                "promotional",
+                "suggestedRetail"
+              ]
+            },
+            "amount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "basisQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "unit": {
+              "$ref": "common.schema.json#/$defs/unit"
+            },
+            "minimumQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "validFrom": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "validTo": {
+              "$ref": "common.schema.json#/$defs/date"
+            }
+          },
+          "required": [
+            "kind",
+            "amount"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "inventoryReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/inventory-report.schema.json",
+      "title": "InventoryReport",
+      "description": "The stock someone holds, product by product, at a moment (canonical document, version 1): a retailer to its supplier, a supplier to its retailer, a warehouse keeper to the owner of the goods.",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "inventoryReport"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "stockDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "parties": {
+          "description": "`reporter` counted the stock and `recipient` is told. `supplier` and `buyer` say which of the two sells to the other, when the message does.",
+          "type": "object",
+          "properties": {
+            "reporter": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "recipient": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "reporter",
+            "recipient"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Other documents this one is about, such as the contract.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "The stock, one line per product and location.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "stockDate",
+        "parties",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "InventoryLine",
+          "description": "The stock of one product at one location; a product at two locations is two lines. Without `location`, the stock is that of the reporter as a whole.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "location": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "quantities": {
+              "description": "The quantity of the product in each state.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/stock"
+              }
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "quantities"
+          ],
+          "additionalProperties": false
+        },
+        "stock": {
+          "title": "StockQuantity",
+          "description": "A quantity of the product in one state; a state comes several times when it is given by batch. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "description": "The state of the stock that the quantity is about.",
+              "enum": [
+                "onHand",
+                "available",
+                "reserved",
+                "blocked",
+                "damaged",
+                "inTransit",
+                "onOrder",
+                "minimum",
+                "maximum"
+              ]
+            },
+            "quantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "batchNumber": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "expiryDate": {
+              "$ref": "common.schema.json#/$defs/date"
+            }
+          },
+          "required": [
+            "kind",
+            "quantity"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "salesReport": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/sales-report.schema.json",
+      "title": "SalesReport",
+      "description": "What was sold over a period, by point of sale and product (canonical document, version 1).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "salesReport"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "periodStart": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "periodEnd": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "description": "`reporter` sold the products and `recipient` is told. `supplier` and `buyer` say which of the two sells to the other, when the message does.",
+          "type": "object",
+          "properties": {
+            "reporter": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "recipient": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "reporter",
+            "recipient"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Other documents this one is about, such as the contract.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "The sales, one line per product and point of sale, and per period when they are given by day.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "periodStart",
+        "periodEnd",
+        "parties",
+        "lines"
+      ],
+      "if": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "anyOf": [
+                {
+                  "properties": {
+                    "retailPrice": {}
+                  },
+                  "required": [
+                    "retailPrice"
+                  ]
+                },
+                {
+                  "properties": {
+                    "salesAmount": {}
+                  },
+                  "required": [
+                    "salesAmount"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "currency": {}
+        },
+        "required": [
+          "currency"
+        ]
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "SalesLine",
+          "description": "The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`; a correction of sales reported before may make `soldQuantity` and `salesAmount` negative. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "location": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "periodStart": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "periodEnd": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "soldQuantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "returnedQuantity": {
+              "$ref": "common.schema.json#/$defs/unsignedQuantity"
+            },
+            "retailPrice": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "salesAmount": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "soldQuantity"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "remittanceAdvice": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/remittance-advice.schema.json",
+      "title": "RemittanceAdvice",
+      "description": "What a payment settles: the invoices and credit notes it is for, the amount paid for each and what was deducted from it (canonical document, version 1). It announces a payment and does not make one.",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "remittanceAdvice"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "description": "Who pays (`payer`) and who is paid (`payee`).",
+          "type": "object",
+          "properties": {
+            "payer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "payee": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "payer",
+            "payee"
+          ],
+          "additionalProperties": false
+        },
+        "payment": {
+          "title": "RemittedPayment",
+          "description": "The payment itself. `amount` is its total: what is paid for the invoices and the debit notes, less the credit notes. `reference` is what the bank statement shows.",
+          "type": "object",
+          "properties": {
+            "date": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "amount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "method": {
+              "description": "How the payment is made.",
+              "enum": [
+                "creditTransfer",
+                "directDebit",
+                "cheque",
+                "card",
+                "other"
+              ]
+            },
+            "reference": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "payeeIban": {
+              "description": "The IBAN of the account that is paid.",
+              "type": "string",
+              "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
+            }
+          },
+          "required": [
+            "date",
+            "amount"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Other documents this one is about, such as the contract.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "The documents the payment settles, one line each.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "currency",
+        "parties",
+        "payment",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "RemittanceLine",
+          "description": "A document that the payment settles. Amounts are positive, also those of a credit note: `document.kind` says that they are taken off the payment. `paidAmount` is `dueAmount` less the deductions, or a part of it.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "document": {
+              "description": "The document that is settled.",
+              "title": "SettledDocument",
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "description": "What the document is, which says which way its amounts go.",
+                  "enum": [
+                    "invoice",
+                    "debitNote",
+                    "creditNote"
+                  ]
+                },
+                "number": {
+                  "$ref": "common.schema.json#/$defs/identifier"
+                },
+                "date": {
+                  "$ref": "common.schema.json#/$defs/date"
+                }
+              },
+              "required": [
+                "kind",
+                "number"
+              ],
+              "additionalProperties": false
+            },
+            "dueAmount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "paidAmount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "deductions": {
+              "description": "What was kept back from the amount due, one entry per reason.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/deduction"
+              }
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "document",
+            "paidAmount"
+          ],
+          "additionalProperties": false
+        },
+        "deduction": {
+          "title": "Deduction",
+          "description": "An amount the payer keeps back from a document, and why. `note` says what an `other` reason is.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "description": "Why the amount was kept back.",
+              "enum": [
+                "discount",
+                "shortDelivery",
+                "damagedGoods",
+                "returnedGoods",
+                "priceDifference",
+                "invoiceError",
+                "lateDelivery",
+                "bankCharges",
+                "offset",
+                "other"
+              ]
+            },
+            "amount": {
+              "$ref": "common.schema.json#/$defs/unsignedDecimal"
+            },
+            "note": {
+              "$ref": "common.schema.json#/$defs/text"
+            }
+          },
+          "required": [
+            "reason",
+            "amount"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "partyInformation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/party-information.schema.json",
+      "title": "PartyInformation",
+      "description": "The companies and locations one side of a trade tells the other about: where to deliver, whom to invoice, whom to call (canonical document, version 1). `listKind` says whether it replaces what the recipient knew of the sender (`full`) or only says what changes (`changes`).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "description": "What the document is.",
+          "const": "partyInformation"
+        },
+        "schemaVersion": {
+          "description": "The version of this schema.",
+          "const": 1
+        },
+        "listKind": {
+          "description": "`full` replaces every location the recipient knew of the sender, `changes` says what changes and nothing else.",
+          "enum": [
+            "full",
+            "changes"
+          ]
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "parties": {
+          "description": "`sender` and `recipient` of the information, which is about the parties of the lines.",
+          "type": "object",
+          "properties": {
+            "sender": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "recipient": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "sender",
+            "recipient"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Other documents this one is about, such as the contract.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "description": "The companies and locations, one line per role.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "listKind",
+        "documentNumber",
+        "issueDate",
+        "parties",
+        "lines"
+      ],
+      "if": {
+        "properties": {
+          "listKind": {
+            "const": "changes"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {}
+              },
+              "required": [
+                "action"
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": false
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "PartyLine",
+          "description": "A company or a location in one role; the same one in two roles is two lines. `action` says what happens to it in a list of changes, which always gives it. `parentGln` is the GLN of the company a location belongs to.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "action": {
+              "description": "What happens to the company or the location, in a list of changes only.",
+              "enum": [
+                "added",
+                "changed",
+                "removed",
+                "unchanged"
+              ]
+            },
+            "role": {
+              "description": "What the company or the location is to the trade. The `notes` of the line say what an `other` role is.",
+              "enum": [
+                "buyer",
+                "supplier",
+                "shipTo",
+                "shipFrom",
+                "invoicee",
+                "payer",
+                "payee",
+                "headOffice",
+                "warehouse",
+                "pointOfSale",
+                "other"
+              ]
+            },
+            "party": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "parentGln": {
+              "$ref": "common.schema.json#/$defs/gln"
+            },
+            "validFrom": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "validTo": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "contacts": {
+              "description": "Whom to reach there, one entry per purpose.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/contact"
+              }
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "role",
+            "party"
+          ],
+          "additionalProperties": false
+        },
+        "contact": {
+          "title": "Contact",
+          "description": "Whom to reach about what: a service rather than a person wherever one exists, since the name of a person is personal data.",
+          "type": "object",
+          "properties": {
+            "purpose": {
+              "description": "What the contact is for.",
+              "enum": [
+                "orders",
+                "deliveries",
+                "invoices",
+                "payments",
+                "edi",
+                "other"
+              ]
+            },
+            "name": {
+              "$ref": "common.schema.json#/$defs/text"
+            },
+            "phone": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            },
+            "email": {
+              "$ref": "common.schema.json#/$defs/identifier"
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      }
     }
   }
 };

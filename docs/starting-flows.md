@@ -16,7 +16,11 @@ is in the repository; build your registries on your machine with `libredi regist
 | Despatch advices out | [`csv-to-desadv`](../examples/flows/csv-to-desadv) | CSV of the ERP → canonical despatch advice → DESADV D.96A |
 | Order changes in | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv) | ORDCHG D.96A → canonical order change → CSV of the ERP |
 | Receiving advices in | [`recadv-to-csv`](../examples/flows/recadv-to-csv) | RECADV D.96A → canonical receiving advice → CSV of the customer receipts |
+| Price lists out | [`csv-to-pricat`](../examples/flows/csv-to-pricat) | CSV of the ERP (H, L and P rows) → canonical price catalogue → PRICAT D.96A |
+| Stock and sales of a retailer in | [`invrpt-to-csv`](../examples/flows/invrpt-to-csv), [`slsrpt-to-csv`](../examples/flows/slsrpt-to-csv) | INVRPT or SLSRPT D.96A → canonical report → CSV of the ERP |
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
+| Remittance advices in | [`remadv-to-csv`](../examples/flows/remadv-to-csv) | REMADV D.96A → canonical remittance advice → CSV of the customer payments |
+| Depots, stores and addresses of a retailer in | [`partin-to-csv`](../examples/flows/partin-to-csv) | PARTIN D.96A → canonical party information → CSV of the partner locations |
 | CONTRL out, for the orders | A setting of the inbound flow | Below |
 | CONTRL in, for what you send | A setting and an endpoint | Below |
 
@@ -28,7 +32,14 @@ is in the repository; build your registries on your machine with `libredi regist
 | Order changes out | [`csv-to-ordchg`](../examples/flows/csv-to-ordchg) | CSV of the ERP → canonical order change → ORDCHG D.96A |
 | Despatch advices in | [`desadv-to-csv`](../examples/flows/desadv-to-csv) | DESADV D.96A → canonical despatch advice → CSV of the expected receipts |
 | Receiving advices out | [`csv-to-recadv`](../examples/flows/csv-to-recadv) | CSV of the goods received → canonical receiving advice → RECADV D.96A |
+| Price lists in | [`pricat-to-csv`](../examples/flows/pricat-to-csv) | PRICAT D.96A → canonical price catalogue → CSV of the supplier prices |
+| Your stock and sales out | [`csv-to-invrpt`](../examples/flows/csv-to-invrpt), [`csv-to-slsrpt`](../examples/flows/csv-to-slsrpt) | CSV of the ERP → canonical report → INVRPT or SLSRPT D.96A |
 | Invoices in | [`invoic-to-csv`](../examples/flows/invoic-to-csv) | INVOIC D.96A → canonical invoice → CSV of the supplier invoices |
+| Remittance advices out | [`csv-to-remadv`](../examples/flows/csv-to-remadv) | CSV of the supplier payments → canonical remittance advice → REMADV D.96A |
+| Your depots, stores and addresses out | [`csv-to-partin`](../examples/flows/csv-to-partin) | CSV of the ERP → canonical party information → PARTIN D.96A |
+
+A supplier that reports its own stock to a retailer uses the same two INVRPT flows, the other way
+round: the report says who holds the stock, not who sells.
 
 `csv-to-invoic` and `invoic-to-csv` are the two sides of the same invoice: the INVOIC the first
 writes is the one the second reads, but for the names and addresses of the parties, which the

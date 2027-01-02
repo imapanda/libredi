@@ -17,7 +17,7 @@
 | **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder of the gateway, a remote SFTP or FTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |
 | **Flow** | Partner + direction + message type + version: the mappings, the ERP format and, outbound, the envelope. The api stores it per environment, with its mapping versions; the worker runs it as stored (#452). A file (`flow.yaml`, [`examples/flows`](../examples/flows)) writes one, checked by the contract `contracts/flow` (#255), and `libredi flow import` imports it. |
 | **Mapping** | A versioned, declarative file that turns a parsed message into a canonical document (and back), with its fixtures as tests ([`contracts/mapping`](../contracts/mapping/README.md)). |
-| **Canonical document** | Libredi's neutral model of a business document: an order, its changes, its response, a despatch advice, a receiving advice, an invoice ([`contracts/canonical`](../contracts/canonical/README.md)). Partner mappings target it; ERP formats read and write it. |
+| **Canonical document** | Libredi's neutral model of a business document: an order, its changes, its response, a despatch advice, a receiving advice, an invoice, a price catalogue, a stock or a sales report, a remittance advice, a list of parties ([`contracts/canonical`](../contracts/canonical/README.md)). Partner mappings target it; ERP formats read and write it. |
 | **Message** | One document travelling through Libredi, with its raw bytes in the archive, its state history, its errors and its links to related messages. |
 
 ## Message lifecycle

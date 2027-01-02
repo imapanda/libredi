@@ -2,8 +2,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import type { RegistryView } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import { type CliContext, run } from "./run.ts";
 
 /** Helpers of the tests: run the program in memory, and the corpus on disk. */
@@ -12,6 +15,16 @@ const corpus = fileURLToPath(new URL("../../../samples/edifact/", import.meta.ur
 
 export const samplePath = (directory: "valid" | "invalid", name: string): string =>
   `${corpus}${directory}/${name}.edi`;
+
+/** The validators of the canonical documents (contracts/canonical/v1), by document type. */
+export function canonicalValidators(): Readonly<Record<string, ValidateFunction>> {
+  const ajv = new Ajv2020({ strict: true, allErrors: true });
+  addFormats(ajv);
+  ajv.addSchema(canonicalSchemas.common);
+  return Object.fromEntries(
+    Object.entries(canonicalSchemas.documents).map(([type, schema]) => [type, ajv.compile(schema)]),
+  );
+}
 
 export interface Ran {
   readonly status: number;

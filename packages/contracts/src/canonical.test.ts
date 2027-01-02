@@ -41,12 +41,53 @@ const SHAPES: Record<CanonicalDocumentType, { required: string[]; party: string;
   invoice: trade("lines"),
   receivingAdvice: trade("lines"),
   orderChange: trade("references"), // a change of the delivery date alone has no line
+  priceCatalogue: {
+    required: ["catalogueKind", "currency", "parties.supplier", "lines"],
+    party: "parties.supplier",
+    line: "lines.0",
+  },
+  inventoryReport: report("stockDate", "lines.0.quantities"),
+  salesReport: report("periodStart", "periodEnd", "lines.0.soldQuantity"),
+  remittanceAdvice: {
+    required: [
+      "currency",
+      "parties.payer",
+      "parties.payee",
+      "payment",
+      "payment.date",
+      "payment.amount",
+      "lines",
+      "lines.0.document",
+      "lines.0.document.number",
+      "lines.0.paidAmount",
+    ],
+    party: "parties.payer",
+    line: "lines.0",
+  },
+  partyInformation: {
+    required: ["listKind", "parties.sender", "parties.recipient", "lines", "lines.0.role"],
+    party: "lines.0.party",
+    line: "lines.0",
+  },
 };
+
+/** The documents whose lines are about products, which the others are not. */
+const WITH_PRODUCTS = CANONICAL_DOCUMENTS.filter(
+  ({ type }) => type !== "remittanceAdvice" && type !== "partyInformation",
+);
 
 function trade(...required: string[]) {
   return {
     required: ["parties.buyer", "parties.supplier", ...required],
     party: "parties.buyer",
+    line: "lines.0",
+  };
+}
+
+function report(...required: string[]) {
+  return {
+    required: ["parties.reporter", "parties.recipient", "lines", ...required],
+    party: "parties.reporter",
     line: "lines.0",
   };
 }
@@ -76,7 +117,6 @@ describe("canonical documents, version 1", () => {
       "parties",
       ...required,
       `${line}.lineNumber`,
-      `${line}.product`,
     ])("rejects a document without %s", (path) => {
       expect(validate(type, edit(type, path))).toBe(false);
     });
@@ -91,7 +131,6 @@ describe("canonical documents, version 1", () => {
       ["an empty party", party, {}],
       ["a GLN of 12 digits", `${party}.gln`, "952000000001"],
       ["a GLN given as a number", `${party}.gln`, 9520000000011],
-      ["a GTIN with letters", `${line}.product.gtin`, "95200000100AB"],
       ["an invalid calendar date", "issueDate", "2030-13-01"],
       ["a date-time without offset", "issueDate", "2030-10-15T09:00:00"],
       ["a country in three letters", `${party}.address`, { country: "FRA" }],
@@ -100,6 +139,15 @@ describe("canonical documents, version 1", () => {
       ["a reference without value", "references", [{ type: "order" }]],
     ])("rejects %s", (_label, path, value) => {
       expect(validate(type, edit(type, path, value))).toBe(false);
+    });
+  });
+
+  describe.each(WITH_PRODUCTS)("$file: products", ({ type }) => {
+    it("rejects a line without its product", () => {
+      expect(validate(type, edit(type, "lines.0.product"))).toBe(false);
+    });
+    it("rejects a GTIN with letters", () => {
+      expect(validate(type, edit(type, "lines.0.product.gtin", "95200000100AB"))).toBe(false);
     });
   });
 
@@ -264,6 +312,113 @@ describe("canonical documents, version 1", () => {
       ["an added line without a quantity", "lines.2.quantity", undefined],
     ])("rejects %s", (_label, path, value) => {
       expect(change(path, value)).toBe(false);
+    });
+  });
+
+  describe("price catalogue", () => {
+    it("accepts a catalogue for every buyer", () => {
+      expect(validate("priceCatalogue", edit("priceCatalogue", "parties.buyer"))).toBe(true);
+    });
+    it.each([
+      ["an unknown kind of catalogue", "catalogueKind", "partial"],
+      ["an action in a full catalogue", "lines.0.action", "added"],
+      ["an unknown kind of price", "lines.0.prices.0.kind", "average"],
+      ["a price without its amount", "lines.0.prices.0.amount", undefined],
+      ["a negative price", "lines.0.prices.0.amount", "-1.00"],
+      ["a negative minimum quantity", "lines.0.ordering.minimumQuantity.value", "-12"],
+      ["ordering conditions that say nothing", "lines.0.ordering", {}],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("priceCatalogue", edit("priceCatalogue", path, value))).toBe(false);
+    });
+    it("asks for a known action of each line in a catalogue of changes", () => {
+      const changes = edit("priceCatalogue", "catalogueKind", "changes") as { lines: object[] };
+      expect(validate("priceCatalogue", changes)).toBe(false);
+      const withAction = (action: string) => ({
+        ...changes,
+        lines: changes.lines.map((line) => ({ ...line, action })),
+      });
+      expect(validate("priceCatalogue", withAction("withdrawn"))).toBe(true);
+      expect(validate("priceCatalogue", withAction("cancelled"))).toBe(false);
+    });
+  });
+
+  describe("inventory report", () => {
+    it("accepts a stock below zero, as some systems count it", () => {
+      const path = "lines.0.quantities.0.quantity.value";
+      expect(validate("inventoryReport", edit("inventoryReport", path, "-3"))).toBe(true);
+    });
+    it.each([
+      ["a product without a quantity", "lines.0.quantities", []],
+      ["an unknown state of the stock", "lines.0.quantities.0.kind", "lost"],
+      ["a quantity without its state", "lines.0.quantities.0.kind", undefined],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("inventoryReport", edit("inventoryReport", path, value))).toBe(false);
+    });
+  });
+
+  describe("sales report", () => {
+    it("accepts a correction of sales reported before", () => {
+      const document = edit("salesReport", "lines.0.soldQuantity.value", "-2");
+      expect(validate("salesReport", document)).toBe(true);
+    });
+    it("asks for the currency as soon as a line has a price or an amount", () => {
+      const without = edit("salesReport", "currency") as { lines: object[] };
+      expect(validate("salesReport", without)).toBe(false);
+      const lines = without.lines.map((line) => ({
+        ...line,
+        retailPrice: undefined,
+        salesAmount: undefined,
+      }));
+      // Through JSON, so that what is undefined is not there at all.
+      const quantitiesOnly = JSON.parse(JSON.stringify({ ...without, lines }));
+      expect(validate("salesReport", quantitiesOnly)).toBe(true);
+    });
+    it.each([
+      ["a negative return", "lines.0.returnedQuantity.value", "-1"],
+      ["a negative price", "lines.0.retailPrice", "-1.89"],
+      ["an amount given as a number", "lines.0.salesAmount", 88.83],
+      ["a period that is not a date", "periodEnd", "2030-W44"],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("salesReport", edit("salesReport", path, value))).toBe(false);
+    });
+  });
+
+  describe("remittance advice", () => {
+    it.each([
+      [
+        "a negative amount paid, for its kind says which way it goes",
+        "lines.1.paidAmount",
+        "-14.40",
+      ],
+      ["a negative total", "payment.amount", "-1.00"],
+      ["an unknown kind of document", "lines.0.document.kind", "order"],
+      ["an unknown reason of a deduction", "lines.0.deductions.0.reason", "why not"],
+      ["a deduction without its amount", "lines.0.deductions.0.amount", undefined],
+      ["an unknown method", "payment.method", "cash"],
+      ["an IBAN in lower case", "payment.payeeIban", "fr0000000000000000000000000"],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("remittanceAdvice", edit("remittanceAdvice", path, value))).toBe(false);
+    });
+  });
+
+  describe("party information", () => {
+    it("asks for the action of each line in a list of changes, and only there", () => {
+      const changes = edit("partyInformation", "listKind", "changes") as { lines: object[] };
+      expect(validate("partyInformation", changes)).toBe(false);
+      const unknown = changes.lines.map((line) => ({ ...line, action: "deleted" }));
+      expect(validate("partyInformation", { ...changes, lines: unknown })).toBe(false);
+      const lines = changes.lines.map((line) => ({ ...line, action: "changed" }));
+      expect(validate("partyInformation", { ...changes, lines })).toBe(true);
+      expect(validate("partyInformation", { ...changes, lines, listKind: "full" })).toBe(false);
+    });
+    it.each([
+      ["a line without its party", "lines.0.party", undefined],
+      ["an unknown role", "lines.0.role", "notify"],
+      ["an unknown purpose of a contact", "lines.0.contacts.0.purpose", "sales"],
+      ["a contact that says nothing", "lines.0.contacts.0", {}],
+      ["a parent that is not a GLN", "lines.1.parentGln", "RETAIL"],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("partyInformation", edit("partyInformation", path, value))).toBe(false);
     });
   });
 

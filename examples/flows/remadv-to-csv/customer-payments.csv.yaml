@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP customer payments, three row types in one file
+description: >-
+  The payments customers announce, as a fictitious ERP imports them: one H row per payment, then
+  one L row per invoice or credit note it settles and one D row per deduction, with the number of
+  its line. French conventions: semicolons, a decimal comma, UTF-8 with a byte order mark, CRLF.
+  The amounts of a credit note are positive: its kind says that they are taken off the payment.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: customer-payments.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: REMITTANCE_NO, field: header.remittanceNumber, required: true }
+          - { name: ISSUE_DATE, field: header.issueDate, required: true }
+          - { name: PAYER_GLN, field: header.payerGln, required: true }
+          - { name: PAYEE_GLN, field: header.payeeGln, required: true }
+          - { name: PAYMENT_DATE, field: header.paymentDate, required: true }
+          - { name: METHOD, field: header.method }
+          - { name: PAYMENT_REF, field: header.paymentReference }
+          - { name: PAYEE_IBAN, field: header.payeeIban }
+          - { name: CURRENCY, field: header.currency, required: true }
+          - { name: AMOUNT, field: header.amount, type: decimal, scale: 2, required: true }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: KIND, field: kind, required: true }
+          - { name: DOCUMENT_NO, field: documentNumber, required: true }
+          - { name: DOCUMENT_DATE, field: documentDate }
+          - { name: DUE, field: due, type: decimal, scale: 2 }
+          - { name: PAID, field: paid, type: decimal, scale: 2, required: true }
+      - name: deduction
+        source: deductions
+        columns:
+          - { name: RECORD, value: D }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: REASON, field: reason, required: true }
+          - { name: AMOUNT, field: amount, type: decimal, scale: 2, required: true }
+          - { name: NOTE, field: note }

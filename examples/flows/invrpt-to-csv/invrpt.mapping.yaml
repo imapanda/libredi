@@ -1,0 +1,196 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Retailer stock reports (EDIFACT INVRPT D.96A) to canonical inventory report
+description: >-
+  Reads the INVRPT a fictitious retailer sends about the stock it holds and builds the canonical
+  inventory report: who reports to whom, the date of the stock, and per product and location the
+  quantity in each state, with its batch and expiry date. The retailer gives the location with the
+  product: a location given with a quantity is refused. Refused too: a stock by package, a movement
+  or a status given with a quantity, which is then not what is there, a quantity given twice in one
+  state and batch, a line number given twice, a serial number or a range of batches.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: INVRPT
+    version: D.96A
+  canonical:
+    documentType: inventoryReport
+    schemaVersion: 1
+lookups:
+  documentFunctions:
+    "1": cancellation
+    "5": replacement
+    "9": original
+  # Several qualifiers say the same thing: the retailer changed its system once.
+  stockKinds:
+    "145": onHand
+    "17": onHand
+    "60": available
+    "66": reserved
+    "27": blocked
+    "89": blocked
+    "124": damaged
+    "198": inTransit
+    "57": inTransit
+    "73": onOrder
+    "97": minimum
+    "98": maximum
+fields:
+  documentType:
+    expression: '"inventoryReport"'
+  schemaVersion:
+    expression: "1"
+  documentFunction:
+    expression: >-
+      $lookup($lookups.documentFunctions, BGM.e3) ?? $error("unknown message function " & BGM.e3)
+  documentNumber:
+    expression: >-
+      $count($keys(SG9.LIN{e1: true})) < $count(SG9.LIN)
+        ? $error("a line of the report " & BGM.e2 & " has no number, or is given more than once")
+        : $exists(SG6)
+          ? $error("the report " & BGM.e2 & " gives the stock by package (CPS), which this mapping does not read")
+          : $exists(SG9.DTM)
+            ? $error("the report " & BGM.e2 & " gives a date for a line and not for its quantity, which this mapping does not read: DTM " & SG9.DTM[0].e1.c1)
+            : $exists((SG2.NAD)[$not(e1 in ["GY", "MR", "SU", "BY"])])
+              ? $error("the report " & BGM.e2 & " gives a party that this mapping does not read, a warehouse perhaps: NAD " & (SG2.NAD)[$not(e1 in ["GY", "MR", "SU", "BY"])][0].e1)
+              : BGM.e2
+  issueDate:
+    expression: >-
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "366"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
+  stockDate:
+    expression: >-
+      DTM.e1[c1 = "366"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the date of the stock is in format " & c3 & ", and this partner sends 102"))
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 2005, date qualifier (366 inventory report date)
+  parties:
+    fields:
+      reporter:
+        fields:
+          gln:
+            expression: >-
+              (
+                $other := (SG2.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG2.NAD[e1 = "GY"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
+      recipient:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "MR"].e2.c1' }
+      supplier:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
+      buyer:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
+  lines:
+    forEach: SG9
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
+          description: { expression: 'IMD[e1 = "F"].e3.c4' }
+      location:
+        fields:
+          gln:
+            expression: >-
+              $exists([SG11.LOC, SG11.SG12][0])
+                ? $error("line " & LIN.e1 & " gives a location with a quantity: not supported")
+                : $exists(LOC[$not(e1 = "14" and $exists(e2.c1))]) or $count(LOC) > 1
+                  ? $error("line " & LIN.e1 & " gives several locations, or one that this mapping does not read (LOC " & $join(LOC.e1, ", ") & ")")
+                  : $exists(LOC) and $not(LOC.e2.c3 = "9")
+                    ? $error("line " & LIN.e1 & " is at " & LOC.e2.c1 & ", which is not a GLN (its agency is " & (LOC.e2.c3 ?? "not given") & ", and not 9)")
+                    : LOC.e2.c1
+      quantities:
+        forEach: >-
+          (
+            $line := "line " & LIN.e1;
+            $exists([SG11.INV, SG11.STS][0])
+              ? $error($line & " gives a movement or a status of the stock (INV, STS), which this mapping does not read")
+              : $count($distinct(SG11.$join([$lookup($lookups.stockKinds, QTY.e1.c1) ?? QTY.e1.c1, GIN[0].e2.c1 ?? "", DTM[0].e1.c2 ?? ""], "/"))) < $count(SG11)
+                ? $error($line & " gives the same state of the stock more than once")
+                : SG11
+          )
+        fields:
+          kind:
+            expression: >-
+              $lookup($lookups.stockKinds, QTY.e1.c1)
+              ?? $error("unknown state of the stock: quantity qualifier " & QTY.e1.c1)
+            specRef:
+              source: UN/EDIFACT D.96A
+              location: Data element 6063, quantity qualifier
+          quantity:
+            fields:
+              value: { expression: QTY.e1.c2 }
+              unit: { expression: QTY.e1.c3 }
+          batchNumber:
+            expression: >-
+              $count(GIN) > 1 or $exists(GIN[$not(e1 = "BX") or $exists([e2.c2, e3, e4, e5, e6][0])])
+                ? $error("a quantity is given for several batches, or for other numbers than that of a batch (GIN " & $join($distinct(GIN.e1), ", ") & ")")
+                : GIN.e2.c1
+          expiryDate:
+            expression: >-
+              (
+                $unread := DTM.e1[$not(c1 = "36")];
+                $exists($unread)
+                  ? $error("a quantity is given with a date that this mapping does not read: DTM " & $unread[0].c1)
+                  : DTM.e1.(c3 = "102"
+                    ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                    : $error("an expiry date is in format " & c3 & ", and this partner sends 102"))
+              )
+fixtures:
+  - name: a product on hand in a batch, and on order
+    input:
+      BGM: { e1: { c1: "35" }, e2: INV-0001, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301031", c3: "102" } }
+        - { e1: { c1: "366", c2: "20301030", c3: "102" } }
+      SG2:
+        - NAD: { e1: GY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } }
+      SG9:
+        - LIN: { e1: "1", e3: { c1: "9520000010034", c2: EN } }
+          LOC: [{ e1: "14", e2: { c1: "9520000000028", c3: "9" } }]
+          SG11:
+            - QTY: { e1: { c1: "145", c2: "40", c3: PCE } }
+              GIN: [{ e1: BX, e2: { c1: LOT-0001 } }]
+              DTM: [{ e1: { c1: "36", c2: "20310630", c3: "102" } }]
+            - QTY: { e1: { c1: "73", c2: "24", c3: PCE } }
+    expected:
+      documentType: inventoryReport
+      schemaVersion: 1
+      documentFunction: original
+      documentNumber: INV-0001
+      issueDate: "2030-10-31"
+      stockDate: "2030-10-30"
+      parties: { reporter: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034" }
+          location: { gln: "9520000000028" }
+          quantities:
+            - kind: onHand
+              quantity: { value: "40", unit: PCE }
+              batchNumber: LOT-0001
+              expiryDate: "2031-06-30"
+            - { kind: onOrder, quantity: { value: "24", unit: PCE } }

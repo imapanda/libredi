@@ -1,0 +1,28 @@
+# A reference flow: the price lists the ERP exports for a customer, as CSV, to the PRICAT messages
+# a fictitious retailer reads. Run it with
+#   libredi convert examples/flows/csv-to-pricat/fixtures/cat-2030-21.csv \
+#     --flow examples/flows/csv-to-pricat/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000962
+formatVersion: 1
+name: ERP price lists to the retailer
+description: >-
+  Reads the sales prices file of the ERP, turns each price list into a canonical price catalogue
+  (an ERP mapping), then into a PRICAT D.96A message (the retailer's mapping), in one interchange.
+mappings:
+  - sales-prices.mapping.yaml
+  - pricat.mapping.yaml
+format: sales-prices.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000011", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: a full price list of two products, and a list of changes
+    input:
+      sales-prices.csv: fixtures/cat-2030-21.csv
+    reference: IC000962
+    preparedAt: "2030-11-15T08:00"
+    expected: fixtures/cat-2030-21.edi

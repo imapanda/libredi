@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/price-catalogue.schema.json",
+  "title": "PriceCatalogue",
+  "description": "The products a supplier sells to a buyer, with their prices and ordering conditions (canonical document, version 1). `catalogueKind` says whether it replaces what the buyer knew (`full`) or only says what changes (`changes`).",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "priceCatalogue" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "catalogueKind": {
+      "description": "`full` replaces every price and product the buyer knew, `changes` says what changes and nothing else.",
+      "enum": ["full", "changes"]
+    },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "validFrom": { "$ref": "common.schema.json#/$defs/date" },
+    "validTo": { "$ref": "common.schema.json#/$defs/date" },
+    "currency": { "$ref": "common.schema.json#/$defs/currency" },
+    "parties": {
+      "description": "`buyer` is absent from a catalogue that is the same for every buyer.",
+      "type": "object",
+      "properties": {
+        "supplier": { "$ref": "common.schema.json#/$defs/party" },
+        "buyer": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["supplier"],
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Other documents this one is about, such as the contract.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "The products, one line each.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
+  },
+  "required": [
+    "documentType",
+    "schemaVersion",
+    "catalogueKind",
+    "documentNumber",
+    "issueDate",
+    "currency",
+    "parties",
+    "lines"
+  ],
+  "if": { "properties": { "catalogueKind": { "const": "changes" } } },
+  "then": {
+    "properties": {
+      "lines": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": { "action": {} },
+          "required": ["action"]
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "lines": {
+        "type": "array",
+        "items": { "type": "object", "properties": { "action": false } }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "CatalogueLine",
+      "description": "A product. `action` says what happens to it in a catalogue of changes (`withdrawn`: no longer sold) and is absent from a full one. `validFrom` and `validTo` are those of the product when they differ from the catalogue's.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "action": {
+          "description": "What happens to the product, in a catalogue of changes only.",
+          "enum": ["added", "changed", "withdrawn", "unchanged"]
+        },
+        "product": { "$ref": "common.schema.json#/$defs/product" },
+        "brand": { "$ref": "common.schema.json#/$defs/text" },
+        "validFrom": { "$ref": "common.schema.json#/$defs/date" },
+        "validTo": { "$ref": "common.schema.json#/$defs/date" },
+        "prices": {
+          "description": "The prices of the product: one for each kind, quantity and period.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/price" }
+        },
+        "tax": { "$ref": "common.schema.json#/$defs/tax" },
+        "ordering": {
+          "title": "OrderingConditions",
+          "description": "How the product is ordered: the least quantity of an order, and how many consumer units one ordered unit holds.",
+          "type": "object",
+          "properties": {
+            "minimumQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+            "unitsPerPackage": { "$ref": "common.schema.json#/$defs/unsignedQuantity" }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        },
+        "countryOfOrigin": { "$ref": "common.schema.json#/$defs/country" },
+        "netWeight": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "grossWeight": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "product"],
+      "additionalProperties": false
+    },
+    "price": {
+      "title": "CataloguePrice",
+      "description": "A price of `basisQuantity` units (one when absent) in the currency of the catalogue: `net` is what the buyer pays before tax, `gross` the price before its discounts, `promotional` a net price for a time, `suggestedRetail` the price advised to the consumer, tax included. `minimumQuantity` is the quantity from which it applies.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What the price is: net, gross, promotional, or advised to the consumer.",
+          "enum": ["net", "gross", "promotional", "suggestedRetail"]
+        },
+        "amount": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
+        "basisQuantity": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
+        "unit": { "$ref": "common.schema.json#/$defs/unit" },
+        "minimumQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "validFrom": { "$ref": "common.schema.json#/$defs/date" },
+        "validTo": { "$ref": "common.schema.json#/$defs/date" }
+      },
+      "required": ["kind", "amount"],
+      "additionalProperties": false
+    }
+  }
+}

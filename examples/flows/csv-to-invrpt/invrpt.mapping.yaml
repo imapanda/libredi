@@ -1,0 +1,152 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical inventory report to the supplier's INVRPT (EDIFACT D.96A)
+description: >-
+  Writes the stock report that a fictitious supplier reads: its number and dates, who reports to
+  whom, then per product and location the quantity in each state, with its batch and expiry date.
+  INVRPT D.96A has no free text, so a report with notes is refused rather than sent without them;
+  so are references, which this supplier does not use, a party or a location without a GLN, and a
+  product without a number. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: INVRPT
+    version: D.96A
+  canonical:
+    documentType: inventoryReport
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    original: "9"
+    replacement: "5"
+    cancellation: "1"
+  quantityQualifiers:
+    onHand: "145"
+    available: "60"
+    reserved: "66"
+    blocked: "27"
+    damaged: "124"
+    inTransit: "198"
+    onOrder: "73"
+    minimum: "97"
+    maximum: "98"
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"35"' }
+      e2:
+        expression: >-
+          $exists([notes, lines.notes, references][0])
+            ? $error("report " & documentNumber & " has notes or references, which this INVRPT has no place for")
+            : documentNumber
+      e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        {"e1": {"c1": "366", "c2": $replace($substring(stockDate, 0, 10), "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  SG2:
+    forEach: >-
+      [
+        {"qualifier": "GY", "party": parties.reporter},
+        {"qualifier": "MR", "party": parties.recipient},
+        {"qualifier": "SU", "party": parties.supplier},
+        {"qualifier": "BY", "party": parties.buyer}
+      ][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
+  SG9:
+    forEach: lines
+    fields:
+      LIN:
+        fields:
+          e1: { expression: $string(lineNumber) }
+          e3:
+            fields:
+              c1:
+                expression: >-
+                  $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                    ? product.gtin
+                    : $error("line " & lineNumber & " gives no number of its product")
+              c2: { expression: 'product.gtin ? "EN"' }
+      PIA:
+        expression: >-
+          ($ids := [
+            product.supplierItemId ? {"c1": product.supplierItemId, "c2": "SA"},
+            product.buyerItemId ? {"c1": product.buyerItemId, "c2": "IN"}
+          ];
+          $count($ids) > 0 ? [{"e1": "1", "e2": $ids[0], "e3": $ids[1]}])
+      IMD:
+        expression: 'product.description ? [{"e1": "F", "e3": {"c4": product.description}}]'
+      LOC:
+        expression: >-
+          location
+            ? [{"e1": "14", "e2": {
+                "c1": location.gln ?? $error("line " & lineNumber & " is at a location without a GLN"),
+                "c3": "9"
+              }}]
+      SG11:
+        forEach: quantities
+        fields:
+          QTY:
+            fields:
+              e1:
+                fields:
+                  c1: { expression: "$lookup($lookups.quantityQualifiers, kind)" }
+                  c2: { expression: quantity.value }
+                  c3: { expression: quantity.unit }
+          GIN:
+            expression: 'batchNumber ? [{"e1": "BX", "e2": {"c1": batchNumber}}]'
+          DTM:
+            expression: 'expiryDate ? [{"e1": {"c1": "36", "c2": $replace(expiryDate, "-", ""), "c3": "102"}}]'
+fixtures:
+  - name: a product on hand in a batch, and on order
+    input:
+      documentType: inventoryReport
+      schemaVersion: 1
+      documentNumber: INV-0101
+      issueDate: "2030-10-31"
+      stockDate: "2030-10-30"
+      parties:
+        reporter: { gln: "9520000000011" }
+        recipient: { gln: "9520000000035" }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034", supplierItemId: SUP-003 }
+          location: { gln: "9520000000028" }
+          quantities:
+            - kind: onHand
+              quantity: { value: "40", unit: PCE }
+              batchNumber: LOT-0001
+              expiryDate: "2031-06-30"
+            - { kind: onOrder, quantity: { value: "24", unit: PCE } }
+    expected:
+      BGM: { e1: { c1: "35" }, e2: INV-0101, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301031", c3: "102" } }
+        - { e1: { c1: "366", c2: "20301030", c3: "102" } }
+      SG2:
+        - { NAD: { e1: GY, e2: { c1: "9520000000011", c3: "9" } } }
+        - { NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } } }
+      SG9:
+        - LIN: { e1: "1", e3: { c1: "9520000010034", c2: EN } }
+          PIA: [{ e1: "1", e2: { c1: SUP-003, c2: SA } }]
+          LOC: [{ e1: "14", e2: { c1: "9520000000028", c3: "9" } }]
+          SG11:
+            - QTY: { e1: { c1: "145", c2: "40", c3: PCE } }
+              GIN: [{ e1: BX, e2: { c1: LOT-0001 } }]
+              DTM: [{ e1: { c1: "36", c2: "20310630", c3: "102" } }]
+            - { QTY: { e1: { c1: "73", c2: "24", c3: PCE } } }

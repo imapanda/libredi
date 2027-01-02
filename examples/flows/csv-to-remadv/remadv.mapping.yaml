@@ -1,0 +1,177 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical remittance advice to the supplier's REMADV (EDIFACT D.96A)
+description: >-
+  Writes the remittance advice that a fictitious supplier reads: the payment with its date, its
+  means, its reference and the account it goes to, then one group per document with the amount due,
+  the amount paid and the deductions with their reason, and the total. The documents have no number
+  of their own in REMADV: they keep their order. Refused: a note longer than the 70 characters of
+  one line of FTX, a note on a document, references, a party without a GLN, and a means of payment
+  without an agreed code. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: REMADV
+    version: D.96A
+  canonical:
+    documentType: remittanceAdvice
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    original: "9"
+    replacement: "5"
+    cancellation: "1"
+  paymentMeans:
+    creditTransfer: "30"
+    directDebit: "31"
+    cheque: "20"
+  documentCodes:
+    invoice: "380"
+    creditNote: "381"
+    debitNote: "383"
+  reasonCodes:
+    discount: "39"
+    shortDelivery: "4"
+    damagedGoods: "3"
+    returnedGoods: "35"
+    priceDifference: "5"
+    invoiceError: "9"
+    lateDelivery: "33"
+    bankCharges: "11"
+    offset: "60"
+    other: ZZZ
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"481"' }
+      e2:
+        expression: >-
+          $exists([lines.notes, references][0])
+            ? $error("remittance advice " & documentNumber & " has references or a note on a document, and no place is agreed for them")
+            : documentNumber
+      e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        {"e1": {"c1": "138", "c2": $replace(payment.date, "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  RFF:
+    expression: 'payment.reference ? [{"e1": {"c1": "PQ", "c2": payment.reference}}]'
+  FII:
+    expression: 'payment.payeeIban ? [{"e1": "PE", "e2": {"c1": payment.payeeIban}}]'
+  PAI:
+    expression: >-
+      payment.method
+        ? {"e1": {"c3": $lookup($lookups.paymentMeans, payment.method)
+            ?? $error("no code agreed for the means of payment " & payment.method)}}
+  FTX:
+    forEach: notes
+    fields:
+      e1: { expression: '"AAI"' }
+      e4:
+        fields:
+          c1:
+            expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+  SG1:
+    forEach: '[{"qualifier": "PR", "party": parties.payer}, {"qualifier": "PE", "party": parties.payee}]'
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
+  SG3:
+    expression: '[{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "11"}}}]'
+  SG4:
+    forEach: lines
+    fields:
+      DOC:
+        fields:
+          e1:
+            fields:
+              c1: { expression: "$lookup($lookups.documentCodes, document.kind)" }
+          e2:
+            fields:
+              c1: { expression: document.number }
+      MOA:
+        expression: >-
+          [
+            dueAmount ? {"e1": {"c1": "9", "c2": dueAmount}},
+            {"e1": {"c1": "12", "c2": paidAmount}}
+          ]
+      DTM:
+        expression: 'document.date ? [{"e1": {"c1": "171", "c2": $replace(document.date, "-", ""), "c3": "102"}}]'
+      SG6:
+        forEach: deductions
+        fields:
+          AJT:
+            fields:
+              e1: { expression: "$lookup($lookups.reasonCodes, reason)" }
+          MOA:
+            fields:
+              e1:
+                fields:
+                  c1: { expression: '"165"' }
+                  c2: { expression: amount }
+          FTX:
+            expression: >-
+              note
+                ? [{"e1": "AAI", "e4": {"c1":
+                    $length(note) > 70 ? $error("a note is longer than 70 characters: " & note) : note}}]
+  UNS:
+    fields:
+      e1: { expression: '"S"' }
+  MOA:
+    expression: '[{"e1": {"c1": "12", "c2": payment.amount}}]'
+fixtures:
+  - name: an invoice paid less a deduction, and a credit note
+    input:
+      documentType: remittanceAdvice
+      schemaVersion: 1
+      documentNumber: REM-0101
+      issueDate: "2030-11-24"
+      currency: EUR
+      parties:
+        payer: { gln: "9520000000011" }
+        payee: { gln: "9520000000035" }
+      payment: { date: "2030-11-25", amount: "135.96", method: creditTransfer }
+      lines:
+        - lineNumber: 1
+          document: { kind: invoice, number: INV-2030-0001, date: "2030-10-25" }
+          dueAmount: "162.36"
+          paidAmount: "150.36"
+          deductions: [{ reason: damagedGoods, amount: "12.00", note: ONE CARTON CRUSHED }]
+        - lineNumber: 2
+          document: { kind: creditNote, number: CN-2030-0001 }
+          paidAmount: "14.40"
+    expected:
+      BGM: { e1: { c1: "481" }, e2: REM-0101, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301124", c3: "102" } }
+        - { e1: { c1: "138", c2: "20301125", c3: "102" } }
+      PAI: { e1: { c3: "30" } }
+      SG1:
+        - { NAD: { e1: PR, e2: { c1: "9520000000011", c3: "9" } } }
+        - { NAD: { e1: PE, e2: { c1: "9520000000035", c3: "9" } } }
+      SG3: [{ CUX: { e1: { c1: "2", c2: EUR, c3: "11" } } }]
+      SG4:
+        - DOC: { e1: { c1: "380" }, e2: { c1: INV-2030-0001 } }
+          MOA: [{ e1: { c1: "9", c2: "162.36" } }, { e1: { c1: "12", c2: "150.36" } }]
+          DTM: [{ e1: { c1: "171", c2: "20301025", c3: "102" } }]
+          SG6:
+            - AJT: { e1: "3" }
+              MOA: { e1: { c1: "165", c2: "12.00" } }
+              FTX: [{ e1: AAI, e4: { c1: ONE CARTON CRUSHED } }]
+        - DOC: { e1: { c1: "381" }, e2: { c1: CN-2030-0001 } }
+          MOA: [{ e1: { c1: "12", c2: "14.40" } }]
+      UNS: { e1: S }
+      MOA: [{ e1: { c1: "12", c2: "135.96" } }]

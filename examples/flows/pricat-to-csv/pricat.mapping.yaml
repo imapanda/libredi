@@ -1,0 +1,323 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Supplier price catalogues (EDIFACT PRICAT D.96A) to canonical price catalogue
+description: >-
+  Reads the PRICAT a fictitious supplier sends, whole or with what changes only, and builds the
+  canonical price catalogue: its validity, the parties, and per product its identifiers, its
+  ordering conditions, its weights, its VAT and its prices. The supplier sends one product group
+  (PGI) with no meaning of its own, so the groups are not kept: a catalogue with several gives the
+  lines of all of them, as long as no line number comes back. Refused: a line of a catalogue of
+  changes without its action, a line without a price unless it is withdrawn or unchanged, a price
+  whose type is not one of the lookup table or that ends at a quantity, and what would change the
+  prices without being read: an allowance or a charge, a price, a tax or a date of a whole group, a second
+  currency, another tax than VAT, a quantity or a date with another qualifier.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: PRICAT
+    version: D.96A
+  canonical:
+    documentType: priceCatalogue
+    schemaVersion: 1
+lookups:
+  catalogueKinds:
+    "4": changes
+    "5": full
+    "9": full
+  lineActions:
+    "1": added
+    "2": withdrawn
+    "3": changed
+    "4": unchanged
+  referenceTypes:
+    CT: contract
+  # The price qualifier, and the type qualifier where the supplier gives one.
+  priceKinds:
+    AAA: net
+    "AAA:NTP": net
+    "AAA:PRP": promotional
+    AAB: gross
+    "AAB:GRP": gross
+    "AAE:SRP": suggestedRetail
+  taxCategories:
+    S: standard
+    Z: zero
+    E: exempt
+fields:
+  documentType:
+    expression: '"priceCatalogue"'
+  schemaVersion:
+    expression: "1"
+  catalogueKind:
+    expression: >-
+      $lookup($lookups.catalogueKinds, BGM.e3)
+      ?? $error("the message function " & BGM.e3 & " says neither a full catalogue (9, 5) nor changes (4)")
+    note: A catalogue that replaces the one before (5) is a full one too.
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1225, message function (4 change, 5 replace, 9 original)
+  documentNumber:
+    expression: >-
+      $count($keys(SG16.SG33.LIN{e1: true})) < $count(SG16.SG33.LIN)
+        ? $error("a line of the catalogue " & BGM.e2 & " has no number, or is given more than once")
+        : $exists([SG10, SG16.DTM, SG16.QTY, SG16.SG17, SG16.SG18, SG16.SG19, SG16.SG20, SG16.SG33.SG36, SG16.SG33.SG38][0])
+          ? $error("the catalogue " & BGM.e2 & " gives an allowance, a charge or a second currency, or a price, a tax, a date or a quantity for a whole group of lines, which this mapping does not read: the prices would be wrong")
+          : BGM.e2
+  issueDate:
+    expression: >-
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "157", "36"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
+  validFrom:
+    expression: >-
+      DTM.e1[c1 = "157"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+  validTo:
+    expression: >-
+      DTM.e1[c1 = "36"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the end of the validity is in format " & c3 & ", and this partner sends 102"))
+  currency:
+    expression: >-
+      $count(SG6) > 1 or $exists(SG6.CUX.e2)
+        ? $error("the catalogue gives several currencies, and this mapping reads one")
+        : SG6.CUX.e1[c1 = "2"].c2 ?? $error("the catalogue gives no currency")
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln:
+            expression: >-
+              (
+                $other := (SG2.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG2.NAD[e1 = "SU"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
+      buyer:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
+  references:
+    forEach: SG1.RFF
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'
+      value:
+        expression: e1.c2
+  notes:
+    expression: 'FTX.$join(e4.*, " ")[]'
+  lines:
+    forEach: SG16.SG33
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      action:
+        expression: >-
+          $root.BGM.e3 = "4"
+            ? $lookup($lookups.lineActions, LIN.e2)
+              ?? $error("line " & LIN.e1 & " does not say what changes, or not with an action this partner uses: " & LIN.e2)
+            : LIN.e2 = "2"
+              ? $error("line " & LIN.e1 & " is withdrawn in a full catalogue: a product leaves it by not being in it")
+        note: In a full catalogue, another action than 2 only says that the product is there.
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
+          description: { expression: 'IMD[e1 = "F"].e3.c4' }
+      validFrom:
+        expression: >-
+          (
+            $unread := $append(DTM, SG37.DTM).e1[$not(c1 in ["157", "36"])];
+            $exists($unread)
+              ? $error("line " & LIN.e1 & " gives a date that this mapping does not read: DTM " & $unread[0].c1)
+              : DTM.e1[c1 = "157"].(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          )
+        note: The dates of the line's prices are checked here too, once for all of them.
+      validTo:
+        expression: >-
+          DTM.e1[c1 = "36"].(c3 = "102"
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the end of the validity is in format " & c3 & ", and this partner sends 102"))
+      prices:
+        forEach: >-
+          (
+            $line := "line " & LIN.e1;
+            $not($exists(SG37)) and $not($root.BGM.e3 = "4" and LIN.e2 in ["2", "4"])
+              ? $error($line & " has no price")
+              : $exists([SG37.CUX, SG37.APR, SG37.PCD][0])
+                ? $error($line & " has a price with a currency, a multiplier or a percentage of its own, which this mapping does not read")
+                : $exists((SG37.RNG)[$not(e1 = "4") or $exists(e2.c3)])
+                  ? $error($line & " has a price that ends at a quantity, and this mapping reads from which one it applies")
+                  : $count($distinct(SG37.$join([$lookup($lookups.priceKinds, $join([PRI.e1.c1, PRI.e1.c4], ":")), RNG.e2.c2 ?? "", DTM.e1.(c1 & c2)], "/"))) < $count(SG37)
+                    ? $error($line & " has two prices of one type for the same quantity and dates")
+                    : SG37
+          )
+        fields:
+          kind:
+            expression: >-
+              ($key := $join([PRI.e1.c1, PRI.e1.c3 ? "type " & PRI.e1.c3, PRI.e1.c4], ":");
+              $lookup($lookups.priceKinds, $key) ?? $error("unknown price type " & $key))
+            specRef:
+              source: UN/EDIFACT D.96A
+              location: Segment PRI, data elements 5125 (price) and 5387 (price type)
+          amount: { expression: PRI.e1.c2 }
+          basisQuantity: { expression: PRI.e1.c5 }
+          unit: { expression: PRI.e1.c6 }
+          minimumQuantity:
+            fields:
+              value: { expression: 'RNG[e1 = "4"].e2.c2' }
+              unit: { expression: 'RNG[e1 = "4"].e2.c1' }
+          validFrom:
+            expression: >-
+              DTM.e1[c1 = "157"].(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          validTo:
+            expression: >-
+              DTM.e1[c1 = "36"].(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the end of the validity is in format " & c3 & ", and this partner sends 102"))
+      tax:
+        fields:
+          category:
+            expression: >-
+              ($vat := SG35.TAX[e2.c1 = "VAT"];
+              $count(SG35) > $count($vat)
+                ? $error("line " & LIN.e1 & " has a tax that is not VAT, which this mapping does not read")
+                : $exists($vat)
+                  ? $lookup($lookups.taxCategories, $vat.e6) ?? $error("line " & LIN.e1 & ": unknown tax category " & $vat.e6))
+          rate:
+            expression: 'SG35.TAX[e2.c1 = "VAT"].e5.c4.$string($number($replace($, ",", ".")))'
+            note: >-
+              The rate is a text in D.96A, so it comes as the supplier wrote it ("5,5", "20."): the
+              reader gives the form of a decimal to numbers only.
+      ordering:
+        fields:
+          minimumQuantity:
+            fields:
+              value:
+                expression: >-
+                  (
+                    $unread := QTY.e1[$not(c1 in ["53", "59"])];
+                    $exists($unread)
+                      ? $error("line " & LIN.e1 & " gives a quantity that this mapping does not read: QTY " & $unread[0].c1)
+                      : $count($distinct(QTY.e1.c1)) < $count(QTY)
+                        ? $error("line " & LIN.e1 & " gives the same quantity more than once")
+                        : QTY.e1[c1 = "53"].c2
+                  )
+              unit: { expression: 'QTY.e1[c1 = "53"].c3' }
+          unitsPerPackage:
+            fields:
+              value: { expression: 'QTY.e1[c1 = "59"].c2' }
+              unit: { expression: 'QTY.e1[c1 = "59"].c3' }
+      countryOfOrigin: { expression: ALI.e1 }
+      netWeight:
+        fields:
+          value: { expression: 'MEA[e2.c1 = "N"].e3.c2' }
+          unit: { expression: 'MEA[e2.c1 = "N"].e3.c1' }
+      grossWeight:
+        fields:
+          value: { expression: 'MEA[e2.c1 = "G"].e3.c2' }
+          unit: { expression: 'MEA[e2.c1 = "G"].e3.c1' }
+      notes:
+        expression: 'FTX.$join(e4.*, " ")[]'
+fixtures:
+  - name: a product with a net price, a price by quantity and a promotion
+    input:
+      BGM: { e1: { c1: "9" }, e2: CAT-2030-11, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301015", c3: "102" } }
+        - { e1: { c1: "157", c2: "20301101", c3: "102" } }
+      SG2:
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+      SG6:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "8" } }
+      SG16:
+        - PGI: { e1: "9" }
+          SG33:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              PIA: [{ e1: "1", e2: { c1: SUP-001, c2: SA }, e3: { c1: BUY-001, c2: IN } }]
+              IMD: [{ e1: F, e3: { c4: SAMPLE BISCUITS 200G } }]
+              MEA: [{ e1: PD, e2: { c1: G }, e3: { c1: KGM, c2: "0.23" } }]
+              QTY:
+                - { e1: { c1: "53", c2: "12", c3: PCE } }
+                - { e1: { c1: "59", c2: "12", c3: PCE } }
+              ALI: [{ e1: FR }]
+              SG35:
+                - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "5,5" }, e6: S }
+              SG37:
+                - PRI: { e1: { c1: AAA, c2: "1.00" } }
+                - PRI: { e1: { c1: AAA, c2: "0.95" } }
+                  RNG: { e1: "4", e2: { c1: PCE, c2: "120" } }
+                - PRI: { e1: { c1: AAA, c2: "0.80", c4: PRP } }
+                  DTM:
+                    - { e1: { c1: "157", c2: "20301201", c3: "102" } }
+                    - { e1: { c1: "36", c2: "20301231", c3: "102" } }
+    expected:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: full
+      documentNumber: CAT-2030-11
+      issueDate: "2030-10-15"
+      validFrom: "2030-11-01"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" }, buyer: { gln: "9520000000011" } }
+      lines:
+        - lineNumber: 1
+          product:
+            gtin: "9520000010010"
+            supplierItemId: SUP-001
+            buyerItemId: BUY-001
+            description: SAMPLE BISCUITS 200G
+          prices:
+            - { kind: net, amount: "1.00" }
+            - { kind: net, amount: "0.95", minimumQuantity: { value: "120", unit: PCE } }
+            - { kind: promotional, amount: "0.80", validFrom: "2030-12-01", validTo: "2030-12-31" }
+          tax: { category: standard, rate: "5.5" }
+          ordering:
+            minimumQuantity: { value: "12", unit: PCE }
+            unitsPerPackage: { value: "12", unit: PCE }
+          countryOfOrigin: FR
+          grossWeight: { value: "0.23", unit: KGM }
+  - name: a product withdrawn in a catalogue of changes
+    input:
+      BGM: { e1: { c1: "9" }, e2: CAT-2030-12, e3: "4" }
+      DTM: [{ e1: { c1: "137", c2: "20301115", c3: "102" } }]
+      SG2:
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG6:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "8" } }
+      SG16:
+        - PGI: { e1: "9" }
+          SG33:
+            - LIN: { e1: "1", e2: "2", e3: { c1: "9520000010034", c2: EN } }
+              DTM: [{ e1: { c1: "36", c2: "20301130", c3: "102" } }]
+    expected:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: changes
+      documentNumber: CAT-2030-12
+      issueDate: "2030-11-15"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          action: withdrawn
+          product: { gtin: "9520000010034" }
+          validTo: "2030-11-30"

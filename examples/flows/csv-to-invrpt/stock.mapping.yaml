@@ -1,0 +1,137 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP stock (CSV) to canonical inventory report
+description: >-
+  Reads the rows of one stock report of the ERP, one per quantity, and builds the canonical
+  inventory report: the rows of a line number are the states of one product at one location.
+  Refused: rows of one line number about several products or locations, or with the same state
+  twice for one batch, and rows that do not agree on the dates or the parties of the report.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: stock
+    version: "1"
+  canonical:
+    documentType: inventoryReport
+    schemaVersion: 1
+lookups:
+  kinds:
+    ON_HAND: onHand
+    AVAILABLE: available
+    RESERVED: reserved
+    BLOCKED: blocked
+    DAMAGED: damaged
+    IN_TRANSIT: inTransit
+    ON_ORDER: onOrder
+    MINIMUM: minimum
+    MAXIMUM: maximum
+fields:
+  documentType:
+    expression: '"inventoryReport"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      $count($distinct(rows.$join([issue_date, stock_date, reporter_gln, recipient_gln], " "))) > 1
+        ? $error("the rows of report " & rows[0].report_number & " do not agree on its dates or its parties")
+        : rows[0].report_number
+  issueDate:
+    expression: rows[0].issue_date
+  stockDate:
+    expression: rows[0].stock_date
+  parties:
+    fields:
+      reporter:
+        fields:
+          gln: { expression: 'rows[0].reporter_gln' }
+      recipient:
+        fields:
+          gln: { expression: 'rows[0].recipient_gln' }
+  lines:
+    forEach: 'rows{"line " & line: {"rows": [$]}}.*'
+    note: The rows of each line number, in the order the numbers first come.
+    fields:
+      lineNumber:
+        expression: >-
+          $count($distinct(rows.$join([gtin, supplier_item, "at", location_gln], " "))) > 1
+            ? $error("the rows of line " & rows[0].line & " are about several products or locations")
+            : rows[0].line
+      product:
+        fields:
+          gtin: { expression: 'rows[0].gtin' }
+          supplierItemId: { expression: 'rows[0].supplier_item' }
+          description: { expression: 'rows[0].description' }
+      location:
+        fields:
+          gln: { expression: 'rows[0].location_gln' }
+      quantities:
+        forEach: >-
+          $count($distinct(rows.$join([state, batch ?? "", expiry_date ?? ""], "/"))) < $count(rows)
+            ? $error("line " & rows[0].line & " gives the same state of the stock more than once")
+            : rows
+        fields:
+          kind:
+            expression: '$lookup($lookups.kinds, state) ?? $error("line " & line & ": unknown state of the stock " & state)'
+          quantity:
+            fields:
+              value: { expression: quantity }
+              unit: { expression: unit }
+          batchNumber: { expression: batch }
+          expiryDate: { expression: expiry_date }
+fixtures:
+  - name: a product in two states at one location, and at another
+    input:
+      rows:
+        - report_number: INV-0101
+          issue_date: "2030-10-31"
+          stock_date: "2030-10-31"
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000028"
+          line: 1
+          gtin: "9520000010010"
+          state: ON_HAND
+          quantity: "120"
+          unit: PCE
+        - report_number: INV-0101
+          issue_date: "2030-10-31"
+          stock_date: "2030-10-31"
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000028"
+          line: 1
+          gtin: "9520000010010"
+          state: RESERVED
+          quantity: "24"
+          unit: PCE
+        - report_number: INV-0101
+          issue_date: "2030-10-31"
+          stock_date: "2030-10-31"
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000042"
+          line: 2
+          gtin: "9520000010010"
+          state: ON_HAND
+          quantity: "18"
+          unit: PCE
+    expected:
+      documentType: inventoryReport
+      schemaVersion: 1
+      documentNumber: INV-0101
+      issueDate: "2030-10-31"
+      stockDate: "2030-10-31"
+      parties: { reporter: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          location: { gln: "9520000000028" }
+          quantities:
+            - { kind: onHand, quantity: { value: "120", unit: PCE } }
+            - { kind: reserved, quantity: { value: "24", unit: PCE } }
+        - lineNumber: 2
+          product: { gtin: "9520000010010" }
+          location: { gln: "9520000000042" }
+          quantities: [{ kind: onHand, quantity: { value: "18", unit: PCE } }]

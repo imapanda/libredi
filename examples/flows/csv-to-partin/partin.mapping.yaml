@@ -1,0 +1,217 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical party information to the supplier's PARTIN (EDIFACT D.96A)
+description: >-
+  Writes the list of companies and locations that a fictitious supplier reads: its number and its
+  date, who sends it to whom, then one NAD per company or location and role, with its name, its
+  address, its numbers, its validity and its contacts. D.96A says once for the whole message
+  whether it adds, changes or removes: a list of changes with several actions is refused, and is to
+  be sent as one list per action. Refused too: a parent company, references, notes on a location
+  and a party without a GLN. The locations have no number of their own in PARTIN: they keep their
+  order. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: PARTIN
+    version: D.96A
+  canonical:
+    documentType: partyInformation
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    added: "2"
+    removed: "3"
+    changed: "4"
+  roleQualifiers:
+    buyer: BY
+    supplier: SU
+    shipTo: DP
+    shipFrom: SF
+    invoicee: IV
+    payer: PR
+    payee: PE
+    headOffice: CO
+    warehouse: WH
+    pointOfSale: SN
+  identifierQualifiers:
+    vat: VA
+    siret: XA
+  contactFunctions:
+    orders: OC
+    deliveries: DL
+    invoices: AP
+    payments: AR
+    edi: IC
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"10"' }
+      e2:
+        expression: >-
+          $exists([references, lines.notes, lines.parentGln][0])
+            ? $error("list " & documentNumber & " has references, a parent company or a note on a location, and no place is agreed for them")
+            : documentNumber
+      e3:
+        expression: >-
+          ($actions := $distinct(lines.action);
+          listKind = "full"
+            ? $exists($actions) ? $error("list " & documentNumber & " is a full one, and a line of it has an action") : "9"
+            : $count(lines.action) < $count(lines)
+              ? $error("list " & documentNumber & " is one of changes, and a line of it has no action")
+              : $count($actions) > 1
+                ? $error("list " & documentNumber & " mixes several actions (" & $join($actions, ", ") & "): send one list per action")
+                : $lookup($lookups.messageFunctions, $actions)
+                  ?? $error("list " & documentNumber & " changes nothing: no message function for " & $actions))
+  DTM:
+    expression: >-
+      [{"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}}]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  FTX:
+    forEach: notes
+    fields:
+      e1: { expression: '"AAI"' }
+      e4:
+        fields:
+          c1:
+            expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+  SG2:
+    forEach: '[{"qualifier": "MS", "party": parties.sender}, {"qualifier": "MR", "party": parties.recipient}]'
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
+  UNS:
+    fields:
+      e1: { expression: '"D"' }
+  SG4:
+    forEach: lines
+    fields:
+      NAD:
+        fields:
+          e1:
+            expression: >-
+              $lookup($lookups.roleQualifiers, role)
+              ?? $error("line " & lineNumber & ": no qualifier agreed for the role " & role)
+          e2:
+            fields:
+              c1:
+                expression: 'party.gln ?? $error("line " & lineNumber & " is about a party without a GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
+          e4:
+            fields:
+              c1: { expression: party.name }
+          e5:
+            fields:
+              c1: { expression: party.address.street }
+          e6: { expression: party.address.city }
+          e8: { expression: party.address.postalCode }
+          e9: { expression: party.address.country }
+      DTM:
+        expression: >-
+          $exists(validFrom) or $exists(validTo)
+            ? [
+                validFrom ? {"e1": {"c1": "157", "c2": $replace(validFrom, "-", ""), "c3": "102"}},
+                validTo ? {"e1": {"c1": "36", "c2": $replace(validTo, "-", ""), "c3": "102"}}
+              ]
+      SG6:
+        forEach: party.identifiers
+        fields:
+          RFF:
+            fields:
+              e1:
+                fields:
+                  c1:
+                    expression: >-
+                      $lookup($lookups.identifierQualifiers, scheme)
+                      ?? $error("no qualifier agreed for the number " & scheme & " of a party")
+                  c2: { expression: value }
+      SG7:
+        forEach: contacts
+        fields:
+          CTA:
+            fields:
+              e1:
+                expression: >-
+                  $lookup($lookups.contactFunctions, purpose)
+                  ?? $error("no code agreed for a contact whose purpose is " & (purpose ?? "not given"))
+              e2:
+                fields:
+                  c2: { expression: name }
+          COM:
+            expression: >-
+              $exists(phone) or $exists(email)
+                ? [
+                    phone ? {"e1": {"c1": phone, "c2": "TE"}},
+                    email ? {"e1": {"c1": email, "c2": "EM"}}
+                  ]
+fixtures:
+  - name: a depot added, with its contact
+    input:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: changes
+      documentNumber: PIN-0103
+      issueDate: "2030-10-01"
+      parties:
+        sender: { gln: "9520000000011" }
+        recipient: { gln: "9520000000035" }
+      lines:
+        - lineNumber: 1
+          action: added
+          role: shipTo
+          party:
+            gln: "9520000000028"
+            name: SAMPLE DEPOT NORD
+            address: { street: 2 RUE FICTIVE, city: EXEMPLEVILLE, postalCode: "00000", country: FR }
+            identifiers: [{ scheme: vat, value: FR00000000000 }]
+          validFrom: "2030-11-01"
+          contacts: [{ purpose: deliveries, name: DOCK 7, phone: "0100000000" }]
+    expected:
+      BGM: { e1: { c1: "10" }, e2: PIN-0103, e3: "2" }
+      DTM: [{ e1: { c1: "137", c2: "20301001", c3: "102" } }]
+      SG2:
+        - { NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } } }
+        - { NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } } }
+      UNS: { e1: D }
+      SG4:
+        - NAD:
+            e1: DP
+            e2: { c1: "9520000000028", c3: "9" }
+            e4: { c1: SAMPLE DEPOT NORD }
+            e5: { c1: "2 RUE FICTIVE" }
+            e6: EXEMPLEVILLE
+            e8: "00000"
+            e9: FR
+          DTM: [{ e1: { c1: "157", c2: "20301101", c3: "102" } }]
+          SG6: [{ RFF: { e1: { c1: VA, c2: FR00000000000 } } }]
+          SG7:
+            - { CTA: { e1: DL, e2: { c2: DOCK 7 } }, COM: [{ e1: { c1: "0100000000", c2: TE } }] }
+  - name: a full list of one buyer
+    input:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: full
+      documentNumber: PIN-0102
+      issueDate: "2030-10-01"
+      parties: { sender: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          role: buyer
+          party: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+    expected:
+      BGM: { e1: { c1: "10" }, e2: PIN-0102, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301001", c3: "102" } }]
+      SG2:
+        - { NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } } }
+        - { NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } } }
+      UNS: { e1: D }
+      SG4: [{ NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } } }]
