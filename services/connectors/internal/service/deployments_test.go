@@ -29,7 +29,7 @@ func TestTwoDeploymentsDoNotTakeEachOthersTurns(t *testing.T) {
 				Environment: environment, Interval: 5 * time.Minute, Name: "erp-in",
 				Deliver: func(context.Context, dropfolder.Received) error { return nil }}
 			wg.Go(func() {
-				s.every(ctx, leases, w.LeaseKey(), owner, w.Interval, w.Name, func() {}, func(ctx context.Context) ([]dropfolder.Received, error) {
+				s.every(ctx, leases, w.LeaseKey(), owner, w.Interval, func(context.Context, error) {}, func(ctx context.Context) ([]dropfolder.Received, error) {
 					got, err := w.Scan(ctx)
 					if err == nil {
 						mu.Lock()
