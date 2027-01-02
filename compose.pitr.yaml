@@ -21,6 +21,10 @@ services:
       - -c
       - max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}
       - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
+      - -c
       - archive_mode=on
       - -c
       - archive_command=bash /usr/local/lib/libredi/pitr-wal.sh archive %p %f
