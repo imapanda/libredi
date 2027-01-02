@@ -894,18 +894,19 @@ tests:
         alertname: LibrediPitrKeysReplaced
         exp_alerts: []
 
+  # 34 days before the test begins: it would take long to go through them a minute at a time.
   - name: a recovery rehearsed once, and not again for five weeks
-    interval: 1h
+    interval: 1m
     input_series:
       - series: 'libredi_pitr_up'
-        values: '1x900'
+        values: '1x1700'
       - series: 'libredi_pitr_rehearsal_last_success_timestamp_seconds'
-        values: '0x900'
+        values: '-2937600x1700'
     alert_rule_test:
-      - eval_time: 34d
+      - eval_time: 23h
         alertname: LibrediPitrNotRehearsed
         exp_alerts: []
-      - eval_time: 36d
+      - eval_time: 26h
         alertname: LibrediPitrNotRehearsed
         exp_alerts:
           - exp_labels: { severity: warning }
