@@ -542,6 +542,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			if err != nil {
 				return err
 			}
+			m.Ending, m.Sending = jobs.NoReturn, jobs.Allow
 			_, err = snd.Send(ctx, m)
 			return err
 		}

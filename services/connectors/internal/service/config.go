@@ -578,6 +578,11 @@ func (e *Endpoint) validate() error {
 			return errors.New("kind smtp needs an smtp section with recipients")
 		}
 		err = e.SMTP.Validate()
+		for _, to := range e.SMTP.To {
+			if addressErr := email.CheckAddress(to); addressErr != nil {
+				err = errors.Join(err, fmt.Errorf("smtp to %q: %w", to, addressErr))
+			}
+		}
 		if b := e.SMTP.Body; b != "" && b != BodyAttachment && b != BodyInlineText {
 			err = errors.Join(err, fmt.Errorf("smtp body must be %q or %q, got %q", BodyAttachment, BodyInlineText, b))
 		}
