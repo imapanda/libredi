@@ -190,15 +190,6 @@ interface RecordedFile {
 }
 
 /**
- * Whose job a message's is, for the queue to serve them in turn (#811): its partner, or the
- * endpoint of a file of the ERP that names none.
- */
-export const jobGroup = (message: StoredMessage): string =>
-  message.partnerId === null
-    ? `${message.environment}/endpoint/${message.endpointId ?? "none"}`
-    : `${message.environment}/${message.partnerId}`;
-
-/**
  * Receives a file: archive first, then the record, then the answer (reliability rule 1). Every
  * step can be repeated safely: the archive is content-addressed, the idempotency key returns the
  * first record, and a file received again is recorded as a duplicate of the original.
@@ -513,19 +504,15 @@ export class IntakeService {
     await file.ensureArchived?.();
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
-      await ports.queue.send(
-        MESSAGES_QUEUE,
-        {
-          type: "message.parse",
-          version: 1,
-          messageId: message.id,
-          environment: message.environment,
-          enqueuedAt: this.#now().toISOString(),
-          ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
-          payload: { fileSha256: message.fileSha256 },
-        },
-        jobGroup(message),
-      );
+      await ports.queue.send(MESSAGES_QUEUE, {
+        type: "message.parse",
+        version: 1,
+        messageId: message.id,
+        environment: message.environment,
+        enqueuedAt: this.#now().toISOString(),
+        ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
+        payload: { fileSha256: message.fileSha256 },
+      });
     }
     return { message, replayed: false };
   }
@@ -605,19 +592,15 @@ export class IntakeService {
       });
       const { message } = result;
       if (!result.replayed && isJobEnvironment(message.environment)) {
-        await ports.queue.send(
-          MESSAGES_QUEUE,
-          {
-            type: "message.parse",
-            version: 1,
-            messageId: message.id,
-            environment: message.environment,
-            enqueuedAt: now.toISOString(),
-            ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
-            payload: { fileSha256: message.fileSha256 },
-          },
-          jobGroup(message),
-        );
+        await ports.queue.send(MESSAGES_QUEUE, {
+          type: "message.parse",
+          version: 1,
+          messageId: message.id,
+          environment: message.environment,
+          enqueuedAt: now.toISOString(),
+          ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
+          payload: { fileSha256: message.fileSha256 },
+        });
       }
       return result;
     });

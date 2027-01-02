@@ -1315,19 +1315,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         await elsewhere.query("COMMIT");
         await Promise.all(flood);
         expect(recorded).toBe(12);
-        // Each job says whose it is, for the queue to serve the partners in turn.
-        const groups = await owner.query(
-          `SELECT headers ->> 'x-pgmq-group' AS "group", count(*)::int AS jobs FROM pgmq.q_messages
-            WHERE headers ->> 'x-pgmq-group' = ANY ($1) GROUP BY 1 ORDER BY 2`,
-          [[`test/${flooding}`, `test/${quiet}`]],
-        );
-        expect(groups.rows).toEqual([
-          { group: `test/${quiet}`, jobs: 3 },
-          { group: `test/${flooding}`, jobs: 12 },
-        ]);
         await owner.query(
-          "DELETE FROM pgmq.q_messages WHERE headers ->> 'x-pgmq-group' = ANY ($1)",
-          [[`test/${flooding}`, `test/${quiet}`]],
+          "DELETE FROM pgmq.q_messages WHERE (message ->> 'messageId')::uuid IN (SELECT id FROM api.messages WHERE partner_id = ANY ($1))",
+          [[flooding, quiet]],
         );
       } finally {
         await elsewhere.query("ROLLBACK");
