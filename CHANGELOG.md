@@ -13,7 +13,7 @@ on a copy of the machine.
 
 ### Upgrade notes
 
-Migrations 0022 to 0041 run at the start, all in one transaction (#773). If one fails, none is applied,
+Migrations 0022 to 0042 run at the start, all in one transaction (#773). If one fails, none is applied,
 and rc.1 can be started again on the same database. Once they are applied, going back is a restore of the
 backup that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)). The services are stopped meanwhile:
 an upgrade one service at a time is not supported. With about two million messages, 0039 builds its indexes
@@ -153,16 +153,15 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
 
    Name that account in `connectors.json`: add to `sftpGateway`, or complete, `"sweep": { "url":
    "http://sftp-gateway:8080", "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }, "account":
-   "libredi-sweeper" }`, and restart the connectors. Only then, for each partner and the ERP:
+   "libredi-sweeper" }`, and restart the connectors. Then, for each partner and the ERP:
 
    ```bash
    scripts/sftp-gateway.sh user <name>    # its rights and folders; its keys stay
    ```
 
-   Before the account is named, this last command stops the sweeper for the files of that user (#854). And
-   it ends the logins with a password: give `--key` with it to a partner that has no key yet, or leave that
-   user for later. Then close the administration. Until all this is done, files come in as
-   before, except one that a client uploads under a temporary name and renames, as WinSCP does: it waits
+   It refuses a user that has no key: give it with `--key`. With `LIBREDI_SFTP_PASSWORD_LOGIN=true`, a user
+   keeps its password until it is given one (#871). Then close the administration. Until all this is done,
+   files come in as before, except one that a client uploads under a temporary name and renames, as WinSCP does: it waits
    in `in/` (#512). And a partner's next file of the same name still replaces one that waits (#805).
    The gateway also bans an address for 30 minutes after repeated refusals, and takes 20 connections from
    one address and 200 in all: tell a partner that opens more, or raise
@@ -224,6 +223,7 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **worker:** the rules a partner changes in a directory apply to its real traffic (#836)
 * **db:** an upgrade is applied whole or not at all, with the services stopped (#773)
 * **db:** lint the migrations for what would hurt an installation with data (#770)
+* **mapping:** errors that say what was read, what it gave and what to change (#835)
 * **mapping:** receiving advices and order changes, each with its canonical document and its flows both ways (#740)
 * **mcp:** a tool for every operation an assistant may use, and the api refuses its changes of production (#722)
 * **ops:** an alert for each way a partner's files can stop, one message per incident, and none on a normal day (#823)
@@ -274,6 +274,8 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **worker:** only the test environment marks what it sends as a test, and a file name no one can receive is refused first (#800)
 * **erp-formats:** guard csv values after every separator, and refuse line breaks in fixed width (#741)
 * **archive:** an acknowledged file survives a power cut, and a failing disk is never a missing file (#751)
+* **connectors:** the SFTP gateway's intake under load and after an outage, and a bound to what it keeps on disk (#871)
+* **db:** a revocation that is never undone, and mapping versions that never go back (#843)
 * **connectors:** a backlog is left to the deployment that serves it, a file put back is taken, and a database restart costs no poll (#914)
 * **edifact:** bound what one file can make the engine hold and compute (#814)
 * **infra:** the proxy passes over a stopped replica, and leaves none out for requests its clients did not finish (#901)
