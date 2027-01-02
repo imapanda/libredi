@@ -363,6 +363,13 @@
       "from": ["connectors"]
     },
     {
+      "name": "libredi_connector_shadow_mode",
+      "type": "gauge",
+      "help": "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
       "name": "libredi_http_request_duration_seconds",
       "type": "histogram",
       "help": "Time to answer an HTTP request, by method and route.",

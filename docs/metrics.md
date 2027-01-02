@@ -55,6 +55,7 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` | Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it. | connectors |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` | Polls or scans of an endpoint that failed. | connectors |
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` | How often an endpoint is polled, as configured. | connectors |
+| `libredi_connector_shadow_mode` | gauge | none | 1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint | connectors |
 
 ## The SFTP gateway
 

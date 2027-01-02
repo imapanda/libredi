@@ -29,6 +29,7 @@ var refusalReasons = []string{notAllowed, email.ReasonNoVerdict, email.ReasonOth
 // start; a name may be used in both environments, so an endpoint is always told with its own.
 type serviceMetrics struct {
 	depth, oldest *obs.Metric
+	shadowMode    *obs.Metric
 
 	// By endpoint and environment.
 	received, delivered, deliveryErrors           *obs.Metric
@@ -52,8 +53,9 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 	most := max(obs.MostSeries, 2*(endpoints+1)*len(quarantineCodes))
 	byEndpoint := func(m *obs.Metric) *obs.Metric { return m.AtMost(most) }
 	return &serviceMetrics{
-		depth:  r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now.", "queue"),
-		oldest: r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready.", "queue"),
+		depth:      r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now.", "queue"),
+		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready.", "queue"),
+		shadowMode: r.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint"),
 
 		received:       byEndpoint(r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake.", "endpoint", "environment")),
 		delivered:      byEndpoint(r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint.", "endpoint", "environment")),
