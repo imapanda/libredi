@@ -26,6 +26,7 @@ secrets, your partners' names or their documents ([a support bundle](operations.
 | `install: Libredi vX (release) is installed in ...` | Another version is installed there | `--upgrade`, with `--backup-recipients` ([install](install.md#upgrades)) |
 | `install: --upgrade backs up first, encrypted` | No key to encrypt the backup to | `--backup-recipients <file>` ([backup](backup.md)), or `--backup-plaintext` |
 | `install: cannot pull the images X.Y.Z` | No outbound HTTPS to `ghcr.io`, or no such release | Check the network and the [releases](https://github.com/imapanda/libredi/releases) |
+| `install: could not check that ... is signed by ...` | No outbound HTTPS to `ghcr.io` or `*.sigstore.dev`, or a file or an image that we did not make: the lines above say which | Open the network and run it again. If the network is open, install nothing and [report it](../SECURITY.md) ([signatures](install.md#signatures)) |
 | `libredi-migrate: services of the version before are still connected` | An upgrade was started without stopping the services; the database has not changed | `docker compose stop api worker connectors`, then start again ([upgrades](upgrades.md#why-the-services-stop)) |
 | `libredi-migrate: a newer release has migrated this database` | An older version was started on the database of a newer one | Start the newer version again, or [roll back](upgrades.md#rolling-back) |
 | `install: the stack did not start` | A service is not healthy | `docker compose ps`, then `docker compose logs <service>`; `migrate` first |
