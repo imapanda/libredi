@@ -367,13 +367,12 @@ func TestSMTPLogsInWithAToken(t *testing.T) {
 		t.Fatalf("a new token refused: %v", err)
 	}
 	s.answer = func(int64, url.Values) (int, string) { return 400, `{"error":"unauthorized_client"}` }
-	connections, _, _ := r.counts()
+	port := snd.Config.Port
+	snd.Config.Port = 1 // where nothing listens: no connection is opened before there is a token
 	if err := send(); !errors.Is(err, ErrLogin) || retry.IsPermanent(err) || !strings.Contains(err.Error(), "unauthorized_client") {
 		t.Fatalf("no token for this client: %v", err)
 	}
-	if n, _, _ := r.counts(); n != connections {
-		t.Fatalf("%d connections without a token", n-connections)
-	}
+	snd.Config.Port = port
 	s.answer = func(int64, url.Values) (int, string) { return 503, "" }
 	snd.tokens.failed = nil
 	snd.Retry = retry.Policy{MaxAttempts: 3, Initial: time.Millisecond, Max: time.Millisecond}
