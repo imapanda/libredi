@@ -99,11 +99,13 @@ fields:
         $to := DTM.e1[c1 = "91"];
         $not(LOC.e1 = "162")
           ? $error("the sales are at a place that this mapping does not read: LOC " & LOC.e1)
-          : $exists($place) and $not(LOC.e2.c3 = "9")
-            ? $error("the sales are at " & $place & ", which is not a GLN (its agency is " & (LOC.e2.c3 ?? "not given") & ", and not 9)")
-            : $exists($unread)
-              ? $error("the sales at " & $place & " have a date that this mapping does not read: DTM " & $unread[0].c1)
-              : SG7.{"sale": $, "place": $place, "from": $from, "to": $to}
+          : $exists(LOC.e2) and $not($exists($place))
+            ? $error("the sales are at a place without a number: " & LOC.e2.c4)
+            : $exists($place) and $not(LOC.e2.c3 = "9")
+              ? $error("the sales are at " & $place & ", which is not a GLN (its agency is " & (LOC.e2.c3 ?? "not given") & ", and not 9)")
+              : $exists($unread)
+                ? $error("the sales at " & $place & " have a date that this mapping does not read: DTM " & $unread[0].c1)
+                : SG7.{"sale": $, "place": $place, "from": $from, "to": $to}
       )
     fields:
       lineNumber: { expression: $index + 1 }

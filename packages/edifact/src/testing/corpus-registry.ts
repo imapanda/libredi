@@ -196,7 +196,7 @@ const composites: RegistryView["composites"] = {
   },
   C516: { name: "Test monetary amount", components: [M("5025"), C("5004"), C("6345")] },
   C534: { name: "Test payment details", components: [C("0000"), C("0000"), C("4461")] },
-  C517: { name: "Test place", components: [C("3225"), C("0000"), C("3055")] },
+  C517: { name: "Test place", components: [C("3225"), C("0000"), C("3055"), C("0000")] },
 };
 
 type Release = "96A" | "01B";
@@ -415,6 +415,7 @@ const messages = (release: Release): RegistryView["messages"] => {
         group("SG6", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         group("SG10", "ALC", GROUPS),
         group(d96a ? "SG16" : "SG17", "PGI", GROUPS, [
+          seg("DTM", "C", SEGMENTS),
           group(d96a ? "SG18" : "SG19", "PRI", GROUPS),
           group(d96a ? "SG33" : "SG36", "LIN", GROUPS, [
             seg("PIA", "C", SEGMENTS),
@@ -447,6 +448,7 @@ const messages = (release: Release): RegistryView["messages"] => {
           seg("PIA", "C", SEGMENTS),
           seg("IMD", "C", SEGMENTS),
           seg("LOC", "C", SEGMENTS),
+          seg("DTM", "C", SEGMENTS),
           // A quantity opens its group in D.96A, and follows an INV that does in D.01B.
           group("SG11", d96a ? "QTY" : "INV", GROUPS, [
             d96a ? seg("INV", "C") : seg("QTY", "M"),
