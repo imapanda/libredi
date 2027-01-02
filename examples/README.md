@@ -22,7 +22,6 @@ The partners, companies, products and numbers are fictitious, like the
 | [`csv-to-recadv`](flows/csv-to-recadv) | outbound | CSV of the goods received → ERP mapping → canonical receiving advice → partner mapping → RECADV D.96A, the message that `recadv-to-csv` reads |
 | [`ordchg-to-csv`](flows/ordchg-to-csv) | inbound | ORDCHG D.96A of a distributor → partner mapping → canonical order change → ERP mapping → CSV of the order changes (the lines added, changed or cancelled, or the whole order cancelled) |
 | [`csv-to-ordchg`](flows/csv-to-ordchg) | outbound | CSV of the order changes of a buyer's ERP → ERP mapping → canonical order change → partner mapping → ORDCHG D.96A, the message that `ordchg-to-csv` reads |
-| [`invoic-to-einvoice`](flows/invoic-to-einvoice) | inbound | INVOIC D.96A the company sends its customers, the parties named by GLN only → partner mapping → canonical invoice or credit note → completed and checked ([e-invoice format](../contracts/erp-formats/README.md#e-invoice)) → UBL 2.1, one file per invoice |
 
 RECADV and ORDCHG have both directions with one layout of the ERP file, so a file that goes out
 and comes back is the same, byte for byte: `packages/cli/src/reference-messages.test.ts` checks it,
