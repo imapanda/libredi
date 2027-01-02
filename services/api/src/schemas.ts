@@ -132,7 +132,8 @@ export const MessageBulkReplay = z.strictObject({
   messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
   mappings: MessageReplay.shape.mappings,
   reason: MessageReplay.shape.reason,
-  deliverAgain: MessageReplay.shape.deliverAgain,
+  /** Those to deliver again: a yes names the messages it is for. */
+  deliverAgain: z.array(MessageId).max(BULK_REPLAY_LIMIT).optional(),
 });
 
 export const MessageBulkReplayItem = z.strictObject({

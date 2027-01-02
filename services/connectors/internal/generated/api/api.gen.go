@@ -1564,9 +1564,10 @@ type MessageState string
 
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
-	// DeliverAgain Deliver the file again, when it was delivered already or is on its way: without it, such
-	// a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
-	DeliverAgain *bool `json:"deliverAgain,omitempty"`
+	// DeliverAgain Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+	// is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+	// that somebody else replayed meanwhile included, and the others go on.
+	DeliverAgain *[]string `json:"deliverAgain,omitempty"`
 
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
 	// message runs the versions its own flow runs now.

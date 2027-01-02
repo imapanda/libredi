@@ -1227,11 +1227,14 @@ export interface MessageReplay {
  */
 export interface MessageBulkReplay {
   /**
-   * Deliver the file again, when it was delivered already or is on its way: without it, such
-   * a message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.
+   * Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+   * is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+   * that somebody else replayed meanwhile included, and the others go on.
    *
+   *
+   * @maxItems 100
    */
-  deliverAgain?: boolean;
+  deliverAgain?: string[];
   /**
    * @minItems 1
    * @maxItems 100

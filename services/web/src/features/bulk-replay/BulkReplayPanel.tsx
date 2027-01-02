@@ -26,8 +26,11 @@ interface Review {
     | { readonly id: string; readonly name: string; readonly version: number }
     | undefined;
   readonly reason: string;
-  /** Asked for in so many words. Otherwise the api refuses those delivered already, one by one. */
-  readonly deliverAgain: boolean;
+  /**
+   * Those to deliver again, asked for in so many words: the ones shown as delivered when the box was
+   * ticked. The api refuses any other, one by one, such as one replayed since.
+   */
+  readonly deliverAgain: readonly string[];
   readonly messages: readonly { readonly id: string; readonly name: string }[];
 }
 
@@ -75,12 +78,15 @@ export function BulkReplayPanel({
   // Delivered already, by the message or by the one that replayed it. The api knows more, such as a
   // replay made since: the messages it refused for that are asked about when selected again.
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set());
-  const redelivers = selected.some(
-    (message) =>
-      refused.has(message.id) ||
-      message.state !== "failed" ||
-      (message.replay != null && message.replay.state !== "failed"),
-  );
+  const delivered = selected
+    .filter(
+      (message) =>
+        refused.has(message.id) ||
+        message.state !== "failed" ||
+        (message.replay != null && message.replay.state !== "failed"),
+    )
+    .map((message) => message.id);
+  const redelivers = delivered.length > 0;
   const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   const nameOfEnvironment = (key: string) =>
     key === "test" || key === "production" ? t(`environment.${key}`) : key;
@@ -97,7 +103,7 @@ export function BulkReplayPanel({
             ? {}
             : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
           ...(order.reason === "" ? {} : { reason: order.reason }),
-          ...(order.deliverAgain ? { deliverAgain: true } : {}),
+          ...(order.deliverAgain.length === 0 ? {} : { deliverAgain: [...order.deliverAgain] }),
         },
       }),
     onSuccess: async (result, order) => {
@@ -147,7 +153,7 @@ export function BulkReplayPanel({
                   ? undefined
                   : { id: mappingId, name: chosen?.name ?? mappingId, version: Number(version) },
               reason: reason.trim(),
-              deliverAgain: redelivers && confirmed,
+              deliverAgain: confirmed ? delivered : [],
               messages: selected.map((message) => ({
                 id: message.id,
                 name: message.fileName ?? message.id,
@@ -210,7 +216,7 @@ export function BulkReplayPanel({
             {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
           </h3>
           <p>{bt("bulk.confirmCount", { count: String(review.messages.length) })}</p>
-          <p>{bt(review.deliverAgain ? "bulk.confirmAgain" : "bulk.confirmOnce")}</p>
+          <p>{bt(review.deliverAgain.length > 0 ? "bulk.confirmAgain" : "bulk.confirmOnce")}</p>
           <p>
             {review.mapping === undefined
               ? bt("bulk.confirmFlow")
