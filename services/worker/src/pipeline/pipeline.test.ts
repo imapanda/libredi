@@ -307,6 +307,37 @@ describe("the pipeline of the worker", () => {
     expect(store.transitions.get(id)).toHaveLength(3);
   });
 
+  it("quotes what it does not expect of a file in a few characters, and refuses a reference the database has no place for", async () => {
+    const PO = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
+    const text = (await read(PO)).toString("latin1");
+    const reference = "1".repeat(15);
+    const renamed = text
+      .replace("UNH+1+", `UNH+${reference}+`)
+      .replace(/(UNT\+\d+\+)1'/, `$1${reference}'`);
+    expect(renamed.split(reference)).toHaveLength(3);
+    const receiveText = (file: string) => receiveBytes(new TextEncoder().encode(file));
+    const long = await receiveText(renamed);
+    const ofType = (type: string, unb: string) =>
+      receiveText(text.replace("ORDERS:D:96A:UN", `${type}:D:96A:UN`).replaceAll("IC000101", unb));
+    const typed = await ofType("XXXXXX", "IC000102");
+    const typedLong = await ofType("X".repeat(20_000), "IC000103");
+    await work();
+    // Longer than an..14, or than the six letters of a type: an error of the envelope.
+    for (const id of [long, typedLong]) {
+      const [only, ...more] = store.transitions.get(id) ?? [];
+      expect(more).toEqual([]);
+      expect(only).toMatchObject({ from: "received", to: "failed" });
+      expect(only?.error?.code).toBe("VALUE_TOO_LONG");
+      expect(only?.error?.message.length).toBeLessThan(200);
+      expect(store.documents.get(id)).toBeUndefined();
+    }
+    const error = store.transitions.get(typed)?.at(-1)?.error;
+    expect(error?.code).toBe("UNEXPECTED_MESSAGE");
+    expect(error?.message).toMatch(/; the flow reads ORDERS D\.96A \(UN\)\.$/);
+    expect(error?.message.length).toBeLessThan(200);
+    expect(store.messages.get(typed)?.state).toBe("failed");
+  });
+
   it("fails a file whose envelope is wrong at received, and one whose message is wrong at parsed", async () => {
     const envelope = await receive("samples/edifact/invalid/unt-count-mismatch.edi");
     const structure = await receive("samples/edifact/invalid/missing-mandatory-segment.edi");
