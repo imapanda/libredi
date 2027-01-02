@@ -5,8 +5,9 @@ considered compromised), Libredi comes back on a new one from what was kept off 
 page says what to keep, the steps on the new machine, what is lost, and how long it takes: the
 [drill](#the-drill) does it end to end and times it.
 
-For a database or an archive lost on a machine that still works, the [restore](backup.md#restore)
-alone is enough.
+For a database or an archive lost on a machine that still works, the [restore](backup.md#restore) is
+enough. What it does to the numbering of interchanges is the same as here (step 4): it asks what to
+do about it.
 
 ## What to keep off the machine
 
