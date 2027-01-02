@@ -409,6 +409,32 @@ else
   fi
 fi
 
+# Where going back to a chosen second is on (docs/point-in-time-recovery.md): whether it could be done now.
+case ":$(setting COMPOSE_FILE):" in
+  *compose.pitr.yaml:*) recovery=scripts/pitr-check.sh ;;
+  *) recovery="" ;;
+esac
+if [ -n "$recovery" ] && [ -n "$database" ] && [ -f "$recovery" ]; then
+  status=0
+  timeout "$((limit * 3))" "$recovery" >"$work/recovery" 2>&1 || status=$?
+  found=""
+  while IFS= read -r line; do
+    case "$line" in
+      "pitr-check: WARNING: "*) report warn recovery "${line#"pitr-check: WARNING: "}" "docs/point-in-time-recovery.md" ;;
+      "pitr-check: "*) report fail recovery "${line#"pitr-check: "}" "docs/point-in-time-recovery.md" ;;
+      *) continue ;;
+    esac
+    found=1
+  done <"$work/recovery"
+  if [ -n "$found" ]; then
+    :
+  elif [ "$status" -eq 0 ]; then
+    report pass recovery "the log of the database is archived up to now, and a base backup to start from is recent"
+  else
+    report fail recovery "$recovery did not end ($status)" "$recovery --verbose"
+  fi
+fi
+
 archive=${LIBREDI_ARCHIVE_PATH:-$(setting LIBREDI_ARCHIVE_PATH)}
 set -- --archive "${archive:-./data/archive}"
 [ -z "$backups" ] || set -- "$@" --backups "$backups"

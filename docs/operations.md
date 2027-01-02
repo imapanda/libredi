@@ -144,6 +144,7 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `networks` | A container is not on a network it needs (on one it should not be on: a warning). The networks keep the services apart: the translator must not reach PostgreSQL |
 | `services`, `database`, `queues`, `messages`, `scheduler`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
 | `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
+| `recovery` | Only where point-in-time recovery is on: the log of the database is not archived, or has a hole, or has no recent base backup (warnings): `scripts/pitr-check.sh` says the same |
 | `migrations` | A migration of this version is not applied, was applied with another text, or the database has one of a newer version |
 | `databases set aside` | A warning: a restore left the databases it replaced, or did not end. They take disk until you drop them |
 | `role api`, `role worker`, `role connectors` | The role of a service cannot log in with the password the service runs with, or lost its rights: a service keeps its open connections for a while after its password stopped working |

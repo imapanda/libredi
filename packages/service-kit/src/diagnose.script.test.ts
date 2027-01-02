@@ -462,6 +462,26 @@ describe("scripts/diagnose.sh", () => {
     ]);
   });
 
+  it("says whether the database can go back in time, where that is on", () => {
+    script("pitr-check.sh", "");
+    expect(of(diagnose().out, "recovery")).toEqual([]);
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_VERSION=1.2.3\nLIBREDI_ARCHIVE_PATH=/srv/archive\nCOMPOSE_FILE=compose.yaml:compose.pitr.yaml\n",
+    );
+    expect(of(diagnose().out, "recovery")[0]).toMatch(/^pass recovery: the log .* is archived/);
+    script("pitr-check.sh", "pitr-check: WARNING: there is no base backup", 1);
+    expect(of(diagnose().out, "recovery")).toEqual([
+      "warn recovery: there is no base backup -> docs/point-in-time-recovery.md",
+    ]);
+    script("pitr-check.sh", "pitr-check: PostgreSQL does not archive its log", 2);
+    expect(of(diagnose().out, "recovery")[0]).toMatch(/^fail recovery: PostgreSQL does not archive/);
+    script("pitr-check.sh", "sh: out of memory", 137);
+    expect(of(diagnose().out, "recovery")[0]).toMatch(/^fail recovery: .*did not end \(137\)/);
+    // Its database does not answer: said once, by the check of PostgreSQL.
+    expect(of(diagnose({ STUB_DB_DOWN: "1" }).out, "recovery")).toEqual([]);
+  });
+
   it("finds an installation that did not end, or whose images are another version's", () => {
     writeFileSync(join(install, ".libredi-install"), "version=v1.3.0\nstate=incomplete\n");
     expect(of(diagnose().out, "installation")[0]).toMatch(
