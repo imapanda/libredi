@@ -127,7 +127,7 @@ if [ -n "$upgrade_from" ]; then
   fi
   running=$(on_vm 'cd /root/libredi && docker compose ps --format "{{.Service}} {{.Image}}" api worker connectors')
   echo "$running"
-  # The images of the release vX.Y.Z have the tag X.Y.Z.
+  # The tag of the images of a release has no "v".
   [ "$(echo "$running" | grep -cF -e ":${upgrade_from#v}")" = 3 ] ||
     fail "the services of $upgrade_from did not start again after the failed backup"
   # Started again, not waited for: the api answers after a moment.
