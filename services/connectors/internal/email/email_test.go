@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -366,6 +367,9 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 		t.Error("nothing should be delivered")
 		return nil
 	}
+	setAside, polled := 0, []bool{}
+	p.SetAside = func() { setAside++ }
+	p.Polled = func(clean bool) { polled = append(polled, clean) }
 	got, err := p.PollOnce(t.Context())
 	if len(got) != 0 || err == nil {
 		t.Fatalf("got %+v, %v", got, err)
@@ -381,6 +385,14 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 	}
 	if n := mailboxCount(t, user, "INBOX"); n != 0 {
 		t.Fatalf("%d messages left in INBOX", n)
+	}
+	// Each is told of, for the alert on files set aside; the mailbox was read to its end, with errors,
+	// then without any.
+	if setAside != 5 || !slices.Equal(polled, []bool{false}) {
+		t.Fatalf("%d told of, polls %v; want 5, and one that is not clean", setAside, polled)
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil || !slices.Equal(polled, []bool{false, true}) {
+		t.Fatalf("the next poll: %v, %v", polled, err)
 	}
 }
 

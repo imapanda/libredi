@@ -3,8 +3,8 @@ import { type Archive, ArchiveError, FilesystemArchive } from "@libredi/archive"
 /**
  * What the translator asks of the shared archive (`@libredi/archive`): it reads an input file by its
  * SHA-256, within a size limit, and writes an output file. The archive throws `ArchiveError` with a
- * code for what is wrong with an object; anything else it throws (a disk, a volume, a network that
- * fails) means that the archive does not answer.
+ * code for what is wrong with an object; `UNAVAILABLE` (a disk, a volume, a network that fails), and
+ * anything else it throws, means that the archive does not answer.
  */
 
 /** The archive does not answer: the disk, the volume or the network failed. */
@@ -51,9 +51,8 @@ export async function sizeOf(archive: Archive, sha256: string, maxBytes: number)
 
 /** What went wrong in the archive, as an error the service knows how to answer. */
 function failure(error: unknown): unknown {
-  return error instanceof ArchiveError ||
-    error instanceof InputTooLargeError ||
-    error instanceof ArchiveUnavailableError
+  const answered = error instanceof ArchiveError && error.code !== "UNAVAILABLE";
+  return answered || error instanceof InputTooLargeError || error instanceof ArchiveUnavailableError
     ? error
     : new ArchiveUnavailableError(error);
 }
