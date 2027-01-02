@@ -254,10 +254,19 @@ docker compose up --wait
 ```
 
 - **What is lost**: the messages received and the changes made since the upgrade, until you take them
-  back by hand. They can be read in the database set aside, `libredi_before_<time>`, and their files
-  stay in the archive (a restore never removes an object): ask the partners to send them again, or
-  take them again from the ERP. Partners, endpoints and tokens made since the upgrade are to be made
-  again; the script names the counters of partners that the backup does not have.
+  back by hand. They can be read in the database set aside, and their files stay in the archive (a
+  restore never removes an object). **Ask again only for what the newer version did not finish**: a
+  message that it delivered would be delivered twice, an order twice in the ERP, an invoice to the
+  partner under a new reference, and the restored database cannot know. These are to be sent again,
+  by the partner or from the ERP (give the name that `restore.sh` printed, and the time of the
+  backup):
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi_before_<time> -c "SELECT m.received_at, e.key AS environment, p.name AS partner, m.direction, m.file_name, m.state FROM api.messages m JOIN api.environments e ON e.id = m.environment_id LEFT JOIN api.partners p ON p.id = m.partner_id WHERE m.received_at > '<time of the backup>' AND m.state NOT IN ('delivered', 'acknowledged', 'duplicate') ORDER BY 1"
+  ```
+
+  Partners, endpoints and tokens made since the upgrade are to be made again; the script names the
+  counters of partners that the backup does not have.
 - **What runs again**: the jobs that waited when the backup was made. The upgrade stops the services
   before its backup, so few do; a message delivered since, from a job of the backup, is delivered
   again.

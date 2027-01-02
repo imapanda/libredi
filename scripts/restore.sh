@@ -408,10 +408,17 @@ taken_up=""
 mark=$(admin_sql --command="SELECT coalesce(shobj_description(oid, 'pg_database'), '')
   FROM pg_catalog.pg_database WHERE datname = 'libredi'" </dev/null) ||
   fail "cannot read the mark of an earlier restore"
+numbering=${keep_numbering:+keep-numbering}${advance:+advance-numbering=$advance}${no_advance:+no-advance}
 case "$mark" in
-  "libredi-restore $digest "[0-9]*)
+  "libredi-restore $digest "*" "[0-9]*)
     taken_up=1
     stamp=${mark##* }
+    used=${mark#"libredi-restore $digest "}
+    used=${used% *}
+    # The counters are moved with the databases: another choice now would change nothing, while the
+    # last message said that it did.
+    [ "$used" = "$numbering" ] ||
+      fail "a restore of this backup stopped after it had put the databases in place, with --$used: its numbering is done. Give the same option (written with a space) to finish it; to move the counters further, see docs/disaster-recovery.md, step 5"
     echo "A restore of this backup stopped after it had put the databases in place: going on after them."
     ;;
 esac
@@ -494,6 +501,17 @@ SQL
   check_failed "$as_before"
   # The numbering, past what was sent after the backup, before any service numbers again.
   if [ -n "$keep_numbering" ]; then
+    # Counters never go back: one that the backup has, and that the database in use lacks or has
+    # lower, says that this database is not the one that numbered since (a new machine, say).
+    compose exec -T postgres psql --username=libredi --dbname=libredi_restoring --set=ON_ERROR_STOP=1 --quiet \
+      --command="COPY (SELECT $counters FROM api.reference_counters) TO STDOUT" </dev/null >"$work/counters-backup" ||
+      echo "reading the numbering of the backup" >>"$work/failed"
+    check_failed "$as_before"
+    behind=$(awk -F '\t' 'FILENAME == ARGV[1] { kept[$1 " " $2 " " $3] = $4; next }
+      !(($1 " " $2 " " $3) in kept) || kept[$1 " " $2 " " $3] + 0 < $4 + 0 { print $1, $2, $3 }' \
+      "$work/counters" "$work/counters-backup" | tr '\n' ',' | sed 's/,$//')
+    [ -z "$behind" ] ||
+      fail "the database in use is behind the backup for these counters (environment partner kind): $behind. It is not the one that numbered what partners were sent since the backup: give --advance-numbering <n> instead (docs/disaster-recovery.md, step 4); $as_before"
     {
       echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint);"
       echo "COPY kept ($counters) FROM STDIN;"
@@ -571,7 +589,7 @@ SQL
         echo "ALTER DATABASE $database RENAME TO ${database}_before_$stamp;"
         echo "ALTER DATABASE ${database}_restoring RENAME TO $database;"
       done
-      echo "COMMENT ON DATABASE libredi IS 'libredi-restore $digest $stamp';"
+      echo "COMMENT ON DATABASE libredi IS 'libredi-restore $digest $numbering $stamp';"
       echo "COMMIT;"
     } | admin_sql >/dev/null 2>"$work/exchange"
   }
