@@ -180,6 +180,8 @@ describe("contracts/metrics/metrics.json", () => {
     );
     // Each partner with an endpoint in and one out, in both environments.
     const ENDPOINTS = 500 * 2 * 2;
+    /** One endpoint in of two: the reasons a mail is refused are those of a mailbox only. */
+    const MAILBOXES = 500;
     const most = (metric: CataloguedMetric, label: string) => {
       const bound = labels[label];
       if (bound === undefined || "configured" in bound) return 1;
@@ -203,7 +205,8 @@ describe("contracts/metrics/metrics.json", () => {
       const lines = type === "histogram" ? 14 : 1;
       // Most routes are the api's: the other services have one or two.
       const services = of.includes("route") ? 2 : replicas;
-      total += (byEndpoint ? sets * ENDPOINTS : Math.min(sets, kept)) * lines * services;
+      const endpoints = of.includes("reason") ? MAILBOXES : ENDPOINTS;
+      total += (byEndpoint ? sets * endpoints : Math.min(sets, kept)) * lines * services;
     }
     // The Prometheus of compose.monitoring.yaml, which has 1 GB, holds as many with room to spare.
     expect(total).toBeGreaterThan(50_000);
