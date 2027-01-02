@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
-import { DEFAULT_LIMITS } from "../limits.ts";
+import { DEFAULT_LIMITS, whileReading } from "../limits.ts";
 import { Places } from "../places.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -22,7 +22,13 @@ import {
 } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService, OpenFile, ReplayPolicy } from "./intake.ts";
+import {
+  EmptyFile,
+  INTAKE_LIMIT_BYTES,
+  type IntakeService,
+  type OpenFile,
+  type ReplayPolicy,
+} from "./intake.ts";
 import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
 import {
   type MessageHistory as History,
@@ -54,9 +60,6 @@ export const CONCURRENT_UPLOADS_PER_TOKEN = 2;
  */
 export const CONCURRENT_DOWNLOADS = 16;
 export const CONCURRENT_DOWNLOADS_PER_TOKEN = 8;
-
-/** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
-export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
 
 /** Without a configuration, a service refuses every replay as an unknown version. */
 const NO_REPLAY: ReplayPolicy = {
@@ -240,7 +243,7 @@ async function limited<T>(
   } catch (error) {
     if (error instanceof PartnerBusy) {
       reply.header("retry-after", String(error.retryAfterSeconds));
-      return sendProblem(request, reply, 503, { detail: error.message });
+      return sendProblem(request, reply, 503, { code: "PARTNER_BUSY", detail: error.message });
     }
     if (!(error instanceof PartnerLimitReached)) throw error;
     const key = JSON.stringify([environment, error.partnerId, error.code]);
@@ -275,7 +278,10 @@ async function limited<T>(
     if (error.retryAfterSeconds !== undefined) {
       reply.header("retry-after", String(error.retryAfterSeconds));
     }
-    return sendProblem(request, reply, error.statusCode, { detail: error.message });
+    return sendProblem(request, reply, error.statusCode, {
+      code: error.code,
+      detail: error.message,
+    });
   }
 }
 
@@ -304,6 +310,8 @@ export function registerMessageRoutes(
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
   downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
+  /** Files this replica sends at once: the places of its class (admission.ts). */
+  downloadsAtOnce = CONCURRENT_DOWNLOADS,
 ): void {
   // When each partner's refusals for each reason were last noted (#398).
   const noted = new Map<string, number>();
@@ -315,11 +323,7 @@ export function registerMessageRoutes(
   });
   // The files this replica is receiving, and those it is sending.
   const uploads = new Places(CONCURRENT_UPLOADS, CONCURRENT_UPLOADS_PER_TOKEN);
-  const downloads = new Places(
-    CONCURRENT_DOWNLOADS,
-    CONCURRENT_DOWNLOADS_PER_TOKEN,
-    downloadTimeoutMs,
-  );
+  const downloads = new Places(downloadsAtOnce, CONCURRENT_DOWNLOADS_PER_TOKEN, downloadTimeoutMs);
   const download = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!downloads.take(request, reply, { replica: "sends", token: "receives" })) return reply;
   };
@@ -380,18 +384,14 @@ export function registerMessageRoutes(
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
     scope.removeAllContentTypeParsers();
-    scope.addContentTypeParser(
-      "*",
-      { parseAs: "buffer", bodyLimit: INTAKE_LIMIT_BYTES },
-      (_request, body, done) => done(null, body),
-    );
+    // Not read here: the intake writes it to the archive as it comes.
+    scope.addContentTypeParser("*", (_request, body, done) => done(null, body));
     const api = scope.withTypeProvider<ZodTypeProvider>();
 
     api.post(
       "/messages",
       {
-        config: { access: "operator" },
-        bodyLimit: INTAKE_LIMIT_BYTES,
+        config: { access: "operator", readsBody: true },
         schema: {
           querystring: IntakeQuery,
           headers: IntakeHeaders,
@@ -404,36 +404,43 @@ export function registerMessageRoutes(
             const refused = mayNamePartner(request, environment);
             if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
           }
-          // Whatever the query, which is checked once the body is read: a file is up to 50 MiB,
-          // read whole, so a replica takes a few at once, a token a part of them, and uploads have
-          // a rate of their own per token (#469).
+          if (Number(request.headers["content-length"] ?? 0) > INTAKE_LIMIT_BYTES) {
+            return sendProblem(request, reply, 413, {
+              code: "FILE_TOO_LARGE",
+              detail: `A file may have ${INTAKE_LIMIT_BYTES} bytes at most.`,
+            });
+          }
+          // A file is up to 50 MiB, written to the archive as it comes: a replica takes a few at
+          // once, a token a part of them, and uploads have a rate of their own per token (#469).
           if (!uploads.take(request, reply, { replica: "receives", token: "sends" })) return reply;
           const rate = await perToken(request);
           if (!rate.isAllowed && rate.isExceeded) {
             reply.header("retry-after", String(rate.ttlInSeconds));
             return sendProblem(request, reply, 429, {
+              code: "RATE_LIMITED",
               detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${rate.ttlInSeconds} seconds.`,
             });
           }
         },
       },
       async (request, reply) => {
-        const bytes = request.body;
-        if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-          return sendProblem(request, reply, 400, {
-            detail: "The body must be the file: it is empty.",
-          });
-        }
-        const result = await limited(request, reply, request.query.environment, log, noted, () =>
+        // Fastify gives no body for a request that announces none.
+        if (!(request.body instanceof Readable)) throw new EmptyFile();
+        const body = request.body;
+        const announced = request.headers["content-length"];
+        const receiving = limited(request, reply, request.query.environment, log, noted, () =>
           intake.receive({
             environment: request.query.environment,
             partnerId: request.query.partnerId,
             fileName: request.query.fileName,
             idempotencyKey: request.headers["idempotency-key"],
             traceparent: traceparentOf(request.traceContext),
-            bytes,
+            bytes: body,
+            size: announced === undefined ? undefined : Number(announced),
+            whileReading: (read) => whileReading(request, read),
           }),
         );
+        const result = await uploads.during(request, receiving);
         if (!("message" in result)) return result;
         request.log.info(
           {
@@ -752,6 +759,7 @@ export function registerMessageRoutes(
       if (!limit.isAllowed && limit.isExceeded) {
         reply.header("retry-after", String(limit.ttlInSeconds));
         return sendProblem(request, reply, 429, {
+          code: "RATE_LIMITED",
           detail: `A token asks for ${BULK_REPLAYS_PER_MINUTE} bulk replays a minute at most. Try again in ${limit.ttlInSeconds} s.`,
         });
       }
