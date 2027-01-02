@@ -227,7 +227,8 @@ despatch() {
   mv "$work/despatch.tmp" "$work/erp/out/despatch-$1.csv"
 }
 at_erp() { grep -qs "PO-$1" "$work"/erp/in/*.csv; }
-at_partner() { [ -f "$work/partner/in/$1.edi" ]; }
+# Marked as a test, as what an environment that is not production sends.
+at_partner() { [ -f "$work/partner/in/$1.test.edi" ]; }
 # How often each order reached the ERP, and each despatch the partner: the most, and how many.
 most() { grep -ho "$1[0-9]*" "$2"/* 2>/dev/null | sort | uniq -c | awk '{ print $1 }' | sort -rn | head -n 1; }
 
