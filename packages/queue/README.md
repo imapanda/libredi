@@ -67,9 +67,20 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
   `x-pgmq-group`): each claim of a consumer takes the oldest ready job of the next group, so a job
   waits for at most one job of each other group per consumer before the first of its group is
   taken, not for the 100,000 of another partner. With a batch, a claim takes up to `batch` jobs,
-  from the next group first. The jobs sent without a group make one group together. `consume`
+  from the next group first. The jobs sent without a group make one group together. Who
+  they are for: the partner on `messages` (`<environment>/<partner id>`; for a file whose partner
+  is not known, `<environment>/endpoint/<id>` at the intake, then `<environment>/flow/<id>`), the
+  endpoint on `connectors_deliver` and `worker_events` (`<environment>/<endpoint>`) (#811). `consume`
   remembers the last group served; a caller of `processJobs` keeps a `Claims` from a call to the
   next (`claims`).
+- **The state of a queue** (`queueState(client, queue, { cap, group })`, on `api.queue_state` of
+  `packages/db`): the jobs ready now, and how long the one ready the longest has waited, for the
+  whole queue or for one group. A producer reads it before it adds to a queue that does not
+  drain, even one that may only send to it. It counts up to `cap` (10,000), then gives
+  PostgreSQL's estimate and says so (`estimated`). A million jobs that wait cost it about 3,600
+  pages over 500 groups, and one group about 100: look at the partner first. The estimate is of
+  the whole table, jobs that wait for their time included: refuse a file on the count of its group or
+  on the age, never on an estimate. Keep the answer a second or more rather than ask for each file.
 - **The jobs read before have a line of their own**: a retry that is due, or the job of a worker that
   died, is taken by turns with the jobs never read, at the latest a second after it is ready. It
   does not wait behind a backlog again, and a storm of retries takes half of the claims at most.

@@ -178,6 +178,31 @@ describe("the pipeline of the worker", () => {
     expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
+  it("names whose job each one is: the partner's in its own queue, the endpoint's in the connectors' (#811)", async () => {
+    await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const groupsOf = async (queue: string) =>
+      (
+        await db.query<{ name: string }>(
+          `SELECT headers->>'x-pgmq-group' AS name FROM pgmq.q_${queue}`,
+        )
+      ).rows.map((row) => row.name);
+    const handler = createPipeline({
+      store,
+      archive,
+      translator: new LocalTranslator(archive),
+      flows: new MemoryFlows([flow]),
+      chainSteps: false,
+    });
+    const groups: string[][] = [];
+    for (let step = 0; step < 3; step++) {
+      await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler);
+      groups.push(await groupsOf(MESSAGES_QUEUE));
+    }
+    // message.map, then message.render, then nothing: the delivery is in the other queue.
+    expect(groups).toEqual([[`test/${DISTRIBUTOR}`], [`test/${DISTRIBUTOR}`], []]);
+    expect(await groupsOf(DELIVER_QUEUE)).toEqual([`test/${flow.endpoint}`]);
+  });
+
   it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
     const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.

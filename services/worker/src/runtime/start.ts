@@ -406,7 +406,7 @@ export async function startWorker(
     readMetricsPort() === undefined
       ? Promise.resolve()
       : watchQueues({
-          database: shared,
+          database: heartbeat,
           queues: [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE],
           intervalMs: 30_000,
           signal: stop.signal,
