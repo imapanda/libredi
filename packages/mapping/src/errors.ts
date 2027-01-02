@@ -71,6 +71,11 @@ const SAYS: Readonly<Record<keyof Limits, readonly [MappingErrorCode, (most: num
       (most) =>
         `The expression nests more than ${most} evaluations: a function calls itself too many times`,
     ],
+    maxAtOnce: [
+      "TOO_DEEP",
+      (most) =>
+        `The expression has more than ${most} evaluations under way at once: it groups too many rows`,
+    ],
     maxSequence: ["TOO_LONG", (most) => `A list may have at most ${most} items`],
     maxPadLength: ["TOO_LONG", (most) => `$pad() may add at most ${most} characters`],
     maxPictureLength: [
@@ -117,6 +122,8 @@ interface JsonataError {
   code?: unknown;
   message?: unknown;
   position?: unknown;
+  /** The limit it checked, for an error of {@link JSONATA_LIMITS}. */
+  value?: unknown;
 }
 
 /** The limits that JSONata checks by itself, by the code of its error. */
@@ -154,7 +161,9 @@ export function toMappingError(
   const error = (typeof thrown === "object" && thrown !== null ? thrown : {}) as JsonataError;
   const code = typeof error.code === "string" ? error.code : "";
   const position = typeof error.position === "number" ? error.position : null;
-  const limit = JSONATA_LIMITS[code];
+  const known = JSONATA_LIMITS[code];
+  // JSONata has one count for both, and gives the limit that the compiler set for the expression.
+  const limit = known === "maxDepth" && error.value !== limits.maxDepth ? "maxAtOnce" : known;
   if (limit !== undefined) {
     // A range has a limit of JSONata's own, whatever the setting.
     const reached = code === "D2014" ? { ...limits, maxSequence: 10_000_000 } : limits;
