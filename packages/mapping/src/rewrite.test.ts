@@ -173,6 +173,29 @@ describe("a step that selects items by a value", () => {
     }
   });
 
+  it("takes two paths for two, whatever their names hold", async () => {
+    const list = Array.from({ length: 20 }, (_, n) => ({
+      id: n,
+      a: { b: n % 2 },
+      "a\0b": 1 - (n % 2),
+    }));
+    const found = await ours("[list[a.b = 1].id, list[`a\0b` = 1].id, list[a.b = 1].id]", { list });
+    const odd = list.map(({ id }) => id).filter((id) => id % 2 === 1);
+    expect(found).toEqual([...odd, ...odd.map((id) => id - 1), ...odd]);
+  });
+
+  it("stops at the time limit between two comparisons of a large value", async () => {
+    const large = () => Array.from({ length: 2_000 }, (_, i) => ({ i }));
+    const shared = large();
+    const list = Array.from({ length: 20_000 }, () => ({ a: shared }));
+    const expression = "$count(list[a = $root.key])";
+    const mapping = compileMapping(
+      { fields: { v: { expression } } },
+      { ...DEFAULT_LIMITS, timeoutMs: 50 },
+    );
+    await expect(mapping.run({ list, key: large() })).rejects.toMatchObject({ code: "TIMEOUT" });
+  });
+
   it("finds what a list holds in this document, whatever it held in the one before", async () => {
     const lines = Array.from({ length: 20 }, (_, n) => ({ number: n, gtin: `${n}` }));
     const expression = "[1..3].($n := $; $root.lines[number = $n].gtin)";
@@ -245,7 +268,8 @@ describe("a grouping", () => {
       // What `[...]` makes at the end of a path is an item, and not items.
       ['($l := list.{"a": b.[c]}; [$l[a.b = 1]])', { list: [{ b: { c: { b: [1] } } }] }],
       ['($l := list.{"a": b.[c]}; [$l[a.b = 1]])', { list: [{ b: { c: { b: [1, 2] } } }] }],
-      ["list@$i.none@$j{'x': $i}", { list: [{ a: 1 }] }],
+      ["list@$i.none@$j{'x': 1}", { list: [{ a: 1 }] }],
+      ["$string([1]{'k': 1}.k) & '.'", {}],
       ["list@$i.a@$j{'x': $j}", { list: [{ a: 1 }, { b: 1 }] }],
       [
         "($r := list.[a, b]; $filter($r, function($v, $i) { $i = 0 }){$string($count($)): $})",
@@ -299,6 +323,12 @@ describe("a grouping", () => {
       reads: "b",
       position: 16,
     });
+  });
+
+  it("gives each property for one item too, after a path with a variable", async () => {
+    const list = [{ a: 1 }];
+    expect(await ours("list#$i{'x': a, 'y': $i}", { list })).toEqual({ x: 1, y: 0 });
+    expect(await ours("list@$l{'x': $l.a, 'n': $count($)}", { list })).toEqual({ x: 1, n: 1 });
   });
 
   it("leaves an empty list of the document empty, when it is grouped", async () => {

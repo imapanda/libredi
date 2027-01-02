@@ -14,8 +14,11 @@ import type { Focus } from "./functions.ts";
  *
  * `lines{code: amount}` evaluates the values of all the groups side by side, and counts them as steps
  * one inside the other: a few hundred groups were a recursion without end (#724). The function
- * evaluates one after the other. And on an empty list, JSONata puts into it an item to go through:
- * when the list was that of the document, it had a line for the expressions that followed.
+ * evaluates one after the other. Two results differ, where JSONata loses or makes up data:
+ * - on an empty list, JSONata puts into it an item to go through: when the list is that of the
+ *   document, it has a line for the expressions that follow;
+ * - after a path with a variable, `lines#$i{"a": x, "b": y}`, JSONata gives the first property only
+ *   when there is one item.
  */
 
 type Node = Record<string, unknown>;
@@ -205,7 +208,7 @@ export type Indexes = WeakMap<object, Map<string, Index | null>>;
 
 /** The items that have `wanted` under a path. `check` bounds the time, and a value to compare. */
 function selector(comparison: Comparison, inPath: boolean, check: Check) {
-  const path = `${comparison.among ? "in" : "="}\0${comparison.names.join("\0")}`;
+  const path = JSON.stringify([comparison.among, comparison.names]);
   return function (this: Focus, input: unknown, wanted: unknown): unknown {
     const indexes = check(this, wanted);
     const found = this.createSequence() as Sequence;
@@ -227,7 +230,12 @@ function selector(comparison: Comparison, inPath: boolean, check: Check) {
       }
       known.set(path, null);
     }
-    for (const item of list) if (has(item, comparison, wanted)) found.push(item);
+    const isSmall = isPrimitive(wanted);
+    for (const item of list) {
+      // A value is read whole by each comparison: as many steps, for the time limit.
+      if (!isSmall) check(this, wanted);
+      if (has(item, comparison, wanted)) found.push(item);
+    }
     return found;
   };
 }
@@ -394,7 +402,13 @@ export function rewrite(ast: unknown, check: Check): { selections: number; group
     }));
     const pairs = { type: "unary", value: "[", expressions, position };
     // Not as JSONata holds its own functions: an error in a group then keeps its position.
-    call(node, grouping(carries ? names : undefined, position), [inner, pairs], {});
+    const { consarray } = node;
+    call(
+      node,
+      grouping(carries ? names : undefined, position),
+      [inner, pairs],
+      consarray === undefined ? {} : { consarray },
+    );
     replaced.groupings += 1;
   };
 

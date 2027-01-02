@@ -417,7 +417,9 @@ that the new limits stop on its fixtures. It cannot show one that only a larger 
   are gone. A search or an alert on that text needs
   [the new reasons](validation-errors.md#errors-of-a-mapping).
 - A mapping that searches a list for each item of another one, `$root.lines[number = $n]`, and one
-  that groups a list into more than a few hundred groups no longer fail on long documents.
+  that groups a list into more than a few hundred groups no longer fail on long documents. Two
+  results of a grouping change, which were wrong: `lines{...}` on an empty list no longer leaves a
+  line in it for the fields that follow, and `lines#$i{"a": x, "b": y}` gives `b` for one line too.
 - A mapping that calls `$fromEdiDate`, `$toEdiDate` or one of the `$decimal...` functions does not
   run on an earlier version: wait until no rollback is planned before promoting one.
 
