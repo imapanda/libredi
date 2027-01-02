@@ -370,8 +370,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
     ) =>
       (
         await api.owner.query(
-          `INSERT INTO api.messages (environment_id, direction, file_sha256, received_at, state, duplicate_of, replay_of)
-            SELECT id, $2, decode(repeat($3, 32), 'hex'), $4, $5, $6, $7 FROM api.environments WHERE key = $1
+          `INSERT INTO api.messages (environment_id, direction, file_sha256, received_at, state, duplicate_of, replay_of, error)
+            SELECT id, $2, decode(repeat($3, 32), 'hex'), $4, $5::text, $6, $7,
+              CASE WHEN $5::text = 'failed' THEN '{"code":"UNKNOWN","message":"fictitious"}'::jsonb END
+              FROM api.environments WHERE key = $1
             RETURNING id`,
           [
             environment,
@@ -386,6 +388,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       ).rows[0].id as string;
     // One flow each way, so that the messages have what the database asks of them.
     await api.owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
+    // The one that says what a replay is stays: the database checks it (migration 0041).
+    await api.owner.query("ALTER TABLE api.messages ENABLE TRIGGER mark_replay");
     try {
       const first = await message("test", "a1", "1999-06-01T00:00:00Z", { state: "delivered" });
       await message("test", "a1", "1999-06-01T23:59:59.999Z", {
