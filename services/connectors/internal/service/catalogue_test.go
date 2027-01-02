@@ -49,7 +49,9 @@ func TestTheMetricsAreThoseOfTheCatalogue(t *testing.T) {
 			m.Labels = []string{}
 		}
 		if w, ok := want[m.Name]; !ok {
-			t.Errorf("%s is not in the catalogue", m.Name)
+			entry, _ := json.Marshal(m)
+			t.Errorf("%s is not in contracts/metrics/metrics.json. Add, in the order of the names, and with the values of its labels:\n"+
+				"%s, \"from\": [\"connectors\"]}\nthen: pnpm --filter @libredi/contracts generate:metrics", m.Name, entry[:len(entry)-1])
 		} else if !reflect.DeepEqual(m, w) {
 			t.Errorf("registered %+v, the catalogue says %+v", m, w)
 		}

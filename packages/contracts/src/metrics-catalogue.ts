@@ -21,7 +21,7 @@ export interface CataloguedMetric {
   readonly labels: readonly string[];
   /** The values of a label in this metric, when it has not all those of the label's own list. */
   readonly values?: Readonly<Record<string, readonly string[]>>;
-  /** The services and scripts that export it. */
+  /** The services that export it, by name, or the files that write it, by path: scripts, mostly. */
   readonly from: readonly string[];
 }
 
@@ -76,7 +76,7 @@ export function renderMetrics({ labels, metrics, external }: MetricsCatalogue): 
       "| --- | --- | --- | --- | --- |",
       ...rows.map(
         (metric) =>
-          `| \`${metric.name}\` | ${metric.type} | ${code(metric.labels)} | ${cell(metric.help)} | ${metric.from.map((from) => (from.startsWith("scripts/") ? `\`${from.slice(8)}\`` : from)).join(", ")} |`,
+          `| \`${metric.name}\` | ${metric.type} | ${code(metric.labels)} | ${cell(metric.help)} | ${metric.from.map((from) => (from.includes("/") ? `\`${from.replace(/^scripts\//, "")}\`` : from)).join(", ")} |`,
       ),
       "",
     ].join("\n");
