@@ -15,6 +15,7 @@ import { World } from "../world/world.ts";
 import { SimClient } from "./client.ts";
 import type { Database, Table } from "./engine.ts";
 import {
+  acknowledgements,
   counters,
   documents,
   endpoints,
@@ -239,14 +240,46 @@ function storyOf(
       () =>
         as(`senders ${partner}`, async (client) => [
           await store.partnerIdentifiers(client, partner),
-          (
-            await client.query("SELECT api.worker_sender_partners($1, $2, $3) AS count", [
-              "test",
-              "9520000000011",
-              "14",
-            ])
-          ).rows,
+          await store.senderPartners(client, "test", [
+            { value: "9520000000011", qualifier: "14" },
+            { value: "9520000000042", qualifier: "ZZ" },
+          ]),
         ]),
+      () => as(`earlier ${id}`, async (client) => store.earlierReadings(client, id)),
+      () => {
+        const first = { sha256: content, size: 1, name: "a", reference: "A1" };
+        const answers = [
+          { ...first, position: 1, interchange: "R1", outcome: "accepted" as const },
+          {
+            ...first,
+            sha256: sha256("w"),
+            position: 2,
+            interchange: "R2",
+            outcome: "rejected" as const,
+          },
+        ].slice(0, pick("answers", [1, 2]));
+        return as(`answers ${id} ${content} ${answers.length}`, (client) =>
+          store.recordAcknowledgementsSent(client, id, answers),
+        );
+      },
+      () => {
+        const error = pick("refused", [undefined, { code: "X", message: "x" }]);
+        return as(`answered ${id} ${content} ${error?.code}`, (client) =>
+          store.acknowledgementResult(client, id, {
+            sha256: content,
+            at: new Date(1_900_000_000_000),
+            ...(error === undefined ? {} : { error }),
+          }),
+        );
+      },
+      () => {
+        const about = uuid(pick("about", [3, 3, 1]));
+        return as(`received ${id} ${about}`, (client) =>
+          store.recordAcknowledgementsReceived(client, id, [
+            { messageId: about, outcome: "accepted", applied: pick("applied", [true, false]) },
+          ]),
+        );
+      },
       () =>
         as(`flow ${partner}2`, async (client) => {
           const flow = await readFlow(client, `${partner}2`);
@@ -405,7 +438,7 @@ interface Side {
 /** The steps that answer nothing. */
 const SILENT = new Set([
   ...["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"],
-  ...["insert", "documents", "sent", "send", "deliver"],
+  ...["insert", "documents", "sent", "send", "deliver", "answers", "received"],
 ]);
 /** How many answers each kind of step gave, and how many held something. */
 const answered = new Map<string, { all: number; full: number }>();
@@ -580,6 +613,12 @@ const tablesOf = (database: Database): string[] => {
         files.map((f) => ["file", messageId, f.fileName, f.sha256, f.deliveredAt !== null]),
       ),
     ),
+    ...lines(
+      all(acknowledgements).map((a) => {
+        const { messageId, role, sha256, position, outcome, delivered, applied } = a;
+        return [role, messageId, sha256, position, outcome, delivered, a.contrlMessageId, applied];
+      }),
+    ),
     ...lines([...database.committed(counters)].map(([key, c]) => ["counter", key, c.next])),
     ...lines(
       all(jobsOf(MESSAGES_QUEUE)).map((j) => [
@@ -602,6 +641,9 @@ const TABLES: readonly string[] = [
       encode(canonical_sha256, 'hex') FROM api.documents`,
   `SELECT 'file', o.message_id, f.file_name, encode(f.sha256, 'hex'), f.delivered_at IS NOT NULL
       FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
+  `SELECT role, message_id, encode(sha256, 'hex'), position, outcome,
+      CASE WHEN delivered_at IS NOT NULL THEN true WHEN failed_at IS NOT NULL THEN false END,
+      contrl_message_id, applied FROM api.acknowledgements`,
   `SELECT 'counter', e.key || ' ' || c.partner_id || ' ' || c.kind, c.next_value
       FROM api.reference_counters c JOIN api.environments e ON e.id = c.environment_id`,
   "SELECT 'job', read_ct, message->>'messageId', headers->>'x-pgmq-group' FROM pgmq.q_messages",

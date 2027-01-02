@@ -532,7 +532,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     return { value: true };
   },
 
-  // 0037 and 0038, which come with #798 and #753: nothing calls these functions before.
+  // 0036 to 0038
   async worker_sent_interchanges(tx, [environment, partnerId, references]) {
     const found = tx
       .all(messages)
@@ -633,6 +633,19 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
   async worker_record_acknowledgements_received(tx, [contrlId, given]) {
     const contrl = tx.get(messages, text(contrlId));
     const records = json<{ messageId: string; outcome: string; applied: boolean }[]>(given);
+    if (contrl?.direction === "inbound") {
+      // The file, of each message it answers, whether or not that was sent to this partner.
+      const fresh: string[] = [];
+      for (const messageId of new Set(records.map((record) => record.messageId))) {
+        const file = `${messageId} acknowledgement-received ${contrl.fileSha256}`;
+        const taken = await tx.unique(UNIQUE.messageFile, file, messageId);
+        if (taken === undefined) fresh.push(messageId);
+      }
+      for (const messageId of fresh) await tx.lock(messages, messageId, "key share");
+      if (fresh.some((messageId) => tx.get(messages, messageId) === undefined)) {
+        throw new DatabaseError("23503", "the CONTRL answers no message");
+      }
+    }
     for (const { messageId, outcome, applied } of records) {
       const message = tx.get(messages, messageId);
       const sent = lastInterchange(tx, messageId);
@@ -644,12 +657,11 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       ) {
         throw new DatabaseError("22023", "the CONTRL answers a message not sent to its partner");
       }
-      await tx.lock(messages, messageId, "key share");
-      await tx.lock(messages, contrl.id, "key share");
       const key = `${contrl.id} ${messageId}`;
       if ((await tx.unique(UNIQUE.acknowledgementReceived, key, key)) !== undefined) {
         throw new DatabaseError("23505", "recorded already", UNIQUE.acknowledgementReceived);
       }
+      await tx.lock(messages, contrl.id, "key share");
       const number = tx.database.serial();
       tx.put(acknowledgements, text(number), {
         id: number,

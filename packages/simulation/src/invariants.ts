@@ -445,25 +445,78 @@ export class Invariants {
       this.#violate("processed-once", say("a duplicate is not one of this file"));
     }
     for (const message of originals) {
-      // For a failure, its code too: for its own fault, not for one of ours.
-      const ends = {
-        orders: "delivered",
-        "damaged orders": `failed ${DAMAGE}`,
-        "strange orders": "failed SENDER_NOT_PARTNER",
-        // Once mended, and sent through again, it goes to its end.
-        "stopped orders": message.replayOf === null ? `failed ${STOPPED}` : "delivered",
-        confirmation: "acknowledged",
-        contrl: "acknowledged",
-      }[business.kind];
-      const end = [message.state, ...(message.error === null ? [] : [message.error.code])];
-      if (end.join(" ") !== ends) this.#violate("processed-once", say(`it must end ${ends}`));
+      const end = [message.state, ...(message.error === null ? [] : [message.error.code])].join(
+        " ",
+      );
+      const ends = this.#endsOf(business, message);
+      this.#simulation.count(`${business.kind} ${end}`);
+      if (!ends.includes(end)) {
+        this.#violate("processed-once", say(`it ends ${end}, not ${ends.join(" or ")}`));
+      }
     }
     if (stopped) this.#checkLetters(firsts);
     for (const message of originals) this.#checkDocuments(business, message, say);
-    if (business.kind === "contrl") return;
+    if (business.kind === "contrl" || business.kind === "mixed") return;
     if (business.kind === "confirmation") this.#checkConfirmation(business, originals, say);
     else this.#checkOrders(business, originals, all, say);
     this.#checkVersions(business, originals, say);
+  }
+
+  /** How a message may end: for a failure, its code too, as it must fail for its own fault. */
+  #endsOf(business: Business, message: MessageRow): readonly string[] {
+    switch (business.kind) {
+      case "orders":
+        return ["delivered"];
+      case "damaged orders":
+        return [`failed ${DAMAGE}`];
+      case "stopped orders":
+        // Once mended, and sent through again, it goes to its end.
+        return message.replayOf === null ? [`failed ${STOPPED}`] : ["delivered"];
+      case "strange orders":
+        return ["failed SENDER_NOT_PARTNER"];
+      case "mixed":
+        return ["failed CONTRL_MIXED"];
+      case "confirmation": {
+        // What its partner answered, to this message and not to the one it repeats.
+        const applied = this.#answersTo(this.#referenceOf(message.id))
+          .filter((answer) => this.#stateOf(answer) === "acknowledged")
+          .map((answer) => answer.answer);
+        const said = new Set(applied);
+        if (said.size > 1) return ["one answer only"];
+        if (said.has("accepted")) return ["acknowledged"];
+        return said.has("rejected") ? ["failed CONTRL_REJECTED"] : ["an answer"];
+      }
+      case "contrl": {
+        const [reference = ""] = business.numbers;
+        const answers = this.#answersTo(reference);
+        const contrary = answers.filter((other) => other.answer !== business.answer);
+        if (contrary.length === 0) return ["acknowledged"];
+        // Two that say the contrary: one is taken, whichever was read first, and the other fails.
+        const taken = contrary.some((other) => this.#stateOf(other) === "acknowledged");
+        return [taken ? "failed CONTRL_NOT_MATCHED" : "acknowledged"];
+      }
+    }
+  }
+
+  /** The CONTRLs of the run that answer an interchange, but those in a file refused whole. */
+  #answersTo(reference: string): Business[] {
+    return this.#workload.businesses.filter(
+      (business) => business.kind === "contrl" && business.numbers[0] === reference,
+    );
+  }
+
+  #referenceOf(messageId: string): string {
+    const output = this.#world.database.committed(outputs).get(messageId);
+    const sha256 = output?.files[0]?.sha256 ?? "";
+    for (const partner of this.#world.partners) {
+      const arrival = partner.server.arrivals.find((got) => got.sha256 === sha256);
+      if (arrival !== undefined) return readInterchange(arrival.bytes).reference;
+    }
+    return "";
+  }
+
+  #stateOf(business: Business): string | undefined {
+    return this.#messagesOf(business).find((message) => message.state !== "duplicate")?.state;
   }
 
   /** What a person reads of a message that went to its end: each of its documents, in both forms. */
@@ -529,13 +582,13 @@ export class Invariants {
       .filter((one) => one.type === "CONTRL" && one.answers?.reference === business.reference)
       .map((one) => (one.answers?.accepted === true ? "accepted" : "rejected"))
       .sort();
-    // One for each message that was read: a duplicate by content never is.
-    const read = all.filter(
-      (message) =>
-        originals.includes(message) ||
-        [...this.#world.database.committed(transitions).values()].some(
-          (move) => move.messageId === message.id,
-        ),
+    // One for each message that was read: a duplicate by content never is, and a replay is read for
+    // the ERP alone.
+    const moved = new Set(
+      [...this.#world.database.committed(transitions).values()].map((move) => move.messageId),
+    );
+    const read = all.filter((message) =>
+      message.state === "duplicate" ? moved.has(message.id) : !this.#unread(business, [message]),
     ).length;
     const accepted = business.kind === "damaged orders" ? 0 : 1;
     const due =

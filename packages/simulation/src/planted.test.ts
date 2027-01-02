@@ -292,6 +292,25 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
     },
   },
   {
+    invariant: "processed-once",
+    bug: "a CONTRL finds the interchange it answers only once its delivery is known (#607)",
+    plant: (world) =>
+      planted(world, /api\.worker_sent_interchanges/, async (usual) => {
+        const { rows } = await usual();
+        const known = rows.filter((row) => row["state"] === "delivered");
+        return { rows: known, rowCount: known.length };
+      }),
+  },
+  {
+    invariant: "acknowledgements",
+    bug: "a replay answers an interchange that has its CONTRL already (#606)",
+    plant: (world) =>
+      planted(world, /api\.worker_earlier_readings/, async () => ({
+        rows: [{ to_state: "failed", error_code: "SENDER_NOT_PARTNER" }],
+        rowCount: 1,
+      })),
+  },
+  {
     invariant: "no-orphan",
     bug: "a job is given up after all its attempts, and its message is not told",
     plant: (world) =>

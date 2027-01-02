@@ -29,6 +29,10 @@ describe("the simulation", () => {
       "files refused for their name",
       "files swept from in",
       "files swept from waiting",
+      "confirmation acknowledged",
+      "confirmation failed CONTRL_REJECTED",
+      "contrl failed CONTRL_NOT_MATCHED",
+      "mixed failed CONTRL_MIXED",
     ]) {
       expect(found.counts.get(met), met).toBeDefined();
     }
