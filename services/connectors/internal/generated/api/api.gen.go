@@ -1330,7 +1330,7 @@ type FlowUpdate struct {
 	Settings              *map[string]interface{}    `json:"settings,omitempty"`
 	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
 
-	// Validation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Validation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Validation *FlowUpdateValidation `json:"validation,omitempty"`
 }
@@ -1338,7 +1338,7 @@ type FlowUpdate struct {
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
 type FlowUpdateAcknowledgement string
 
-// FlowUpdateValidation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+// FlowUpdateValidation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
 //
 // Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type FlowUpdateValidation string

@@ -718,7 +718,7 @@ export interface FlowUpdate {
   destinationEndpointId?: string | null;
   /**
    * @deprecated
-   * Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+   * Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
    */
   validation?: "strict" | "lenient";
   acknowledgement?: "none" | "contrl";

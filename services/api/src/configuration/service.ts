@@ -694,10 +694,11 @@ export class ConfigurationService {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
     checkAcceptTests(input.settings);
-    checkValidation(input.validation);
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
+      // A client that reads a flow and sends it back whole gives what an earlier version stored.
+      if (input.validation !== flow.validation) checkValidation(input.validation);
       checkFileNames(flow.direction, input.settings);
       if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });

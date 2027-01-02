@@ -99,9 +99,13 @@ describe("a flow stored as lenient by an earlier version (#704)", () => {
     const service = new ConfigurationService({ repository });
     const { flow } = await testFlow(service);
     await repository.saveFlow({ ...flow, validation: "lenient" });
-    expect((await service.updateFlow("test", flow.id, { name: "Renamed" })).validation).toBe(
-      "lenient",
-    );
+    // Alone, or with the flow as it was read.
+    for (const change of [{ name: "Again" }, { name: "Renamed", validation: "lenient" }] as const) {
+      expect(await service.updateFlow("test", flow.id, change)).toMatchObject({
+        name: change.name,
+        validation: "lenient",
+      });
+    }
     const { flow: promoted } = await service.promoteFlow("test", flow.id);
     expect(promoted).toMatchObject({ name: "Renamed", validation: "strict" });
   });

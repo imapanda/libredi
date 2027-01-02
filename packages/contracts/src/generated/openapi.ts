@@ -3598,7 +3598,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             ]
           },
           "validation": {
-            "description": "Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).",
+            "description": "Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).",
             "deprecated": true,
             "type": "string",
             "enum": [
