@@ -1,0 +1,256 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Retailer receiving advices (EDIFACT RECADV D.96A) to canonical receiving advice
+description: >-
+  Reads the RECADV a fictitious retailer sends after it has counted a delivery and builds the
+  canonical receiving advice: the dates, the despatch advice and the order it answers, the parties,
+  and per line the quantities despatched, received and accepted, with the reason of each
+  difference. The retailer counts per line, so the hierarchy levels (CPS) are not kept, but a line
+  keeps the SSCC of the units it arrived on, given with the line or with its level. Refused: a line
+  on several levels, whose quantities would have to be added up, and a quantity that is not read,
+  since what was received and not accepted (QTY 195, 196) would count as accepted.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: RECADV
+    version: D.96A
+  canonical:
+    documentType: receivingAdvice
+    schemaVersion: 1
+lookups:
+  documentFunctions:
+    "1": cancellation
+    "5": replacement
+    "9": original
+  referenceTypes:
+    AAK: despatchAdvice
+    "ON": order
+  discrepancyCodes:
+    AC: excess
+    AE: notAnnounced
+    AF: damaged
+    AG: late
+  varianceQualifiers:
+    "119": missing
+    "121": excess
+    "124": damaged
+fields:
+  documentType:
+    expression: '"receivingAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentFunction:
+    expression: >-
+      $lookup($lookups.documentFunctions, BGM.e3) ?? $error("unknown message function " & BGM.e3)
+  documentNumber:
+    expression: >-
+      $count($keys(SG16.SG22.LIN{e1: true})) < $count(SG16.SG22.LIN)
+        ? $error("a line of " & BGM.e2 & " has no number, or is given more than once, on several levels: not supported")
+        : BGM.e2
+  issueDate:
+    expression: >-
+      DTM.e1[c1 = "137"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+  receivedDate:
+    expression: >-
+      DTM.e1[c1 = "50"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the date of the receipt is in format " & c3 & ", and this partner sends 102"))
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: 'SG4.NAD[e1 = "BY"].e2.c1' }
+      supplier:
+        fields:
+          gln: { expression: 'SG4.NAD[e1 = "SU"].e2.c1' }
+      shipFrom:
+        fields:
+          gln: { expression: 'SG4.NAD[e1 = "SF"].e2.c1' }
+      shipTo:
+        fields:
+          gln: { expression: 'SG4.NAD[e1 = "DP"].e2.c1' }
+  references:
+    forEach: SG1.RFF
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'
+      value:
+        expression: e1.c2
+  lines:
+    forEach: >-
+      (
+        $levels := $merge(SG16.{CPS.e1: $});
+        $numbers := function($gin) {
+          $gin[e1 = "BJ"].[e2, e3, e4, e5, e6].(
+            c2 ? $error("the SSCC are given as a range, " & c1 & " to " & c2 & ": not supported") : c1
+          )
+        };
+        $units := function($level) {(
+          $own := $numbers($level.SG17.SG18.SG20.GIN);
+          $exists($own) ? $own : $level.CPS.e2 ? $units(
+            $lookup($levels, $level.CPS.e2)
+              ?? $error("the level " & $level.CPS.e1 & " is in a level that is not there: " & $level.CPS.e2)
+          )
+        )};
+        SG16.(
+          $ofLevel := $units($);
+          SG22.(
+            $sscc := $numbers(SG26.GIN) ?? $ofLevel;
+            {"line": $, "sscc": $exists($sscc) ? [$sscc]}
+          )
+        )
+      )
+    note: >-
+      A line, with the SSCC given with it, else those of the packages of its level (CPS), else those
+      of the level that holds it. One GIN gives up to five numbers.
+    fields:
+      lineNumber:
+        expression: $number(line.LIN.e1)
+      product:
+        fields:
+          gtin: { expression: 'line.LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'line.PIA.e2[c2 = "SA"].c1' }
+      despatchedQuantity:
+        fields:
+          value: { expression: 'line.QTY.e1[c1 = "12"].c2' }
+          unit: { expression: 'line.QTY.e1[c1 = "12"].c3' }
+      receivedQuantity:
+        fields:
+          value:
+            expression: >-
+              (
+                $quantities := line.QTY.e1;
+                $unread := $quantities[$not(c1 in ["12", "48", "194"])];
+                $exists($unread)
+                  ? $error("line " & line.LIN.e1 & " gives a quantity that this mapping does not read: QTY " & $unread[0].c1)
+                  : $count($distinct($quantities.c1)) < $count($quantities)
+                    ? $error("line " & line.LIN.e1 & " gives the same quantity more than once")
+                    : $quantities[c1 = "48"].c2
+                      ?? $error("line " & line.LIN.e1 & " has no quantity received (QTY 48)")
+              )
+          unit: { expression: 'line.QTY.e1[c1 = "48"].c3' }
+      acceptedQuantity:
+        fields:
+          value: { expression: 'line.QTY.e1[c1 = "194"].c2' }
+          unit: { expression: 'line.QTY.e1[c1 = "194"].c3' }
+      discrepancies:
+        forEach: '($unit := line.QTY.e1[c1 = "48"].c3; line.QVR.{"variance": $, "unit": $unit})'
+        note: >-
+          QVR gives no unit: its quantity is in the unit of the quantity received. The reason is
+          the discrepancy code when there is one, which must then be known, else what the quantity
+          qualifier says.
+        fields:
+          reason:
+            expression: >-
+              variance.e2
+                ? $lookup($lookups.discrepancyCodes, variance.e2)
+                  ?? $error("unknown discrepancy code " & variance.e2)
+                : $lookup($lookups.varianceQualifiers, variance.e1.c2)
+                  ?? $error("a variance that says neither its code nor a known qualifier " & variance.e1.c2)
+            specRef:
+              source: UN/EDIFACT D.96A
+              location: Segment QVR, data elements 4221 (discrepancy) and 6063 (quantity qualifier)
+          quantity:
+            fields:
+              value: { expression: variance.e1.c1 }
+              unit: { expression: 'variance.e1.c1 ? unit' }
+      sscc:
+        expression: sscc
+      batchNumber:
+        expression: >-
+          ($batches := line.SG26.GIN[e1 = "BX"];
+          $count($batches) > 1 or $exists($batches.e3) or $exists($batches.e2.c2)
+            ? $error("line " & line.LIN.e1 & " gives several batches: not supported")
+            : $batches.e2.c1)
+fixtures:
+  - name: a line accepted in part, and a line that is short
+    input:
+      BGM: { e1: { c1: "632" }, e2: REC-0001, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301021", c3: "102" } }
+        - { e1: { c1: "50", c2: "20301021", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: AAK, c2: DES-0001 } }
+      SG4:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG16:
+        - CPS: { e1: "1" }
+          SG22:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              QTY:
+                - { e1: { c1: "48", c2: "48", c3: PCE } }
+                - { e1: { c1: "194", c2: "42", c3: PCE } }
+              QVR: [{ e1: { c1: "6", c2: "124" }, e2: AF }]
+              SG26:
+                - GIN: { e1: BJ, e2: { c1: "395200000000000012" } }
+                - GIN: { e1: BX, e2: { c1: LOT-0001 } }
+            - LIN: { e1: "2", e3: { c1: "9520000010027", c2: EN } }
+              QTY:
+                - { e1: { c1: "12", c2: "24", c3: PCE } }
+                - { e1: { c1: "48", c2: "20", c3: PCE } }
+              QVR: [{ e1: { c1: "4", c2: "119" } }]
+    expected:
+      documentType: receivingAdvice
+      schemaVersion: 1
+      documentFunction: original
+      documentNumber: REC-0001
+      issueDate: "2030-10-21"
+      receivedDate: "2030-10-21"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: despatchAdvice, value: DES-0001 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          receivedQuantity: { value: "48", unit: PCE }
+          acceptedQuantity: { value: "42", unit: PCE }
+          discrepancies: [{ reason: damaged, quantity: { value: "6", unit: PCE } }]
+          sscc: ["395200000000000012"]
+          batchNumber: LOT-0001
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          despatchedQuantity: { value: "24", unit: PCE }
+          receivedQuantity: { value: "20", unit: PCE }
+          discrepancies: [{ reason: missing, quantity: { value: "4", unit: PCE } }]
+  - name: the SSCC of a pallet, on the level that holds its lines
+    input:
+      BGM: { e1: { c1: "632" }, e2: REC-0002, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301022", c3: "102" } }]
+      SG4:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG16:
+        - CPS: { e1: "1" }
+        - CPS: { e1: "2", e2: "1" }
+          SG17:
+            - PAC: { e1: "2" }
+              SG18:
+                - PCI: { e1: "30" }
+                  SG20:
+                    - GIN:
+                        e1: BJ
+                        e2: { c1: "395200000000000012" }
+                        e3: { c1: "395200000000000029" }
+        - CPS: { e1: "3", e2: "2" }
+          SG22:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              PIA: [{ e1: "1", e2: { c1: SUP-001, c2: SA } }]
+              QTY: [{ e1: { c1: "48", c2: "96", c3: PCE } }]
+    expected:
+      documentType: receivingAdvice
+      schemaVersion: 1
+      documentFunction: original
+      documentNumber: REC-0002
+      issueDate: "2030-10-22"
+      parties: { buyer: { gln: "9520000000011" }, supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010", supplierItemId: SUP-001 }
+          receivedQuantity: { value: "96", unit: PCE }
+          sscc: ["395200000000000012", "395200000000000029"]
