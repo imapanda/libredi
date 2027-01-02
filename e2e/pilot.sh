@@ -14,8 +14,8 @@
 #   3. an order with an error: a negative CONTRL, nothing for the ERP, the error with its position
 #      for the operator; the partner corrects it under the same number;
 #   4. an interchange received again, the same bytes or not: nothing twice for the ERP;
-#   5. a file of exactly the size limit goes through; one byte more stays on the partner's server,
-#      or in in/.rejected on the SFTP gateway, and is reported;
+#   5. a file of exactly the size limit goes through; one byte more stays on the partner's server
+#      and is reported, and the SFTP gateway refuses its upload;
 #   6. a partner at its daily limit: its next file waits on its server, the other partner goes on,
 #      and the file is taken once the limit is raised;
 #   7. the flows promoted to production: each environment its own endpoints and numbers.
@@ -397,20 +397,22 @@ pilot_sizes() {
   pilot_exists pilot/sftp/out/po-PS-over.edi || pilot_fail "The file over the limit left the partner's server"
   pilot_not_recorded po-PS-over.edi
   rm -f "$work/pilot/sftp/out/po-PS-over.edi"
-  # On the SFTP gateway the partner pushes: the upload is whole, then refused.
-  printf '%s\n' "put $work/pilot/over.edi in/over-limit.edi" | partner_sftp
-  pilot_until 60 "the upload over the limit in in/.rejected" pilot_rejected over-limit.edi
+  # On the SFTP gateway the partner pushes: SFTPGo cuts the upload at the limit, and keeps nothing.
+  if printf '%s\n' "put $work/pilot/over.edi in/over-limit.edi" | partner_sftp >"$work/pilot/over.log" 2>&1; then
+    pilot_fail "The SFTP gateway took an upload over the limit"
+  fi
+  compose logs --no-color --no-log-prefix sftp-gateway | grep 'over-limit.edi' | grep -q 'denying write due to space limit' ||
+    { cat "$work/pilot/over.log" >&2; pilot_fail "The upload over the limit failed, but not for its size"; }
+  printf '%s\n' 'ls -1a in' | partner_sftp >"$work/pilot/over.list"
+  ! grep -q 'over-limit.edi\|sftpgo-upload' "$work/pilot/over.list" || pilot_fail "A part of the upload over the limit is in in/"
   pilot_not_recorded over-limit.edi
-  compose logs --no-color --no-log-prefix connectors | grep -q '"reason":"larger than the intake accepts"' ||
-    pilot_fail "The connectors did not report the upload over the limit"
-  echo "OK: a file at the size limit goes through whole; one byte more is refused and reported, on a partner's server and on the SFTP gateway."
+  echo "OK: a file at the size limit goes through whole; one byte more is left on a partner's server and reported, and refused by the SFTP gateway."
 }
 # pilot_reported_large <endpoint> <size>: the error the connectors log once for such a file.
 pilot_reported_large() {
   compose logs --no-color --no-log-prefix connectors | grep '"level":"error"' | grep "\"endpoint\":\"$1\"" |
     grep '"msg":"a file over the maximum of its endpoint is left at its source"' | grep -q "\"size\":$2[,}]"
 }
-pilot_rejected() { printf '%s\n' 'ls -1 in/.rejected' | partner_sftp 2>/dev/null | grep -q "$1"; }
 
 # --- 6. The daily limit -------------------------------------------------------------------------
 
