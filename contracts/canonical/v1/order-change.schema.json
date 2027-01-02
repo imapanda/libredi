@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order-change.schema.json",
+  "title": "OrderChange",
+  "description": "A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "orderChange" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "changeKind": {
+      "description": "`change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.",
+      "enum": ["change", "replacement", "cancellation"]
+    },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "requestedDeliveryDate": { "$ref": "common.schema.json#/$defs/date" },
+    "currency": { "$ref": "common.schema.json#/$defs/currency" },
+    "parties": {
+      "description": "The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.",
+      "type": "object",
+      "properties": {
+        "buyer": { "$ref": "common.schema.json#/$defs/party" },
+        "supplier": { "$ref": "common.schema.json#/$defs/party" },
+        "shipTo": { "$ref": "common.schema.json#/$defs/party" },
+        "invoicee": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["buyer", "supplier"],
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Includes the order that is changed: at least one reference of type `order`.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" },
+      "contains": {
+        "type": "object",
+        "properties": { "type": { "const": "order" } },
+        "required": ["type"]
+      }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
+  },
+  "required": [
+    "documentType",
+    "schemaVersion",
+    "changeKind",
+    "documentNumber",
+    "issueDate",
+    "parties",
+    "references"
+  ],
+  "if": { "properties": { "changeKind": { "const": "cancellation" } } },
+  "then": { "properties": { "lines": false } },
+  "else": {
+    "if": { "properties": { "changeKind": { "const": "replacement" } } },
+    "then": {
+      "properties": {
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": { "action": false, "quantity": {} },
+            "required": ["quantity"]
+          }
+        }
+      },
+      "required": ["lines"]
+    },
+    "else": {
+      "properties": {
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": { "action": {} },
+            "required": ["action"]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "OrderChangeLine",
+      "description": "`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "action": {
+          "description": "What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.",
+          "enum": ["added", "changed", "cancelled", "unchanged"]
+        },
+        "product": { "$ref": "common.schema.json#/$defs/product" },
+        "quantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "previousQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "unitPrice": { "$ref": "common.schema.json#/$defs/unitPrice" },
+        "requestedDeliveryDate": { "$ref": "common.schema.json#/$defs/date" },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "product"],
+      "if": {
+        "properties": { "action": { "enum": ["changed", "cancelled", "unchanged"] } },
+        "required": ["action"]
+      },
+      "else": { "properties": { "quantity": {} }, "required": ["quantity"] },
+      "additionalProperties": false
+    }
+  }
+}
