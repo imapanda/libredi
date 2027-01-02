@@ -100,7 +100,7 @@ type run struct {
 	// quiet stops the heartbeat, and waits for a renewal under way: nothing renews the claim after it.
 	quiet func()
 	// steps are those of the handler that cannot be undone, for Stop to wait for (internal/commit).
-	steps commit.Marker
+	steps     commit.Marker
 	committed bool // the handler called NoReturn: the job ends by its answer, and is not given back
 	allow     chan time.Duration
 }
