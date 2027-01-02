@@ -42,5 +42,12 @@ export {
   type SendReport,
   sendAlerts,
 } from "./notify.ts";
-export { type AlertSettings, type Channel, checkSettings, type Environment } from "./settings.ts";
+export {
+  type AlertSettings,
+  type Channel,
+  checkNewSettings,
+  checkSettings,
+  consoleUrlProblem,
+  type Environment,
+} from "./settings.ts";
 export { type AlertStore, MemoryAlertStore } from "./store.ts";
