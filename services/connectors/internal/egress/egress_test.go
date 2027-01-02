@@ -269,3 +269,31 @@ func TestDialUsesTheDefaultPolicyOnceSet(t *testing.T) {
 		t.Fatalf("with the default policy: %v", err)
 	}
 }
+
+// The shadow mode: nothing is reached, not even what the configuration allows, and no name is
+// resolved.
+func TestRefuseAllRefusesWhatIsAllowed(t *testing.T) {
+	p, err := ParseAllow([]string{"0.0.0.0/0", "::/0", "localhost", "erp.internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.RefuseAll = true
+	p.Resolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		t.Error("a name is resolved")
+		return nil, errors.New("no resolver here")
+	}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	for _, host := range []string{"127.0.0.1", "localhost", "erp.internal", "192.0.2.1"} {
+		if _, err := p.DialContext(t.Context(), "tcp", net.JoinHostPort(host, port), time.Second); !errors.Is(err, ErrForbidden) || !retry.IsPermanent(err) {
+			t.Errorf("%s: %v", host, err)
+		}
+	}
+	if p.Allowed(netip.MustParseAddr("198.51.100.7")) {
+		t.Error("an address is allowed")
+	}
+}

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -60,7 +60,7 @@ const filled = (text: string) => text.replace(/<[a-zA-Z][\w .,'/-]*>/g, "1");
 
 /** The languages of the blocks: those that a test here reads, and those that none can. */
 const CHECKED = ["bash", "sh", "json", "yaml", "ts"];
-const NOT_CHECKED = ["text", "mermaid", "cron", "sql"];
+const NOT_CHECKED = ["text", "mermaid", "cron", "sql", "csv", "jsonl", "xml"];
 
 it("has blocks to check, each of a language this test knows", () => {
   expect(shell.length).toBeGreaterThan(120);
@@ -182,7 +182,10 @@ describe("the documents that the pages show", () => {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   addFormats(ajv);
   const schema = (path: string) => JSON.parse(read(`contracts/${path}`)) as Record<string, unknown>;
-  ajv.addSchema(schema("erp-formats/v1/common.schema.json"));
+  // All of them, as one may refer to another of any folder.
+  for (const path of readdirSync(join(root, "contracts"), { recursive: true })) {
+    if (String(path).endsWith(".schema.json")) ajv.addSchema(schema(String(path)));
+  }
   const load = (path: string) => parse(read(path)) as Document;
   type Document = Record<string, unknown>;
 
@@ -251,8 +254,10 @@ describe("the documents that the pages show", () => {
     });
 
   it("are of each kind", () => {
-    expect([...new Set(examples.map(({ path }) => path))].sort()).toEqual([
+    const kinds = new Set(examples.map(({ path }) => path));
+    for (const kind of [
       "erp-formats/v1/csv.schema.json",
+      "erp-formats/v1/einvoice.schema.json",
       "erp-formats/v1/fixed-width.schema.json",
       "erp-formats/v1/xml.schema.json",
       "flow/flow.schema.json",
@@ -260,14 +265,16 @@ describe("the documents that the pages show", () => {
       "overrides/overrides.schema.json",
       "registry/registry.schema.json",
       "retention/retention.schema.json",
-    ]);
+    ]) {
+      expect(kinds).toContain(kind);
+    }
   });
 
   it.each(examples)("$at follows $path", ({ path, whole }) => {
-    const id = schema(path)["$id"] as string;
-    const validate = ajv.getSchema(id) ?? ajv.compile(schema(path));
-    validate(whole);
-    expect(validate.errors ?? []).toEqual([]);
+    const validate = ajv.getSchema(schema(path)["$id"] as string);
+    validate?.(whole);
+    expect(validate).toBeDefined();
+    expect(validate?.errors ?? []).toEqual([]);
   });
 });
 

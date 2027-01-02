@@ -136,6 +136,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `ERP_FILE_NOT_WRITTEN` | The ERP format requires what the mapping did not give | The mapping, or the format; if the partner left the value out, the partner |
 | `ERP_FILE_INVALID`, `ERP_FILE_EMPTY` | Outbound: the file of the ERP does not follow its format, or holds no document | The export of the ERP, which sends a new file |
 | `TOO_MANY_DOCUMENTS` | Outbound: one file of the ERP gives more than 10,000 documents | Have the ERP write several files |
+| `EINVOICE_NOT_WRITTEN` | The invoice lacks data its format asks for, or its amounts do not add up: the message lists each problem with its code and its place in the canonical invoice | For a missing datum, add it to the `data` of the flow's [e-invoice format](../contracts/erp-formats/README.md#e-invoice), or have the sender put it in the INVOIC; for amounts, ask the sender for a corrected invoice. Then replay the message. [What each code means](../packages/einvoice/README.md#what-is-checked-before-writing) |
 | `DOCUMENT_NOT_EDIFACT`, `EDIFACT_NOT_WRITTEN` | Outbound: the mapping gave something that is no EDIFACT message, or the envelope of the flow cannot be written | The mapping (`libredi test`), or `envelope` in the flow. No interchange number was spent |
 | `CONTRL_REJECTED` | The partner's CONTRL rejected what was sent; the sentence says why | Fix the mapping or the envelope, then replay: the partner gets a new interchange |
 | `CONTRL_NOT_MATCHED` | A CONTRL names an interchange that was not sent to this partner (or that retention removed since), or says the contrary of an earlier one; the sentence says which. Its other answers were applied | Ask the partner which interchange it means, or which of its two answers holds |
@@ -146,6 +147,9 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `TOO_MANY_INTERCHANGES` | More than 500 interchanges of one file ask for a CONTRL, and the flow sends them: the file is not processed, and gets none | Ask for several files ([details](validation-errors.md#too_many_interchanges)) |
 | `TOO_MANY_MESSAGES` | More than 10,000 interchanges, groups and messages in one file | Ask for several files ([details](validation-errors.md#too_many_messages)) |
 | `PROCESSING_STOPPED` | A step failed for about 50 minutes (the translator, the archive's disk or the database away), or at once on what no retry changes; the sentence ends with the reason | Repair it, then replay. Many at once: *Messages*, state `failed`, select, *Replay* ([details](operations.md#a-letter-of-the-workers-pipeline-messages_dlq)) |
+
+The code `UNKNOWN` says that the message failed and that no reason was kept with it: look at the
+worker's log of that moment, then replay the message.
 
 ## A delivery that failed
 
@@ -200,6 +204,7 @@ servers, drop folders, mailboxes and webhooks (to which it posts nothing), from 
 
 | Step and code | Cause | Fix |
 | --- | --- | --- |
+| First step, `SHADOW_MODE` | The installation is in [shadow mode](pilot.md): it reaches no endpoint | Nothing during the pilot |
 | Name resolution, `DNS_FAILED` | The name does not resolve from the connectors | The name; the DNS of the machine |
 | Connection, `CONNECT_FAILED` | Nothing listens there, or a firewall refuses | The port; whether the partner has opened it to your address |
 | Connection, `DESTINATION_FORBIDDEN` | The address is inside your network | `egress.allow`, if it is meant |

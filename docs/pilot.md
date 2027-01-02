@@ -2,13 +2,15 @@
 
 How to run the shadow pilot ([#159](https://github.com/imapanda/libredi/issues/159)) on a machine
 of your own: Libredi receives a copy of what the partners send the EDI provider, translates it as
-it would in production, and delivers into folders of that machine; every morning its files of the
-day before are compared with the provider's. The provider stays the one the business relies on.
+it would in production, and, in [shadow mode](#shadow-mode), writes what it would have sent into
+folders of that machine; every morning its files of the day before are compared with the
+provider's. The provider stays the one the business relies on.
 The pilot ends when the [exit criteria](pilot-exit-criteria.md) hold.
 
 | Step | Section |
 | --- | --- |
 | Where the real data may and may not be | [Rules](#rules-for-real-data) |
+| What keeps everything Libredi makes on the machine | [Shadow mode](#shadow-mode) |
 | A private machine, its folders, Libredi and the command line | [The machine](#the-machine) |
 | The registries, the partners, the endpoints and the flows | [Configuration](#configuration) |
 | The copies of the provider's files, every day, and their day | [Feeding the pilot](#feeding-the-pilot) |
@@ -23,18 +25,58 @@ The pilot ends when the [exit criteria](pilot-exit-criteria.md) hold.
   development server. No AI assistant, coding agent or MCP client is given the folders of the
   pilot, nor run from them. Reports, logs (`docker compose logs`), screenshots of the console
   and fixtures made from real files are real data too: they stay on the machine.
-- **Libredi sends nothing to anyone**: during the pilot, every endpoint is a folder of the pilot
-  machine (kind `folder` in `connectors.json`, `local-folder` in the api). No endpoint names a
-  real partner's server, a real mailbox, a webhook or the real ERP: the provider keeps doing
-  that. No alert is sent either: no `config/alerts/alerts.json` during the pilot. And nothing
-  is published beyond the machine: no `--domain`, `--sftp`, `LIBREDI_TLS_BIND` or
-  `LIBREDI_SFTP_BIND`.
+- **Libredi sends nothing to anyone**: the installation runs in [shadow mode](#shadow-mode), from
+  its first start to its last. No password, key or webhook secret of a real partner, mailbox or
+  ERP is put on the machine: shadow mode reads none. And nothing is published beyond the
+  machine: no `--domain`, `--sftp`, `LIBREDI_TLS_BIND` or `LIBREDI_SFTP_BIND`.
 - **What leaves the machine is counts and decisions**: the summary of the end of the pilot in
   [#162](https://github.com/imapanda/libredi/issues/162), without a partner name, a number or a
   value taken from a file.
 - **Backups** are encrypted to keys kept apart ([backup](backup.md)), on an encrypted disk or an
   offline medium you control, never on a shared server or a cloud service shared with
   development; the folders of the pilot are deleted when it ends ([Stopping](#stopping)).
+
+## Shadow mode
+
+Only the connectors send anything out of Libredi, so shadow mode is a setting of the connectors,
+and of their process: nothing a flow, an endpoint, a partner or the console says can turn it off.
+`compose.shadow.yaml` turns it on, `"shadow": true` in `connectors.json` confirms it, and then:
+
+- **every delivery is written into a folder of the machine**,
+  `shadow/<environment>/<endpoint>/<file name>`, whatever the kind of the endpoint: the files for
+  the ERP, the interchanges and the CONTRLs for the partners, the mails, the webhooks and the
+  alerts. The endpoint's server, mailbox, URL or own folder is not used, nor its secrets read.
+  Nobody takes the files away: a name used again for another content gets a prefix, and both stay;
+- **no partner's server and no mailbox is polled**: taking a file there would take it from the
+  provider. Files come in as copies, by a folder of this machine, and a folder that is polled is
+  emptied: never the provider's, the partner's or the ERP's own folder, nor a network mount of it;
+- **nothing else goes out**: no check of a partner's certificate or host key, and the test of an
+  endpoint answers `SHADOW_MODE`. Should a path have been missed, the connectors refuse every
+  connection to an endpoint (`DESTINATION_FORBIDDEN`), and their network leads nowhere.
+
+The connectors start only when `compose.shadow.yaml` and `connectors.json` say the same, so losing
+one of them (an upgrade, `.env` restored from a copy, a file written again) stops them, and
+nothing is sent. `scripts/check-shadow.sh` says whether the mode holds, in what would start and in
+what runs: exit status 0, or 1 with what is wrong. What remains yours is `compose.override.yaml`,
+which is read last and can undo anything, and this installation's database, which no other
+connectors may share: they would send its deliveries.
+
+In the console, a message is `delivered` once its files are in the shadow folder. So the partners,
+the endpoints and the flows can be those production will have, without their secrets: at the
+switch, they are what the pilot proved. The alerts of Libredi are held back too: nobody is told of
+a failed message, so the glance at the console [each day](#every-day) is what finds it. A shadow
+folder that is missing, or that cannot be written to, stops the connectors at their start. The
+folder holds real data and is never emptied for you: watch the disk, and delete it with the rest at
+the end ([Stopping](#stopping)).
+
+What shadow mode does not hold back is Alertmanager, when you add `compose.monitoring.yaml`
+([monitoring](monitoring.md)): it tells you, the operator, that the pilot's machine is unwell, by
+the receivers you set. Its alerts can name an endpoint: then give the endpoints names that say
+nothing of the partner, or leave the monitoring out of the pilot.
+
+Shadow mode ends by taking both out, `compose.shadow.yaml` of `COMPOSE_FILE` and `"shadow": true` of
+`connectors.json`, which is a step of the switch, not of the pilot; `scripts/check-go-live.sh`
+refuses a go-live while it is on.
 
 ## The machine
 
@@ -50,9 +92,9 @@ folder, readable by you only:
                                  never `git add` or `git commit` in it
   flows/<flow>/                  the flows of the pilot: flow.yaml, mappings, ERP format
   inbound/<partner>/             copies of the files each partner sent the provider
-  ours/<flow>/                   the files Libredi delivers, for the ERP (its side)
+  shadow/production/<endpoint>/  what Libredi would have sent to each endpoint: the files for the
+                                 ERP, the CONTRLs for the partners (its side)
   theirs/<flow>/<date>/          copies of the files the provider delivered to the ERP (its side)
-  to-partners/<partner>/         what Libredi would have sent the partner (CONTRL...)
   registries/                    the EDIFACT registries built from the UN/ECE directories
   pilot.yaml                     the flows of the pilot and their rules
   reports/                       the comparisons of each day
@@ -60,22 +102,23 @@ folder, readable by you only:
 
 ```bash
 sudo mkdir -p /srv/pilot && sudo chown "$USER": /srv/pilot && chmod 700 /srv/pilot
-cd /srv/pilot && mkdir -p flows inbound ours theirs to-partners registries reports
+cd /srv/pilot && mkdir -p flows inbound shadow theirs registries reports
 ```
 
-Then one folder per partner and per flow, made by you before the connectors start: they do not
-create the folders they take files from or deliver into, and Docker would make a missing one
-root's. For a partner `retail` and a flow `orders`:
+Then one folder per partner, made by you before the connectors start: they do not create the
+folders they take files from, and Docker would make a missing one root's. For a partner
+`retail`:
 
 ```bash
-mkdir -p inbound/retail ours/orders to-partners/retail
+mkdir -p inbound/retail
 ```
 
 The services run as you (`LIBREDI_UID` in `libredi/.env`): the folders they read and write are
 yours, which is what makes the connectors able to move a file once taken.
 
 **Libredi**, with the [install script](install.md#install-with-the-script), checked against the
-release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it from outside.
+release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it from outside. It
+must be a release **after v1.0.0-rc.1**, which has no shadow mode:
 
 <!-- x-release-please-start-version -->
 
@@ -93,17 +136,38 @@ alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
 
 <!-- x-release-please-end -->
 
-**The folders**, for the connectors, in `libredi/compose.override.yaml` (the file of your
-changes, which upgrades keep), replacing its `services: {}`:
+Until that release is out, only the trial with fictitious files ([Try it first](#try-it-first)) can
+be done, from `main`: clone without `--branch`, before the installation, then install with
+`sh cli/scripts/install.sh --source /srv/pilot/cli --images edge --dir /srv/pilot/libredi`.
+
+**The folders of the copies**, for the connectors, in `libredi/compose.override.yaml` (the file of
+your changes, which upgrades keep), replacing its `services: {}`:
 
 ```yaml
 services:
   connectors:
     volumes:
       - /srv/pilot/inbound:/srv/pilot/inbound
-      - /srv/pilot/ours:/srv/pilot/ours
-      - /srv/pilot/to-partners:/srv/pilot/to-partners
 ```
+
+**Shadow mode**, before any partner, endpoint or flow: `compose.shadow.yaml` in `COMPOSE_FILE`,
+before `compose.override.yaml`, and its folder, in `libredi/.env`; then `"shadow": true` in the
+connectors' configuration:
+
+```bash
+cd /srv/pilot/libredi
+docker compose down
+sed -i 's/^\(COMPOSE_FILE=.*\):compose.override.yaml$/\1:compose.shadow.yaml:compose.override.yaml/' .env
+sed -i 's|^LIBREDI_SHADOW_PATH=.*|LIBREDI_SHADOW_PATH=/srv/pilot/shadow|' .env
+config=config/connectors/connectors.json
+jq '. + {shadow: true}' "$config" >"$config.new" && mv "$config.new" "$config"
+scripts/check-shadow.sh --before-start && docker compose up --detach --wait && scripts/check-shadow.sh
+```
+
+It must end with `OK: in shadow mode, nothing reaches anyone`. Run `scripts/check-shadow.sh` again
+after each change of `.env`, `compose.override.yaml` or `connectors.json` and after each upgrade;
+when it finds a problem, stop (`docker compose stop connectors`) until it is understood. An upgrade
+with `install.sh --upgrade` keeps `compose.shadow.yaml` in `COMPOSE_FILE`.
 
 ## Configuration
 
@@ -131,9 +195,9 @@ cp /srv/pilot/registries/*.json /srv/pilot/libredi/config/registries/
 environment, which has partners and endpoints of its own ([console](console.md#partners)). Create
 the partner there, with the identifiers it uses in its interchanges (the sender of their UNB): a
 file whose sender is not one of the identifiers of the partner of its endpoint is refused
-(`SENDER_NOT_PARTNER`). Then its endpoints, kind `local-folder`: the folder its copies come into,
-the folder of what Libredi would send it back, and, per flow, the folder of Libredi's files for
-the ERP:
+(`SENDER_NOT_PARTNER`). Then its endpoints: the folder its copies come into (kind
+`local-folder`), where Libredi would send its CONTRLs, and, per flow, where the files for the ERP
+would go. The last two can be of the kind production will have; here they are folders too:
 
 ```bash
 partner=$(post environments/production/partners '{"name":"Retail",
@@ -157,9 +221,14 @@ with a token of its own, for longer than the pilot:
 ```json
 { "name": "retail-inbound", "kind": "folder", "partner": "<the partner's id in production>",
   "folder": { "dir": "/srv/pilot/inbound/retail", "pattern": "*" }, "poll": { "interval": "1m" } },
-{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/pilot/ours/orders" } },
-{ "name": "retail-contrl", "kind": "folder", "folder": { "dir": "/srv/pilot/to-partners/retail" } }
+{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in/orders" } },
+{ "name": "retail-contrl", "kind": "folder", "folder": { "dir": "/srv/partners/retail/in" } }
 ```
+
+The folders of the last two are those production would write to: in shadow mode they are not
+used, and need not be there. What goes to `erp-orders` is in `shadow/production/erp-orders/`. An
+endpoint with secrets names them as production will (`{"env": …}`, `{"file": …}`), without their
+values being anywhere on the machine.
 
 ```bash
 (umask 077 && post tokens '{"name":"pilot intake","role":"operator",
@@ -192,10 +261,13 @@ timeZone: Europe/Paris
 flows:
   - name: retail-orders
     flow: /srv/pilot/flows/retail-orders/flow.yaml
-    ours: /srv/pilot/ours/orders
+    ours: /srv/pilot/shadow/production/erp-orders
     theirs: /srv/pilot/theirs/orders
     pairBy: header.ORDER_NO
 ```
+
+Each flow delivers to an endpoint of its own: two flows that share one would have their files in
+one folder, and each file would be missing from the other flow's comparison.
 
 ## Feeding the pilot
 
@@ -207,7 +279,8 @@ export, a copy of their archive folders, `rsync` over SSH from a machine that re
   scans, one a minute) and processes them as it would in production. Copy each file once: a file Libredi
   already has is recognized by its content and gives no second message.
 - **What the provider delivered to the ERP**, into `theirs/<flow>/<date>/`, one folder per day
-  (`2030-10-15`). The files that Libredi delivers go into `ours/<flow>/` by themselves.
+  (`2030-10-15`). The files that Libredi delivers go into `shadow/production/<endpoint>/` by
+  themselves.
 
 **The day of a file**: on Libredi's side, the day Libredi delivered it (the time of the file, in
 the `timeZone` of `pilot.yaml`); on the provider's side, the folder it is in. So the partners'
@@ -217,8 +290,9 @@ the next morning (06:30 below). Otherwise:
 - A file late from the provider goes into the folder of its day, and that day is compared again
   (`libredi pilot day /srv/pilot/pilot.yaml --date 2030-10-15`).
 - A partner's file copied late is delivered on the day it came in: once it is delivered, give
-  Libredi's file its day (`touch -d '2030-10-15 12:00' ours/orders/<the file>`) and compare both
-  days again.
+  Libredi's file its day
+  (`touch -d '2030-10-15 12:00' shadow/production/erp-orders/<the file>`) and compare both days
+  again.
 
 ## Every day
 
@@ -250,10 +324,11 @@ is 0 when every flow is identical, 1 when one differs, 3 when a flow could not b
   then. The partners' files of that day are in `inbound/<partner>/done/`:
 
   ```bash
-  mkdir -p ours/orders/2030-10-15
+  mkdir -p shadow/production/erp-orders/2030-10-15
   for f in inbound/retail/done/<the files of that day>; do
     libredi convert "$PWD/$f" --flow "$PWD/flows/retail-orders/flow.yaml" \
-      --registry "$PWD/registries" --output "$PWD/ours/orders/2030-10-15/$(basename "$f").csv"
+      --registry "$PWD/registries" \
+      --output "$PWD/shadow/production/erp-orders/2030-10-15/$(basename "$f").csv"
   done
   libredi pilot day /srv/pilot/pilot.yaml --date 2030-10-15
   ```
@@ -266,9 +341,9 @@ is 0 when every flow is identical, 1 when one differs, 3 when a flow could not b
   file that cannot be read. Fix it, and compare the day again with `--date`.
 
 **The acknowledgements** (criterion 6): `pilot day` compares the files of the ERP only. The
-CONTRLs Libredi would have sent are in `to-partners/<partner>/`; compare them by hand with those
-the provider sent, for the same interchange: accepted or rejected, and the same errors
-(`libredi inspect` shows both).
+CONTRLs Libredi would have sent are in `shadow/production/<the partner's endpoint>/`; compare
+them by hand with those the provider sent, for the same interchange: accepted or rejected, and the
+same errors (`libredi inspect` shows both).
 
 **The health of Libredi**, a glance each day: the console's **Messages** (failed ones first), the
 dead-letter queues and the alerts ([operations](operations.md)). Keep the backups going
@@ -297,9 +372,9 @@ The whole kit, with the fictitious reference flow `examples/flows/orders-to-csv`
 before any real file: a fictitious distributor's order, as the partner would send it, and the CSV
 the provider would have delivered for it. It runs in the **test** environment, so nothing needs a
 promotion: the partner, its endpoints, the intake of the connectors and the flow are all in test.
-In `/srv/pilot`, after [The machine](#the-machine) (with the folders `inbound/retail`,
-`ours/orders` and `to-partners/retail`), with the registries of D.96A in `registries/` and
-`libredi/config/registries/`, and the `post` of [Configuration](#configuration):
+In `/srv/pilot`, after [The machine](#the-machine) (with the folder `inbound/retail`, and shadow
+mode on) and the first two blocks of [Configuration](#configuration), which give `post` and the
+registries of D.96A in `registries/` and `libredi/config/registries/`:
 
 1. **The partner and its endpoints**, in test, with the GLN of the sample's sender:
 
@@ -337,10 +412,11 @@ In `/srv/pilot`, after [The machine](#the-machine) (with the folders `inbound/re
    cp cli/examples/flows/orders-to-csv/fixtures/po-0100.orders.csv theirs/orders/$day/
    ```
 
-   In about two minutes the order moves to `inbound/retail/done/`, its message is `delivered`
-   in the console, and Libredi's CSV is in `ours/orders/`.
-5. **The comparison**, with this `pilot.yaml`; Libredi's file is dated yesterday, as if it had
-   come then:
+   Wait until Libredi has delivered it, about two minutes: the order moves to
+   `inbound/retail/done/`, its message is `delivered` in the console, and Libredi's CSV is in
+   `shadow/test/erp-orders/`, with its CONTRL in `shadow/test/retail-contrl/`.
+5. **The comparison**, once `ls shadow/test/erp-orders/` shows the CSV, with this `pilot.yaml`;
+   Libredi's file is dated yesterday, as if it had come then:
 
    ```bash
    cat >pilot.yaml <<'EOF'
@@ -349,11 +425,11 @@ In `/srv/pilot`, after [The machine](#the-machine) (with the folders `inbound/re
    flows:
      - name: retail-orders
        flow: /srv/pilot/cli/examples/flows/orders-to-csv/flow.yaml
-       ours: /srv/pilot/ours/orders
+       ours: /srv/pilot/shadow/test/erp-orders
        theirs: /srv/pilot/theirs/orders
        pairBy: header.ORDER_NO
    EOF
-   touch -d "$day 12:00" ours/orders/*
+   touch -d "$day 12:00" shadow/test/erp-orders/*
    libredi pilot day /srv/pilot/pilot.yaml --date "$day"; echo $?     # 0: identical
    cat reports/$day/summary.md
    ```
@@ -364,5 +440,5 @@ In `/srv/pilot`, after [The machine](#the-machine) (with the folders `inbound/re
 
    ```bash
    (cd /srv/pilot/libredi && docker compose down --volumes)
-   cd /srv/pilot && rm -rf libredi flows inbound ours theirs to-partners reports pilot.yaml .auth
+   cd /srv/pilot && rm -rf libredi flows inbound shadow theirs reports pilot.yaml .auth
    ```
