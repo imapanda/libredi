@@ -25,6 +25,7 @@ import {
   type MessageFilter,
   type MessageHistory,
   type MessageRepository,
+  needsNoFlow,
   ReplayRefused,
   type ReplayVersion,
   type StateCount,
@@ -649,11 +650,13 @@ export class IntakeService {
         `Flow ${named} cannot handle this message: name an enabled flow of its partner, in its environment and direction.`,
       );
     }
-    // The files of an endpoint go to its flow, the first if it has several.
-    const ofEndpoint = flows.find((flow) => flow.ofEndpoint);
-    if (ofEndpoint !== undefined) return ofEndpoint.id;
-    const [only, ...others] = flows;
+    // Those that take the files of its endpoint come first. Of several, the file says which one:
+    // somebody reads it, no guess is made.
+    const ofEndpoint = flows.filter((flow) => flow.ofEndpoint);
+    const able = ofEndpoint.length > 0 ? ofEndpoint : flows;
+    const [only, ...others] = able;
     if (only !== undefined && others.length === 0) return only.id;
+    if (only === undefined && needsNoFlow(message)) return null;
     throw only === undefined
       ? new ReplayRefused(
           422,
@@ -661,7 +664,7 @@ export class IntakeService {
         )
       : new ReplayRefused(
           422,
-          `Several flows could handle this message. Name one (flowId): ${flows
+          `Several flows could handle this message. Name one (flowId): ${able
             .slice(0, 20)
             .map(({ id, name }) => `${id} (${name})`)
             .join(", ")}.`,

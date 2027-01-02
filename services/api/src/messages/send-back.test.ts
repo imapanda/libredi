@@ -223,6 +223,24 @@ describe("sending back a message with the versions of its flow", () => {
     const routed = await replay(DROPPED, {}, "routed");
     expect(routed.statusCode, routed.body).toBe(201);
     expect(await messages.flowOf(routed.json().id)).toBe(flow.id);
+    // The partner sends its invoices there too (#679): the first of the two is no better guess.
+    await configuration?.updateFlow("test", other?.id ?? "", { sourceEndpointId: endpointId });
+    await configuration?.createFlow("test", {
+      partnerId,
+      name: "Of no endpoint",
+      direction: "inbound",
+      messageType: "DESADV",
+      messageVersion: "D96A",
+      mappings: [],
+    });
+    const SHARED = "01900000-0000-7000-8000-000000000016";
+    await messages.insert(message({ id: SHARED, partnerId, endpointId, error }));
+    await refused(
+      SHARED,
+      {},
+      new RegExp(`Name one .*: ${flow.id} \\([^)]*\\), ${other?.id} \\(Invoices\\)\\.$`),
+      "FLOW_AMBIGUOUS",
+    );
   });
 
   it("replays an acknowledgement that could not be read, which needs no flow (#680)", async () => {
@@ -237,6 +255,47 @@ describe("sending back a message with the versions of its flow", () => {
     expect(await messages.flowOf(answer.json().id)).toBeNull();
     expect(answer.json().error).toBeNull();
     expect(queue.sent).toHaveLength(1);
+  });
+
+  it("replays a file that the worker gave up before it read it, which may be one too (#680)", async () => {
+    const { replay, messages } = await setup();
+    const at = (n: number) => `01900000-0000-7000-8000-00000000002${n}`;
+    for (const [index, code] of ["PROCESSING_STOPPED", "TOO_MANY_SENDERS"].entries()) {
+      const error = { code, message: "x" };
+      await messages.insert(message({ id: at(index), endpointId: null, error }));
+      const answer = await replay(at(index), {}, code);
+      expect(answer.statusCode, answer.body).toBe(201);
+      expect(await messages.flowOf(answer.json().id)).toBeNull();
+    }
+    // A file of the ERP is never an acknowledgement.
+    const error = { code: "PROCESSING_STOPPED", message: "x" };
+    await messages.insert(message({ id: at(3), direction: "outbound", endpointId: null, error }));
+    expect((await replay(at(3), {}, "erp")).statusCode).toBe(422);
+  });
+
+  it("asks before the failed original goes after its corrected copy did (#680)", async () => {
+    const { bulk, replay, messages, flow, queue } = await setup();
+    // The mapping failed the original. The partner sent its orders again, corrected, under the same
+    // reference: a duplicate, which somebody found new, and replayed.
+    const CORRECTED = "01900000-0000-7000-8000-000000000017";
+    const duplicate = { state: "duplicate" as const, duplicateOf: FAILED };
+    await messages.insert(message({ id: CORRECTED, ...duplicate, fileSha256: "d".repeat(64) }));
+    messages.setFlow(CORRECTED, flow.id);
+    const sent = (await replay(CORRECTED, { newOrders: true }, "corrected")).json();
+    // The next morning, every failed message is replayed.
+    const all = (await bulk("test", { messageIds: [FAILED] })).json();
+    expect(all.items[0]).toMatchObject({
+      outcome: "refused",
+      code: "WOULD_DELIVER_AGAIN",
+      detail: expect.stringMatching(
+        new RegExp(`^Message ${sent.id}, whose interchanges have the same references, is received`),
+      ),
+    });
+    expect(queue.sent).toHaveLength(1);
+    // A replay found a duplicate in its turn was not processed: nothing went.
+    messages.remove(sent.id);
+    await messages.insert({ ...sent, receivedAt: new Date(), ...duplicate });
+    expect((await replay(FAILED, {}, "after")).statusCode).toBe(201);
   });
 
   it("replays a duplicate whose bytes are others, once somebody says that its orders are new (#680)", async () => {

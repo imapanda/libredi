@@ -74,12 +74,17 @@ export function ReplayPanel({ message }: { message: Message }) {
     queryFn: () => api.listFlows({ params: { environment: message.environment } }),
     enabled: ambiguous,
   });
-  const candidates = (flows.data?.items ?? []).filter(
+  // As the api counts them: those of its endpoint, else those of its partner.
+  const able = (flows.data?.items ?? []).filter(
     (flow) =>
       flow.enabled &&
       flow.direction === message.direction &&
       (message.partnerId === null || flow.partnerId === message.partnerId),
   );
+  const ofEndpoint = able.filter(
+    (flow) => message.endpointId !== null && flow.sourceEndpointId === message.endpointId,
+  );
+  const candidates = ofEndpoint.length > 0 || message.partnerId === null ? ofEndpoint : able;
   // One key per replay asked: a second click returns the same replay instead of a second one.
   const [key] = useState(() => `replay-${randomId()}`);
   const replay = useMutation({

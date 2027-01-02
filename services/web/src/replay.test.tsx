@@ -128,14 +128,15 @@ describe("replaying a message from its page", () => {
   });
 
   it("asks which flow when several could handle a message that had none (#680)", async () => {
-    const { api, id, user, token } = setup({ state: "failed", partnerId: "1" });
+    const { api, id, user, token } = setup({ state: "failed", partnerId: "1", endpointId: "3" });
     api.config.ambiguous.add(id);
     const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
     for (const [flowId, name, fields] of [
-      ["10", "Orders", {}],
-      ["11", "Invoices", {}],
+      ["10", "Orders", { sourceEndpointId: "3" }],
+      ["11", "Invoices", { sourceEndpointId: "3" }],
       ["12", "Off", { enabled: false }],
       ["13", "Of another partner", { partnerId: "2" }],
+      ["14", "Of another endpoint", { sourceEndpointId: "9" }],
     ] as const) {
       api.config.flows.push({
         id: flowId,
