@@ -124,17 +124,17 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
-
-The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
-mailbox and does not run the recheck of the mappings.
 - **Monitoring** (#823, #936, #653), with a Prometheus and a Grafana of yours or
   `compose.monitoring.yaml`: an upgrade does not change `config/alertmanager/alertmanager.yml`, so
   compare it with the new example, its routes and inhibitions above all
-  ([receivers](monitoring.md#receivers)). Import the dashboards again and delete *Libredi: messages*,
-  which *is traffic flowing* and *what is stuck* replace. In queries of your own: the metrics of an
+  ([receivers](monitoring.md#receivers)). Import the dashboards again and delete *Libredi: messages
+  and queues*, which *is traffic flowing* and *what is stuck* replace. In queries of your own: the metrics of an
   endpoint have the label `environment`, the routes of the api are patterns (`/messages/:id`), the age
   of a queue is the wait of a job that is ready, and `libredi_messages_in_state` no longer has the
   states `delivered`, `acknowledged` and `duplicate`. [Metrics](metrics.md) lists them all.
+
+The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
+mailbox and does not run the recheck of the mappings.
 
 ### An installation made by install.sh
 
