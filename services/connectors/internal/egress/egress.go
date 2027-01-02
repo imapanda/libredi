@@ -179,6 +179,17 @@ func (p Policy) DialContext(ctx context.Context, network, address string, timeou
 	return conn, err
 }
 
+// DialPeer connects to another port of a host a connection of this process reached already: the
+// data connection of an FTP session, whose server the policy accepted by its name or its address
+// (#676). peer is the remote address of that connection, and no other address is reachable so.
+func DialPeer(ctx context.Context, peer net.Addr, port string, timeout time.Duration) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(peer.String())
+	if err != nil {
+		return nil, err
+	}
+	return (&net.Dialer{Timeout: timeout, KeepAlive: 15 * time.Second}).DialContext(ctx, peer.Network(), net.JoinHostPort(host, port))
+}
+
 // The policy of the process. It allows everything until SetDefault, so that libraries and
 // their tests reach local servers; cmd/connectors sets the restrictive policy at start.
 var (
