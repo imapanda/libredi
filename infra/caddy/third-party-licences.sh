@@ -29,11 +29,36 @@ allowed='Permission is hereby granted, free of charge|Redistribution and use in 
 # The titles of others, which a file with one of the above could also hold.
 refused='GNU (LESSER |AFFERO |LIBRARY )?GENERAL PUBLIC LICENSE|Server Side Public License|Commons Clause|Business Source License'
 
+# A module may hold code of others in a folder of its own, with its licence there. The folders to look
+# in are those of the packages that are linked, when the programs are built from the module of the
+# current folder; else (age, installed by its name) every folder of each module.
+go_root=$(go env GOROOT)
+linked=""
+if [ -f go.mod ]; then
+  # shellcheck disable=SC2016 # a template of go list
+  linked=$(GOFLAGS='' go list -deps -f '{{with .Module}}{{if not .Main}}{{$.Dir}}{{end}}{{end}}' ./... | sort -u)
+fi
+folders_of() {
+  echo "$1"
+  if [ "$1" = "$go_root" ]; then
+    : # Go's own licence covers what it holds
+  elif [ -z "$linked" ]; then
+    find "$1" -mindepth 1 -type d ! -path '*/.*'
+  else
+    # Each linked folder of this module, and those between it and the root of the module.
+    printf '%s\n' "$linked" | awk -v root="$1" 'index($0, root "/") == 1 {
+      while ($0 != root) { print; sub(/\/[^\/]*$/, "") }
+    }'
+  fi
+}
+
 # print_licence <folder> <name>: the licence and notice files of a module, whole. Each licence file
 # must be one that Libredi may ship.
 print_licence() {
-  files=$(find "$1" -maxdepth 1 -type f \
-    \( -iname '*licen[cs]e*' -o -iname '*copying*' -o -iname '*notice*' \) ! -name '*.go' ! -name '*.sh' | sort)
+  files=$(folders_of "$1" | sort -u | while IFS= read -r folder; do
+    find "$folder" -maxdepth 1 -type f \
+      \( -iname '*licen[cs]e*' -o -iname '*copying*' -o -iname '*notice*' \) ! -name '*.go' ! -name '*.sh'
+  done | sort)
   licences=$(printf '%s\n' "$files" | grep -ivE '/[^/]*notice[^/]*$') || licences=""
   [ -n "$licences" ] || { echo "third-party-licences: $2 has no licence file" >&2; exit 1; }
   while IFS= read -r file; do
@@ -47,6 +72,8 @@ $licences
 LICENCES
   printf '\n%s\n%s\n%s\n' "$rule" "$2" "$rule"
   while IFS= read -r file; do
+    # The notice of a folder inside the module says which one.
+    case "${file#"$1"/}" in */*) printf '\n--- %s\n' "${file#"$1"/}" ;; esac
     echo
     cat "$file"
     echo
@@ -61,7 +88,7 @@ https://github.com/imapanda/libredi/blob/main/LICENSE
 
 This image holds programs built with Go and these modules ($(printf '%s\n' "$modules" | grep -c .)), each under its own licence.
 TEXT
-print_licence "$(go env GOROOT)" "$(go env GOVERSION), the standard library and runtime of Go"
+print_licence "$go_root" "$(go env GOVERSION), the standard library and runtime of Go"
 while read -r module version; do
   folder=$(go mod download -json "$module@$version" |
     sed -n 's/^[[:space:]]*"Dir": "\(.*\)",\{0,1\}$/\1/p')

@@ -346,8 +346,9 @@ directory.
   npm, the source maps of the bundle say so (`third-party-licences.ts` of the service kit, a step of
   each `build` script); for Go, the binary itself (`third-party-licences.sh`). The console serves its
   own, linked from *About and licences*. The build fails on a licence that is not in the list of
-  those two scripts: read it, and add it only if an AGPL-3.0 program may hold it. Alpine, PostgreSQL
-  and Node.js come from their own images, as they publish them.
+  those two scripts: read it, and add it only if an AGPL-3.0 program may hold it. Not listed there:
+  what comes from Alpine (the base images, and the packages that `apk` adds or upgrades), PostgreSQL
+  and Node.js, as they publish them; the SBOM of each image names those packages and their licences.
 - `org.opencontainers.image.source` points to the repository, so that GitHub Container
   Registry links an image to it. `images.yml` publishes every image on `main` and on release
   tags, signed and attested ([CI/CD](ci-cd.md#publishing)).

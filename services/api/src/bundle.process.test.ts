@@ -34,7 +34,11 @@ beforeAll(async () => {
   };
   expect(scripts.build).toContain("--outdir=dist ");
   // The script as it is, but for where it writes: its options are what is tested.
-  const script = scripts.build.replace("--outdir=dist ", `--outdir=${folder} `);
+  const script = scripts.build
+    .replace("--outdir=dist ", `--outdir=${folder} `)
+    // The step that writes the licences of what the bundle holds.
+    .replace(/ dist$/, ` ${folder}`);
+  expect(script).not.toMatch(/\bdist\b/);
   execFileSync("sh", ["-c", script], {
     cwd: service,
     env: { ...process.env, PATH: `${join(service, "node_modules/.bin")}:${process.env["PATH"]}` },
