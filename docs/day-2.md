@@ -41,6 +41,9 @@ At the end: `rm .auth`.
 
 ## Rotate an API token
 
+In the console: *API tokens*, *Replace*, which leaves 24 hours to the old one and gives the new one as
+many days as it had. By command, you choose both.
+
 The new token has the name, the role and the environments of the old one, and a secret and **an end
 of its own**: `expiresInDays` from today (3650 at most), and 90 days when you do not give it, however
 long the old one was made for. The old one goes on working for the hours you give (24 here, 168 at
@@ -57,7 +60,7 @@ send POST "tokens/$id/rotation" '{"graceHours":24,"expiresInDays":90}' | jq -er 
 
 Give `new-token` to its program or its person, by a channel you trust, then delete the file.
 **Check**: run the list again: it has both, the old one *replaced* until the hours you gave are over,
-as the console's *API tokens* page says too (it does not rotate a token itself).
+as the console's *API tokens* page says too.
 
 ## Rotate the connectors' intake token
 
@@ -190,12 +193,12 @@ docker compose stop worker connectors
 `docker compose up --detach --wait` takes it up again where it was. The alert `LibrediServiceDown`
 fires meanwhile.
 
-**One flow: turn off the endpoint it starts from**, with an admin token and
-`PATCH /api/environments/<env>/endpoints/<id>`, `{"enabled": false}` (the console shows it, and cannot
-change it). Its files wait where they are (the partner's server, the mailbox, the gateway's `in/`
-folder, the drop folder), nothing alerts, and they come in once the endpoint is turned on again. What
-was received before goes on to its end. Every flow that starts from this endpoint waits with it, and
-of the files that a partner sends under one same name, only the last is kept
+**One flow: turn off the endpoint it starts from**, in the console (*Endpoints*, *Change*), or with
+`PATCH /api/environments/<env>/endpoints/<id>` and `{"enabled": false}`. Its files wait where they
+are (the partner's server, the mailbox, the gateway's `in/` folder, the drop folder), nothing alerts,
+and they come in once the endpoint is turned on again. What was received before goes on to its end.
+Every flow that starts from this endpoint waits with it, and of the files that a partner sends under
+one same name, only the last is kept
 ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
 
 **Do not disable the flow** to hold its files: those that arrive meanwhile fail without a flow, and
