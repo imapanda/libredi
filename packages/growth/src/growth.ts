@@ -27,14 +27,17 @@ export interface Growth {
  */
 export const LIMIT = 6;
 
+/** A growth that needs no second look: no step is that high, and a square costs minutes past it. */
+const CLEAR = 12;
+
 const ENLARGED = 4;
 /** Milliseconds that the work must cost for its growth to be told from noise. */
 const ENOUGH_MS = 20;
 
-/** The least of two: what disturbs a measure only adds to it. */
-async function costOf(work: () => unknown): Promise<number> {
+/** The least of some runs: what disturbs a measure only adds to it. */
+async function costOf(work: () => unknown, runs = 2): Promise<number> {
   let least = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < runs; i++) {
     const start = process.threadCpuUsage();
     await work();
     const { user, system } = process.threadCpuUsage(start);
@@ -43,25 +46,36 @@ async function costOf(work: () => unknown): Promise<number> {
   return least;
 }
 
+/** The sizes to measure at, and the milliseconds that are enough to. */
+export interface Range {
+  readonly from?: number;
+  readonly most?: number;
+  readonly enough?: number;
+}
+
 /**
  * Measures how the cost of `work` grows, from inputs of `from` up to `most`. Work that is still too
  * cheap to measure at `most` is fine whatever its growth: no file is larger than that by much.
  */
-export async function growthOf(work: Work, { from = 250, most = 64_000 } = {}): Promise<Growth> {
+export async function growthOf(
+  work: Work,
+  { from = 250, most = 64_000, enough = ENOUGH_MS }: Range = {},
+): Promise<Growth> {
   let size = from;
   let small = await costOf(work(size));
-  while (small < ENOUGH_MS && size * ENLARGED < most) {
+  while (small < enough && size * ENLARGED < most) {
     size *= ENLARGED;
     small = await costOf(work(size));
   }
-  if (small < ENOUGH_MS) return { ratio: null, size, cost: [small, small] };
+  if (small < enough) return { ratio: null, size, cost: [small, small] };
   const large = await costOf(work(size * ENLARGED));
-  if (large / small < LIMIT) return { ratio: large / small, size, cost: [small, large] };
+  const ratio = large / small;
+  if (ratio < LIMIT || ratio >= CLEAR) return { ratio, size, cost: [small, large] };
   // What is uncertain is taken in favour of the work, so that a test does not fail by chance.
-  const larger = await costOf(work(size * ENLARGED ** 2));
-  return larger / large < large / small
+  const larger = await costOf(work(size * ENLARGED ** 2), 1);
+  return larger / large < ratio
     ? { ratio: larger / large, size: size * ENLARGED, cost: [large, larger] }
-    : { ratio: large / small, size, cost: [small, large] };
+    : { ratio, size, cost: [small, large] };
 }
 
 /**
@@ -71,7 +85,7 @@ export async function growthOf(work: Work, { from = 250, most = 64_000 } = {}): 
  */
 export async function tooFast(
   works: Readonly<Record<string, Work>>,
-  options?: { readonly from?: number; readonly most?: number; readonly measured?: Set<string> },
+  options?: Range & { readonly measured?: Set<string> },
 ): Promise<string[]> {
   const found: string[] = [];
   for (const [name, work] of Object.entries(works)) {

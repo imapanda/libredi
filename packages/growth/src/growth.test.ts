@@ -16,7 +16,7 @@ const sorting: Work = (size) => {
   const values = Array.from({ length: size * 10 }, (_, i) => (i * 7919) % size);
   return () => values.toSorted((a, b) => a - b);
 };
-const quadratic: Work = (size) => () => spin(size * size);
+const quadratic: Work = (size) => () => spin(10 * size * size);
 /** A square behind work in proportion, which is most of the cost of a small file. */
 const hidden: Work = (size) => () => spin(size * 20_000 + 6 * size * size);
 /** Work in proportion that costs twice as much from a size on, as what no longer fits in a cache. */
@@ -30,7 +30,7 @@ describe("the growth of a cost", () => {
   }, 60_000);
 
   it("is told when it is the square of the input, or a part of it is", async () => {
-    const found = await tooFast({ quadratic, hidden, proportional }, { from: 1000 });
+    const found = await tooFast({ quadratic, hidden, proportional }, { from: 1000, enough: 2 });
     expect(found).toHaveLength(2);
     expect(found[0]).toMatch(
       /^quadratic: \d+ cost [\d.]+ ms and \d+ [\d.]+ ms, \d+\.\d times more/,
@@ -39,7 +39,7 @@ describe("the growth of a cost", () => {
   }, 60_000);
 
   it("is not a step that comes once", async () => {
-    expect(await tooFast({ step }, { from: 4000 })).toEqual([]);
+    expect(await tooFast({ step }, { from: 4000, enough: 2 })).toEqual([]);
   }, 60_000);
 
   it("does not matter for work that costs nothing at the largest input", async () => {
