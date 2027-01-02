@@ -872,12 +872,12 @@ each new session (`53300`, #557).
 | --- | --- | --- |
 | A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
-| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and 1 for the leases of the endpoints it polls, however many: 11 by default | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
 | `migrate` | 1, at each start, then it exits | |
 
-So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 10 + the polls + 5, under
-100 of the 197. The worker says at start how many it takes, and warns when fewer are free
+So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5, under 100 of the
+197. The worker says at start how many it takes, and warns when fewer are free
 (`PostgreSQL has fewer connections free than this replica takes`). Who holds them now:
 
 ```bash

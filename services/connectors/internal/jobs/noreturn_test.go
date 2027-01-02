@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -144,42 +145,86 @@ func TestTheReasonOfADeadLetterCanBeStored(t *testing.T) {
 // leaves a mark: the next claim ends the job without running it. An error that may pass takes the
 // mark away, since the handler says the step was not done.
 func TestAJobInterruptedPastNoReturnIsNotRunAgain(t *testing.T) {
-	q := &unreliable{Memory: &Memory{}}
+	// On the last of its attempts too: it says so, and not that the job keeps stopping its worker.
+	for _, attempts := range []int{1, 5} {
+		t.Run(fmt.Sprintf("attempt %d", attempts), func(t *testing.T) {
+			q := &unreliable{Memory: &Memory{}}
+			send(t, q, `{}`)
+			for attempt := 1; attempt <= attempts; attempt++ {
+				claimed, err := q.Claim(t.Context(), "deliver", 1, 0) // a replica that crashed: its lease is over
+				if err != nil || len(claimed) != 1 || claimed[0].Attempt != attempt || claimed[0].Committed {
+					t.Fatalf("%+v, %v", claimed, err)
+				}
+				end := q.Release
+				if attempt == attempts {
+					end = q.Commit
+				}
+				if ok, err := end(t.Context(), claimed[0].Claim, 0); !ok || err != nil {
+					t.Fatalf("attempt %d: %v, %v", attempt, ok, err)
+				}
+			}
+			send(t, q, `{"n":2}`)
+			var got outcomes
+			var runs atomic.Int32
+			c := consumer(t, q, func(ctx context.Context, job ClaimedJob, _ JobContext) error {
+				runs.Add(1)
+				if err := NoReturn(ctx); err != nil {
+					return err
+				}
+				if job.Attempt == 1 {
+					return errors.New("451 try again")
+				}
+				return nil
+			}, got.option)
+			c.Start()
+			defer c.Stop(time.Second)
+			eventually(t, "both jobs ended", func() bool { return len(got.all()) == 2 })
+			interrupted, done := 0, 0
+			for _, err := range got.all() {
+				if errors.Is(err, ErrInterrupted) {
+					interrupted++
+				} else if err == nil {
+					done++
+				}
+			}
+			if interrupted != 1 || done != 1 || runs.Load() != 2 || len(q.Dead("deliver")) != 1 {
+				t.Fatalf("results %v after %d runs, %d dead letters; want one job interrupted and not run, the other done at its second run",
+					got.all(), runs.Load(), len(q.Dead("deliver")))
+			}
+		})
+	}
+}
+
+// racing is a queue that gives the job back while the statement of Commit is on its way.
+type racing struct {
+	*Memory
+	during func()
+}
+
+func (q *racing) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	q.during()
+	return q.Memory.Commit(ctx, c, lease)
+}
+
+// A stop that falls while NoReturn marks the job leaves no mark on the job it gives back: its step was
+// not taken, and the next claim runs it.
+func TestNoReturnLeavesNoMarkOnAJobGivenBackMeanwhile(t *testing.T) {
+	q := &racing{Memory: &Memory{}}
 	send(t, q, `{}`)
-	claimed, err := q.Claim(t.Context(), "deliver", 1, 0) // a replica that crashed: its lease is over
-	if err != nil || len(claimed) != 1 || claimed[0].Committed {
-		t.Fatalf("%+v, %v", claimed, err)
-	}
-	if ok, err := q.Commit(t.Context(), claimed[0].Claim, 0); !ok || err != nil {
-		t.Fatalf("commit: %v, %v", ok, err)
-	}
-	send(t, q, `{"n":2}`)
-	var got outcomes
-	var runs atomic.Int32
-	c := consumer(t, q, func(ctx context.Context, job ClaimedJob, _ JobContext) error {
-		runs.Add(1)
-		if err := NoReturn(ctx); err != nil {
-			return err
-		}
-		if job.Attempt == 1 {
-			return errors.New("451 try again")
-		}
-		return nil
-	}, got.option)
+	refused := make(chan error, 1)
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		err := NoReturn(ctx)
+		refused <- err
+		return err
+	}, func(o *Options) { o.Lease, o.Heartbeat = time.Minute, -1 })
+	q.during = func() { c.Stop(time.Millisecond) }
 	c.Start()
-	defer c.Stop(time.Second)
-	eventually(t, "both jobs ended", func() bool { return len(got.all()) == 2 })
-	interrupted, done := 0, 0
-	for _, err := range got.all() {
-		if errors.Is(err, ErrInterrupted) {
-			interrupted++
-		} else if err == nil {
-			done++
-		}
+	if err := <-refused; err == nil {
+		t.Fatal("NoReturn let the handler go on")
 	}
-	if interrupted != 1 || done != 1 || runs.Load() != 2 || len(q.Dead("deliver")) != 1 {
-		t.Fatalf("results %v after %d runs, %d dead letters; want one job interrupted and not run, the other done at its second run",
-			got.all(), runs.Load(), len(q.Dead("deliver")))
+	again, err := q.Claim(t.Context(), "deliver", 1, time.Minute)
+	if err != nil || len(again) != 1 || again[0].Committed {
+		t.Fatalf("the next claim: %+v, %v; want the job, without a mark", again, err)
 	}
 }
 

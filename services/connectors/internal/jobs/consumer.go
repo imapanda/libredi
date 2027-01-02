@@ -144,16 +144,27 @@ func (c *Consumer) commit(ctx, runCtx context.Context, r *run) error {
 	if err != nil {
 		return fmt.Errorf("the lease of the job could not be renewed: %w", err)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	switch {
-	case runCtx.Err() != nil: // timed out, or stopped
-		return context.Cause(runCtx)
-	case !kept || r.abandoned:
+	if !kept {
 		return errLost
 	}
-	r.committed = true
-	return nil
+	c.mu.Lock()
+	switch {
+	case runCtx.Err() != nil: // timed out, or stopped
+		err = context.Cause(runCtx)
+	case r.abandoned:
+		err = errLost
+	default:
+		r.committed = true
+	}
+	c.mu.Unlock()
+	if err != nil {
+		// Given back while the statement was on its way: the mark must not stay on a job whose step was
+		// not taken.
+		free, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = c.o.Queue.Release(free, r.job.Claim, 0)
+	}
+	return err
 }
 
 var (
@@ -354,21 +365,22 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	if c.m != nil && !job.EnqueuedAt.IsZero() {
 		c.m.wait.Observe(time.Since(job.EnqueuedAt).Seconds(), job.Queue, kind)
 	}
-	if job.Attempt > o.MaxAttempts {
-		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
-		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
-			c.count(job, kind, "dead_lettered")
-			log.Error("job given up on: it keeps stopping its worker", "attempt", job.Attempt)
-		}
-		return
-	}
 	if job.Committed {
-		// The step may have been taken: a person looks, rather than it being taken again.
+		// The step may have been taken: a person looks, rather than it being taken again. Before the
+		// count of the attempts, which would say something else of the same job.
 		if ok, err := o.Queue.DeadLetter(bg, job.Claim, ErrInterrupted.Error(), c.result(job, ErrInterrupted)...); ok {
 			c.count(job, kind, "dead_lettered")
 			log.Error("job given up on: its last run stopped past the point of no return", "attempt", job.Attempt)
 		} else if err != nil {
 			obs.LogError(ctx, log, "could not give up on the job", err)
+		}
+		return
+	}
+	if job.Attempt > o.MaxAttempts {
+		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
+		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
+			c.count(job, kind, "dead_lettered")
+			log.Error("job given up on: it keeps stopping its worker", "attempt", job.Attempt)
 		}
 		return
 	}
