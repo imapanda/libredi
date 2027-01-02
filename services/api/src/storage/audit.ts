@@ -238,9 +238,7 @@ export class PgAuditLog implements AuditLog {
       read === undefined
         ? [page("")]
         : [
-            ...read.map((_, index) =>
-              page(`a.environment_id = $${11 + index}::smallint AND`),
-            ),
+            ...read.map((_, index) => page(`a.environment_id = $${11 + index}::smallint AND`)),
             page("a.environment_id IS NULL AND"),
           ];
     const { rows } = await this.#pool.query<Row>(
