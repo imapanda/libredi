@@ -1,0 +1,22 @@
+{
+  "sample": "empty-interchange.x12",
+  "kind": "invalid",
+  "description": "The interchange holds no group.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "EMPTY_INTERCHANGE",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 2,
+        "tag": "IEA",
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}
