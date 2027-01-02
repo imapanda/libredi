@@ -104,7 +104,7 @@ func (p *Postgres) table() string {
 }
 
 // session runs fn with the replica's session, one caller at a time; it opens the session when
-// there is none and open says so. ctx only bounds the wait for the turn: pgx closes a connection
+// there is none and open says so, and then runs fn again when the one it had was broken. ctx only bounds the wait for the turn: pgx closes a connection
 // whose statement is cancelled, and one caller that gives up would lose the leases of all.
 func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.Context, conn *pgx.Conn) error) error {
 	p.once.Do(func() { p.busy = make(chan struct{}, 1) })
@@ -119,6 +119,7 @@ func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.C
 	}
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout())
 	defer cancel()
+	fresh := false
 	if p.conn == nil {
 		if !open {
 			return errNoSession
@@ -131,9 +132,19 @@ func (p *Postgres) session(ctx context.Context, open bool, fn func(ctx context.C
 			p.refused, p.failedAt = err, time.Now()
 			return err
 		}
-		p.conn, p.refused = conn, nil
+		p.conn, p.refused, fresh = conn, nil, true
 	}
 	p.freeOwed(bounded)
+	err := fn(bounded, p.conn)
+	if err == nil || !open || fresh || !p.conn.IsClosed() || bounded.Err() != nil {
+		return err
+	}
+	// The session had ended since its last statement, as after a restart of PostgreSQL, which shows
+	// at the next one only. What it held is gone: fn starts again on a new one.
+	if p.conn, err = p.connect(bounded); err != nil {
+		p.conn, p.refused, p.failedAt = nil, err, time.Now()
+		return err
+	}
 	return fn(bounded, p.conn)
 }
 

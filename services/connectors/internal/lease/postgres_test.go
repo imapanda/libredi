@@ -124,6 +124,43 @@ func TestPostgresLeaseIsLostWithItsConnection(t *testing.T) {
 	_ = a.Release(ctx, key, "a/1")
 }
 
+// #874: after a restart of PostgreSQL, the first call finds the connection broken, and goes on with
+// another: a poll is not lost for it. What was held before is lost all the same.
+func TestTheFirstCallAfterABrokenConnectionSucceeds(t *testing.T) {
+	cfg, replica := testReplicas(t)
+	ctx := t.Context()
+	admin, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	for name, call := range map[string]func(p *Postgres, key string) error{
+		"Acquire": func(p *Postgres, key string) error {
+			ok, err := p.Acquire(ctx, key, "a/2", time.Minute)
+			if err == nil && !ok {
+				return errors.New("not acquired")
+			}
+			return err
+		},
+		"DueIn":  func(p *Postgres, key string) error { _, err := p.DueIn(ctx, key, "a"); return err },
+		"Hasten": func(p *Postgres, key string) error { return p.Hasten(ctx, key, time.Minute) },
+	} {
+		p := replica()
+		if ok, err := p.Acquire(ctx, "test:"+name, "a/1", time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		if _, err := admin.Exec(ctx, "select pg_terminate_backend($1, 5000)", p.conn.PgConn().PID()); err != nil {
+			t.Fatal(err)
+		}
+		if err := call(p, "test:other:"+name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if ok, _ := p.Renew(ctx, "test:"+name, "a/1", time.Minute); ok {
+			t.Errorf("%s: a lease outlived its connection", name)
+		}
+	}
+}
+
 func TestHoldOnPostgresStopsTheWorkWhenTheSessionDies(t *testing.T) {
 	cfg, replica := testReplicas(t)
 	p := replica()
