@@ -32,13 +32,20 @@ const intakeFailures = 10
 // apiCircuit leaves the api alone while it keeps failing: without it, each source would wait for the
 // time limit of the api at each of its files. It says so in the log and in the metrics.
 func apiCircuit(log *slog.Logger, metrics *obs.Registry) *circuit.Circuit {
-	c := circuit.New(circuit.Options{Dependency: "api", Failures: intakeFailures, Changed: func(openFor time.Duration) {
+	o := circuit.Options{Dependency: "api", Failures: intakeFailures, Changed: func(openFor time.Duration) {
 		if openFor == 0 {
 			log.Info("the api answers again")
 			return
 		}
 		log.Warn("the api keeps failing: it is not called for a while", "openMs", openFor.Milliseconds())
-	}})
+	}}
+	if metrics != nil {
+		// Also those that the next time of the call makes good, which nothing else shows.
+		failures := metrics.Counter("libredi_dependency_failures_total", "Calls to a dependency that it failed (no answer, or an answer that says it is in trouble), by dependency.", "dependency")
+		failures.Add(0, "api")
+		o.Failed = func() { failures.Inc("api") }
+	}
+	c := circuit.New(o)
 	if metrics != nil {
 		metrics.GaugeFunc("libredi_circuit_open", "1 while the calls to a dependency that keeps failing are refused, 0 otherwise, by dependency.",
 			"dependency", "api", func() float64 {

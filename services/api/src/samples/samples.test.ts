@@ -7,9 +7,10 @@ import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { FixturesBusy } from "../configuration/mappings.ts";
 import { ConfigurationService } from "../configuration/service.ts";
 import { EMPTY_LIBRARY, loadSampleLibrary, type SampleLibrary } from "./library.ts";
-import { RUNS_PER_MINUTE, SAMPLES_PER_MINUTE } from "./routes.ts";
+import { CallCounter, RUNS_PER_MINUTE, SAMPLES_PER_MINUTE } from "./routes.ts";
 import { SampleValidator, type SampleValidatorOptions } from "./validator.ts";
 
 const examples = (path: string) =>
@@ -315,15 +316,74 @@ describe("running a mapping version in test", () => {
     }
   });
 
-  it("answers 503, saying why, when mappings run in the translator, which runs no single input", async () => {
+  it("answers 501, saying why, when mappings run in the translator, which runs no single input", async () => {
     // TranslatorFixtureRunner (TRANSLATOR_URL) runs fixtures only: it has no runInput.
     const configuration = new ConfigurationService({ fixtures: { run: async () => [] } });
     const mapping = await configuration.createMapping({ name: "orders in" });
     await configuration.createVersion(mapping.id, mappingDocument());
     await expect(configuration.runMapping("test", mapping.id, 1, {})).rejects.toMatchObject({
-      statusCode: 503,
+      statusCode: 501,
       message: expect.stringMatching(/TRANSLATOR_URL/),
     });
+  });
+});
+
+describe("the calls of a token a minute", () => {
+  it("count once the tries of one call, which have its key, and no more than a few", () => {
+    const counter = new CallCounter();
+    const counted = (token: string, key: string | undefined, times: number) =>
+      Array.from({ length: times }, () => counter.counts(token, key));
+    expect(counted("a", "one", 7)).toEqual([true, false, false, true, false, false, true]);
+    expect(counted("a", undefined, 2)).toEqual([true, true]);
+    // The key of another token is another call, and so is one sent long ago.
+    expect(counted("b", "one", 2)).toEqual([true, false]);
+    for (let n = 0; n < 1_000; n++) counter.counts("c", `key-${n}`);
+    expect(counted("b", "one", 1)).toEqual([true]);
+  });
+
+  it("are not spent by a call that is refused as busy and made again", async () => {
+    let busy = 2;
+    const configuration = new ConfigurationService({
+      fixtures: {
+        run: async () => [],
+        runInput: async () => {
+          if (busy-- > 0) throw new FixturesBusy();
+          return { ok: true, output: {} };
+        },
+      },
+    });
+    const mapping = await configuration.createMapping({ name: "orders in" });
+    await configuration.createVersion(mapping.id, mappingDocument());
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const { secret } = await tokens.create({ name: "assistant", role: "operator" });
+    const app = buildApp({ tokens, configuration });
+    try {
+      const run = (key: string) =>
+        app.inject({
+          method: "POST",
+          url: `/environments/test/mappings/${mapping.id}/versions/1/run`,
+          headers: { authorization: `Bearer ${secret}`, "idempotency-key": key },
+          payload: { input: {} },
+        });
+      for (const status of [503, 503, 200]) {
+        const answer = await run("call-1");
+        expect(answer.statusCode).toBe(status);
+        if (status === 503) {
+          expect(answer.json()).toMatchObject({
+            code: "OVERLOADED",
+            detail: expect.stringContaining("try again"),
+          });
+          expect(Number(answer.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+        }
+      }
+      // That was one of the ten of the minute.
+      for (let n = 2; n <= RUNS_PER_MINUTE; n++) {
+        expect((await run(`call-${n}`)).statusCode).toBe(200);
+      }
+      expect((await run("call-11")).statusCode).toBe(429);
+    } finally {
+      await app.close();
+    }
   });
 });
 

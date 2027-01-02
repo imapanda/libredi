@@ -38,8 +38,19 @@ type calls struct {
 	sleep   func(ctx context.Context, d time.Duration) error
 }
 
-// attemptsKey is where a caller finds, in its context, how many times its call was made (*int).
-type attemptsKey struct{}
+// doubtKey is where a caller finds, in its context, whether an earlier time of its call may have done
+// what it asked for, its answer lost (*bool).
+type doubtKey struct{}
+
+// outcome is how a call ended, once.
+type outcome struct {
+	resp *http.Response // nil when there is none
+	err  error
+	// problem: the answer is a problem document, so the api itself refused; code is its stable code
+	// (Problem.code of the contract), "" when it has none.
+	problem bool
+	code    string
+}
 
 func (c *calls) Do(req *http.Request) (*http.Response, error) {
 	caller := req.Context()
@@ -48,57 +59,55 @@ func (c *calls) Do(req *http.Request) (*http.Response, error) {
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	req = req.WithContext(ctx)
-	made, _ := caller.Value(attemptsKey{}).(*int)
+	doubt, _ := caller.Value(doubtKey{}).(*bool)
 
-	var resp *http.Response
-	var failure error
+	var last outcome
 	for attempt := 1; ; attempt++ {
 		end, err := c.circuit.Begin()
 		if err != nil {
 			if attempt > 1 {
-				return resp, failure // it opened on this call's own failure, which says more
+				return last.resp, last.err // it opened on this call's own failure, which says more
 			}
 			return nil, err
 		}
-		var code string
-		resp, code, failure = c.once(req)
-		end(verdict(caller, resp, code, failure))
-		if made != nil {
-			*made = attempt
-		}
-		if attempt >= c.policy.MaxAttempts || ctx.Err() != nil || !again(resp, code, failure) {
-			return resp, failure
+		last = c.once(req)
+		end(last.verdict(caller))
+		if attempt >= c.policy.MaxAttempts || ctx.Err() != nil || !last.again() {
+			return last.resp, last.err
 		}
 		wait := retry.Backoff(c.policy, attempt)
-		if resp != nil {
-			asked := retryAfter(resp.Header.Get("Retry-After"), c.now())
+		if last.resp != nil {
+			asked := retryAfter(last.resp.Header.Get("Retry-After"), c.now())
 			if asked > c.policy.Max {
-				return resp, nil
+				return last.resp, nil
 			}
 			wait += asked
 		}
 		next, err := rewound(req)
 		if err != nil || time.Until(deadline) <= wait || c.sleep(ctx, wait) != nil {
-			return resp, failure // it says more than the end of the time
+			return last.resp, last.err // it says more than the end of the time
+		}
+		if doubt != nil && !last.nothingDone() {
+			*doubt = true
 		}
 		req = next
 	}
 }
 
-// once sends the request and reads the answer, no more than maxAnswer bytes of it, with the stable
-// code of the problem when it is one.
-func (c *calls) once(req *http.Request) (*http.Response, string, error) {
+// once sends the request and reads the answer, no more than maxAnswer bytes of it.
+func (c *calls) once(req *http.Request) outcome {
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, "", err
+		return outcome{err: err}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	_ = resp.Body.Close()
 	if err != nil && resp.StatusCode < http.StatusBadRequest {
-		return nil, "", err // cut in the middle: what it said is not known
+		return outcome{err: err} // cut in the middle: what it said is not known
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
-	return resp, problemCode(resp.StatusCode, body), nil
+	code, problem := problemOf(resp.StatusCode, body)
+	return outcome{resp: resp, problem: problem, code: code}
 }
 
 // rewound is the request with its body from the start.
@@ -118,19 +127,22 @@ func rewound(req *http.Request) (*http.Request, error) {
 	return next, nil
 }
 
-// problemCode is the code of a problem document (Problem.code of the contract), "" when the answer
-// is not one or has none.
-func problemCode(status int, body []byte) string {
+// problemOf reports whether an answer is a problem document, and its code when it has one.
+func problemOf(status int, body []byte) (code string, ok bool) {
 	if status < http.StatusBadRequest {
-		return ""
+		return "", false
 	}
 	var problem struct {
-		Code string `json:"code"`
+		Title string `json:"title"`
+		Code  any    `json:"code"`
 	}
-	if json.Unmarshal(body, &problem) != nil || !isCode(problem.Code) {
-		return ""
+	if json.Unmarshal(body, &problem) != nil || problem.Title == "" {
+		return "", false
 	}
-	return problem.Code
+	if code, _ := problem.Code.(string); isCode(code) {
+		return code, true
+	}
+	return "", true
 }
 
 // isCode reports whether s has the form of the codes of the contract: it goes to the logs.
@@ -146,49 +158,61 @@ func isCode(s string) bool {
 	return true
 }
 
-// codeRouteTimeout is the api that gave up on a request: the work may still go on.
-const codeRouteTimeout = "ROUTE_TIMEOUT"
-
-func again(resp *http.Response, code string, err error) bool {
-	if err != nil {
-		return !timedOut(err)
+// again reports whether the call is worth making once more.
+func (o outcome) again() bool {
+	if o.err != nil {
+		return !timedOut(o.err)
 	}
-	switch resp.StatusCode {
+	switch o.resp.StatusCode {
 	case http.StatusTooManyRequests:
-		return resp.Header.Get("Retry-After") != "" // else nobody knows when
+		return o.resp.Header.Get("Retry-After") != "" // else nobody knows when
 	case http.StatusBadGateway:
 		return true
 	case http.StatusServiceUnavailable:
-		return code != codeRouteTimeout
+		return o.code != "ROUTE_TIMEOUT" // the api gave up on it: the work may still go on
 	}
 	return false
 }
 
-func timedOut(err error) bool {
-	var t interface{ Timeout() bool }
-	return errors.As(err, &t) && t.Timeout()
+// nothingDone reports whether the api refused before it did anything.
+func (o outcome) nothingDone() bool {
+	if o.err != nil {
+		return false
+	}
+	return o.resp.StatusCode == http.StatusTooManyRequests ||
+		o.code == "OVERLOADED" || o.code == "SHUTTING_DOWN" || o.code == "PARTNER_BUSY"
 }
 
-// verdict is what a call says of the api. What one file can cause by itself is an answer: it must
-// not stop the files of the other sources.
-func verdict(caller context.Context, resp *http.Response, code string, err error) circuit.Verdict {
-	if err != nil {
+// verdict is what the call says of the api. Only what says that nobody is answered is a failure: no
+// answer, a proxy that finds no replica, a database that is down. What one file can cause is an
+// answer: it must not stop the files of the other sources.
+func (o outcome) verdict(caller context.Context) circuit.Verdict {
+	if o.err != nil {
 		if errors.Is(caller.Err(), context.Canceled) {
 			return circuit.Unknown // its caller gave up, as the service stops
 		}
 		return circuit.Failure // also when the time of its caller is over: it got no answer
 	}
-	switch code {
-	case "OVERLOADED", "PARTNER_BUSY", codeRouteTimeout:
-		return circuit.Answer
+	switch o.code {
+	case "DATABASE_UNAVAILABLE":
+		return circuit.Failure
 	case "SHUTTING_DOWN", "INTERRUPTED":
 		return circuit.Unknown // one replica: another answers the next call
 	}
-	switch resp.StatusCode {
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	switch o.resp.StatusCode {
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
 		return circuit.Failure
+	case http.StatusServiceUnavailable:
+		if !o.problem {
+			return circuit.Failure
+		}
 	}
 	return circuit.Answer
+}
+
+func timedOut(err error) bool {
+	var t interface{ Timeout() bool }
+	return errors.As(err, &t) && t.Timeout()
 }
 
 // pause waits for d, or until ctx is done.

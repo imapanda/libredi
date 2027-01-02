@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
 import type { ValidationReport } from "@libredi/edifact";
+import { Busy } from "../busy.ts";
 import type { SampleLibrary } from "./library.ts";
 import { MAX_SAMPLE_ISSUES, UnknownOverrides } from "./validate.ts";
 
@@ -10,9 +11,8 @@ export class SampleTooHeavy extends Error {
 }
 
 /** More samples waiting than the validator takes (HTTP 503): try again in a moment. */
-export class SamplesBusy extends Error {
+export class SamplesBusy extends Busy {
   override readonly name = "SamplesBusy";
-  readonly statusCode = 503;
   constructor() {
     super("Too many samples are being validated: try again in a moment.");
   }

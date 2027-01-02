@@ -14,6 +14,11 @@ const answered = (status: number, code?: string, retryAfterSeconds?: number): Fa
   retryAfterSeconds,
   noAnswer: undefined,
 });
+/** An answer of the api itself, with its problem document. */
+const refused = (status: number, code?: string): Failure => ({
+  ...answered(status, code),
+  problem: { type: "about:blank", title: "No", status },
+});
 const unanswered = (noAnswer: NoAnswer): Failure => ({
   status: 0,
   code: undefined,
@@ -106,9 +111,10 @@ describe("what a failure says of the api to a circuit breaker", () => {
       answered(404),
       answered(429),
       answered(500),
-      answered(503, "OVERLOADED"),
-      answered(503, "ROUTE_TIMEOUT"),
-      answered(503, "ARCHIVE_UNAVAILABLE"),
+      refused(503, "OVERLOADED"),
+      refused(503, "ROUTE_TIMEOUT"),
+      refused(503, "ARCHIVE_UNAVAILABLE"),
+      refused(503), // says why in words: something one caller uses is busy, or is not set up
     ]) {
       expect(verdictOf(failure), JSON.stringify(failure)).toBe("answer");
     }

@@ -58,7 +58,9 @@ type Options struct {
 	// Changed, when set, is told when the circuit opens, and for how long, and when it closes
 	// (zero). It runs with the circuit locked: it must not use the circuit.
 	Changed func(openFor time.Duration)
-	Now     func() time.Time // nil means time.Now
+	// Failed, when set, is told of each failure, in the same way.
+	Failed func()
+	Now    func() time.Time // nil means time.Now
 }
 
 type state int
@@ -126,6 +128,9 @@ func (c *Circuit) Begin() (func(Verdict), error) {
 func (c *Circuit) end(turn int, v Verdict) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if v == Failure && c.o.Failed != nil {
+		c.o.Failed()
+	}
 	if turn != c.turn {
 		return // begun before the circuit opened, or closed: it says nothing new
 	}

@@ -208,8 +208,8 @@ func New(o Options) (*Client, error) {
 type Recorded struct {
 	MessageID string
 	// Earlier is true when the idempotency key had its message before this call: nothing new was
-	// recorded. A call made more than once may have recorded it itself the first time, its answer
-	// lost: that is taken as new.
+	// recorded. A call made again may have recorded it itself the first time, its answer lost: that
+	// is taken as new.
 	Earlier bool
 }
 
@@ -242,8 +242,8 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	if f.PartnerID != "" {
 		file.PartnerId = &f.PartnerID
 	}
-	attempts := 1
-	resp, err := c.api.ReceiveArchivedMessage(context.WithValue(ctx, attemptsKey{}, &attempts), file)
+	doubt := false // an earlier time of this very call may have recorded it
+	resp, err := c.api.ReceiveArchivedMessage(context.WithValue(ctx, doubtKey{}, &doubt), file)
 	if err != nil {
 		return Recorded{}, err
 	}
@@ -256,12 +256,13 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {
 		return Recorded{}, ErrNoMessageID
 	}
-	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK && attempts == 1}, nil
+	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK && !doubt}, nil
 }
 
 // refused is the error of an answer that is not the one asked for.
 func (c *Client) refused(resp *http.Response, answer []byte) *StatusError {
-	return &StatusError{StatusCode: resp.StatusCode, Reason: problemCode(resp.StatusCode, answer),
+	code, _ := problemOf(resp.StatusCode, answer)
+	return &StatusError{StatusCode: resp.StatusCode, Reason: code,
 		RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
 }
 

@@ -3,11 +3,13 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +30,7 @@ type answer struct {
 type script struct {
 	mu      sync.Mutex // each call may come on a connection of its own
 	answers []answer
+	known   bool // the file has its message already: 200
 	bodies  []string
 }
 
@@ -37,7 +40,11 @@ func (s *script) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.bodies = append(s.bodies, string(body))
 	if len(s.answers) == 0 {
-		w.WriteHeader(http.StatusCreated)
+		status := http.StatusCreated
+		if s.known {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
 		_, _ = io.WriteString(w, `{"id":"m"}`)
 		return
 	}
@@ -216,40 +223,67 @@ func TestTheVerdictOfACall(t *testing.T) {
 	stop()
 	late, end := context.WithTimeout(t.Context(), 0)
 	defer end()
+	const problem = `{"type":"about:blank","title":"No","status":503,"code":"%s"}`
 	for name, c := range map[string]struct {
 		ctx    context.Context
 		status int
-		code   string
+		body   string
 		err    error
 		want   circuit.Verdict
 	}{
-		"recorded":                 {t.Context(), 201, "", nil, circuit.Answer},
-		"a refusal":                {t.Context(), 422, "", nil, circuit.Answer},
-		"an error of the api":      {t.Context(), 500, "", nil, circuit.Answer},
-		"full":                     {t.Context(), 503, "OVERLOADED", nil, circuit.Answer},
-		"a route out of time":      {t.Context(), 503, "ROUTE_TIMEOUT", nil, circuit.Answer},
-		"a replica that stops":     {t.Context(), 503, "SHUTTING_DOWN", nil, circuit.Unknown},
-		"no replica":               {t.Context(), 502, "", nil, circuit.Failure},
-		"no database":              {t.Context(), 503, "DATABASE_UNAVAILABLE", nil, circuit.Failure},
-		"no connection":            {t.Context(), 0, "", io.ErrUnexpectedEOF, circuit.Failure},
-		"a caller that gave up":    {stopped, 0, "", context.Canceled, circuit.Unknown},
-		"no answer in its time":    {late, 0, "", context.DeadlineExceeded, circuit.Failure},
-		"a code that is not a one": {t.Context(), 503, "", nil, circuit.Failure},
+		"recorded":                   {t.Context(), 201, `{"id":"m"}`, nil, circuit.Answer},
+		"a refusal":                  {t.Context(), 422, fmt.Sprintf(problem, ""), nil, circuit.Answer},
+		"an error of the api":        {t.Context(), 500, fmt.Sprintf(problem, ""), nil, circuit.Answer},
+		"full":                       {t.Context(), 503, fmt.Sprintf(problem, "OVERLOADED"), nil, circuit.Answer},
+		"a route out of time":        {t.Context(), 503, fmt.Sprintf(problem, "ROUTE_TIMEOUT"), nil, circuit.Answer},
+		"busy, in words only":        {t.Context(), 503, fmt.Sprintf(problem, ""), nil, circuit.Answer},
+		"a replica that stops":       {t.Context(), 503, fmt.Sprintf(problem, "SHUTTING_DOWN"), nil, circuit.Unknown},
+		"no replica":                 {t.Context(), 502, "", nil, circuit.Failure},
+		"no replica, says the proxy": {t.Context(), 503, "<html>", nil, circuit.Failure},
+		"no database":                {t.Context(), 503, fmt.Sprintf(problem, "DATABASE_UNAVAILABLE"), nil, circuit.Failure},
+		"no connection":              {t.Context(), 0, "", io.ErrUnexpectedEOF, circuit.Failure},
+		"a caller that gave up":      {stopped, 0, "", context.Canceled, circuit.Unknown},
+		"no answer in its time":      {late, 0, "", context.DeadlineExceeded, circuit.Failure},
 	} {
-		var resp *http.Response
+		o := outcome{err: c.err}
 		if c.status != 0 {
-			resp = &http.Response{StatusCode: c.status}
+			o.resp = &http.Response{StatusCode: c.status}
+			o.code, o.problem = problemOf(c.status, []byte(c.body))
 		}
-		if got := verdict(c.ctx, resp, c.code, c.err); got != c.want {
+		if got := o.verdict(c.ctx); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
 	}
 	for body, want := range map[string]string{
-		`{"code":"OVERLOADED"}`: "OVERLOADED", `{"code":"two words"}`: "", `{"code":7}`: "", `<html>`: "", ``: "",
-		`{"code":"` + string(slices.Repeat([]byte("A"), 65)) + `"}`: "",
+		`{"title":"No","code":"OVERLOADED"}`: "OVERLOADED", `{"title":"No","code":"two words"}`: "",
+		`{"title":"No","code":7}`: "", `{"code":"OVERLOADED"}`: "", `<html>`: "", ``: "",
+		`{"title":"No","code":"` + strings.Repeat("A", 65) + `"}`: "",
 	} {
-		if got := problemCode(503, []byte(body)); got != want {
+		if got, _ := problemOf(503, []byte(body)); got != want {
 			t.Errorf("code of %s: %q, want %q", body, got, want)
+		}
+	}
+}
+
+// A file that had its message before is told so, when the calls before this one were refused with
+// nothing done; not when one of them may have recorded it.
+func TestAFileRecordedBeforeIsKnownAsSuch(t *testing.T) {
+	for name, c := range map[string]struct {
+		first   answer
+		earlier bool
+	}{
+		"refused, nothing done": {answer{status: 503, code: "OVERLOADED", retryAfter: 1}, true},
+		"its answer lost":       {answer{}, false},
+		"no replica":            {answer{status: 502}, false},
+	} {
+		fake := &script{answers: []answer{c.first}, known: true}
+		srv := httptest.NewServer(fake)
+		recorded, err := newClient(t, srv.URL, func(o *Options) {
+			o.HTTPClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+		}).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k-1"})
+		srv.Close()
+		if err != nil || recorded.Earlier != c.earlier {
+			t.Errorf("%s: got %+v, %v, want earlier %v", name, recorded, err, c.earlier)
 		}
 	}
 }

@@ -37,6 +37,8 @@ export interface Failure {
   /** `Retry-After` of the answer, in seconds. */
   readonly retryAfterSeconds: number | undefined;
   readonly noAnswer: NoAnswer | undefined;
+  /** The problem document, when the answer is one: the api itself refused. */
+  readonly problem?: unknown;
 }
 
 /** Refusals made before any work: the same request can be sent again, whatever it is. */
@@ -81,22 +83,22 @@ export function waitBefore(
 
 /**
  * What a failure says of the api, for the `judge` of a circuit breaker: that it is in trouble
- * (`failure`), that it works and refused this call (`answer`), or nothing (`unknown`). What one
- * request can cause by itself (a 500, a route that took too long) is an answer: it must not stop the
- * calls of everyone else.
+ * (`failure`), that it works and refused this call (`answer`), or nothing (`unknown`). Only what
+ * says that nobody is answered is a failure: no answer, a proxy that finds no replica, a database
+ * that is down. What one caller can cause (a 500, a route that took too long, everything it may use
+ * busy) is an answer: it must not stop the calls of everyone else.
  */
 export function verdictOf(failure: Failure): "failure" | "answer" | "unknown" {
   if (failure.noAnswer === "cancelled" || failure.noAnswer === "refused") return "unknown";
   if (failure.noAnswer !== undefined) return "failure";
   switch (failure.code) {
-    case "OVERLOADED": // full, and answering
-    case "PARTNER_BUSY":
-    case "ROUTE_TIMEOUT":
-    case "ARCHIVE_UNAVAILABLE": // the rest of the api works
-      return "answer";
+    case "DATABASE_UNAVAILABLE":
+      return "failure";
     case "SHUTTING_DOWN": // this replica; another one answers the next call
     case "INTERRUPTED":
       return "unknown";
   }
-  return [502, 503, 504].includes(failure.status) ? "failure" : "answer";
+  // With a problem document, the api answers, whatever it refuses; without one, a proxy does.
+  if (failure.status === 503) return failure.problem === undefined ? "failure" : "answer";
+  return failure.status === 502 || failure.status === 504 ? "failure" : "answer";
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +53,9 @@ func TestTheSourcesLeaveAnAPIThatKeepsFailingAlone(t *testing.T) {
 	}
 	if !strings.Contains(metrics.Render(), `libredi_circuit_open{dependency="api"} 1`+"\n") {
 		t.Errorf("the metric does not say so: %s", metrics.Render())
+	}
+	if want := fmt.Sprintf(`libredi_dependency_failures_total{dependency="api"} %d`+"\n", intakeFailures); !strings.Contains(metrics.Render(), want) {
+		t.Errorf("no %q in %s", want, metrics.Render())
 	}
 	if !strings.Contains(logs.String(), `"level":"WARN","msg":"the api keeps failing: it is not called for a while","openMs":5000`) {
 		t.Errorf("the log does not say so: %s", logs.String())
