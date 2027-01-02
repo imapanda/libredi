@@ -133,6 +133,7 @@ func TestQueueContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("claim and complete", func(t *testing.T) { contractComplete(t, h(t)) })
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
+			t.Run("commit", func(t *testing.T) { contractCommit(t, h(t)) })
 			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
 			t.Run("age of the jobs that are ready", func(t *testing.T) { contractAge(t, h(t)) })
@@ -228,6 +229,49 @@ func contractFencing(t *testing.T, h harness) {
 	}
 	if ok, _ := h.q.Complete(ctx, second.Claim); !ok {
 		t.Fatal("the current holder could not complete")
+	}
+}
+
+// Commit renews the lease and leaves a mark that the next claim sees, until the job is given back.
+func contractCommit(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	first := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, first.Claim, time.Second); !ok || err != nil || first.Committed {
+		t.Fatalf("commit: %v, %v; first claim %+v", ok, err, first)
+	}
+	if more, _ := h.q.Claim(ctx, h.queue, 5, time.Second); len(more) != 0 {
+		t.Fatalf("claimed under its lease: %v", more)
+	}
+	h.pass()
+	second := claimOne(t, h)
+	if !second.Committed || string(second.Message) != `{}` {
+		t.Fatalf("second claim %+v, want the mark", second)
+	}
+	if ok, err := h.q.Commit(ctx, first.Claim, time.Second); ok || err != nil {
+		t.Fatalf("commit by the fenced holder: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Release(ctx, second.Claim, 0); !ok || err != nil {
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	third := claimOne(t, h)
+	if third.Committed {
+		t.Fatal("the mark is still there once the job was given back")
+	}
+	if ok, err := h.q.Release(ctx, third.Claim, 0); !ok || err != nil { // without a mark to take
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	fourth := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, fourth.Claim, time.Second); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Defer(ctx, fourth.Claim, 0); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	if fifth := claimOne(t, h); fifth.Committed || fifth.Attempt != fourth.Attempt {
+		t.Fatalf("the claim after a deferral: %+v, want no mark, and the same attempt", fifth)
 	}
 }
 
@@ -656,4 +700,13 @@ func contractAge(t *testing.T, h harness) {
 	age("ready again a moment ago, and sent more than three seconds ago", 0)
 	h.pass()
 	age("nobody took it again", 1)
+	// Put off without counting the attempt, as a delivery that waits for a server that is down for hours.
+	j = claimOne(t, h)
+	if ok, err := h.q.Defer(ctx, j.Claim, time.Second); err != nil || !ok {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	age("put off for a second", 0)
+	h.pass()
+	h.pass()
+	age("ready again for a second, and sent long before", 1)
 }
