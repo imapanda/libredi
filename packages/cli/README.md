@@ -142,9 +142,10 @@ segment or message.
 
 An interchange has `index` (from 0), `reference`, `sender` and `recipient` (`id`, `qualifier`,
 `address`, or null), `syntaxIdentifier`, `syntaxVersion`, `characterSet`, `una`,
-`acknowledgementRequest` (UNB 0031 is 1), `closed` (read to its UNZ), `errorCount`, `firstError`
-(`code`, `segment`, `tag`, `element`, `component`, `offset`, or null) and `messages`. An interchange
-with no readable UNB, or none at all, has null for what it could not give.
+`acknowledgementRequest` (UNB 0031 is 1), `test` (UNB 0035 says that it is a test), `closed` (read
+to its UNZ), `errorCount`, `firstError` (`code`, `segment`, `tag`, `element`, `component`,
+`offset`, or null) and `messages`. An interchange with no readable UNB, or none at all, has null
+for what it could not give.
 
 A message has `number` (from 1 in its interchange), `reference`, `type`, `version`, `release`,
 `agency`, `associationCode` (the parts of the UNH identifier), `firstSegment`, `start`, `end`,

@@ -41,7 +41,9 @@ registry or a document of overrides cannot be read or is not valid; 4: anything 
 | `MESSAGE_NOT_CHECKED` warning | The registries given do not describe the directory of the message (`D.96A`, `D.01B`...) | Build and give the registry of that directory |
 | Exit status 3 naming a registry | Not a registry of `contracts/registry`, two registries for one directory, or a file that is not JSON | Give the folder `libredi registry build` wrote, or one file per directory |
 | Exit status 3 naming overrides | The document does not follow `contracts/overrides`, or names what the registry does not have | Read the problems shown (up to three) and [Partner overrides](partner-overrides.md) |
-| `INVALID_CHARACTER` | A character the character set of UNB does not allow: lowercase in UNOA, an accent in UNOA or UNOB, broken UTF-8 in UNOW | Ask the partner which character set it sends, and check that UNB says the same (UNOC for accents) |
+| `INVALID_CHARACTER` | A character the character set of UNB does not allow: lowercase in UNOA, an accent in UNOA or UNOB, broken UTF-8 in UNOW | Ask the partner which character set it sends, and check that UNB says the same (UNOC for accents in ISO 8859-1, UNOW for UTF-8) |
+| `SUSPECT_ENCODING` warning, and `Ã©` where an `é` should be | The file is in UTF-8 and its UNB names UNOC | Ask the partner to write the file in ISO 8859-1, or to name UNOW |
+| `UNNEEDED_RELEASE_CHARACTER` warning | A `?` in a text that the partner does not double: it is left out of the value | Ask the partner to write `??` for a question mark |
 | `UNEXPECTED_END_OF_FILE` | The file is cut off | Get the whole file again: a transfer stopped, or a mail client cut it |
 | `UNT_COUNT_MISMATCH`, `UNZ_COUNT_MISMATCH` | A count in the trailer is wrong | A tool of the partner counts wrongly; their hint says how to count |
 | `UNZ_REFERENCE_MISMATCH`, `UNT_REFERENCE_MISMATCH` | The trailer does not close what the header opened | The partner's software reuses or mixes references |
