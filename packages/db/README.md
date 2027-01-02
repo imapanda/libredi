@@ -130,11 +130,9 @@ and its dead-letter queue (`api.grant_queue`), and a service that only sends to 
 [`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
 `worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
 msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
-sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
-updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
-column only: no service sets the throttle interval. The column is granted on every row, so a service
-can still move when another's queue was last notified, which delays its wake-ups (its consumer also
-polls), never its jobs.
+sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer runs
+with the rights of its owner ([`0043`](migrations/0043_queue_claims.sql)): no service writes when a
+queue was last notified, nor how often it may be.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -244,6 +242,11 @@ environment, in a transaction, with no gap on retries (#78).
   `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
   number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
   14 characters in all (an..14).
+- An administrator sets the prefix, the width and the next number of the interchanges to a partner,
+  to go on from the numbers of another EDI provider (#784), with `api.set_interchange_numbering`
+  (the api's role has no right to write the counters). `starts_at` remembers the number set: while
+  it is the next one, none was given, and any other number may still be set; after, a number before
+  the next one is refused (55000). It waits for the transaction that numbers, if there is one.
 - `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
   increments it, **in the caller's transaction**. The row stays locked until that transaction
   ends: transactions that number for one partner take turns, and one that rolls back gives its
@@ -316,8 +319,10 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   job in the same transaction, as at intake. The audit log keeps who asked and why. Only the api
   may replay, and a message may be replayed again.
 - A replay has the bytes of its original, so duplicate detection on content leaves replays out;
-  the inbound interchanges of a replay carry the partner's references again, so they are marked
-  (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
+  the inbound interchanges of a replay carry the partner's references again, so a trigger marks
+  them (`interchanges.replay`) and leaves them out of the reference key, when another message of
+  the file holds them or the replay repeats a duplicate. Otherwise the replay claims them
+  ([`0049`](migrations/0049_replays_claim.sql)).
   An outbound replay numbers its interchanges anew and stays under that key.
 
 ### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
@@ -358,6 +363,12 @@ Every call takes the connection it is given: the one of the job's or the request
   a retry of an MCP client) gives back the message it made, even at the same moment; a key used for
   another message is refused (`unique_violation`). The key is kept as the new message's
   `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
+
+- Since [`0045`](migrations/0045_replay_what_is_stuck.sql), it also replays two kinds of message that
+  nothing could (#680): one that had no flow, with the flow given (`p_flow_id`, one of its partner,
+  environment and direction), or none for an acknowledgement that could not be read; and a duplicate
+  whose bytes are not those of its original, as when a partner's control references start again,
+  once the caller says that its orders are new (`p_new_orders`).
 
 ### Documents of a message ([`0015`](migrations/0015_message_documents.sql))
 
@@ -491,8 +502,11 @@ validated it, in the transaction of the step.
   whose unique index of 0008 makes one original of each key, and gives back those an original
   holds already, with the original's message. It claims all or none: a file that also repeats an
   interchange, or holds one twice, claims nothing, so that its new interchanges stay free. Two
-  copies claimed at the same moment wait for each other on the index. A replay claims nothing
-  new (0008 marks its interchanges).
+  copies claimed at the same moment wait for each other on the index. A replay claims what no
+  message of its file holds ([`0049`](migrations/0049_replays_claim.sql)): after an original refused
+  before its claim, it claims as an original does, and is a duplicate of a copy that came first.
+  Otherwise its interchanges are marked as a replay's (0008), outside the index: it processes again,
+  on purpose, those its file holds, or those of a duplicate that somebody found to be new.
 - `api.worker_mark_duplicate(message, component, original)` moves a received message to
   `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
   audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).
@@ -542,6 +556,34 @@ The api's role keeps what its code writes, and no other right. What it no longer
 `src/schema.test.ts` holds the whole list of what the api's role may write in the three schemas,
 with the code that needs each right, and of the functions that run as their owner for it. A grant
 that no code uses fails it, so a later migration adds its own line there.
+
+### The queues at volume ([`0043`](migrations/0043_queue_claims.sql))
+
+- **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
+  (`packages/queue/src/claims.ts` and the connectors): two partial indexes on
+  `(group, vt)`, one for the jobs never read (`last_read_at IS NULL`) and one for the jobs read
+  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in
+  the queue. **A migration that creates a queue calls it after `pgmq.create`**, except for a
+  dead-letter queue; `src/queues.test.ts` fails otherwise. It is the migrations' alone.
+- **`api.notify_queue_listeners()`** replaces pgmq's trigger function on the queues whose consumers
+  are woken (0013). pgmq's locked the one row of the queue in `pgmq.notify_insert_throttle` from the
+  first job sent to the end of the sender's transaction: with 8 senders whose transactions went on
+  for 200 ms after the send, 4.9 transactions per second instead of 39. It now runs at the end of the
+  transaction, and skips the row when another sender is committing with it. So a job whose
+  transaction lasted is notified when it commits, not when it was sent. The table is `UNLOGGED`, and
+  a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
+  one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
+  since its snapshot fails its commit, as it failed the send before.
+
+### The state of a queue ([`0046`](migrations/0046_queue_state.sql))
+
+`api.queue_state(queue, cap, group)` says how many jobs of a queue are ready, and how long the one
+ready the longest has waited, for the whole queue or one group of it (#811). The services read it
+through `queueState` of `packages/queue`: the gauges of the worker and of the connectors, and a
+producer that must slow down. It runs with the rights of its owner, so that a service that may only
+send to a queue learns how long it is: numbers, never a job nor whose they are. It counts up to its
+cap, and never reads the table whole, whatever the statistics say. The connectors, which have no
+access to `api`, call `connectors.queue_state(queue, cap)`.
 
 ## What the load test of PR #201 changed
 
@@ -670,8 +712,9 @@ works in a database of its own, copied from a template.
 - **Replay**: outputs numbered and linked, a delivery retried with its key, a replay as a new
   message linked to its original with the versions chosen and its audit entry, the original
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
-  still in progress refused, the worker refused, a second replay, and the interchanges of an
-  inbound replay outside the reference key while an outbound one stays under it; the late
+  still in progress refused, the worker refused, a second replay, and the interchanges of the
+  replay of an original that holds them outside the reference key, while those of an outbound one
+  stay under it (the worker's tests have the replays that claim); the late
   delivery of a failed message, with its entry in the audit log; a replay asked twice with its
   key, also at the same moment, and the key refused for another message; a CONTRL acknowledged.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
@@ -720,6 +763,22 @@ works in a database of its own, copied from a template.
 - The worker writes through `api.worker_record_acknowledgements_sent`,
   `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
   the messages sent to the partner of the CONTRL only. The api reads the table.
+
+### Sending an acknowledgement again ([`0048`](migrations/0048_resend_acknowledgement.sql))
+
+`api.resend_acknowledgement(environment, message, sha256)`, for the api only, puts the job of a CONTRL
+whose delivery was given up back from `connectors_deliver_dlq` into `connectors_deliver`, as it was:
+the partner gets the same file, under the same name and reference. The CONTRL is then on its way
+again. In one transaction, with its row locked: of two calls at the same moment, one sends it.
+
+### The flow that reads a file ([`0050`](migrations/0050_flow_of_the_message.sql))
+
+- `api.worker_route_message(message, type, version, association code)` gives a received inbound
+  message the flow that reads what its file holds, and returns it (#679): an enabled flow of its
+  partner, for the files of its endpoint or of any, of that type and version, and of several the one
+  of the association assigned code. The intake, which does not read the files, gave it the first flow
+  of its endpoint. When no flow reads it, the message keeps the one it has. The worker calls it once
+  it has read the UNH of the first message, in the transaction of the step.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

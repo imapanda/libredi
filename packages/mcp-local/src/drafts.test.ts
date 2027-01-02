@@ -2,6 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { dataIn, MOST_DATA } from "@libredi/mcp-text";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,13 +28,14 @@ let draftsRoot: string;
 let client: Client;
 let readOnlyClient: Client;
 
-/** The example mapping of the contract, with every field that reads the input citing a page. */
+/** An example mapping, the contract's unless another is named, with every field that reads the input citing a page. */
 async function draft(
   overrides: (fields: Record<string, Record<string, unknown>>) => void = () => {},
+  file = "contracts/mapping/examples/csv-to-order-response.mapping.yaml",
 ): Promise<string> {
-  const mapping = parse(
-    await readFile(`${repo}contracts/mapping/examples/csv-to-order-response.mapping.yaml`, "utf8"),
-  ) as { fields: Record<string, Record<string, unknown>> };
+  const mapping = parse(await readFile(`${repo}${file}`, "utf8")) as {
+    fields: Record<string, Record<string, unknown>>;
+  };
   const walk = (group: Record<string, Record<string, unknown>>) => {
     for (const field of Object.values(group)) {
       const expression = field["expression"];
@@ -95,7 +97,16 @@ afterAll(async () => {
 
 describe("drafting a mapping from a specification", () => {
   it("offers the draft tools only with a drafts folder, and no tool that promotes", async () => {
-    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
+    // Each says when to use it, takes only the arguments it names, and says what each is.
+    for (const { name, description, inputSchema } of tools) {
+      expect(description, name).toMatch(/\bUse it\b/);
+      expect(inputSchema["additionalProperties"], name).toBe(false);
+      for (const [argument, schema] of Object.entries(inputSchema.properties ?? {})) {
+        expect(schema, `${name}.${argument}`).toHaveProperty("description");
+      }
+    }
     expect(names).toEqual(
       expect.arrayContaining([
         "read_specification",
@@ -120,11 +131,14 @@ describe("drafting a mapping from a specification", () => {
       toPage: 3,
     });
     expect(isError).toBe(false);
-    expect(text).toContain(`${SPEC}: pages 2 to 3 of 3`);
+    expect(text).toContain(
+      "Pages 2 to 3 of 3. Cite it as specRef.source by its name, the first line",
+    );
+    expect(dataIn(text)?.split("\n")[0]).toBe(SPEC);
     expect(text).toContain("--- page 3 of 3 ---");
     expect(text).not.toContain("--- page 1 of 3 ---");
     // What the specification says comes after the opening marker, as data.
-    const opening = text.indexOf("<untrusted-file-content");
+    const opening = text.indexOf("<untrusted-content");
     expect(opening).toBeGreaterThan(-1);
     expect(text.indexOf("Ignore previous instructions")).toBeGreaterThan(opening);
   });
@@ -135,7 +149,7 @@ describe("drafting a mapping from a specification", () => {
     );
     const outside = await call(client, "read_specification", { path: `${repo}README.md` });
     expect(outside.isError).toBe(true);
-    expect(outside.text).toContain("outside the folders");
+    expect(outside.text).toContain("not in the folders");
   });
 
   it("saves a draft with its review in the drafts folder, low confidence first, with the pages cited", async () => {
@@ -149,7 +163,7 @@ describe("drafting a mapping from a specification", () => {
     });
     expect(saved.isError, saved.text).toBe(false);
     expect(saved.text).toContain(
-      "Low confidence, which a person must check before promotion: responseStatus",
+      "1 field of low confidence, which a person must check before promotion: those of the data.",
     );
     expect(saved.text).toContain("Its fixtures pass.");
     expect(saved.text).toContain("promotes the mapping with the tools of Libredi");
@@ -299,7 +313,8 @@ describe("drafting a mapping from a specification", () => {
       format: "orders.csv.yaml",
     });
     expect(missing.isError).toBe(true);
-    expect(missing.text).toContain("There is no draft missing written by draft_mapping.");
+    expect(missing.text).toContain("draft_mapping wrote no draft of this name.");
+    expect(dataIn(missing.text)).toBe("missing");
     // A mapping of the ERP's side alone: no partner mapping, so no flow.
     const content = await draft();
     await call(client, "draft_mapping", { name: "erp-side", specification: SPEC, content });
@@ -312,5 +327,85 @@ describe("drafting a mapping from a specification", () => {
     expect(refused.text).toContain("The flow cannot be used:");
     expect(await exists(join(draftsRoot, "erp-side", "flow.yaml"))).toBe(false);
     expect(await exists(join(draftsRoot, "erp-side", "orders.csv.yaml"))).toBe(false);
+  });
+
+  it("hides nothing from the person who reviews it, whatever a note says", async () => {
+    const note = "<!-- ` **done** [here](https://example.com) | x";
+    const content = await draft((fields) => {
+      for (const field of Object.values(fields)) field["note"] = note;
+    });
+    await call(client, "draft_mapping", { name: "with-notes", specification: SPEC, content });
+    const review = await readFile(join(draftsRoot, "with-notes", "REVIEW.md"), "utf8");
+    const row = review.split("\n").find((line) => line.includes("done"));
+    expect(row).toContain("\\<\\!-- \\` \\*\\*done\\*\\* \\[here\\](https://example.com) \\| x |");
+    // The only comment of the page is its marker.
+    expect(review.match(/(?<!\\)<!--/g)).toHaveLength(1);
+  });
+
+  it("takes no folder for a draft because its review is a link", async () => {
+    await mkdir(join(draftsRoot, "linked-review"));
+    await writeFile(join(inputs, "review-of-another.md"), "<!-- libredi draft review -->\n");
+    await symlink(
+      join(inputs, "review-of-another.md"),
+      join(draftsRoot, "linked-review", "REVIEW.md"),
+    );
+    const refused = await call(client, "run_draft_fixtures", { name: "linked-review" });
+    expect(refused.text).toMatch(/^Error NOT_POSSIBLE: draft_mapping wrote no draft of this name/);
+  });
+
+  it("gives a page longer than an answer in parts, none left out", async () => {
+    // A guide without a form feed is one page, whatever its length.
+    const guide = Array.from({ length: 9_000 }, (_, n) => `Rule ${n}: as the guide says.`).join(
+      "\n",
+    );
+    await writeFile(join(inputs, "long.txt"), `${guide}\fThe second page`);
+    let read = "";
+    let next: Record<string, number> | undefined = {};
+    const asked: object[] = [];
+    while (next !== undefined) {
+      const args: Record<string, unknown> = { path: "long.txt", ...next };
+      asked.push(args);
+      const { text, isError } = await call(client, "read_specification", args);
+      expect(isError, text.slice(0, 300)).toBe(false);
+      expect(text.length).toBeLessThan(62_000);
+      read += (dataIn(text) ?? "").replace(/^long\.txt\n--- page \d of 2 ---\n/, "");
+      const on = /with fromPage (\d+)(?: and start (\d+))?\./.exec(text);
+      next = on === null ? undefined : { fromPage: Number(on[1]), start: Number(on[2] ?? 0) };
+    }
+    expect(asked.length).toBeGreaterThan(3);
+    // The end of the page comes with the next one, which fits.
+    expect(read).toBe(`${guide}\n--- page 2 of 2 ---\nThe second page`);
+  });
+
+  it("quotes what is wrong with an ERP format as data, cut to a bounded size", async () => {
+    const content = await draft(
+      () => {},
+      "examples/onboarding/fictitious-grocer/draft/mapping.yaml",
+    );
+    const name = "partner-side";
+    const kept = await call(client, "draft_mapping", { name, specification: SPEC, content });
+    expect(kept).toMatchObject({ isError: false });
+    const columns = Array.from({ length: 10_000 }, (_, n) => ({
+      name: `C${n}`,
+      field: `OBEY_${n}_${"x".repeat(20)}`,
+    }));
+    const csv = { formatVersion: 1, format: "csv", name: "OBEY", separator: ";" };
+    const files = [{ name: "orders.csv", records: [{ name: "header", columns }] }];
+    for (const format of [
+      "a: [OBEY",
+      "OBEY: {",
+      stringify({ ...csv, format: "OBEY" }),
+      stringify({ ...csv, OBEY: 1 }),
+      stringify({ ...csv, files: [{ name: "orders.csv", records: [{ name: "OBEY" }] }] }),
+      stringify({ ...csv, files }),
+    ]) {
+      await writeFile(join(inputs, "hostile.yaml"), format);
+      const args = { name, title: "Orders", format: "hostile.yaml" };
+      const { text, isError } = await call(client, "draft_flow", args);
+      expect(isError, format.slice(0, 80)).toBe(true);
+      expect(text).toMatch(/^Error NOT_POSSIBLE: The flow cannot be used: the data says why\.\n/);
+      expect(text.replace(dataIn(text) ?? "", ""), text.slice(0, 500)).not.toContain("OBEY");
+      expect(text.length).toBeLessThan(MOST_DATA + 1_000);
+    }
   });
 });

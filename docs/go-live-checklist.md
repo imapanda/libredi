@@ -21,7 +21,7 @@ go-live is written ([below](#the-record-of-the-go-live)).
 
 | # | Item | What the command checks | By hand |
 | --- | --- | --- | --- |
-| 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups | |
+| 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups; then that shadow mode is off | |
 | 2 | [DNS, HTTPS and published ports](#2-dns-https-and-published-ports) | The domain of `.env` resolves, answers over HTTPS with a trusted certificate, sends HSTS, sends HTTP to HTTPS; no other port published on every address | A front of your own, without `--domain`; the cloud's firewall |
 | 3 | [Keys kept apart](#3-keys-kept-apart) | The sealing key pair of the endpoints' secrets set (a leftover `LIBREDI_MASTER_KEYS` is a note); `.env` and the token and secret files readable by their owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the sealing keys, the age private key and the signing key's public half are kept |
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
@@ -39,6 +39,9 @@ message, the alert sweeps on time, no alert that fires, a recent backup: what
 shown under this item, and its problems count here, except the failed or stuck messages of
 `test`, which are notes: trying files that fail is what test is for. Fix them first: the other
 items assume a healthy stack.
+
+[Shadow mode](pilot.md#shadow-mode) must be off, in `COMPOSE_FILE` and in `connectors.json`: a
+machine that ran the pilot with it shows every message `delivered`, and sends none.
 
 Every container runs as `compose.yaml` sets it: not root, read-only, without capabilities, within
 limits ([how the containers run](operations.md#how-the-containers-run)). CI checks `compose.yaml`
@@ -146,6 +149,13 @@ own.
   reads flow folders: `LIBREDI_FLOW_FOLDERS` or `LIBREDI_FLOWS_DIR` left in `.env` is a note,
   their flows to import first ([upgrades](upgrades.md#flows-from-files-to-the-database-452)).
   The command counts the flows enabled in production: none is a problem.
+- **The numbers of the interchanges**: a partner that received interchanges from another EDI
+  provider refuses a number that it has already. Set its next number in production before the first
+  interchange leaves, after the provider's last one ([numbers of the
+  interchanges](console.md#numbers-of-the-interchanges)): a box to tick, as only you know what the
+  provider sent. The command names the partners of production that nobody set a number for, whose
+  first interchange would be number 1, as notes: set 1 for one that received none. A partner whose
+  next number no longer fits is a problem: nothing leaves for it.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note

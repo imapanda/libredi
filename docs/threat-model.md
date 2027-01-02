@@ -35,7 +35,7 @@ disclosure, D: denial of service, E: elevation of privilege.
 | Trading partners | Authenticated per partner, not trusted: their files are hostile input. A partner belongs to one environment (#389) | `sftp-gateway`, mailboxes, their own servers polled by `connectors`; `as2-gateway` (OpenAS2, ADR 13) after v1.0 |
 | The ERP and its integrators | Authenticated, trusted for their own company only | Drop folders, `api` |
 | Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments, `test` only by default (#361) | `web`, `api` |
-| AI assistants | The token, and so the role and the environments, of the user who connected them; on the remote server, tools that read (#334), and tools that act in test only, with dry runs (#366, #372, ADR 8): the api refuses an assistant's change of production, whatever its token | `mcp`, then `api`; locally `libredi-mcp` |
+| AI assistants | The token, and so the role and the environments, of the user who connected them; on the remote server, tools that read (#334), and tools that act in test only, with dry runs (#366, #372, ADR 8): the api refuses a change of production that comes through the server, whatever the token | `mcp`, then `api`; locally `libredi-mcp` |
 | Operators | Full access to the host, the database, the archive and the sealing keys; one machine for the first production | Everything |
 | Other tenants (hosted offer) | Must never see each other (#175) | Their own data only |
 | The supply chain | Dependencies, base images, GitHub Actions, contributors | The code and the images |
@@ -189,9 +189,12 @@ On `main`:
   server makes to the api, up to its limit; never secrets, file contents, e-mail addresses or the
   URLs of webhooks (it does keep names, ids, the short parameters of an MCP call and the note of a
   person who acknowledges an alert); no write route; an admin page in the console. Every write route
-  declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
-  replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
-  period (#460).
+  declares its entry, and a test fails otherwise (#460); a change of the configuration, of a token or
+  of the alert settings is made with its entry or not at all, and a promotion has one in each of the
+  two environments (#696), while a file received, a replay, a connection test and the reading of a
+  specification go on when theirs cannot be written, with an error in the api's log; the log is in
+  the database, shared by the replicas and append-only for the api (#484). API tokens rotate without
+  downtime, with a grace period (#460).
 - **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
   `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
   `Authentication-Results` headers it writes at the top of the mail with its configured
@@ -225,16 +228,20 @@ On `main`:
 - **Queues**: jobs are taken with leases and fenced by the attempt read, poison and stuck jobs are
   given up to a dead-letter queue (#300, #312), and the chaos test kills consumers of the queue
   under load and checks that no job is lost or applied twice (#293, closing #101).
-- **Remote MCP server** (#334): tools over Streamable HTTP, behind an API token checked with the
-  api on every request, so the api's role and environments decide what is read; requests whose
-  `Origin` is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
-  untrusted-content markers. The api takes 300 requests a minute per token from it (#344). The
-  tools that act (try a sample or a mapping, configure a partner and its flows, send a test file,
-  replay) work in test only, with a dry run (#366, #372, #513): the api refuses (403) and records
-  every call of the MCP server that is not a read and acts on a production environment, a promotion
-  included, whatever the role of the token. No tool manages a token, takes a secret, or names one
-  by a variable or a file of the connectors; the address of a webhook is given without its path; and
-  a draft keeps the fields of low confidence for a person.
+- **Remote MCP server** (#334): tools over Streamable HTTP, behind an API token checked with the api
+  on every request, so the api's role and environments decide what is read; requests whose `Origin`
+  is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
+  untrusted-content markers. The api takes 300 requests a minute per token from it (#344). The tools
+  that act (try a sample or a mapping, configure a partner and its flows, send a test file, replay)
+  work in test only, with a dry run (#366, #372, #513): the api refuses (403) and records every call
+  of the MCP server that is not a read and acts on a production environment, a promotion included,
+  whatever the role of the token. A token can be made for an assistant: the api then keeps these
+  rules whatever program calls with it, in test too for promotions, tokens and secrets, and records
+  each call. With another token they hold for the calls of the MCP server, known by a header: an
+  assistant that could also call the api itself would have that token's rights. No tool manages a
+  token, takes a secret, or names one by a variable or a file of the connectors; the addresses of a
+  webhook and of an endpoint are given without their path; and a draft keeps the fields of low
+  confidence for a person, also when a flow is given another mapping.
 - **The local MCP server only reads**, inside the folders it is given (the current one without
   any), unless it is started with `--drafts`: then it also writes, in that folder only, draft
   mappings and flows, the files converted from samples, and the partner's specification and samples
@@ -327,7 +334,7 @@ on `main` but its test partner (#342).
 | I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one, lists and reports (usage included) of the token's environments only (#361, #149) | Scope archive references to an environment, as for the translator below (#671) |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs from `info` up, spans and alerts keep the name, code and position of an error; its text only in debug lines, the dead-letter row and the console (#277, #400, [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); logs are customer data, rotated by size | |
-| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion, its check and a mapping run) and per SQL statement (#396); uploads 60 a minute per token and 4 at once per replica, 2 of them per token, mapping runs 10 a minute per token with a place of the pool kept for promotions, ids that are no UUID answered without a query (#469) | A timed-out route is answered, not cancelled; a token that trickles its bodies holds its 2 places for as long as a request may last (30 s), and two such tokens hold a replica's; the mappings the api runs (fixtures, runs in test) are in threads of its own process, not in the translator's processes |
+| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion, its check and a mapping run) and per SQL statement (#396); uploads 60 a minute per token and 4 at once per replica, 2 of them per token, mapping runs 10 a minute per token with a place of the pool kept for promotions, ids that are no UUID answered without a query (#469); a replica handles 6 files that come in, 16 files sent and 32 other requests at once, each kind apart from the others, and refuses the rest; a client that sends or reads slowly holds none of these places, files being sent apart ([overload](operations.md#when-more-comes-than-a-replica-can-handle)) | A timed-out route is answered, not cancelled; a token that trickles its bodies holds its 2 places for as long as a request may last (30 s), and two such tokens hold a replica's; the mappings the api runs (fixtures, runs in test) are in threads of its own process, not in the translator's processes |
 | I | A viewer of production reads the mapping drafts and fixtures made in test | Mappings are shared by the environments by design ([permissions](permissions.md)); fixtures are fictitious or anonymized samples | Limit drafts to tokens of test if fixtures ever hold real data |
 | E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
@@ -360,15 +367,15 @@ on `main` but its test partner (#342).
 | T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; the tools that act work in test only, which the api enforces for every call of the MCP server; each tool reaches only the operations of the api it declares (#442); promotion, tokens and secrets are a person's (ADR 8) | A steered assistant can do in test what its token may: give it the least role it needs. Each new tool that acts is to be reviewed against this row |
 | R | An assistant's action cannot be traced | Every request a tool makes to the api recorded under the caller's token, up to the 300 a minute it may make (#345, #344), in the database (#484) | |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343); a specification kept on an instance is read by operators of its test environment only (#513) | |
-| D | An assistant floods the api | 300 requests of the MCP server to the api a minute per token (#344); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
-| E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file | Started without a folder, it serves the current one: always give it one ([local MCP server](mcp-local.md)) |
+| D | An assistant floods the api | 300 requests of the MCP server to the api a minute per token (#344); the server handles 16 requests at once, half of what the api gives it and the console, 8 of a token at most, holds 48 with those that a client sends or reads slowly, and stops what it asked for a client that left; the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
+| E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file; a file outside them and one that is not there are refused alike | Started without a folder, it serves the current one, unless that is the root of the disk or holds the home folder: always give it one ([local MCP server](mcp-local.md)) |
 
 ### `web`
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | S, E | Cross-site request forgery, token theft | Bearer token in a header, not a cookie, so no CSRF; kept in session storage unless the user asks to stay signed in; the environments a page offers are the token's (#361; the filter of the audit page lists both, and the api answers for the token's only) | |
-| I | Partner data shown in the browser runs as script (XSS) | React renders text, and no page writes HTML (no `dangerouslySetInnerHTML`, `innerHTML` or `eval`); strict Content Security Policy, no inline script (#265); a link from a mapping is followed only when it is an http or https address | Trusted Types, now that the console is tested in a real browser (#636, #673) |
+| I | Partner data shown in the browser runs as script (XSS) | React renders text, and no page writes HTML (no `dangerouslySetInnerHTML`, `innerHTML` or `eval`); strict Content Security Policy, no inline script (#265), and Trusted Types (#673): a browser that has them refuses a string as HTML or as a script, and only a script of the console's own origin may start a worker; a link from a mapping is followed only when it is an http or https address | |
 | T | The console is framed, or another site's window drives it (clickjacking, `window.opener`) | `frame-ancestors 'none'` and `X-Frame-Options: DENY`; `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, sent by the console's own server as well as the proxy | |
 | I, E | A partner's file runs when it is downloaded or opened from the api | Downloads are `application/octet-stream`, `attachment`, with `nosniff`; every answer of the api has `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox`, whatever proxy is in front; the file name is encoded so that nothing breaks out of the header, and saved without separators or control characters | |
 

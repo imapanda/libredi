@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // New returns a handler that only answers GET and HEAD /healthz: liveness of the process.
@@ -41,6 +43,22 @@ func New(service string) http.Handler {
 	})
 }
 
+// Guarded logs the bug that a request meets, where it is and nothing of what the request or a
+// partner's server said, and closes its connection: the caller gets no answer, and the others go on.
+func Guarded(handler http.Handler, log *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := obs.Caught(func() error { handler.ServeHTTP(w, r); return nil })
+		if err == nil {
+			return
+		}
+		var bug *obs.PanicError
+		if !errors.As(err, &bug) || bug.Value != http.ErrAbortHandler {
+			obs.LogError(r.Context(), log, "a request met a bug", err)
+		}
+		panic(http.ErrAbortHandler) // net/http closes the connection, and logs nothing
+	})
+}
+
 func writeProblem(w http.ResponseWriter, status int) {
 	body, err := json.Marshal(api.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status})
 	if err != nil {
@@ -53,16 +71,37 @@ func writeProblem(w http.ResponseWriter, status int) {
 	_, _ = w.Write(body)
 }
 
+// Timeouts bound what a client of the server may take, so that one that sends or reads slowly
+// holds nothing for long. A handler that needs more sets its own (sftpgateway.HookTimeout).
+type Timeouts struct {
+	Header time.Duration // sending the headers
+	Read   time.Duration // sending the whole request
+	Write  time.Duration // from the end of the headers to the end of the answer
+	Idle   time.Duration // between two requests of a connection
+}
+
+// DefaultTimeouts are those of the service: its callers are the api, SFTPGo and the health
+// check, on the internal network, with small requests. Write counts from the headers: it covers
+// a body sent as slowly as Read allows, then a whole connection test.
+var DefaultTimeouts = Timeouts{Header: 5 * time.Second, Read: 10 * time.Second, Write: 20 * time.Second, Idle: 30 * time.Second}
+
+// MaxHeaderBytes is the largest request line and headers.
+const MaxHeaderBytes = 1 << 16
+
 // Serve answers requests on listener until ctx is cancelled, then stops accepting
 // connections and gives requests in flight up to shutdownTimeout to finish.
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler, shutdownTimeout time.Duration) error {
+	return serveWith(ctx, listener, handler, shutdownTimeout, DefaultTimeouts)
+}
+
+func serveWith(ctx context.Context, listener net.Listener, handler http.Handler, shutdownTimeout time.Duration, limits Timeouts) error {
 	srv := &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       30 * time.Second,
-		MaxHeaderBytes:    1 << 16,
+		ReadHeaderTimeout: limits.Header,
+		ReadTimeout:       limits.Read,
+		WriteTimeout:      limits.Write,
+		IdleTimeout:       limits.Idle,
+		MaxHeaderBytes:    MaxHeaderBytes,
 	}
 
 	served := make(chan error, 1)

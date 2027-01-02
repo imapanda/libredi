@@ -123,6 +123,17 @@ else
   problem "check-stack.sh found what needs a person (above)"
 fi
 
+# In shadow mode every message is `delivered` into a folder of this machine, and reaches nobody
+# (compose.shadow.yaml, docs/pilot.md). The configuration holds the secrets of .env: only this
+# variable is taken from it, and nothing when it cannot be read.
+shadow=$(compose config --format json 2>/dev/null |
+  jq -r '"=" + (.services.connectors.environment.LIBREDI_SHADOW_DIR // "")' 2>/dev/null) || shadow=""
+case "$shadow" in
+  =) ok "shadow mode is off: the connectors deliver to the endpoints" ;;
+  =*) problem "shadow mode is on: nothing reaches the partners or the ERP. Take compose.shadow.yaml out of COMPOSE_FILE (docs/pilot.md#shadow-mode)" ;;
+  *) problem "cannot tell whether shadow mode is on (docker compose config)" ;;
+esac
+
 # 2. The address: the domain of .env answers over HTTPS with a certificate curl trusts, sends
 # HSTS, and sends HTTP to HTTPS; nothing else is published on every address.
 section "2. DNS, HTTPS and published ports"
@@ -356,6 +367,33 @@ else
     fi
   else
     problem "cannot read the flows (api.flows)"
+  fi
+  # The numbers of the interchanges (UNB 0020): a partner that received some from another provider
+  # refuses a number again. Only a person knows whether it did; 1 set on the console says that it did not.
+  if numbers=$(query <<'SQL'
+SELECT CASE WHEN c.partner_id IS NULL THEN 'unset' ELSE 'full' END, c.next_value, p.name
+FROM api.partners p
+JOIN api.environments e ON e.id = p.environment_id AND e.key = 'production'
+LEFT JOIN api.reference_counters c
+  ON c.partner_id = p.id AND c.environment_id = p.environment_id AND c.kind = 'interchange'
+WHERE p.active AND EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id AND f.enabled)
+  AND (c.partner_id IS NULL OR (c.width > 0 AND length(c.next_value::text) > c.width)
+    OR length(c.prefix) + length(c.next_value::text) > 14)
+ORDER BY p.name
+SQL
+  ); then
+    printf '%s\n' "$numbers" | while IFS='|' read -r kind next partner; do
+      case "$kind" in
+        unset) printf '  note     %s\n' "production, $partner: nobody set the numbers of its interchanges, the first will be 1 (docs/console.md#numbers-of-the-interchanges)" ;;
+        full) printf '  PROBLEM  %s\n' "production, $partner: the next interchange, number $next, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)" ;;
+      esac
+    done
+    found=$(printf '%s\n' "$numbers" | grep -c '^full|' || true)
+    problems=$((problems + found))
+    [ -n "$numbers" ] || ok "the interchanges to each partner with a flow in production have numbers set or in use"
+    confirm "the numbers of the interchanges to each partner go on from the last one that another EDI provider sent it (docs/console.md#numbers-of-the-interchanges)"
+  else
+    problem "cannot read the numbers of the interchanges (api.reference_counters)"
   fi
   # Tokens that stop working soon, admin tokens that last long, and the one install.sh made.
   if tokens=$(query <<'SQL'

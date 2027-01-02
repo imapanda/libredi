@@ -257,6 +257,13 @@ func TestWebhookChecksTheCertificateWithoutPosting(t *testing.T) {
 	if err != nil || steps(res) != "dns:ok tcp:ok tls:TLS_UNTRUSTED" || posted {
 		t.Fatalf("%s, %v, posted %v", steps(res), err, posted) // httptest's certificate is not in the system roots
 	}
+	// The settings of the configuration, whose secret is named: accepted, and never opened, as
+	// nothing is signed (#647).
+	full := map[string]any{"url": srv.URL + "/hook", "secret": map[string]string{"stored": "secret"}, "allowHttp": false, "timeout": "10s"}
+	res, err = tester().Run(t.Context(), Request{Kind: "http-webhook", Settings: settings(t, full), EndpointID: "12"})
+	if err != nil || steps(res) != "dns:ok tcp:ok tls:TLS_UNTRUSTED" || posted {
+		t.Fatalf("with its secret named: %s, %v, posted %v", steps(res), err, posted)
+	}
 }
 
 func TestMailbox(t *testing.T) {
@@ -519,5 +526,58 @@ func TestEnvironmentSecretsAreLimited(t *testing.T) {
 	if _, err := (&Tester{Getenv: getenv}).Run(t.Context(), Request{Kind: "ftp-remote", Settings: settings(t, map[string]any{
 		"host": "127.0.0.1", "port": 1, "user": "u", "password": map[string]string{"env": "PW"}, "tls": "none"})}); !errors.Is(err, ErrBadRequest) {
 		t.Errorf("without a configuration, no variable is allowed: %v", err)
+	}
+}
+
+// #159: in shadow mode, a test reaches no server, whatever the kind, and writes nothing into a
+// folder, whose files it may still count.
+func TestShadowModeReachesNothing(t *testing.T) {
+	ln := listen(t)
+	var connected atomic.Int64
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connected.Add(1)
+			_ = conn.Close()
+		}
+	}()
+	shadow := tester()
+	shadow.Shadow = true
+	host := map[string]any{"host": "127.0.0.1", "port": port(ln), "user": "u", "password": map[string]string{"env": "PW"}}
+	for kind, s := range map[string]any{
+		"sftp-remote":  sftpSettings(port(ln), "SHA256:"+strings.Repeat("A", 43), "PW"),
+		"ftp-remote":   host,
+		"mailbox":      host,
+		"http-webhook": map[string]any{"url": "http://" + ln.Addr().String() + "/hook"},
+	} {
+		for name, tester := range map[string]*Tester{"shadow": shadow, "normal": tester()} {
+			before := connected.Load()
+			r, err := tester.Run(t.Context(), Request{Kind: kind, Settings: settings(t, s), Write: true})
+			if err != nil {
+				t.Fatalf("%s, %s: %v", kind, name, err)
+			}
+			if name == "normal" { // what the shadow mode stops is really tried without it
+				deadline := time.Now().Add(5 * time.Second)
+				for connected.Load() == before {
+					if time.Now().After(deadline) {
+						t.Fatalf("%s: a normal test connects to nothing: %s", kind, steps(r))
+					}
+					time.Sleep(time.Millisecond)
+				}
+				time.Sleep(20 * time.Millisecond) // its other connections, before the next count
+				continue
+			}
+			if r.OK || len(r.Steps) != 1 || r.Steps[0].Code != "SHADOW_MODE" || connected.Load() != before {
+				t.Errorf("%s: %s, %d connections", kind, steps(r), connected.Load()-before)
+			}
+		}
+	}
+	dir := t.TempDir()
+	r, err := shadow.Run(t.Context(), Request{Kind: "local-folder", Settings: settings(t, map[string]any{"dir": dir}), Write: true})
+	if err != nil || r.OK || len(r.Steps) != 2 || !r.Steps[0].OK || r.Steps[1].Code != "SHADOW_MODE" {
+		t.Errorf("local-folder: %s, %v", steps(r), err)
 	}
 }
