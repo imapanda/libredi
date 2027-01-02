@@ -141,7 +141,10 @@ mailbox and does not run the recheck of the mappings.
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,
-published images ([install](install.md)). `install.sh --upgrade` moves it to another version:
+published images ([install](install.md)). `install.sh --upgrade` moves it to another version. Take
+the script of the version you go to, from its release ([how](install.md#upgrades)): an older one does
+not know what the new version needs checked or written to `.env`, and that of 1.0.0-rc.1, run from the
+folder of the installation, replaces itself and stops halfway:
 
 ```bash
 sh install.sh --upgrade --version v<version> --dir ~/libredi \

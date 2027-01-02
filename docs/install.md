@@ -69,7 +69,10 @@ script downloads and checks against it before it uses a file of it.
 
 ### Signatures
 
-The script also checks **who made** what it runs, and installs nothing when a check fails:
+**From 1.0.0-rc.2 on**, the script also checks **who made** what it runs, and installs nothing when
+a check fails. The script of 1.0.0-rc.1 does not: it checks the signature of `SHA256SUMS` only where
+cosign is installed, and never that of an image, so check those by hand
+([CI/CD](ci-cd.md#verifying-an-image)). What is checked:
 
 - `SHA256SUMS`, signed by the workflow that builds the releases of this repository (`bundle.yml`);
 - each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
