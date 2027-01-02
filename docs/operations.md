@@ -346,7 +346,7 @@ docker compose logs -f worker connectors            # follow several
 
 - **`healthz`** says the process answers; **`readyz`** says it can work: it has started, it is not
   stopping, and what it needs answers (the api, the worker and the connectors: a statement on their
-  own connections to the database; the translator: its archive folder). Every service has both, and
+  own connections to the database; the translator: its archive folder and its workers). Every service has both, and
   the health check of its container asks the second: a service that `docker compose ps` calls healthy
   can do its work. The proxy routes only `/api`, `/mcp` and the console: the others are seen through
   `docker compose ps`.
