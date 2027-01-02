@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"syscall"
 	"time"
 
@@ -121,6 +122,19 @@ func classify(err error) *resultError {
 	default:
 		return &resultError{"UNREACHABLE", "The destination could not be reached after several attempts."}
 	}
+}
+
+// alertID is the messageId of an alert of the worker: a UUID of version 8, where a message has one of
+// version 7 (services/worker, pipeline/alerts.ts).
+var alertID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-`)
+
+// isAlert tells the delivery of an alert, which leaves no dead letter: the worker sends it again for
+// as long as its incident lasts, and keeps why it failed (worker.alert_sends). A letter for each try
+// would bury those of the files that a partner did not get, and whoever sent them back would repeat
+// every alert.
+func isAlert(job jobs.ClaimedJob) bool {
+	env, _, _ := decode(job.Message)
+	return env.MessageID != nil && alertID.MatchString(*env.MessageID)
 }
 
 // result builds the transport.result job that ends a transport.deliver job.

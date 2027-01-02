@@ -139,6 +139,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Alerts** (#748): an alert that its channel refuses is sent again until its incident ends, where
+  1.0.0-rc.1 gave it up after 6 tries. Just after the upgrade, expect those it gave up for messages
+  received in the last 9 days that still wait.
 - **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
   with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate, one
   whose totals are not those of its lines

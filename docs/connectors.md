@@ -870,7 +870,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`, or `given_up` for an alert, which the worker sends again) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` |
 | `libredi_queue_depth` | gauge | `queue`: jobs ready to be taken (read every 15 s) |

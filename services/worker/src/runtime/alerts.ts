@@ -9,10 +9,13 @@ import {
   type Environment,
   findIncidents,
   type Incident,
+  type MessageIncident,
   type MessageSnapshot,
   type MessageState,
   type Senders,
+  type SendReport,
   sendAlerts,
+  tellTogether,
   testAlertEvent,
   undeliveredAcknowledgements,
 } from "@libredi/alerts";
@@ -188,17 +191,27 @@ export async function loadAlertSettings(
   }
 }
 
-/** How many times an alert is tried (sent, or failed in the sweep) before it is given up. */
-export const ALERT_ATTEMPTS = 6;
-/** How long a failed alert waits before it is tried again. */
+/** How long an alert waits before it is tried again after its first failure. */
 export const ALERT_RETRY_MS = 5 * 60_000;
+/** The longest wait between two tries: how late an alert comes, at most, once its channel answers. */
+export const ALERT_RETRY_MOST_MS = 3_600_000;
+/** From this many failures on, the worker logs an error: somebody has to look at the channel. */
+const MANY_FAILURES = 5;
+
+/**
+ * How long an alert that failed `attempts` times waits: twice as long after each, up to
+ * {@link ALERT_RETRY_MOST_MS}. It is never given up while its incident lasts (#748): what stops the
+ * mail for an hour is often what made the messages fail, and then nobody would be told.
+ */
+export const alertRetryMs = (attempts: number, first = ALERT_RETRY_MS): number =>
+  Math.min(first * 2 ** Math.min(attempts - 1, 20), ALERT_RETRY_MOST_MS);
 
 /**
  * The record of the alerts sent (worker.alert_sends, 0016), in the transaction of a sweep job: each
  * alert is a savepoint, so that a claim, the job that carries the alert and its `sent` commit
  * together with the sweep, and a channel that fails leaves only its failure, to be tried again
- * after `retryAfterMs`, up to {@link ALERT_ATTEMPTS} times. A claim never commits as `sending`: it
- * becomes `sent` or `failed` in the same transaction.
+ * after {@link alertRetryMs}. A claim never commits as `sending`: it becomes `sent` or `failed` in
+ * the same transaction.
  */
 export class PgAlertStore implements AlertStore {
   readonly #client: SqlClient;
@@ -214,10 +227,10 @@ export class PgAlertStore implements AlertStore {
           VALUES ($1, 'sending', $2, $3)
         ON CONFLICT (key) DO UPDATE
           SET status = 'sending', at = EXCLUDED.at, reason = NULL, attempts = sends.attempts + 1
-          WHERE sends.status = 'failed' AND sends.attempts < $5
-            AND sends.at <= $2::timestamptz - make_interval(secs => $4::double precision / 1000)
+          WHERE sends.status = 'failed' AND sends.at <= $2::timestamptz - make_interval(secs =>
+            least($4::double precision * 2 ^ least(sends.attempts - 1, 20), $5) / 1000)
         RETURNING key`,
-      [key, now, alertDeliveryIdOfKey(key), retryAfterMs, ALERT_ATTEMPTS],
+      [key, now, alertDeliveryIdOfKey(key), retryAfterMs, ALERT_RETRY_MOST_MS],
     );
     if (rows.length === 0) {
       await this.#client.query("RELEASE SAVEPOINT alert_send");
@@ -251,7 +264,7 @@ export class PgAlertStore implements AlertStore {
 
 /** A sweep looks at the messages received in the last 9 days: an acknowledgement may take a week. */
 const WINDOW_MS = 9 * 24 * 3_600_000;
-/** Alerts sent are forgotten after 90 days, long after their messages left the window. */
+/** Alerts are forgotten after 90 days, long after their messages left the window. */
 const FORGET_MS = 90 * 24 * 3_600_000;
 
 interface MessageRow extends Record<string, unknown> {
@@ -466,16 +479,15 @@ export interface AlertRecord {
 }
 
 /**
- * Whether the store claims an alert now, as PgAlertStore.claim decides: never tried, or failed with
- * attempts left and past the retry delay. The sweep leaves out the incidents none of whose alerts
- * can be claimed before it cuts its batch (#605); a test holds the two to the same answers.
+ * Whether the store claims an alert now, as PgAlertStore.claim decides: never tried, or failed and
+ * past its retry delay. The sweep leaves out the incidents none of whose alerts can be claimed
+ * (#605); a test holds the two to the same answers.
  */
 export function claimableNow(record: AlertRecord | undefined, now: Date): boolean {
   return (
     record === undefined ||
     (record.status === "failed" &&
-      record.attempts < ALERT_ATTEMPTS &&
-      now.getTime() - record.at.getTime() >= ALERT_RETRY_MS)
+      now.getTime() - record.at.getTime() >= alertRetryMs(record.attempts))
   );
 }
 
@@ -520,8 +532,41 @@ function alertMetrics(registry: Registry = defaultRegistry) {
   return metrics;
 }
 
-/** The incidents a sweep sends at most; the others wait for the next minute. */
-export const SWEEP_INCIDENTS = 100;
+/** The rows one statement records, of the incidents told together. */
+const TOLD_AT_ONCE = 5_000;
+
+/**
+ * After an alert that tells of many incidents (tellTogether) went to a channel in this sweep,
+ * records them as told there, by its delivery: none is told again, unless that delivery fails. Not
+ * the stuck ones: one that stays once the others have moved on is an incident of its own.
+ */
+async function recordTold(
+  client: SqlClient,
+  group: MessageIncident,
+  of: readonly MessageIncident[],
+  channel: Channel,
+  now: Date,
+): Promise<void> {
+  if (group.kind === "stuck") return;
+  const to = channelKey(channel);
+  const key = `${group.id}:${to}`;
+  for (let from = 0; from < of.length; from += TOLD_AT_ONCE) {
+    await client.query(
+      `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id)
+        SELECT told.key, 'sent', $2, $3 FROM unnest($1::text[]) AS told (key)
+          WHERE EXISTS (SELECT FROM worker.alert_sends WHERE key = $4 AND status = 'sent' AND at = $2)
+        ON CONFLICT (key) DO UPDATE SET status = 'sent', at = EXCLUDED.at,
+          delivery_id = EXCLUDED.delivery_id, attempts = sends.attempts + 1
+          WHERE sends.status = 'failed'`,
+      [
+        of.slice(from, from + TOLD_AT_ONCE).map((incident) => `${incident.id}:${to}`),
+        now,
+        alertDeliveryIdOfKey(key),
+        key,
+      ],
+    );
+  }
+}
 
 /**
  * The settings a sweep of `environment` uses: those saved through the api, read now so that a
@@ -564,9 +609,9 @@ export async function sweepSettings(
  * in the job's transaction, with its settings ({@link sweepSettings}). An environment without
  * settings or channels sends nothing. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
- * running leaves it the work. Before the batch is cut, the incidents left out are those that no
- * channel can be sent now: sent, given up, or failed and not yet due for a retry. A long list of old
- * ones never hides a new one (#605); a sweep that has more than it sends says so.
+ * running leaves it the work. The incidents left out are those that no channel can be sent now: sent,
+ * or failed and not yet due for a retry. Many of a kind are told in one alert (#834), by
+ * partner, so that a long list never hides a new one (#605).
  */
 export function createAlertSweep(options: AlertSweepOptions) {
   // Whether each delivered message's interchange asked for a CONTRL, for the replica's lifetime.
@@ -621,7 +666,7 @@ export function createAlertSweep(options: AlertSweepOptions) {
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
     // What each alert of these incidents became: the store claims a key never tried, or one that
-    // failed, has attempts left and is due for a retry (PgAlertStore.claim); nothing else.
+    // failed and is due for a retry (PgAlertStore.claim); nothing else.
     const { rows: records } = await client.query<{
       key: string;
       status: AlertRecord["status"];
@@ -632,32 +677,40 @@ export function createAlertSweep(options: AlertSweepOptions) {
     ]);
     const recorded = new Map(records.map((row) => [row.key, row]));
     const claimable = (key: string) => claimableNow(recorded.get(key), now);
-    const pending = incidents.filter((incident) => keys(incident).some(claimable));
-    const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
-      store: new PgAlertStore(client),
-      senders,
-      now,
-      retryAfterMs: ALERT_RETRY_MS,
-    });
-    if (report.sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, report.sent);
-    if (report.failed.length > 0) {
-      metrics.alerts.inc({ environment, outcome: "failed" }, report.failed.length);
+    // Many of a kind are told together, once an hour: a few alerts a sweep, whatever waits. Channel
+    // by channel, each what it can be sent now: one that refuses an alert has it again, and the
+    // others, which had it, do not.
+    let sent = 0;
+    const failed: SendReport["failed"][number][] = [];
+    for (const channel of settings.channels) {
+      const pending = incidents.filter((incident) =>
+        claimable(`${incident.id}:${channelKey(channel)}`),
+      );
+      const told = tellTogether(pending, now);
+      const report = await sendAlerts(
+        told.incidents,
+        { ...settings, channels: [channel] },
+        { store: new PgAlertStore(client), senders, now, retryAfterMs: ALERT_RETRY_MS },
+      );
+      for (const incident of told.incidents) {
+        const of = told.groups.get(incident.id);
+        if (of !== undefined) await recordTold(client, incident, of, channel, now);
+      }
+      sent += report.sent;
+      failed.push(...report.failed);
     }
-    const waiting = Math.max(0, pending.length - SWEEP_INCIDENTS);
-    if (report.sent > 0 || report.failed.length > 0 || waiting > 0) {
+    if (sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, sent);
+    if (failed.length > 0) metrics.alerts.inc({ environment, outcome: "failed" }, failed.length);
+    if (sent > 0 || failed.length > 0) {
       options.log({
-        level: report.failed.length > 0 || waiting > 0 ? "warn" : "info",
-        msg:
-          waiting > 0
-            ? `alerts sent; more incidents than a sweep sends (${SWEEP_INCIDENTS}): the others wait for the next sweeps`
-            : "alerts sent",
+        level: failed.length > 0 ? "warn" : "info",
+        msg: "alerts sent",
         environment,
-        sent: report.sent,
-        failed: report.failed,
-        ...(waiting > 0 ? { waiting } : {}),
+        sent,
+        failed,
       });
     }
-    await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [
+    await client.query("DELETE FROM worker.alert_sends WHERE at < $1", [
       new Date(now.getTime() - FORGET_MS),
     ]);
     // Before the job's transaction commits: a commit that fails leaves a sweep counted that the
@@ -754,16 +807,19 @@ export function alertResult(log: Log, registry?: Registry): AlertResult {
       });
       return;
     }
-    const attempts = rows[0]?.attempts ?? 0;
-    log(
-      attempts >= ALERT_ATTEMPTS
+    // Of an alert that told of many, whose own record is new each hour: the most tried of them.
+    const attempts = rows.reduce((most, row) => Math.max(most, row.attempts), 1);
+    log({
+      ...(attempts >= MANY_FAILURES
         ? {
             level: "error",
-            msg: `an alert was not delivered after ${attempts} attempts: it is given up; check the endpoint of its channel`,
-            deliveryId,
-            error,
+            msg: "an alert was not delivered, again: check the endpoint of its channel; it is sent again while its incident lasts",
           }
-        : { level: "warn", msg: "an alert was not delivered; it is sent again", deliveryId, error },
-    );
+        : { level: "warn", msg: "an alert was not delivered; it is sent again" }),
+      deliveryId,
+      attempts,
+      againInMinutes: alertRetryMs(attempts) / 60_000,
+      error,
+    });
   };
 }

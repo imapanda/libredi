@@ -35,6 +35,15 @@ before they are saved: delays from 1 minute to a week, a console address without
 addresses that cannot add a header, webhooks over https (http only to the machine itself), without
 credentials in the URL, and with a secret of at least 32 characters.
 
+## Many at once
+
+`tellTogether(incidents, now)` keeps one alert per incident while a kind has 10 at most. Beyond, it
+makes one incident for each partner that has more than 10, one for the others when they are still
+more than 10, or one for all when more than 10 partners do. It is about the oldest message, its
+summary says how many they are, and its id is the same for an hour (#834). The caller records the
+incidents a group told of, so that none is told again; not the stuck ones, as one that stays once
+the others have moved on is an incident of its own.
+
 ## Once per incident
 
 An **incident** is one message entering a state that alerts (or whose acknowledgement could not be

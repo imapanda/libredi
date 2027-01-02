@@ -20,7 +20,7 @@ import {
 } from "@libredi/queue";
 import { databaseWithPgmq } from "@libredi/queue/testing";
 import { Registry } from "@libredi/service-kit";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { parse } from "yaml";
 import { HttpTranslator } from "../runtime/translator.ts";
 import {
@@ -232,13 +232,10 @@ describe("the archive fails", () => {
 
 describe("the translator fails", () => {
   let server: Server;
-  let asked = 0;
   let answer: (response: ServerResponse, input: string) => void;
 
   beforeEach(async () => {
-    asked = 0;
     server = createServer((request, response) => {
-      if (request.method === "POST") asked += 1;
       let text = "";
       request.on("data", (chunk) => {
         text += chunk;
@@ -374,10 +371,13 @@ describe("the translator fails", () => {
     const client = translator(40);
     for (let i = 0; i < 20; i++) await receive();
     answer = () => undefined;
+    // Counted where they start: a busy server may not see a call that is given up after 40 ms.
+    const calls = vi.spyOn(globalThis, "fetch");
+    onTestFinished(() => calls.mockRestore());
     await work(client);
     expect(states()).toEqual(Array(20).fill("validated"));
     // Twenty messages, each asked for twice (in its parse job, then in its own): five calls in all.
-    expect(asked).toBe(5);
+    expect(calls.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(5);
   });
 
   it("answers a 500 for one document: that one runs out of attempts, the others go on", async () => {

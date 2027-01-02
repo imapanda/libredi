@@ -455,7 +455,9 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediAlertsNotDelivered
 
 - **Means**: in-app alerts were refused by their mail relay or webhook, or the worker could not
-  hand them to the connectors. They are tried again 6 times while the incident lasts.
+  hand them to the connectors. They are tried again for as long as the incident lasts: after 5
+  minutes, then twice as long each time, up to an hour. The worker logs each failure, as an error
+  from the fifth on.
 - **Confirm**: `docker compose logs --since 1h worker | grep 'not delivered'`;
   `docker compose logs --since 1h connectors`: the answer of the relay or the webhook.
 - **Do**: fix the endpoint of the channel in `connectors/connectors.json` (server, password,
@@ -466,6 +468,8 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: the email or webhook of the worker for one message that is `failed`.
 - **Do**: open the link of the alert; [a failed message, and replay](operations.md#a-failed-message-and-replay).
+  An alert about many messages (`300 messages with … failed`) links to the oldest: start with it,
+  they often have one cause, then replay them together from the list of the console.
 - **Resolved when**: the message is replayed or closed. The alert is sent once per incident.
 
 ### In-app stuck

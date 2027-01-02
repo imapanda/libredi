@@ -408,7 +408,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.outages.most = max(cmp.Or(cfg.Deliver.Concurrency, jobs.DefaultConcurrency)/2, 1)
 		s.retryFor = cmp.Or(time.Duration(cfg.Deliver.RetryFor), DefaultRetryFor)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm}, RetryFor: s.retryFor, Timeout: deliveryTimeout,
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics,
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, NoLetter: isAlert, Metrics: opt.Metrics,
 			Busy: s.busyGroups})
 		if err != nil {
 			s.Close()

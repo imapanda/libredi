@@ -160,3 +160,40 @@ func TestForgedJobsAreDeadLetteredAndTheServiceGoesOn(t *testing.T) {
 		t.Fatalf("a forged job wrote outside its folder: %v", err)
 	}
 }
+
+// The worker sends an alert again itself, for as long as its incident lasts: each try that fails
+// tells it, and leaves no letter among those of the files that a partner did not get.
+func TestAnAlertThatCannotBeDeliveredLeavesAResultAndNoLetter(t *testing.T) {
+	root := t.TempDir()
+	cfg := &Config{ReplicaID: "test-replica", ArchiveDir: filepath.Join(root, "archive"), Deliver: &DeliverConfig{}}
+	queue := &jobs.Memory{}
+	svc, err := New(t.Context(), cfg, func(string) string { return "" }, slog.New(slog.DiscardHandler), Options{Queue: queue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("An order waits."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const alert, file = "5e5e5e5e-5e5e-8e5e-9e5e-5e5e5e5e5e5e", "5e5e5e5e-5e5e-7e5e-9e5e-5e5e5e5e5e5e"
+	// Two tries of one alert, and a file of a message, each refused for good at once: for its name.
+	for _, id := range []string{alert, alert, file} {
+		job := envelope(t, id, map[string]any{"endpoint": "erp-in", "fileName": "../waits.txt", "archiveSha256": string(ref)})
+		if _, err := queue.Send(t.Context(), DefaultQueue, job, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx, time.Second); close(done) }()
+	eventually(t, "the three results", func() bool {
+		s, _ := queue.Stats(t.Context(), ResultQueue)
+		return s.Depth == 3
+	})
+	cancel()
+	<-done
+	dead := queue.Dead(DefaultQueue)
+	if len(dead) != 1 || !strings.Contains(string(dead[0].Message), file) {
+		t.Fatalf("dead letters %+v, want that of the file only", dead)
+	}
+}
