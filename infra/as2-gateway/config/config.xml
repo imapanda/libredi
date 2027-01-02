@@ -19,7 +19,7 @@
               log_invalid_http_request="false"
               http.user.agent="AS2-gateway"
               shutdown_wait_seconds="25"/>
-  <certificates classname="org.openas2.cert.PKCS12CertificateFactory"
+  <certificates classname="org.libredi.as2gateway.Certificates"
                 identifier="as2_certs"
                 filename="/tmp/as2/certificates.p12"
                 password="$properties.as2_keystore_password$"

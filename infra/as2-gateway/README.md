@@ -24,6 +24,7 @@ database, no API, no way to the Internet, and keeps no message once the connecto
 | `MessageReceiverModule`, `ReceiptReceiverModule`, `Front` | A request is read whole to the disk, within limits of size, time and number, before OpenAS2 gets it |
 | `Shape` | A content made of thousands of tiny parts, headers or elements, which would take many times its size in memory, is refused before it is read |
 | `Room` | Messages take turns when the heap has no room for them, each direction on its own |
+| `Certificates` | The certificates are replaced all at once: a message that comes in while a partner is added finds its own |
 | `InboxModule` | A received message is on the disk, under a name of ours, before its receipt is sent |
 | `RelayedMdnModule` | Asynchronous receipts are on the disk before the partner's request is answered, and leave through the connectors |
 | `OutboxModule`, `OutcomeModule`, `Deliveries` | Each file handed over ends with an outcome and its cause, also when OpenAS2 says nothing or the disk is full |

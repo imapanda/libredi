@@ -38,7 +38,8 @@ python3 matrix.py --stations openssl,go    # some of them
   announce a body and send nothing, headers without an end, a body that comes too slowly, 60 MB of
   the smallest parts, headers or elements there are;
 - what OpenAS2 says nothing of: a partner without an address, an endpoint without a partner, a
-  configuration that lacks one of its certificates, a new configuration while files wait;
+  configuration that lacks one of its certificates, a new configuration while files wait, or while
+  messages come in;
 - replicas that only receive, one of them with a disk that is nearly full;
 - the gateway stopped (SIGTERM, SIGKILL) in the middle of a 50 MB transfer, both ways.
 

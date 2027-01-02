@@ -489,6 +489,28 @@ def nothing_lost(bench):
         bench.record(group, "openssl", case, "failed, with the reason (rule 3)", f"{outcome.get('outcome') or 'pending'} ({outcome.get('detail')})",
                      outcome.get("outcome") == "failed" and word in str(outcome.get("detail")))
 
+    # Messages that come in without a pause while the certificates are replaced, as when a partner is added.
+    new_file("steady.edi")
+    until = time.time() + 60
+
+    def steady(_):
+        said = []
+        while time.time() < until:
+            said.append(bench.json_line("tools", "as2send.py", "/files/steady.edi", "--wait", "30")["ok"])
+        return said
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        streams = [pool.submit(steady, n) for n in range(4)]
+        for version in ("4", "5"):
+            shutil.copytree(os.path.join(config, "1"), os.path.join(config, version))
+            say_current(config, version)
+            wait_for(lambda: f"configuration {version} handed over" in bench.log(), 40, 1)
+        said = [ok for stream in streams for ok in stream.result()]
+    changes = sum(f"configuration {version} handed over" in bench.log() for version in "45")
+    bench.record(group, "openssl", "messages that come in while the certificates are replaced", "every one taken",
+                 f"{sum(said)} of {len(said)} taken during {changes} changes" if not all(said) else f"all taken during {changes} changes",
+                 all(said) and len(said) > 20 and changes == 2)
+
     # A version of the configuration that names a certificate it does not hold.
     shutil.copytree(os.path.join(config, "1"), os.path.join(config, "2"), dirs_exist_ok=True)
     os.remove(os.path.join(config, "2", "certificates", "expired.pem"))
