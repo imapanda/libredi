@@ -385,6 +385,7 @@ jobs:
               - *worker
               - 'infra/postgres/**'
               - 'scripts/check-postgres.sh'
+              - 'scripts/dead-letters.sh'
               - 'scripts/test-database.sh'
               - 'packages/simulation/**'
               # Damaged backups, on the same image: a stack of its own, as init-env.sh prepares it.
