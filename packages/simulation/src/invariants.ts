@@ -693,7 +693,9 @@ export class Invariants {
       .reduce((sum, { ms }) => sum + Math.abs(ms), PROMOTION_HEARD_MS);
     // When nothing happened to the workers nor to the database, the news is enough: it does not wait
     // for the flows a worker keeps to expire.
-    const disturbed = struck.some(({ at }) => /^worker-| database /.test(at));
+    const disturbed = struck.some(
+      ({ at }) => at.startsWith("worker-") || at.includes(" database "),
+    );
     const within = disturbed ? heard : PROMOTION_TOLD_MS;
     const after = mapped.at - EPOCH - promotedAt;
     if (after <= within) return;
