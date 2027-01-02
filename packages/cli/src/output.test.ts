@@ -6,6 +6,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   readlink,
@@ -69,6 +70,19 @@ describe("writeWhole", () => {
   });
 });
 
+/** What a file is and what it holds, asked of one open file and not of its name twice. */
+async function look(
+  path: string,
+): Promise<{ text: string; mode: number; ino: number; gid: number }> {
+  const file = await open(path);
+  try {
+    const { mode, ino, gid } = await file.stat();
+    return { text: await file.readFile("utf8"), mode: mode & 0o777, ino, gid };
+  } finally {
+    await file.close();
+  }
+}
+
 describe("writeFiles", () => {
   const folder = async (name: string): Promise<string> => {
     const path = join(work, name);
@@ -118,25 +132,23 @@ describe("writeFiles", () => {
     const path = join(at, "orders.csv");
     await writeFile(path, "yesterday");
     await chmod(path, 0o660);
-    const before = await stat(path);
+    const before = await look(path);
     await writeFiles([{ path, bytes: bytes("today") }]);
-    const after = await stat(path);
-    expect(after.mode & 0o777).toBe(0o660);
+    const after = await look(path);
+    expect(after).toMatchObject({ mode: 0o660, text: "today" });
     expect(after.ino).not.toBe(before.ino); // a new file, and not the same written again
-    expect(await readFile(path, "utf8")).toBe("today");
   });
 
   it("writes in its place a file of another group, which would not read a new one", async (test) => {
     const at = await folder("group");
     const path = join(at, "orders.csv");
     await writeFile(path, "yesterday");
-    const { ino, gid } = await stat(path);
+    const { ino, gid } = await look(path);
     const other = process.getgroups?.().find((group) => group !== gid);
     if (other === undefined) return test.skip("the user of the tests is in one group only");
     await chown(path, -1, other);
     await writeFiles([{ path, bytes: bytes("today") }]);
-    expect(await stat(path)).toMatchObject({ ino, gid: other });
-    expect(await readFile(path, "utf8")).toBe("today");
+    expect(await look(path)).toMatchObject({ ino, gid: other, text: "today" });
     expect(await readdir(at)).toEqual(["orders.csv"]);
   });
 
@@ -159,19 +171,19 @@ describe("writeFiles", () => {
   it("writes through /dev/stdout to the file the shell opened", { timeout: 30_000 }, async () => {
     const at = await folder("stdout");
     const script = `import(process.argv[1]).then((m) => m.writeFiles([{ path: "/dev/stdout", bytes: Buffer.from("today\\n") }]))`;
-    const ran = spawnSync(
-      "sh",
-      [
-        "-c",
-        '{ "$0" -e "$1" "$2"; echo after; } >> "$3"',
-        process.execPath,
-        script,
-        fileURLToPath(new URL("./output.ts", import.meta.url)),
-        join(at, "log"),
-      ],
-      { encoding: "utf8" },
-    );
-    expect([ran.status, ran.stderr]).toEqual([0, ""]);
+    const program = fileURLToPath(new URL("./output.ts", import.meta.url));
+    // As `>> log` opens it, for this program and for the next one.
+    const log = await open(join(at, "log"), "a");
+    try {
+      const ran = spawnSync(process.execPath, ["-e", script, program], {
+        encoding: "utf8",
+        stdio: ["ignore", log.fd, "pipe"],
+      });
+      expect([ran.status, ran.stderr]).toEqual([0, ""]);
+      await log.write("after\n");
+    } finally {
+      await log.close();
+    }
     expect(await readFile(join(at, "log"), "utf8")).toBe("today\nafter\n");
   });
 
@@ -275,8 +287,11 @@ describe("the program, when there is no room for the whole output", () => {
     // One block of 512 bytes (1,024 for some shells), which the help is longer than.
     const limited = spawnSync(
       "sh",
-      ["-c", 'ulimit -f 1; exec "$0" "$1" convert --help > "$2"', process.execPath, main, path],
-      { encoding: "utf8" },
+      ["-c", 'ulimit -f 1; exec "$NODE" "$PROGRAM" convert --help > "$HELP"'],
+      {
+        encoding: "utf8",
+        env: { ...process.env, NODE: process.execPath, PROGRAM: main, HELP: path },
+      },
     );
     const whole = spawnSync(process.execPath, [main, "convert", "--help"], { encoding: "utf8" });
     expect(whole.stdout.length).toBeGreaterThan(1024);
