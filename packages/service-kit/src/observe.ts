@@ -113,6 +113,12 @@ export function instrumentServer(server: Server, options: HttpObservation = {}):
     response: ServerResponse,
   ) => unknown)[];
   server.removeAllListeners("request");
+  const dropped = (options.registry ?? defaultRegistry).counter(
+    "libredi_http_connections_dropped_total",
+    "Connections closed as they came, because the server had as many as it may have.",
+  );
+  dropped.inc(undefined, 0);
+  server.on("drop", () => dropped.inc());
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
     void observeRequest(options, request, response, () => {
       for (const listener of listeners) listener.call(server, request, response);

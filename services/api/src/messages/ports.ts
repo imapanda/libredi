@@ -16,9 +16,12 @@ export function sha256Of(bytes: Uint8Array): Sha256 {
 }
 
 export interface IntakeArchive {
-  /** Stores the bytes under their SHA-256; storing the same bytes again changes nothing. */
+  /**
+   * Stores the bytes under their SHA-256, part by part as they come; storing the same bytes again
+   * changes nothing, and a content that fails on the way leaves nothing.
+   */
   put(
-    content: Uint8Array,
+    content: Uint8Array | AsyncIterable<Uint8Array>,
     options?: { expectedSha256?: Sha256 },
   ): Promise<{ sha256: Sha256; size: number; created: boolean }>;
   /**
@@ -33,14 +36,21 @@ export interface IntakeArchive {
 export class MemoryIntakeArchive implements IntakeArchive {
   readonly objects = new Map<Sha256, Uint8Array>();
 
-  async put(content: Uint8Array, options: { expectedSha256?: Sha256 } = {}) {
-    const sha256 = sha256Of(content);
+  async put(
+    content: Uint8Array | AsyncIterable<Uint8Array>,
+    options: { expectedSha256?: Sha256 } = {},
+  ) {
+    const parts: Uint8Array[] = [];
+    if (content instanceof Uint8Array) parts.push(content);
+    else for await (const part of content) parts.push(part);
+    const bytes = new Uint8Array(Buffer.concat(parts));
+    const sha256 = sha256Of(bytes);
     if (options.expectedSha256 !== undefined && options.expectedSha256 !== sha256) {
       throw new Error(`the bytes hash to ${sha256}, not ${options.expectedSha256}`);
     }
     const created = !this.objects.has(sha256);
-    if (created) this.objects.set(sha256, new Uint8Array(content));
-    return { sha256, size: content.byteLength, created };
+    if (created) this.objects.set(sha256, bytes);
+    return { sha256, size: bytes.byteLength, created };
   }
 
   async stat(sha256: Sha256): Promise<{ size: number } | undefined> {
