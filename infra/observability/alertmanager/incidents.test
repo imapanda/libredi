@@ -13,6 +13,7 @@ incident The database is down for an hour
   holds LibrediMessagesStuck environment=production state=parsed
   holds LibrediProbeFailing
   holds LibrediEndpointNotPolled endpoint=partner-a environment=production
+  holds LibrediAs2FilesWaiting direction=received
 
 incident The volume of the database is full, and PostgreSQL stops
   tells LibrediStorageAlmostFull volume=database
@@ -89,6 +90,16 @@ incident The connectors' token expired
   holds LibrediEndpointNotPolled endpoint=partner-a environment=production
   holds LibrediSftpGatewayFilesLeft
   tells LibrediApiTokenExpiring
+
+incident The certificate of an AS2 partner has ended, and another partner is out of reach
+  tells LibrediAs2EndpointNotReady endpoint=acme-as2 environment=production
+  holds LibrediDeliveriesFailing endpoint=acme-as2 environment=production
+  tells LibrediDeliveriesFailing endpoint=partner-a environment=production
+
+incident The api is gone, and the AS2 gateway too
+  tells LibrediServiceDown service=api
+  holds LibrediAs2FilesWaiting direction=received
+  tells LibrediAs2FilesWaiting direction=to_send
 
 incident Our SFTP gateway is down
   tells LibrediSftpGatewayFailing

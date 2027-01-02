@@ -35,6 +35,8 @@ export interface TransitionRow {
   readonly to: State;
   readonly at: number;
   readonly component: string;
+  /** The mapping versions it ran with, for a move to `mapped`. */
+  readonly versions: readonly string[] | null;
   readonly detail: Readonly<Record<string, unknown>>;
 }
 
@@ -75,6 +77,8 @@ export interface OutputRow {
     readonly sha256: string;
     readonly fileName: string;
     readonly deliveredAt: number | null;
+    /** What an AS2 partner answered: no endpoint of a run has one (0053). */
+    readonly receipt: unknown;
   }[];
 }
 
@@ -148,7 +152,16 @@ export interface FlowRow {
   readonly versionIds: readonly string[];
 }
 
+/** What a partner sent on its last day: kept by a trigger on api.messages. */
+export interface PartnerDayRow {
+  readonly partnerId: string;
+  /** In days since 1970, UTC. */
+  readonly day: number;
+  readonly files: number;
+}
+
 export const messages = table<MessageRow>("api.messages");
+export const partnerDays = table<PartnerDayRow>("api.partner_days");
 export const transitions = table<TransitionRow>("api.transitions");
 export const interchanges = table<InterchangeRow>("api.interchanges");
 export const acknowledgements = table<AcknowledgementRow>("api.acknowledgements");

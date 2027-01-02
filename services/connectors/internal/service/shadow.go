@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // Shadow mode (#159, docs/pilot.md): the installation processes copies of real traffic next to the
@@ -101,6 +102,11 @@ func (e Endpoint) sends() bool {
 // which every endpoint is but a folder that is polled, where the copies come in.
 func (s *Service) addShadowEndpoint(e Endpoint, env string) (done bool) {
 	if e.sends() {
+		// Its folder is there from the start: a comparison tells an endpoint that received nothing yet
+		// from one that is not the right one. A delivery makes it again, and says why it cannot.
+		if err := os.MkdirAll(filepath.Join(s.shadow, env, e.Name), 0o750); err != nil {
+			obs.LogWarn(context.Background(), s.log, "shadow mode: cannot make the folder of an endpoint", err, "endpoint", e.Name, "environment", env)
+		}
 		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, env, d) }
 	}
 	if e.Poll == nil {

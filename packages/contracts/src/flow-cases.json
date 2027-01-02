@@ -176,7 +176,36 @@
       "runs": false
     },
     {
-      "name": "an outbound flow that would read XML",
+      "name": "an outbound flow that reads the XML its format describes",
+      "example": "csv-to-desadv",
+      "settings": {
+        "format": {
+          "formatVersion": 1,
+          "format": "xml",
+          "root": "Despatch",
+          "fields": [{ "path": "Number", "field": "documentNumber" }]
+        }
+      },
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "an outbound flow that reads the JSON its format describes",
+      "example": "csv-to-desadv",
+      "settings": {
+        "format": {
+          "formatVersion": 1,
+          "format": "json",
+          "records": [
+            { "path": "lines", "source": "lines", "fields": [{ "path": "gtin", "field": "gtin" }] }
+          ]
+        }
+      },
+      "destination": "partner-in",
+      "runs": true
+    },
+    {
+      "name": "an outbound flow that would read XML, and does not say what it holds",
       "example": "csv-to-desadv",
       "settings": { "format": { "format": "xml" } },
       "destination": "partner-in",

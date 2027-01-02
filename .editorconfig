@@ -14,6 +14,10 @@ indent_size = 2
 indent_style = tab
 indent_size = unset
 
+# Python aligns a continued line with the bracket that opens it (PEP 8).
+[*.py]
+indent_size = unset
+
 # Markdown list continuations and the license text use free-form indentation.
 [{*.md,LICENSE}]
 indent_size = unset
