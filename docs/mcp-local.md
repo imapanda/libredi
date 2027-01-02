@@ -206,7 +206,7 @@ The server keeps no log of its own and makes no network connection.
 
 ## Not here
 
-- The tools that work on an instance are those of the [remote MCP server](mcp-remote.md). None
-  replays a message yet.
+- The tools that work on an instance (read its messages, replay one in test, set a partner up in
+  test) are those of the [remote MCP server](mcp-remote.md).
 - No tool promotes or sends anything to a partner; the only writes are the drafts above, in their
   folder (`draft_flow` also converts the samples of its draft there).
