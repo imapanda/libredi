@@ -1,3 +1,4 @@
+import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -19,6 +20,12 @@ export function mayReplay(me: ReturnType<typeof useMe>, environment: string): bo
     : roleAllows(me.role, "operator");
 }
 
+/** Whether the api refused a replay because it would deliver the file again. */
+const wouldDeliverAgain = (error: unknown): boolean =>
+  error instanceof ApiError && error.problem?.code === WOULD_DELIVER_AGAIN;
+/** The code of that refusal, of a message or of one of several. */
+export const WOULD_DELIVER_AGAIN = "WOULD_DELIVER_AGAIN";
+
 /**
  * Replays a message as a new one, linked to it (#124), with the mapping version chosen: a failed,
  * delivered or acknowledged message, by operators in test and by admins of production there, with
@@ -35,7 +42,13 @@ export function ReplayPanel({ message }: { message: Message }) {
   const production = message.environment === "production";
   const allowed = mayReplay(me, message.environment);
   const offered = allowed && REPLAYABLE.includes(message.state);
-  const redelivers = message.state !== "failed";
+  // Delivered already, by this message or by the one that replayed it. The api knows more, such as
+  // a replay made since: it refuses, and the question is then asked.
+  const [refused, setRefused] = useState(false);
+  const redelivers =
+    refused ||
+    message.state !== "failed" ||
+    (message.replay != null && message.replay.state !== "failed");
   const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
     queryKey: ["mappings"],
@@ -57,8 +70,10 @@ export function ReplayPanel({ message }: { message: Message }) {
           // Without versions, the api runs those of the message's flow.
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
+          ...(redelivers && confirmed ? { deliverAgain: true } : {}),
         },
       }),
+    onError: (error) => setRefused((before) => before || wouldDeliverAgain(error)),
     // The list, and the history of this message, which names its replays.
     onSuccess: () =>
       Promise.all([
@@ -118,7 +133,9 @@ export function ReplayPanel({ message }: { message: Message }) {
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />{" "}
-              <label htmlFor={`${id}-redeliver`}>{t("replay.redeliver")}</label>
+              <label htmlFor={`${id}-redeliver`}>
+                {t(message.state === "failed" ? "replay.redeliverFile" : "replay.redeliver")}
+              </label>
             </p>
           )}
           <button

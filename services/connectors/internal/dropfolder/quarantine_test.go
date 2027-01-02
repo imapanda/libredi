@@ -69,6 +69,31 @@ func TestDropFolderSetsAsideAFileRefusedOrFailingEveryScan(t *testing.T) {
 	}
 }
 
+// A file in the error folder is released as the docs say: moved back, as it was (#907).
+func TestAFileMovedBackFromTheErrorFolderIsTaken(t *testing.T) {
+	limit := true
+	w, dir, set := quarantineWatcher(t, func(Received) error {
+		if limit {
+			return retry.Permanent(errors.New("intake answered 413"))
+		}
+		return nil
+	})
+	drop(t, dir, "orders.csv")
+	if _, err := w.Scan(t.Context()); err == nil || len(*set) != 1 {
+		t.Fatalf("set aside %v, %v", *set, err)
+	}
+	limit = false
+	if err := os.Rename(filepath.Join(dir, "error", "orders.csv"), filepath.Join(dir, "orders.csv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "orders.csv.ok"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 {
+		t.Fatalf("took %v, %v; want the file moved back", got, err)
+	}
+}
+
 // When the intake asks to wait, the scan stops at that file.
 func TestDropFolderStopsWhenTheIntakeAsksToWait(t *testing.T) {
 	var offered int

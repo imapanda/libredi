@@ -338,7 +338,7 @@ export function registerMessageTools(tools: Toolbox): void {
     name: "replay_messages",
     title: "Replay messages in test",
     description:
-      "Replays 1 to 100 messages of a test environment: each runs again from its file, as a new message linked to the original. Use it once the cause of a failure is fixed (the partner's identifiers, an endpoint, the flow, its mapping), and not to try an input, which run_mapping does without a message. Only `failed`, `delivered` and `acknowledged` messages are replayed, and a delivered one is delivered again. Gives what became of each message, with the id of its replay: follow it with get_message. In production a person replays, in the console.",
+      "Replays 1 to 100 messages of a test environment: each runs again from its file, as a new message linked to the original. Use it once the cause of a failure is fixed (the partner's identifiers, an endpoint, the flow, its mapping), and not to try an input, which run_mapping does without a message. Only `failed`, `delivered` and `acknowledged` messages are replayed. One whose file was delivered already, or is on its way by another replay, is refused (WOULD_DELIVER_AGAIN): name it in `deliverAgain` once the user wants the file delivered a second time. Gives what became of each message, with the id of its replay: follow it with get_message. In production a person replays, in the console.",
     input: {
       environment: testEnvironment,
       messageIds: z
@@ -346,6 +346,14 @@ export function registerMessageTools(tools: Toolbox): void {
         .min(1)
         .max(100)
         .describe("The ids of the messages to replay.")
+        .meta({ examples: [[MESSAGE_EXAMPLE]] }),
+      deliverAgain: z
+        .array(z.string().regex(MESSAGE_ID))
+        .max(100)
+        .optional()
+        .describe(
+          "Those of `messageIds` whose file the user wants delivered again, although it was delivered already or is on its way.",
+        )
         .meta({ examples: [[MESSAGE_EXAMPLE]] }),
       mappings,
       reason: z
@@ -384,6 +392,11 @@ export function registerMessageTools(tools: Toolbox): void {
         (m) => m.environment !== input.environment || !replayable.includes(m.state ?? ""),
       );
       const unread = input.messageIds.length - looked.length;
+      const again = messages.filter(
+        ({ id, state }) =>
+          (state === "delivered" || state === "acknowledged") &&
+          !(input.deliverAgain ?? []).includes(id),
+      );
       return {
         would: say`replay ${input.messageIds.length} messages in ${input.environment} with ${
           input.mappings === undefined
@@ -397,6 +410,12 @@ export function registerMessageTools(tools: Toolbox): void {
               ? say`message ${m.id} is ${m.state ?? say`unknown`}, not failed, delivered or acknowledged`
               : say`there is no message ${m.id} in ${input.environment}`,
           ),
+          ...again
+            .filter((m) => !refused.includes(m))
+            .map(
+              (m) =>
+                say`message ${m.id} is ${m.state ?? say`unknown`}: its file would be delivered again (ask the user, then name it in deliverAgain)`,
+            ),
           ...missingVersions(chosen, await chainOf(chosen, api)),
         ],
       };
@@ -404,6 +423,7 @@ export function registerMessageTools(tools: Toolbox): void {
     run: async (input, api) => {
       const body = given({
         messageIds: input.messageIds,
+        deliverAgain: input.deliverAgain,
         mappings: input.mappings,
         reason: input.reason,
       }) as unknown as ReplayBody;

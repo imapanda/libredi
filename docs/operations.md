@@ -266,8 +266,36 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   While it waits it holds a connection to the database: a replica receives 4 files at once through
   `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
   file already in the archive is checked against its size and its partner's limits before the
-  archive is read. Limits of one partner other than the default wait for a column of their own,
-  and an alert when a limit is reached for a kind of its own.
+  archive is read. Limits of one partner other than the default wait for a column of their own.
+- **To be told when a limit is reached**: with `METRICS_PORT` on the api, the counter
+  `libredi_partner_files_refused_total` (labels `environment` and `code`) counts every refusal, a
+  file that the connectors try again each time: a Prometheus rule on its increase says so. The audit
+  log says which partner.
+
+## What is turned off takes no file
+
+An administrator turns a partner off in the console, or with
+`PATCH /api/environments/<env>/partners/<id>` and `{"active": false}`, and an endpoint with
+`.../endpoints/<id>` and `{"enabled": false}`. From then on the api's intake refuses its files with
+409 (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and records nothing of them: a file that came through
+the endpoint, a file through any endpoint of the partner, and a file sent with `POST /messages` as
+that partner, or by the ERP for it when the request names the partner. The connectors leave such a
+file where it is, on the partner's server, in the mailbox or in the gateway's `in/` folder, and try
+again at a later poll, so that it comes in once the endpoint or the partner is turned on again. The
+refusal is noted once an hour in the audit log (`message.refused`, with its code) and in the api's
+log.
+
+**A partner that sends every file under the same name** (`orders.edi`) replaces the one that waits:
+only the last comes in. Before you turn such a partner or its endpoint off for more than one of its
+sendings, ask it to hold its files, or to name each one differently.
+
+A promotion says what is turned off in production (`warnings` of its report), and does not copy
+there a partner that is turned off in test.
+
+What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
+disable its flows (`enabled: false`, each message then fails with the reason until it is replayed)
+or remove its outbound endpoints from the connectors
+([a compromised partner account](security-operations.md#a-compromised-partner-account)).
 
 ## Health of the services and their logs
 
@@ -388,6 +416,12 @@ tells no one; without a file it says so at start (`no alert settings` in
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does
   not use its entry.
+
+`consoleUrl` is where the links of the alerts go: `https`, or `http` to the machine itself
+(`localhost`, `127.0.0.1`, `[::1]`), without credentials, as for webhooks. Their readers sign in
+there. Saving anything else is refused (400), also when only another setting changes. In the file,
+or saved before this rule (#634), it is still used, since a link is worth less than the alert; the
+worker says so at start for the file (`consoleUrl must use https` in `docker compose logs worker`).
 
 ```bash
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -641,6 +675,17 @@ segment and what to do (#335); the codes and what to do are in
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
+   **No file is delivered twice by mistake.** A replay that would deliver again what was delivered,
+   or is on its way, is refused with 409 (`WOULD_DELIVER_AGAIN`) unless the request asks for it
+   (`"deliverAgain": true`; the console asks): the message was delivered or acknowledged, or its
+   partner refused it after the delivery (`CONTRL_REJECTED`), a part of its files arrived before
+   another failed it, a replay of it went through or is still running, or some of its interchanges
+   were received already in another message
+   ([`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already)). A replayed
+   message stays `failed`: the list and the api (`replay`) show which message took it over, and its
+   state. So *Messages*, state `failed`, select all, *Replay* may be done again the next day: "all"
+   leaves out what was replayed, and the api refuses the rest one by one.
+
    **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
    when its file is first read. Only a file refused before it was answered (an unknown sender, a
    flow that could not run) is answered by its replay. When the replay accepts what the CONTRL
@@ -772,8 +817,9 @@ data is removed.
 
 Until retention is applied, the database and the archive grow with the traffic: watch them with
 `scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
-production. At 100,000 orders a day, the database grows by a few GiB a month
-([performance](performance.md#end-to-end-on-the-compose-stack)).
+production. At 100,000 orders a day, the database grows by 10 to 14 GiB a month
+([performance](performance.md#end-to-end-on-the-compose-stack)). The audit log is nearly a fifth
+of it, and no retention removes it.
 
 ## Retention
 
@@ -788,7 +834,7 @@ docker compose logs worker | grep '"msg":"retention'
 ```
 
 `retention is a dry run` gives, for an environment, how many messages are past their retention
-(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+(`pastRetention`, counted up to 10,000), the oldest (`oldest`), and how many more would be without
 their legal hold (`onLegalHold`).
 
 > **Applying retention deletes business data for good**, from the database and from the archive:
@@ -805,8 +851,10 @@ What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
   interchanges, documents, outputs and acknowledgements (the CONTRL files too): 1,000 a job, each
-  job its own transaction, and a follow-up job right after while more is due (up to 100 an hour per
-  environment). A message's retention
+  job its own transaction, and a follow-up job right after, from where it stopped, while more is due
+  (up to 100 an hour per environment). A message that is replayed goes like any other: a younger
+  replay of it stays, and only loses its link to it. An original received twice waits for its copies,
+  and goes at the next hour when they went in a later job. A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.
@@ -935,8 +983,11 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5,
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
 ```
 
-More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
-about 300, give the postgres service more memory in an override file.
+More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
+([measured](performance.md#the-database-at-a-year-of-production-2027-01-01)). Before you run with more
+than about 150 in use, whatever `LIBREDI_POSTGRES_MAX_CONNECTIONS` allows, give the postgres service
+more memory (`mem_limit` and `memswap_limit`) in `compose.override.yaml`: a container out of memory
+loses one of its processes, and PostgreSQL then ends every session to start again.
 
 ### Settings
 
