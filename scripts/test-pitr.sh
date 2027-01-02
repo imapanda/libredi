@@ -770,6 +770,9 @@ sql "SELECT pgmq.send('connectors_deliver', '{\"type\": \"transport.deliver\", \
 sql "SELECT * FROM pgmq.read('connectors_deliver', 30, 1)" >/dev/null
 since=answered-since,arrived-and-sent,arrived-since,on-its-way,written-before
 after_moment=$(known "$since")
+# What the partner sent today, where it is counted.
+day() { if there api.partner_days; then sql "SELECT to_jsonb(d) FROM api.partner_days d JOIN api.partners p ON p.id = d.partner_id WHERE p.name = 'Sample Retail'"; fi; }
+today=$(day)
 [ "$(echo "$after_moment" | grep -c 'no document$')" = 4 ] || die "the document of the test"
 if there api.acknowledgements; then
   [ "$(echo "$after_moment" | grep -c '^awaits an answer: \|^answer to ')" = 4 ] || die "the acknowledgements of the test: $after_moment"
@@ -783,6 +786,7 @@ close_log
 must scripts/pitr-restore.sh --to "$moment" $signer $sign $identity --yes
 cp "$work/out" "$work/report"
 [ "$(known "$since")" = "$after_moment" ] || { known "$since" >&2; die "what the gateway did since is not what it was"; }
+[ "$(day)" = "$today" ] || die "a partner sent $(day) today, and not $today: its limits would begin again"
 ok "the messages received or sent since ($went_on, $arrived_and_sent) are as they were, with their references, outputs and jobs: nothing is sent twice, nothing is lost"
 [ "$(known sent-before)" = "$before_moment" ] || die "a state written by hand since is carried over"
 ok "a message that was changed by hand is as it was before"

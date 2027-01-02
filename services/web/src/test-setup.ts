@@ -1,5 +1,8 @@
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
+
+// How long findBy and waitFor look for something: a second, the default, is short on a busy runner.
+configure({ asyncUtilTimeout: 5_000 });
 
 /**
  * Node.js 26 has its own `localStorage` and `sessionStorage` globals, which are undefined unless

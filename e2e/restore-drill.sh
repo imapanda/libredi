@@ -98,7 +98,7 @@ sed 's/^/  /' "$drill/after"
 # where they are, so that the drill also follows E2E_MEASURE or E2E_CHAOS.
 services up --detach --wait api worker translator connectors sftp-gateway
 # The registries of the restored folder (the flows are in the database since #452).
-compose logs --no-log-prefix worker | grep '"registries loaded"' | grep -q '"registries":[1-9]' ||
+compose logs --no-log-prefix worker | grep '"registries loaded"' | grep -q '"registries":\["' ||
   { echo "The worker did not load the registries of the restored configuration" >&2; compose logs worker | tail -n 20 >&2; exit 1; }
 delivered=$(query "SELECT count(*) FROM api.messages WHERE direction = 'inbound' AND state = 'delivered'")
 next=$(query "SELECT prefix || lpad(next_value::text, width, '0') FROM api.reference_counters WHERE partner_id = 1 AND kind = 'interchange'")

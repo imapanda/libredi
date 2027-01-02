@@ -160,6 +160,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | Setting | Default | What it limits |
 | --- | --- | --- |
 | `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
+| `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -180,8 +182,16 @@ counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RA
 (`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
 rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+time is not cancelled: a change it asked for may still complete, so check before retrying it.
+
+A browser opens one connection, or six over HTTP/1.1, and a program as many as it sends requests at
+once: 200 leave room for an office behind one address. Behind the plain proxy, the connections come
+from your front, so it is the front that limits those of each client. Where Docker hides the address
+of the clients of the `tls` profile (IPv6 clients above, rootless Docker), they share one limit: set
+`LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS=0`, which is none, if `client` in the line below is not the
+address of a client. A proxy that closes connections says so, with the address and how many, in one
+line every 10 seconds at most: `docker compose logs proxy-tls | grep "too many connections"`. To
+raise `LIBREDI_PROXY_CONNECTIONS`, raise the memory of the proxies in `compose.override.yaml` too.
 
 ## How the containers run
 
@@ -363,6 +373,7 @@ tells no one; without a file it says so at start (`no alert settings` in
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
+| `acknowledgement-not-delivered` | The connectors gave up delivering the CONTRL of a message received: the message goes on, but the partner does not know. Told with the failed messages (`failed`); [what to do](runbook.md#in-app-acknowledgement-not-delivered) |
 | `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none). Only an interchange that asked for a CONTRL waits for one: set `acknowledgementRequest` in the envelope of the flows whose partners send them |
 
 **Set them up** per environment, in either place:
@@ -555,6 +566,10 @@ letter of the connectors, the same in SQL as the owner, in one transaction:
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
+
+The CONTRL of a message received is delivered the same way, whatever the state of its message, which
+does not wait for it: always send its letter again, rather than replay the message (a replay
+answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
 
 What a delivery sent twice does depends on the endpoint:
 
@@ -790,8 +805,9 @@ the defaults.
 What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
-  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
-  job right after while more is due (up to 100 an hour per environment). A message's retention
+  interchanges, documents, outputs and acknowledgements (the CONTRL files too): 1,000 a job, each
+  job its own transaction, and a follow-up job right after while more is due (up to 100 an hour per
+  environment). A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.
