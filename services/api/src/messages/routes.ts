@@ -323,11 +323,7 @@ export function registerMessageRoutes(
   });
   // The files this replica is receiving, and those it is sending.
   const uploads = new Places(CONCURRENT_UPLOADS, CONCURRENT_UPLOADS_PER_TOKEN);
-  const downloads = new Places(
-    downloadsAtOnce,
-    CONCURRENT_DOWNLOADS_PER_TOKEN,
-    downloadTimeoutMs,
-  );
+  const downloads = new Places(downloadsAtOnce, CONCURRENT_DOWNLOADS_PER_TOKEN, downloadTimeoutMs);
   const download = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!downloads.take(request, reply, { replica: "sends", token: "receives" })) return reply;
   };
