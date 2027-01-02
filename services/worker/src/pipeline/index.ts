@@ -5,7 +5,6 @@ export {
   createEventHandler,
   createPipeline,
   type PipelineDependencies,
-  perMessage,
 } from "./handlers.ts";
 export {
   DELIVER_QUEUE,
@@ -13,6 +12,7 @@ export {
   EVENTS_QUEUE,
   eventJobs,
   MESSAGES_QUEUE,
+  perMessage,
   pipelineJobs,
   SCHEDULES_QUEUE,
   scheduleJobs,

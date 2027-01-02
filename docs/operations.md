@@ -162,16 +162,22 @@ path (its first 512 characters), the status, the size and the duration; the requ
 sends to HTTPS too. Never its headers, so no token, and never the query of
 its address, which can hold what someone searched for; the health checks are left out. It answers
 what the [audit log](security-operations.md#when-something-leaks) does not: who read, and who tried.
-For example, the addresses whose requests were refused (401, 403, 429), and how many:
+For example, the addresses whose requests were refused (401, 403), and how many:
 
 ```bash
 docker compose logs --no-log-prefix proxy-tls | grep http.log.access |
-  jq -r 'select(.status == 401 or .status == 403 or .status == 429) | "\(.request.client_ip) \(.status)"' |
+  jq -r 'select(.status == 401 or .status == 403) | "\(.request.client_ip) \(.status)"' |
   sort | uniq -c | sort -rn | head
 ```
 
-An address of a client is personal data: the log is rotated at 5 files of 20 MB, like the other
-services', and a collector keeps it no longer than you need it to look into an incident.
+Requests over the limit of their address (429) have a line of their own, with that address (`key`):
+`docker compose logs proxy-tls | grep "rate limit exceeded"`. At most 20 are written every 10
+seconds, so that a client that sends thousands does not push the other lines out.
+
+An address of a client is personal data. The log is bounded by its size (5 files of 20 MB, like the
+other services'), not by time: on a quiet installation, it goes back months or years. If you must
+not keep addresses that long, send the logs to a collector that forgets them in time, and lower
+`max-size` of the proxies in `compose.override.yaml`.
 
 The limits, each set in `.env` (empty: the default). A refused request gets a problem document
 (`application/problem+json`), like the api's own errors.
@@ -196,11 +202,10 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
 counts takes up to about 7.5 KiB for ten seconds (24 bytes for each request the two limits allow):
-its 256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
-(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`), and the api
-each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+its 256 MiB hold tens of thousands of addresses at once. The proxy logs its refusals (above), and
+the api each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran
+out of time is not cancelled: a change it asked for may still complete, so check before retrying it.
+What is not limited yet: the number of connections at once from one address.
 
 **An office behind one address.** The people of an office, or of a VPN, usually share one public
 address, and so these limits. Opening the console takes up to 11 requests to the api the first
@@ -604,6 +609,10 @@ The state of the message of a letter:
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
 ```
 
+**Delete the letter** of a message that is `acknowledged`, or `failed` with `CONTRL_REJECTED`: the
+partner answered it, so it has the file, and would get it twice. The `pgmq.delete` of the command
+below does it, alone.
+
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
 each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
@@ -622,6 +631,13 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
+their control reference) means that something else writes those names in that folder. Partners that
+share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
+one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
+flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
+message.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
@@ -677,6 +693,11 @@ segment and what to do (#335); the codes and what to do are in
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
+   when its file is first read. Only a file refused before it was answered (an unknown sender, a
+   flow that could not run) is answered by its replay. When the replay accepts what the CONTRL
+   rejected, tell the partner: it may send the interchange again.
 
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
@@ -1010,10 +1031,10 @@ the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows 
   at every poll and retry, and go through again once the partner presents a trusted
   certificate. For a partner's private authority, put its new certificate in the endpoint's
   `caFile`, then restart the connectors.
-- A transfer refused for either reason checks the endpoint at once and alerts, without waiting
-  for the next check. `LibrediEndpointUntrusted` fires while
-  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked again
-  every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
+- A transfer refused for either reason checks the endpoint at once and alerts, without waiting for
+  the next check. `LibrediEndpointUntrusted` fires while
+  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
+  again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
 - Uploading our own certificates and rotating them (AS2) is not built yet.
 
 ## API tokens

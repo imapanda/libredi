@@ -296,6 +296,17 @@ services:
     environment:
       LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       ARCHIVE_DIR: /var/lib/libredi/archive
+      # docs/translator.md, "Settings". Empty: the service's default, which for the number of workers
+      # follows the limits above.
+      TRANSLATOR_POOL_SIZE: ${TRANSLATOR_POOL_SIZE:-}
+      TRANSLATOR_ISOLATION: ${TRANSLATOR_ISOLATION:-}
+      TRANSLATOR_IDLE_MS: ${TRANSLATOR_IDLE_MS:-}
+      TRANSLATOR_TIMEOUT_MS: ${TRANSLATOR_TIMEOUT_MS:-}
+      TRANSLATOR_MEMORY_MB: ${TRANSLATOR_MEMORY_MB:-}
+      TRANSLATOR_ARCHIVE_TIMEOUT_MS: ${TRANSLATOR_ARCHIVE_TIMEOUT_MS:-}
+      TRANSLATOR_MAX_IN_FLIGHT: ${TRANSLATOR_MAX_IN_FLIGHT:-}
+      TRANSLATOR_MAX_WAIT_MS: ${TRANSLATOR_MAX_WAIT_MS:-}
+      TRANSLATOR_MAX_INPUT_BYTES: ${TRANSLATOR_MAX_INPUT_BYTES:-}
     volumes:
       - *archive
 

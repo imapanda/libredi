@@ -1,7 +1,12 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
+import {
+  FORWARDERS_VARIABLE,
+  readLogLevel,
+  readMetricsPort,
+  trustedForwarders,
+} from "@libredi/service-kit";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
@@ -82,7 +87,7 @@ const requestOfLog = (request: FastifyRequest) => ({
 
 /** How the api logs, unless a test says otherwise. */
 export const logOptions = (env: NodeJS.ProcessEnv) => ({
-  level: env["LOG_LEVEL"] || "info",
+  level: readLogLevel(env),
   // Never write a credential to the logs, whatever a serializer decides to include.
   redact: ["req.headers.authorization", "req.headers.cookie"],
   serializers: { req: requestOfLog },
