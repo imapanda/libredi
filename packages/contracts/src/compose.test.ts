@@ -39,6 +39,7 @@ interface Service {
   shm_size?: string;
   oom_score_adj?: number;
   healthcheck?: { test?: string | string[]; disable?: boolean };
+  stop_grace_period?: string;
 }
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -524,6 +525,34 @@ describe("the hardening check", () => {
     expect(problems({ network_mode: "host" })).not.toEqual([]);
     expect(problems({ devices: ["/dev/sda"] })).not.toEqual([]);
     expect(problems({ sysctls: { "kernel.x": 1 } })).not.toEqual([]);
+  });
+
+  // The times of a shutdown are in the code (SHUTDOWN_MS of packages/service-kit/src/run.ts, and
+  // stopWithin of services/connectors/cmd/connectors/main.go): Docker must not kill before them.
+  it("gives each service of Libredi more time to stop than it takes", () => {
+    const code = readFileSync(join(root, "packages/service-kit/src/run.ts"), "utf8");
+    const stages = /SHUTDOWN_MS = \{([^}]*)\}/.exec(code)?.[1] ?? "";
+    const node = [...stages.matchAll(/: ([\d_]+)/g)].reduce(
+      (sum, [, ms]) => sum + Number((ms ?? "").replaceAll("_", "")) / 1000,
+      0,
+    );
+    const go = Number(
+      /stopWithin = (\d+) \* time\.Second/.exec(
+        readFileSync(join(root, "services/connectors/cmd/connectors/main.go"), "utf8"),
+      )?.[1],
+    );
+    expect(node).toBeGreaterThan(10);
+    expect(go).toBeGreaterThan(10);
+    for (const name of ["api", "worker", "translator", "mcp", "web", "connectors"]) {
+      const grace = Number(
+        /^(\d+)s$/.exec(String((compose.services[name] as Service).stop_grace_period))?.[1],
+      );
+      expect(grace, name).toBeGreaterThanOrEqual((name === "connectors" ? go : node) + 2);
+    }
+    // In front of them, a request must not be cut before the api would end it.
+    for (const name of ["proxy", "proxy-tls"]) {
+      expect((compose.services[name] as Service).stop_grace_period, name).toBe("20s");
+    }
   });
 
   describe("the exceptions", () => {

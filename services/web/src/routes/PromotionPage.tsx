@@ -98,7 +98,9 @@ export function PromotionPage() {
       return report;
     },
     enabled: admin && all.every((result) => result.data !== undefined),
+    // It runs the fixtures of every mapping: once, when a person asks.
     retry: false,
+    refetchInterval: false,
   });
   const flowInTest = testFlows.data?.items.find((candidate) => candidate.id === id);
   const flowInProduction =
