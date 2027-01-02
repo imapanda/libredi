@@ -101,6 +101,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     for (const state of ["delivered", "acknowledged", "duplicate"]) {
       expect(await fate(DELIVER, await message(state)), state).toBe("done");
     }
+    // Failed because the partner refused it, or failed once it was delivered: the partner has the
+    // file, and would get it twice.
+    const refused = await message("failed");
+    await owner.query("UPDATE api.messages SET error = $2 WHERE id = $1", [
+      refused,
+      { code: "CONTRL_REJECTED", message: "refused" },
+    ]);
+    expect(await fate(DELIVER, refused)).toBe("done");
+    const delivered = await message("failed");
+    await owner.query("BEGIN");
+    await owner.query("SET LOCAL session_replication_role = replica");
+    await owner.query(
+      "INSERT INTO api.transitions (message_id, from_state, to_state, component) VALUES ($1, 'mapped', 'delivered', 'test')",
+      [delivered],
+    );
+    await owner.query("COMMIT");
+    expect(await fate(DELIVER, delivered)).toBe("done");
     expect(await fate(DELIVER, alertId())).toBe("alert");
     // A message past its retention: its file is gone too.
     expect(await fate(DELIVER, randomUUID().replace(/^(.{14})./, "$17"))).toBe("done");

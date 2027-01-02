@@ -14,8 +14,8 @@ SET LOCAL ROLE libredi_owner;
 --               step starts only from the state it expects; the letter keeps the whole error until
 --               then. When the message is not failed (the worker could not say so), the step waits
 --   replayed    the message was replayed: sending the job too would deliver its file twice
---   done        nothing is left to do: the message was delivered or acknowledged, is a duplicate, or
---               is past its retention
+--   done        nothing is left to do: the message was delivered or acknowledged, or the partner
+--               refused it, and so has the file; or it is a duplicate, or past its retention
 --   scheduled   a job of a schedule, about no message: the next one does its work
 --   unreadable  the job names no message and should: who sent it is to be found first
 CREATE FUNCTION api.letter_fate(p_queue text, p_job jsonb) RETURNS text
@@ -27,14 +27,17 @@ DECLARE
   message_id text := p_job ->> 'messageId';
   message_state text;
   replayed boolean;
+  received boolean; -- by the partner, whatever became of the message then
 BEGIN
   IF p_queue IN ('worker_schedules', 'worker_retention') THEN
     RETURN 'scheduled';
   ELSIF message_id IS NULL OR message_id !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' THEN
     RETURN 'unreadable';
   END IF;
-  SELECT m.state, EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
-    INTO message_state, replayed
+  SELECT m.state, EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id),
+      m.error ->> 'code' IS NOT DISTINCT FROM 'CONTRL_REJECTED'
+        OR EXISTS (SELECT FROM api.transitions t WHERE t.message_id = m.id AND t.to_state = 'delivered')
+    INTO message_state, replayed, received
     FROM api.messages m WHERE m.id = message_id::uuid;
   IF NOT FOUND THEN
     -- The id of an alert is a UUID of version 8, made of its event (services/worker, alerts.ts);
@@ -42,7 +45,7 @@ BEGIN
     RETURN CASE WHEN substr(message_id, 15, 1) = '8' THEN 'alert' ELSE 'done' END;
   ELSIF replayed THEN
     RETURN 'replayed';
-  ELSIF message_state IN ('delivered', 'acknowledged', 'duplicate') THEN
+  ELSIF received OR message_state IN ('delivered', 'acknowledged', 'duplicate') THEN
     RETURN 'done';
   ELSIF p_queue = 'messages' AND message_state = 'failed' THEN
     RETURN 'replay';
