@@ -296,6 +296,15 @@ describe("mappings and flows", () => {
     const ready = await ok(both, "check_promotion", { id });
     expect(ready).toMatch(/^Ready: a person can promote it in the console .* Nothing was promoted/);
     expect(await instance.api.configuration.listFlows("production")).toEqual([]);
+    // What stops nothing is said: production has this partner, turned off.
+    const { configuration } = instance.api;
+    const there = await configuration.createPartner("production", { name: "Sample Grocer" });
+    await configuration.updatePartner("production", there.id, { active: false });
+    const warned = await ok(both, "check_promotion", { id });
+    expect(warned).toMatch(/^Ready: .* tell the user what they say\./);
+    expect(dataOf(warned)).toMatchObject({
+      warnings: expect.arrayContaining([expect.stringMatching(/is turned off in production/)]),
+    });
     // Without production, the token cannot run the checks: a refusal, in words.
     expect(await refused(admin, "check_promotion", { id })).toMatch(/needs access to production/);
   });
@@ -489,8 +498,11 @@ describe("alerts, usage and the audit log", () => {
     const planned = await ok(admin, "save_alert_settings", { ...settings, dry_run: true });
     expect(planned).toMatch(/would change .*stuckAfterMinutes.* in the alert settings of test\./);
     await ok(admin, "save_alert_settings", settings);
-    const read = dataOf(await ok(operator, "get_alert_settings", { environment: "test" }));
-    expect(read).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
+    const read = async (who: typeof admin) =>
+      dataOf(await ok(who, "get_alert_settings", { environment: "test" }));
+    expect(await read(admin)).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
+    // The api gives the whole addresses to an admin only.
+    expect(await read(operator)).toMatchObject({ channels: [{ to: ["…@example.com"] }] });
     expect(await ok(admin, "send_test_alert")).toMatch(/goes to 1 channels within a minute/);
     expect(await refused(admin, "send_test_alert")).toMatch(/already waits for the next sweep/);
   });
