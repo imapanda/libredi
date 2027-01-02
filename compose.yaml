@@ -355,6 +355,9 @@ services:
     <<: *service
     # The image's own user; it listens on 2022 and 8080, above the ports that need a capability.
     user: sftpgo
+    # A thread for each transfer that waits for the disk: 209 seen with 200 partners uploading at once
+    # on a busy disk (scripts/test-sftp-intake.sh), and Go stops a process that cannot start one.
+    pids_limit: 1024
     networks: [edge, db]
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql

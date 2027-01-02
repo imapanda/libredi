@@ -757,12 +757,12 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   either: a later copy from the partner is a duplicate of the first original, still.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
-  only a file that reached that endpoint can claim that partner's references, and only when the
-  sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
-  its files through, unclaimed). Keep the endpoints authenticated
+  only a file that reached that endpoint can claim that partner's references, and no other partner
+  of the environment may own the sender too (`SENDER_AMBIGUOUS`). Keep the endpoints authenticated
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
-  upgrade and sent again after it is processed again.
+  upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
+  identifier has no qualifier, and those whose reference is longer than 14 characters.
 
 ## Backups and restore
 
@@ -841,7 +841,7 @@ data is removed.
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
-| Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
+| Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
