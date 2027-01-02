@@ -391,6 +391,7 @@ jobs:
               # Damaged backups, on the same image: a stack of its own, as init-env.sh prepares it.
               - '.env.example'
               - 'compose.yaml'
+              - 'infra/observability/alertmanager/alertmanager.example.yml'
               - 'scripts/backup.sh'
               - 'scripts/check-upgrade.sh'
               - 'scripts/init-env.sh'
