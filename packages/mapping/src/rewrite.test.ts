@@ -361,3 +361,149 @@ describe("a grouping", () => {
     }
   });
 });
+
+describe("the two forms, nested in one another", () => {
+  it("gives a value selected from a variable once for a group of several items", async () => {
+    const lines = [{ code: "A" }, { code: "A" }, { code: "B" }];
+    const products = [
+      { code: "A", name: "Bolt" },
+      { code: "B", name: "Nut" },
+    ];
+    for (const [expression, expected] of [
+      ["lines{code: ($c := $distinct(code); $p[code = $c].name)}", { A: "Bolt", B: "Nut" }],
+      ["lines{code: $p{'x': name}.x}", { A: ["Bolt", "Nut"], B: ["Bolt", "Nut"] }],
+      ["lines{code: $p[code = 'A']{'x': name}.x}", { A: "Bolt", B: "Bolt" }],
+      ["lines{code: $p[code = 'A'].name{$: $}}", { A: { Bolt: "Bolt" }, B: { Bolt: "Bolt" } }],
+      ["lines{code: $p[code = 'A'].name@$q.$q}", { A: "Bolt", B: "Bolt" }],
+      ["lines{code: $count($p[code = 'A'].name)}", { A: 1, B: 1 }],
+    ] as const) {
+      const source = `($p := products; ${expression})`;
+      expect(await builtin(source, { lines, products }), source).toEqual(expected);
+      expect(await ours(source, { lines, products }), source).toEqual(expected);
+    }
+  });
+
+  /** An expression and a document, from a number: the forms in functions, in groupings, in predicates. */
+  function nested(seed: number): { expression: string; document: unknown } {
+    let state = seed | 0;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)] as T;
+    const times = <T>(most: number, make: () => T): T[] =>
+      Array.from({ length: Math.floor(random() * most) }, make);
+    const value = (depth: number): unknown => {
+      const kind = random();
+      if (depth <= 0 || kind < 0.4) return pick(["x", "y", "", 1, 2, "1", true, null, 0, 1.5]);
+      return kind < 0.7 ? record(depth, 0.6) : times(4, () => value(depth - 1));
+    };
+    const record = (depth: number, often: number): unknown =>
+      Object.fromEntries(
+        ["a", "b", "c"].filter(() => random() < often).map((name) => [name, value(depth - 1)]),
+      );
+    const records = (): unknown => {
+      if (random() < 0.15) return record(3, 0.8);
+      const some = times(8, () => (random() < 0.9 ? record(3, 0.8) : value(2)));
+      return random() < 0.5 ? some : [...some, ...Array.from({ length: 16 }, () => record(3, 0.8))];
+    };
+
+    const path = (): string => pick(["a", "b", "c", "a.b", "b.c", "c.a", "a.b.c"]);
+    const fixed = (known: readonly string[]): string =>
+      pick(['"x"', '"1"', "1", "null", "true", "$key", "$root.key", "$k.a.b", "$one", ...known]);
+    const predicate = (known: readonly string[]): string =>
+      pick([
+        () => `[${path()} = ${fixed(known)}]`,
+        () => `[${fixed(known)} = ${path()}]`,
+        () => `[${fixed(known)} in ${path()}]`,
+        () => `[${path()} = ${fixed(known)} or ${path()} = ${fixed(known)}]`,
+      ])();
+    const source = (): string =>
+      pick(
+        [
+          "list",
+          "other",
+          "$root.list",
+          "$list",
+          "list.a",
+          "$list.a",
+          "$pair",
+          "$made",
+          "$made.r",
+        ].concat([
+          "(list)",
+          "[list, other]",
+          "$append(list, other)",
+          "$reverse(list)",
+          "$root",
+          "list.*",
+        ]),
+      );
+    const grouping = (depth: number, known: readonly string[]): string => {
+      const key = pick(["a", `$string(${path()})`, "$string($)", '"k"', `$type(${path()})`]);
+      return `{${key}: ${expression(depth, known)}}`;
+    };
+    const expression = (depth: number, known: readonly string[]): string => {
+      if (depth <= 0) {
+        return pick([
+          "a",
+          "$",
+          "$count($)",
+          "a.b",
+          "$string(a)",
+          `list${predicate(known)}`,
+          ...known,
+        ]);
+      }
+      const inner = (...more: string[]): string => expression(depth - 1, [...known, ...more]);
+      return pick([
+        () => `${source()}${predicate(known)}${pick(["", "[0]", "[-1]", "[]"])}`,
+        () => `${source()}${predicate(known)}.${pick(["a", "a.b", `a${predicate(known)}`])}`,
+        () => `${source()}${predicate(known)}.{"q": ${inner()}}`,
+        () => `${source()}${predicate(known)}.($w := $; ${inner("$w.a", "$w")})`,
+        () => `${source()}${grouping(depth - 1, known)}`,
+        () =>
+          `${source()}${predicate(known)}${grouping(depth - 1, known)}${pick(["", ".*", ".k"])}`,
+        () => `list@$i.a@$j{$string($i.a): ${inner("$i.b")}}`,
+        () => `other#$n{$string($n % 2): ${inner()}}`,
+        () => `$map(${source()}, function($m) { ${inner("$m.a", "$m.b.c")} })`,
+        () => `[${inner()}, ${inner()}]`,
+        () => `{"p": ${inner()}, "q": ${inner()}}`,
+        () => `(${inner()})${predicate(known)}`,
+        () => `($q := ${inner()}; $q${predicate(known)}.a)`,
+      ])();
+    };
+    const made = '$made := list.{"r": a, "a": b, "b": [c]}';
+    const before = `$key := key; $k := $root; $one := ["x"]; $list := list; $pair := [list, other]; ${made}`;
+    return {
+      expression: `(${before}; ${expression(3, [])})`,
+      document: { list: records(), other: records(), key: value(1) },
+    };
+  }
+
+  it("give what JSONata gives, on any document", async () => {
+    let some = 0;
+    await fc.assert(
+      fc.asyncProperty(fc.integer(), async (seed) => {
+        const { expression, document } = nested(seed);
+        const copy = structuredClone(document);
+        const evaluated = jsonata(expression).evaluate(copy, { root: copy });
+        const expected: unknown = await evaluated.then(
+          (value: unknown) => (value == null ? undefined : JSON.parse(JSON.stringify(value))),
+          failed,
+        );
+        // Where JSONata wrote into the document, what it gives after is not to be followed.
+        if (JSON.stringify(copy) !== JSON.stringify(document)) return;
+        const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000, maxExpressionLength: 20_000 };
+        const mapping = compileMapping({ fields: { v: { expression } } }, limits);
+        const found = await mapping.run(document).then(({ v }) => v, failed);
+        expect(found, `${expression}\n${JSON.stringify(document)}`).toEqual(expected);
+        if (expected !== undefined) some += 1;
+      }),
+      { numRuns: RUNS, endOnFailure: true },
+    );
+    expect(some).toBeGreaterThan(RUNS / 4);
+  });
+});

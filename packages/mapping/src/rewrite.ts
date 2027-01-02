@@ -327,6 +327,16 @@ function grouping(names: readonly string[] | undefined, position: unknown) {
   };
 }
 
+/**
+ * A path that started with a variable, `$products[code = $c].name`: JSONata evaluates such a path once,
+ * and any other one for each item of a context that is a list. Its first step is a call now, so it is
+ * evaluated here, without a context, which it does not read.
+ */
+const once = async ([path]: readonly [Procedure]): Promise<unknown> => {
+  path.input = undefined;
+  return path.apply(undefined, []);
+};
+
 /** The tuples of a group as one: each variable holds the values of all of them. */
 function together(data: unknown, names: readonly string[]): unknown {
   if (!isList(data)) return data;
@@ -359,6 +369,14 @@ export function rewrite(ast: unknown, check: Check): { selections: number; group
     Object.assign(node, { type: "function", value: "(", position, procedure }, rest);
     node["arguments"] = parameters;
   };
+
+  /** Expressions as functions, in a list: JSONata wraps one that is a parameter by itself. */
+  const procedures = (bodies: unknown[], parameters: unknown[], position: unknown): Node => ({
+    type: "unary",
+    value: "[",
+    expressions: bodies.map((body) => ({ type: "lambda", arguments: parameters, body, position })),
+    position,
+  });
 
   const select = (step: Node, filters: "stages" | "predicate"): void => {
     const [first, ...others] = step[filters] as unknown[];
@@ -394,13 +412,7 @@ export function rewrite(ast: unknown, check: Check): { selections: number; group
     // One item stays a list of one, and a path with variables gives them with its items.
     const inner = { ...grouped, keepArray: true, ...(carries ? { tuple: true } : {}) };
     const parameters = names.map((value) => ({ type: "variable", value, position }));
-    const expressions = lhs.flat().map((body) => ({
-      type: "lambda",
-      arguments: carries ? parameters : [],
-      body,
-      position,
-    }));
-    const pairs = { type: "unary", value: "[", expressions, position };
+    const pairs = procedures(lhs.flat(), carries ? parameters : [], position);
     // Not as JSONata holds its own functions: an error in a group then keeps its position.
     const { consarray } = node;
     call(
@@ -419,20 +431,36 @@ export function rewrite(ast: unknown, check: Check): { selections: number; group
       for (const item of node) visit(item);
       return;
     }
-    for (const child of Object.values(node)) visit(child);
     const own = node as Node;
-    if (own["type"] === "path") {
-      const steps = own["steps"] as Node[];
-      // With `@$line`, `#$i` or `%`, a path carries more than its items.
-      const carries = steps.some((step) =>
+    const steps = own["type"] === "path" ? (own["steps"] as Node[]) : [];
+    const [first] = steps;
+    // With `@$line`, `#$i` or `%`, a path carries more than its items.
+    const carries =
+      own["tuple"] !== undefined ||
+      own["seekingParent"] !== undefined ||
+      steps.some((step) =>
         ["focus", "index", "ancestor", "tuple"].some((key) => step[key] !== undefined),
       );
-      for (const step of carries || own["tuple"] !== undefined ? [] : steps) {
-        if (step["type"] !== "name" || !Array.isArray(step["stages"])) continue;
-        if (hasOnly(step, "type", "value", "position", "stages")) select(step, "stages");
-      }
-    } else if (own["type"] === "variable" && Array.isArray(own["predicate"])) {
+    const isVariable = first?.["type"] === "variable";
+    if (isVariable && carries) {
+      // Left as it is, but for what is inside it.
+      seen.add(first);
+      for (const child of Object.values(first)) visit(child);
+    }
+    for (const child of Object.values(node)) visit(child);
+    for (const step of carries ? [] : steps) {
+      if (step["type"] !== "name" || !Array.isArray(step["stages"])) continue;
+      if (hasOnly(step, "type", "value", "position", "stages")) select(step, "stages");
+    }
+    if (own["type"] === "variable" && Array.isArray(own["predicate"])) {
       if (hasOnly(own, "type", "value", "position", "predicate", "group")) select(own, "predicate");
+    }
+    if (isVariable && first["type"] !== "variable") {
+      const { group, ...path } = own;
+      // One item stays a list of one, for the grouping that follows.
+      const body = group === undefined ? path : { ...path, keepArray: true };
+      const { position } = first;
+      call(own, once, [procedures([body], [], position)], group === undefined ? {} : { group });
     }
     if (isNode(own["group"]) && Array.isArray(own["group"]["lhs"])) gather(own);
   };
