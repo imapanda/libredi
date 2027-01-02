@@ -290,8 +290,15 @@ export class CharacterChecker {
    * separators of the interchange are allowed whatever the set.
    */
   find(bytes: Uint8Array, start: number, end: number): number {
-    const found = this.scan(bytes, start, end);
-    return found === SUSPECT ? -1 : found === OUTSIDE ? this.notedAt : found;
+    const valid = this.#valid;
+    for (let i = start; i < end; i++) {
+      if (valid[bytes[i] as number] === 0) {
+        // Not plainly valid: it may be all the same.
+        const found = this.scan(bytes, start, end);
+        return found === SUSPECT ? -1 : found === OUTSIDE ? this.notedAt : found;
+      }
+    }
+    return -1;
   }
 
   /**
@@ -478,16 +485,11 @@ const UTF8_ENCODER = new TextEncoder();
  * job of {@link CharacterChecker}.
  */
 export function findUnencodable(text: string, set: CharacterSet): number {
-  const half = upperHalf(set);
-  if (half !== null) {
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i);
-      if (code >= 0x80 && !half.bytes.has(code)) {
-        return i;
-      }
-    }
-    return -1;
-  }
+  return new CharacterEncoder(set).find(text);
+}
+
+/** {@link findUnencodable}, in ASCII, ISO 8859-1 or UTF-8: the sets that need no table. */
+function plainUnencodable(text: string, set: CharacterSet): number {
   const limit = set === "UNOC" ? 0xff : set === "UNOW" ? 0x10ffff : 0x7f;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -514,14 +516,58 @@ export function findUnencodable(text: string, set: CharacterSet): number {
  * The text must hold only characters that {@link findUnencodable} accepts.
  */
 export function encodeText(text: string, set: CharacterSet): Uint8Array {
+  return new CharacterEncoder(set).encode(text);
+}
+
+/** {@link encodeText}, in the sets that need no table. */
+function plainBytes(text: string, set: CharacterSet): Uint8Array {
   if (set === "UNOW") {
     return UTF8_ENCODER.encode(text);
   }
-  const half = upperHalf(set);
   const bytes = new Uint8Array(text.length);
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    bytes[i] = code < 0x80 || half === null ? code : (half.bytes.get(code) as number);
+    bytes[i] = text.charCodeAt(i);
   }
   return bytes;
+}
+
+/**
+ * Writes text in one set: {@link findUnencodable} and {@link encodeText} for many values. The table
+ * of the set is looked up once, and the sets that have none pay nothing for it.
+ */
+export class CharacterEncoder {
+  readonly #set: CharacterSet;
+  readonly #half: UpperHalf | null;
+
+  constructor(set: CharacterSet) {
+    this.#set = set;
+    this.#half = upperHalf(set);
+  }
+
+  find(text: string): number {
+    const half = this.#half;
+    if (half === null) {
+      return plainUnencodable(text, this.#set);
+    }
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code >= 0x80 && !half.bytes.has(code)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  encode(text: string): Uint8Array {
+    const half = this.#half;
+    if (half === null) {
+      return plainBytes(text, this.#set);
+    }
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      bytes[i] = code < 0x80 ? code : (half.bytes.get(code) as number);
+    }
+    return bytes;
+  }
 }

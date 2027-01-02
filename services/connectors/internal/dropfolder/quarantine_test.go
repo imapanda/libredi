@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -66,6 +67,31 @@ func TestDropFolderSetsAsideAFileRefusedOrFailingEveryScan(t *testing.T) {
 	}
 	if len(*set) != 2 {
 		t.Fatalf("reported %v, want each file once", *set)
+	}
+}
+
+// A file in the error folder is released as the docs say: moved back, as it was (#907).
+func TestAFileMovedBackFromTheErrorFolderIsTaken(t *testing.T) {
+	limit := true
+	w, dir, set := quarantineWatcher(t, func(Received) error {
+		if limit {
+			return retry.Permanent(errors.New("intake answered 413"))
+		}
+		return nil
+	})
+	drop(t, dir, "orders.csv")
+	if _, err := w.Scan(t.Context()); err == nil || len(*set) != 1 {
+		t.Fatalf("set aside %v, %v", *set, err)
+	}
+	limit = false
+	if err := os.Rename(filepath.Join(dir, "error", "orders.csv"), filepath.Join(dir, "orders.csv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "orders.csv.ok"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 {
+		t.Fatalf("took %v, %v; want the file moved back", got, err)
 	}
 }
 
@@ -169,5 +195,27 @@ func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("%s is not in the folder any more: %v", name, err)
 		}
+	}
+}
+
+// A network share that goes away for a while is not the files' failure: none is set aside, and they
+// are taken once it is back.
+func TestDropFolderCountsNothingWhileTheShareIsDown(t *testing.T) {
+	down := true
+	w, dir, set := quarantineWatcher(t, func(Received) error {
+		if down {
+			return fmt.Errorf("read: %w", &os.PathError{Op: "read", Path: "a.csv", Err: syscall.EIO})
+		}
+		return nil
+	})
+	drop(t, dir, "a.csv")
+	for range 6 { // more than MaxFailures
+		if _, err := w.Scan(t.Context()); err == nil {
+			t.Fatal("no error while the share is down")
+		}
+	}
+	down = false
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 || len(*set) != 0 {
+		t.Fatalf("once it is back: took %d, %v, set aside %v", len(got), err, *set)
 	}
 }

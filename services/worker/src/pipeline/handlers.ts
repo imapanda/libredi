@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type Acknowledged,
@@ -23,6 +24,7 @@ import {
   validate,
   writeInterchange,
 } from "@libredi/edifact";
+import { describeProblems, EInvoiceError, writeEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
   readCsv,
@@ -43,7 +45,9 @@ import {
   DELIVER_QUEUE,
   deliverJobs,
   deliveryNameProblem,
+  endpointGroup,
   MESSAGES_QUEUE,
+  partnerGroup,
   perMessage,
   pipelineJobs,
 } from "./jobs.ts";
@@ -270,6 +274,18 @@ function documentReference(reference: string | undefined): { reference?: string 
   return valid ? { reference } : {};
 }
 
+/**
+ * A text as the key of an interchange holds it: itself, or, longer than the `most` characters the
+ * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). The
+ * validation refuses one (`VALUE_TOO_LONG`), whatever the partner's rules: this is for one that would
+ * pass. A reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
+ */
+function claimKey(text: string, most: number): string {
+  if (text.length <= most) return text;
+  const hash = createHash("sha256").update(text).digest("hex");
+  return `#${BigInt(`0x${hash}`).toString(36).toUpperCase().slice(0, 13)}`;
+}
+
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
 const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
 
@@ -304,6 +320,9 @@ const rulesOf = (flow: Flow) => ({
 /** The registries the messages of a flow are read into trees and built from trees with. */
 const readingRegistries = (flow: Flow): RegistryView[] =>
   flow.registries.map((registry) => readingRegistry(registry, flow.overrides ?? []));
+
+/** A qualifier is an..4. The table of the claims takes a longer one, but not its unique index. */
+const QUALIFIER = 4;
 
 /**
  * The error of a file that is valid with the partner's rules, and of which the tree of the directory
@@ -371,6 +390,9 @@ const CONTRL_REJECTED = "CONTRL_REJECTED";
 
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));
+const decoder = new TextDecoder();
+const parsed = async (archive: Archive, sha256: string): Promise<unknown> =>
+  JSON.parse(decoder.decode(await archive.get(sha256)));
 
 /** Whether an error is the engine's, for a file that cannot be read (as opposed to a fault of ours). */
 const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
@@ -577,13 +599,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     job: Job,
     attempt: number,
-    fileSha256: string,
+    message: StoredMessage,
   ): Promise<boolean> => {
-    if (await room.take((await archive.size?.(fileSha256)) ?? 0)) return true;
+    if (await room.take((await archive.size?.(message.fileSha256)) ?? 0)) return true;
     if (attempt > 1) throw new Error("no room for the file yet: others of its size are in hand");
     const again = jobAfter(job, job.type, job.payload, job.version);
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, again, {
       delaySeconds: WITHOUT_ROOM_SECONDS,
+      group: partnerGroup(message),
     });
     return false;
   };
@@ -595,10 +618,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * the step before keeps what it did (its transitions, the CONTRL it sent). A crash retries the
    * whole job: nothing of it was committed, and each step starts from the state it finds. A message
    * of many `documents` is never run here (see {@link MOST_DOCUMENTS_CHAINED}).
+   *
+   * The savepoint is released once rolled back to. The savepoints of two steps, one in the other,
+   * have the same name, and PostgreSQL goes back to the latest: left there, that of the inner step
+   * would be the one the outer goes back to when sending the inner step's job fails too. What the
+   * outer step did would then commit, with a job for that same step, which finds it done: the
+   * message would stay where it is, with no job to move it on.
    */
   const next = async (
     client: SqlClient,
     from: Job,
+    message: StoredMessage,
     type: string,
     payload: Record<string, unknown>,
     documents: number,
@@ -614,9 +644,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        await client.query("RELEASE SAVEPOINT next_step");
       }
     }
-    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group: partnerGroup(message) });
   };
 
   async function messageOf(client: SqlClient, job: Job): Promise<StoredMessage> {
@@ -731,7 +762,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "canonical", records);
     await moved(client, message.id, "parsed", "validated", { component });
     const archived = records.map((record) => record.sha256);
-    await next(client, job, "message.map", { documents: archived }, archived.length);
+    await next(client, job, message, "message.map", { documents: archived }, archived.length);
   }
 
   const mostMessages = dependencies.mostMessagesPerFile ?? MOST_MESSAGES_PER_FILE;
@@ -750,7 +781,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
-    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
+    if (!(await hasRoomFor(client, job, attempt, message))) return;
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
@@ -963,34 +994,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
       ),
     );
     const keys = interchanges.map((interchange) => ({
-      sender: interchange.sender?.[0] ?? "",
-      senderQualifier: interchange.sender?.[1] ?? "",
-      recipient: interchange.recipient?.[0] ?? "",
-      recipientQualifier: interchange.recipient?.[1] ?? "",
-      reference: interchange.reference ?? "",
+      sender: claimKey(interchange.sender?.[0] ?? "", 35),
+      senderQualifier: claimKey(interchange.sender?.[1] ?? "", QUALIFIER),
+      recipient: claimKey(interchange.recipient?.[0] ?? "", 35),
+      recipientQualifier: claimKey(interchange.recipient?.[1] ?? "", QUALIFIER),
+      reference: claimKey(interchange.reference ?? "", 14),
     }));
-    // A file that validated has a whole UNB, within the lengths of the syntax (an..35, an..14):
-    // a key that is not cannot be claimed, and the file goes on unclaimed.
-    const claimable = keys.every(
-      (key) =>
-        key.sender.length >= 1 &&
-        key.sender.length <= 35 &&
-        key.recipient.length >= 1 &&
-        key.recipient.length <= 35 &&
-        key.reference.length >= 1 &&
-        key.reference.length <= 14,
-    );
+    // A file that validated names its sender, its recipient and its reference: one that a partner's
+    // rules let go without them has no key to claim, and goes on unclaimed.
+    //
+    // The sender is this partner's alone: one that another partner could own too, through an
+    // identifier recorded without a qualifier, was refused before (SENDER_AMBIGUOUS). So its
+    // references are claimed whatever the qualifier of the identifier that let it in (#847).
+    const claimable = keys.every((key) => key.sender && key.recipient && key.reference);
     if (!read || !claimable) return null;
-    // A sender claims the references of its own identifiers only, qualifier included: one that
-    // passed the sender check through an identifier recorded without a qualifier (which takes any)
-    // would otherwise claim the references of another partner's qualified identifier, and make
-    // its orders duplicates. Such an interchange goes on unclaimed.
-    const own =
-      message.partner === undefined ? [] : await store.partnerIdentifiers(client, message.partner);
-    const exact = keys.every((key) =>
-      own.some((id) => id.value === key.sender && id.qualifier === key.senderQualifier),
-    );
-    if (!exact) return null;
     const repeated = await store.claimInterchanges(client, message.id, keys);
     const [first] = repeated;
     if (first === undefined) return null;
@@ -1074,6 +1091,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "received", "failed", {
         component,
         error: validationError(unreadable, unreadable.length),
+      });
+      return "failed";
+    }
+    // A test is not an order: in production it goes no further, unless the flow takes them (#848).
+    const test = report.interchanges.find((interchange) => interchange.testIndicator);
+    if (test !== undefined && !isTest(message) && flow.acceptTests !== true) {
+      await moved(client, message.id, "received", "parsed", { component });
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "TEST_IN_PRODUCTION",
+          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it; or set acceptTests in the settings of the flow and replay the message, unless a new copy came. Never both: the order would be processed twice.`,
+        },
       });
       return "failed";
     }
@@ -1179,7 +1209,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "failed";
     }
     await moved(client, message.id, "parsed", "validated", { component });
-    await next(client, job, "message.map", { documents }, documents.length);
+    await next(client, job, message, "message.map", { documents }, documents.length);
     return "validated";
   }
 
@@ -1265,7 +1295,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         pipelineJobs,
         MESSAGES_QUEUE,
         jobAfter(job, "message.map", { documents, outputs, mappedWith: versions }, 2),
-        failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS },
+        {
+          group: partnerGroup(message),
+          ...(failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS }),
+        },
       );
       return;
     }
@@ -1309,7 +1342,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       outputs: records.map((record) => record.sha256),
       ...(versions.every((id) => VERSION_ID.test(id)) ? { mappingVersionIds: versions } : {}),
     };
-    await next(client, job, "message.render", payload, outputs.length);
+    await next(client, job, message, "message.render", payload, outputs.length);
   }
 
   /**
@@ -1328,7 +1361,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // rolls back, so none of the files of a set is sent.
     const problem = deliveryNameProblem(output.name);
     if (problem !== undefined) throw new PermanentError(problem);
-    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
+    const delivery: Job = {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -1342,7 +1375,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         archiveSha256: output.sha256,
         ...(contentType === undefined ? {} : { contentType }),
       },
-    });
+    };
+    const group = endpointGroup(job.environment, endpoint);
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, delivery, { group });
   };
 
   /**
@@ -1441,26 +1476,81 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
   }
 
+  /** The canonical documents of a message, read from the archive one at a time. */
+  async function* documentsOf(hashes: readonly string[]): AsyncGenerator<unknown, void, void> {
+    for (const sha256 of hashes) yield await parsed(archive, sha256);
+  }
+
+  /**
+   * The files an inbound flow makes of its documents. Electronic invoices are one file each, made
+   * one at a time, so that a file of thousands of them never has them all in memory; the other
+   * formats write one set of files of all the documents.
+   */
+  async function* filesOf(
+    flow: InboundFlow,
+    hashes: readonly string[],
+  ): AsyncGenerator<{ readonly name: string; readonly bytes: Uint8Array }, void, void> {
+    const { format } = flow;
+    if (format.format === "einvoice") {
+      yield* writeEInvoices(format, () => documentsOf(hashes), hashes.length);
+      return;
+    }
+    const documents = await packedDocuments(archive.get, hashes);
+    switch (format.format) {
+      case "csv":
+        yield* renderCsv(format, documents);
+        break;
+      case "fixed-width":
+        yield* renderFixedWidth(format, documents);
+        break;
+      case "json":
+        yield { name: flow.outputName, bytes: renderJson(format, documents) };
+        break;
+      case "xml":
+        yield { name: flow.outputName, bytes: renderXml(format, documents) };
+        break;
+    }
+  }
+
   async function render(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "mapped" || message.outputs !== undefined) return;
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
-    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
+    if (!(await hasRoomFor(client, job, attempt, message))) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
-    const documents = await packedDocuments(archive.get, job.payload["outputs"] as string[]);
-    let files: { name: string; bytes: Uint8Array }[];
+    // Each file is archived as soon as it is written, and nothing is sent before the last one is.
+    const outputs: OutputFile[] = [];
     try {
-      const { format } = flow;
-      files =
-        format.format === "csv"
-          ? renderCsv(format, documents)
-          : format.format === "fixed-width"
-            ? renderFixedWidth(format, documents)
-            : format.format === "json"
-              ? [{ name: flow.outputName, bytes: renderJson(format, documents) }]
-              : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
+      for await (const file of filesOf(flow, job.payload["outputs"] as string[])) {
+        outputs.push({
+          name:
+            (flow.fileNames ?? "per-message") === "per-message"
+              ? perMessage(file.name, message.id)
+              : file.name,
+          sha256: await archive.put(file.bytes),
+          size: file.bytes.length,
+        });
+      }
     } catch (error) {
+      if (error instanceof EInvoiceError) {
+        // What the checks found missing or wrong, by code and place in the canonical invoice: the
+        // operator completes the format's data or asks for a corrected message, once.
+        const { count } = error;
+        await moved(client, message.id, "mapped", "failed", {
+          component,
+          error: {
+            code: "EINVOICE_NOT_WRITTEN",
+            message:
+              `The electronic invoice is not written and nothing is sent. ${count} ${count === 1 ? "problem" : "problems"}: ${describeProblems(error)}.`.slice(
+                0,
+                2000,
+              ),
+            issueCount: count,
+          },
+        });
+        return;
+      }
       if (!(error instanceof FormatError)) throw error;
       // The ERP format refuses what the mapping gave. The cause is usually the partner's document
       // (a value the format requires is missing), and sending the job again would fail the same
@@ -1474,18 +1564,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
-    const outputs: OutputFile[] = [];
-    for (const file of files)
-      outputs.push({
-        name:
-          (flow.fileNames ?? "per-message") === "per-message"
-            ? perMessage(file.name, message.id)
-            : file.name,
-        sha256: await archive.put(file.bytes),
-        size: file.bytes.length,
-      });
     if (!(await store.setOutputs(client, message.id, outputs, mappedWith(job)))) return;
-    for (const output of outputs) await deliver(client, job, flow.endpoint, output);
+    const contentType = flow.format.format === "einvoice" ? "application/xml" : undefined;
+    for (const output of outputs) await deliver(client, job, flow.endpoint, output, contentType);
   }
 
   /**

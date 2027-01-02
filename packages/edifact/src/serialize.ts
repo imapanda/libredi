@@ -1,11 +1,10 @@
 import {
   CHARACTER_SETS,
   CharacterChecker,
+  CharacterEncoder,
   type CharacterSet,
   decodeText,
-  encodeText,
   explainInvalidCharacter,
-  findUnencodable,
 } from "./charset.ts";
 import { describeByte, SerializeError, SerializeErrorCode } from "./errors.ts";
 import type { ParseResult } from "./parser.ts";
@@ -277,6 +276,7 @@ class Writer {
   length = 0;
   readonly #separators: Separators;
   readonly #set: CharacterSet;
+  readonly #encoder: CharacterEncoder;
   readonly #checker: CharacterChecker | null;
   readonly #max: number;
   /** 1 for a byte that a value must not hold unreleased. */
@@ -291,6 +291,7 @@ class Writer {
   ) {
     this.#separators = separators;
     this.#set = set;
+    this.#encoder = new CharacterEncoder(set);
     this.#checker = checker;
     this.#max = max;
     for (const byte of [
@@ -365,7 +366,7 @@ class Writer {
   value(value: ValueData): void {
     let bytes: Uint8Array;
     if (typeof value === "string") {
-      const bad = findUnencodable(value, this.#set);
+      const bad = this.#encoder.find(value);
       if (bad !== -1) {
         const code = value.codePointAt(bad) as number;
         throw this.error(
@@ -373,7 +374,7 @@ class Writer {
           `The character U+${code.toString(16).toUpperCase().padStart(4, "0")} cannot be written in ${this.#set}`,
         );
       }
-      bytes = encodeText(value, this.#set);
+      bytes = this.#encoder.encode(value);
     } else {
       bytes = value;
     }

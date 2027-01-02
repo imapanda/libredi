@@ -4,6 +4,7 @@ import type {
   FastifyTypeProvider,
 } from "fastify";
 import { z } from "zod";
+import { freeTextFields, inputProblem } from "./input.ts";
 
 /**
  * Lets Fastify validate requests and serialize responses with Zod schemas, and infer the types of
@@ -25,12 +26,22 @@ function asZod(schema: unknown, where: string): z.ZodType {
   return schema;
 }
 
-/** A failed validation keeps the ZodError: the error handler turns its issues into a problem. */
+/**
+ * A failed validation keeps the ZodError: the error handler turns its issues into a problem. What
+ * the schema takes is then checked for what no route does (input.ts): a schema says neither which
+ * characters a text may hold nor how deep a free-form object may be.
+ */
 export const validatorCompiler: FastifySchemaCompiler<unknown> = ({ schema, method, url }) => {
   const zod = asZod(schema, `${method} ${url}`);
+  const free = freeTextFields(zod);
   return (data: unknown) => {
     const result = zod.safeParse(data);
-    return result.success ? { value: result.data } : { error: result.error };
+    if (!result.success) return { error: result.error };
+    const problem = inputProblem(data, free);
+    return problem === undefined
+      ? { value: result.data }
+      : // The class that is an Error, as safeParse gives: Fastify answers 400 for an Error only.
+        { error: new z.ZodRealError([{ code: "custom", ...problem, input: undefined }]) };
   };
 };
 
