@@ -169,7 +169,6 @@ jobs:
       contents: read
       pull-requests: read # list the files of a pull request
     outputs:
-      workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
       database: ${{ steps.plan.outputs.database }}
       chaos: ${{ steps.plan.outputs.chaos }}
@@ -192,192 +191,218 @@ jobs:
         id: filter
         if: github.event_name != 'workflow_dispatch'
         with:
+          # Each job below also runs .github/scripts/keep-paths.sh with the name of its filter: it takes
+          # every other file out of the checkout, so a job that reads a file its filter does not name
+          # fails, instead of staying green when that file breaks it. Add the file here then. Literal
+          # paths and globs only, no negation; each must match a file.
           filters: |
-            ts-shared: &ts-shared
+            self: &self
               - '.github/workflows/ci.yml'
+              - '.github/scripts/keep-paths.sh'
+            # What installs the pnpm workspace, and the package that every service is built on.
+            pnpm: &pnpm
+              - *self
               - '.nvmrc'
-              - '.dockerignore'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'tsconfig.base.json'
-              - 'packages/service-kit/**'
+            image: &image
+              - '.dockerignore'
+              - '.grype.yaml'
               - 'scripts/smoke-image.sh'
               - 'scripts/scan-image.sh'
-              - '.grype.yaml'
-            api:
-              - *ts-shared
-              - 'contracts/openapi/**'
-              - 'packages/api-client/**'
-              - 'packages/contracts/**'
-              - 'packages/mapping/**'
-              - 'packages/alerts/**'
-              - 'packages/edifact/**'
-              - 'packages/einvoice/**'
-              - 'contracts/canonical/**'
-              - 'contracts/erp-formats/**'
-              - 'packages/registry/**'
-              - 'contracts/registry/**'
-              - 'contracts/overrides/**'
+            api: &api
+              - *pnpm
+              - *image
               - 'services/api/**'
-            worker:
-              - *ts-shared
-              - 'services/worker/**'
-              # The packages of its pipeline, and the reference flow its end-to-end test runs.
+              # The packages it is built or tested with, and theirs: its tests run the translator.
+              - 'packages/alerts/**'
+              - 'packages/api-client/**'
+              - 'packages/archive/**'
+              - 'packages/cli/**'
               - 'packages/contracts/**'
+              - 'packages/db/**'
               - 'packages/edifact/**'
               - 'packages/einvoice/**'
-              - 'contracts/canonical/**'
-              - 'contracts/erp-formats/**'
+              - 'packages/erp-formats/**'
+              - 'packages/mapping/**'
+              - 'packages/mcp-local/**'
+              - 'packages/mcp-text/**'
+              - 'packages/registry/**'
+              - 'packages/secrets/**'
+              - 'packages/service-kit/**'
+              - 'services/translator/**'
+              - 'contracts/**'
+              # The pages that must say what the code does.
+              - 'docs/observability.md'
+              - 'docs/operations.md'
+              - 'docs/permissions.md'
+              - 'docs/threat-model.md'
+              - 'examples/flows/**'
+              - 'examples/onboarding/**'
+              - 'scripts/check-stack.sh'
+            worker: &worker
+              - *pnpm
+              - *image
+              - 'services/worker/**'
+              - 'packages/alerts/**'
+              - 'packages/archive/**'
+              - 'packages/contracts/**'
+              - 'packages/db/**'
+              - 'packages/edifact/**'
+              - 'packages/einvoice/**'
               - 'packages/erp-formats/**'
               - 'packages/lifecycle/**'
               - 'packages/mapping/**'
               - 'packages/queue/**'
+              - 'packages/registry/**'
+              - 'packages/service-kit/**'
+              # Its tests run the translator.
+              - 'services/translator/**'
+              - 'contracts/**'
+              # The reference flows and the samples its tests run.
               - 'examples/flows/**'
+              - 'samples/edifact/**'
             translator:
-              - *ts-shared
-              - 'contracts/mapping/**'
-              - 'contracts/openapi/translator.yaml'
+              - *pnpm
+              - *image
+              - 'services/translator/**'
               - 'packages/archive/**'
               - 'packages/contracts/**'
               - 'packages/mapping/**'
-              - 'services/translator/**'
-            mcp:
-              - *ts-shared
-              - 'contracts/openapi/**'
-              - 'packages/api-client/**'
-              - 'packages/contracts/**'
-              - 'packages/mcp-text/**'
-              # Its tests drive the real api, with the contracts of a mapping and a flow.
-              - 'contracts/canonical/**'
-              - 'contracts/erp-formats/**'
-              - 'contracts/flow/**'
+              - 'packages/service-kit/**'
               - 'contracts/mapping/**'
-              - 'contracts/overrides/**'
-              - 'docs/mapping-reference.md'
-              - 'examples/onboarding/**'
-              - 'services/api/**'
+              - 'contracts/openapi/translator.yaml'
+            mcp:
+              # Its tests drive the real api.
+              - *api
               - 'services/mcp/**'
+              # The pages and the settings that must say what it does.
+              - '.env.example'
+              - 'compose.yaml'
+              - 'docs/mapping-reference.md'
+              - 'docs/mcp-remote.md'
             web:
-              - *ts-shared
-              - 'contracts/openapi/**'
+              - *pnpm
+              - *image
+              - 'services/web/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
-              - 'services/web/**'
-            connectors:
-              - '.github/workflows/ci.yml'
-              - 'contracts/archive/**'
-              - 'contracts/jobs/**'
-              - 'contracts/openapi/**'
-              - 'scripts/generate-go.sh'
-              - 'scripts/smoke-image.sh'
-              - 'scripts/scan-image.sh'
-              - '.grype.yaml'
-              - 'services/connectors/**'
-              - 'infra/postgres/**'
-              - 'tools/codegen/**'
-              # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
+              - 'packages/edifact/**'
+              - 'packages/mapping/**'
+              - 'packages/service-kit/**'
+              # What its tests compare the console with: the version of SFTPGo it names, the error codes
+              # it explains, the schema, the examples and the flows it shows, the worker's own codes.
               - 'compose.yaml'
+              - 'contracts/mapping/**'
+              - 'contracts/openapi/translator.yaml'
+              - 'docs/validation-errors.md'
+              - 'examples/flows/**'
+              - 'services/worker/src/**'
+            connectors:
+              - *self
+              - *image
+              - 'services/connectors/**'
+              - 'contracts/**'
+              - 'scripts/generate-go.sh'
+              - 'tools/codegen/**'
+              # The PostgreSQL and the SFTPGo its tests run on, the tables they create, and the
+              # configuration of the end-to-end test, which one of them loads.
+              - 'compose.yaml'
+              - 'e2e/connectors.json'
+              # The pages whose examples of connectors.json must load.
+              - 'docs/connectors.md'
+              - 'docs/install.md'
+              - 'docs/pilot.md'
+              - 'docs/sftp-gateway.md'
+              - 'infra/postgres/**'
+              - 'packages/db/migrations/**'
+              # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
               - 'infra/sftpgo/**'
               - 'scripts/sftp-gateway.sh'
               - 'scripts/test-sftp-intake.sh'
             as2-partner:
-              - '.github/workflows/ci.yml'
+              - *self
               - 'tools/as2-partner/**'
             # Not on a change of this file: it builds three Java images. A manual run has it.
             as2-matrix:
               - 'infra/as2-eval/**'
               - 'infra/as2-gateway/**'
               - 'tools/as2-partner/**'
-            workspace:
-              - *ts-shared
-              - '.devcontainer/**'
-              - '.gitignore'
-              - '.release-please-manifest.json'
-              - 'biome.json'
-              - 'contracts/**'
-              - 'packages/**'
-              - 'release-please-config.json'
-              - 'samples/**'
-              - 'services/**'
-              - 'tools/codegen/go.mod'
-              - 'tools/as2-partner/go.mod'
-              # What tests of packages/ read: how the containers run and are pinned, the alert rules
-              # and their runbook, the scripts, and the pages of docs/ that must say what the code does.
-              - '.env.example'
-              - 'compose*.yaml'
-              - 'docs/**'
-              - 'examples/**'
-              - 'infra/**'
-              - 'scripts/**'
+              # Its last step scans the image of the gateway.
+              - '.grype.yaml'
+              - 'scripts/scan-image.sh'
             # The chaos test of the queue: the queue, its database image and the script.
             chaos:
-              - '.github/workflows/ci.yml'
-              - '.nvmrc'
-              - 'pnpm-lock.yaml'
+              - *pnpm
               - 'packages/queue/**'
+              - 'packages/service-kit/**'
+              - 'contracts/jobs/**'
               - 'infra/postgres/**'
               - 'scripts/chaos-queue.sh'
             # The archive against a real S3-compatible server.
             archive-s3:
-              - '.github/workflows/ci.yml'
-              - '.nvmrc'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
+              - *pnpm
               - 'packages/archive/**'
+              - 'contracts/archive/**'
               - 'scripts/test-archive-s3.sh'
             # A partner's SFTP account cannot reach another partner's folder (#399).
             sftp-isolation:
-              - '.github/workflows/ci.yml'
+              - *self
               - 'compose.yaml'
               - 'infra/postgres/**'
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
-              - 'scripts/test-sftp-isolation.sh'
+              # What sets the gateway up, and whose queries of its database the test also runs.
               - 'scripts/sftp-gateway.sh'
               - 'scripts/check-go-live.sh'
+              - 'scripts/test-sftp-isolation.sh'
             # Messages and receipts both ways over AS2, on the whole stack (#168). The gateway itself is
-            # as2-matrix's; this is what the connectors, the worker and the proxy do with it.
+            # as2-matrix's; this is what the connectors, the worker and the proxy do with it. Like
+            # `compose`, it names what its images are built from.
             as2-e2e:
-              - '.github/workflows/ci.yml'
+              - *pnpm
+              - '.dockerignore'
               - 'compose.yaml'
               - 'compose.as2.yaml'
+              - 'contracts/**'
               - 'e2e/compose.as2.yaml'
               - 'examples/flows/**'
               - 'infra/as2-gateway/**'
               - 'infra/caddy/**'
-              - 'packages/cli/**'
-              - 'packages/db/**'
-              - 'packages/edifact/src/testing/**'
+              - 'infra/postgres/**'
+              - 'packages/**'
               - 'scripts/test-as2.sh'
               - 'services/api/**'
               - 'services/connectors/**'
+              - 'services/translator/**'
               - 'services/worker/**'
               - 'tools/as2-partner/**'
+            # The migrations, and the tests of the worker, the api and the simulation that need PostgreSQL.
             database:
-              - *ts-shared
+              - *api
+              - *worker
               - 'infra/postgres/**'
-              - 'packages/db/**'
+              - 'scripts/check-postgres.sh'
+              - 'scripts/dead-letters.sh'
               - 'scripts/test-database.sh'
-              # Damaged backups, on the same image.
-              - 'compose.yaml'
-              - 'scripts/init-env.sh'
-              - 'scripts/backup.sh'
-              - 'scripts/restore.sh'
-              - 'scripts/verify-backup.sh'
-              - 'scripts/test-restore.sh'
-              - 'scripts/check-upgrade.sh'
-              - 'scripts/upgrade-checks/**'
-              # The model of PostgreSQL of the simulation is compared with PostgreSQL there.
               - 'packages/simulation/**'
-              # The tests of the worker and the api on PostgreSQL run there too.
-              - 'services/worker/**'
-              - 'services/api/**'
+              # Damaged backups, on the same image: a stack of its own, as init-env.sh prepares it.
+              - '.env.example'
+              - 'compose.yaml'
+              - 'infra/observability/alertmanager/alertmanager.example.yml'
+              - 'scripts/backup.sh'
+              - 'scripts/check-upgrade.sh'
+              - 'scripts/init-env.sh'
+              - 'scripts/restore.sh'
+              - 'scripts/test-restore.sh'
+              - 'scripts/upgrade-checks/**'
+              - 'scripts/verify-backup.sh'
+              - 'services/connectors/connectors.compose.json'
             # What the fuzzing of the engines reads or runs on: the engines, their samples and registries.
             fuzz:
-              - '.github/workflows/ci.yml'
-              - '.nvmrc'
-              - 'pnpm-lock.yaml'
+              - *pnpm
               - 'packages/edifact/**'
               - 'samples/edifact/**'
               - 'packages/x12/**'
@@ -386,36 +411,61 @@ jobs:
               - 'contracts/overrides/**'
             # The invoices of packages/einvoice against the official EN 16931 rules.
             einvoice:
-              - '.github/workflows/ci.yml'
-              - '.nvmrc'
+              - *pnpm
               - 'packages/einvoice/**'
-              - 'packages/cli/scripts/write-einvoices.ts'
-              - 'contracts/canonical/**'
-              - 'contracts/erp-formats/v1/einvoice.schema.json'
+              # What writes the invoices: the flow that makes them, run by the command line.
+              - 'packages/api-client/**'
+              - 'packages/cli/**'
+              - 'packages/contracts/**'
+              - 'packages/edifact/**'
+              - 'packages/erp-formats/**'
+              - 'packages/mapping/**'
+              - 'packages/registry/**'
+              - 'contracts/**'
               - 'examples/flows/invoic-to-einvoice/**'
               - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
-              - '.github/workflows/ci.yml'
+              - *self
               - '.nvmrc'
               - 'packages/edifact/**'
               - 'scripts/bench-gate.sh'
             # The Prometheus and Alertmanager files of the health dashboards and compose.monitoring.yaml,
             # checked with promtool, amtool and docker compose.
             observability:
-              - '.github/workflows/ci.yml'
+              - *self
+              - '.env.example'
               - 'infra/observability/**'
               - 'scripts/check-observability.sh'
               - 'compose.yaml'
               - 'compose.monitoring.yaml'
+              # It prepares the folders that the Compose files mount.
               - 'scripts/init-env.sh'
+              - 'services/connectors/connectors.compose.json'
+            # The whole stack, so every image: the packages and the schemas they are built from too.
             compose:
-              - *ts-shared
+              - *pnpm
+              - *image
               - '.env.example'
               - 'compose.yaml'
+              - 'contracts/**'
+              # The image of mcp holds it.
+              - 'docs/mapping-reference.md'
               - 'infra/**'
+              - 'packages/**'
               - 'scripts/**'
               - 'services/**'
+      # Every filter matches files, and every job that waits for a filter keeps to its files.
+      - run: .github/scripts/test-keep-paths.sh
+      - run: .github/scripts/keep-paths.sh --check
+      # Two pull requests with one migration number each pass alone, and break main together.
+      - run: .github/scripts/test-check-migration-numbers.sh
+      - name: No other open pull request uses the number of a migration added here
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: .github/scripts/check-migration-numbers.sh
       - id: plan
         env:
           CHANGES: ${{ steps.filter.outputs.changes }}
@@ -423,30 +473,19 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","as2-matrix","chaos","fuzz","einvoice","performance","archive-s3","sftp-isolation","as2-e2e","observability"]'
+            CHANGES=$(.github/scripts/keep-paths.sh --filters | jq --raw-input --slurp --compact-output 'split("\n")')
           fi
-          {
-            echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
-            echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
-            echo "database=$(jq 'any(.[]; . == "database")' <<< "$CHANGES")"
-            echo "chaos=$(jq 'any(.[]; . == "chaos")' <<< "$CHANGES")"
-            echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
-            echo "as2-partner=$(jq 'any(.[]; . == "as2-partner")' <<< "$CHANGES")"
-            echo "as2-matrix=$(jq 'any(.[]; . == "as2-matrix")' <<< "$CHANGES")"
-            echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
-            echo "sftp-isolation=$(jq 'any(.[]; . == "sftp-isolation")' <<< "$CHANGES")"
-            echo "as2-e2e=$(jq 'any(.[]; . == "as2-e2e")' <<< "$CHANGES")"
-            echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
-            echo "einvoice=$(jq 'any(.[]; . == "einvoice")' <<< "$CHANGES")"
-            echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
-            echo "observability=$(jq 'any(.[]; . == "observability")' <<< "$CHANGES")"
-            echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")"
-          } >> "$GITHUB_OUTPUT"
+          for name in compose database connectors as2-partner chaos fuzz einvoice performance archive-s3 \
+            sftp-isolation as2-matrix as2-e2e observability; do
+            jq --raw-output --arg name "$name" '"\($name)=\(any(.[]; . == $name))"' <<< "$CHANGES"
+          done >> "$GITHUB_OUTPUT"
+          echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")" >> "$GITHUB_OUTPUT"
 
+  # Runs whatever the change is, unlike the jobs below that wait for `changes`: its tests read the
+  # Compose files, the scripts, the infrastructure and the documentation, so nearly any change can
+  # break one, and it takes two minutes.
   workspace:
     name: Workspace (Biome, pins, shared packages, contracts)
-    needs: changes
-    if: needs.changes.outputs.workspace == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -462,16 +501,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - name: Node.js, pnpm, Go and Biome versions agree across files
+      # The files of a release, which bundle.yml signs: a mistake there shows only on the day.
+      - run: .github/scripts/test-bundle.sh
+      - name: Versions pinned in several files agree
         run: scripts/check-pins.sh
       - run: pnpm --filter "./packages/*" typecheck
       - run: pnpm --filter "./packages/*" test
-      # The other tests of the services run when a service changes, not when a page of docs/ does.
-      - name: The pages of docs/ that tests of the services keep
-        run: |
-          pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts
-          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts src/docs.test.ts src/reference.test.ts
-          pnpm --filter @libredi/web exec vitest run src/features/errors/catalogue.test.ts
       - name: The API types and client regenerate to what is committed
         run: |
           pnpm --filter @libredi/contracts generate
@@ -503,6 +538,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh fuzz
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -529,6 +565,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh einvoice
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -556,6 +593,7 @@ jobs:
         with:
           path: pr
           persist-credentials: false
+      - run: pr/.github/scripts/keep-paths.sh performance
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -595,6 +633,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh "$SERVICE"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -625,6 +664,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh connectors
+        working-directory: .
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/connectors/go.mod
@@ -744,6 +785,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh as2-partner
+        working-directory: .
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/as2-partner/go.mod
@@ -777,6 +820,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh as2-matrix
+        working-directory: .
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/as2-partner/go.mod
@@ -811,6 +856,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh chaos
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -832,6 +878,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh archive-s3
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -855,6 +902,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh sftp-isolation
       - name: A second partner tries to reach the first one's folder
         run: scripts/test-sftp-isolation.sh
 
@@ -871,6 +919,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh as2-e2e
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -896,6 +945,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh database
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -919,6 +969,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh compose
       - name: Start the stack with 3 workers and check it
         run: scripts/smoke-compose.sh
       # The images of the stack that are not services: PostgreSQL with pgmq, and the reverse proxy.
@@ -965,6 +1016,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: .github/scripts/keep-paths.sh observability
       - run: scripts/check-observability.sh
       # The overlay with compose.yaml, on the .env and folders that scripts/init-env.sh prepares.
       - name: Check compose.monitoring.yaml

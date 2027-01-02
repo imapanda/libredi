@@ -544,24 +544,47 @@ unpack() {
 # --- The signatures -------------------------------------------------------------------------------
 
 oidc_issuer=https://token.actions.githubusercontent.com
-signature_help="The output above says why: a network that does not reach ghcr.io or Sigstore (*.sigstore.dev), or something that is not ours (docs/install.md, \"Signatures\")"
+signature_help="The output above says why: a network that does not reach ghcr.io or Sigstore (*.sigstore.dev) from a container (a proxy on 127.0.0.1 is not reachable there), or something that is not ours (docs/install.md, \"Signatures\")"
 # The files to check: the only folder the container sees, readable by its user, in one that only you
 # can open.
 mkdir -m 755 "$work/signed"
 # Runs cosign, which needs no right: the images are public. What it writes on the standard error is
-# shown only when it fails, without control characters, as it may quote what a server answered.
+# shown only when it fails, without control characters, as it may quote what a server answered. The
+# proxy of this shell, which curl uses, is given to it: the daemon of Docker has settings of its own.
 cosign() {
-  docker run --rm --read-only --tmpfs /tmp --env HOME=/tmp --user 65532:65532 --cap-drop ALL \
+  docker run --env HTTPS_PROXY --env https_proxy --env NO_PROXY --env no_proxy --rm --read-only --tmpfs /tmp --env HOME=/tmp --user 65532:65532 --cap-drop ALL \
     --security-opt no-new-privileges --pids-limit 256 --volume "$work/signed:/signed:ro" \
     "$cosign_image" "$@" 2>"$work/cosign.log" ||
     { tr -cd '\n\t -~' <"$work/cosign.log" >&2; return 1; }
 }
 # Checks that the images to run were signed by the workflow that builds them, for this version (or on
 # main, for the images of a tag of main), and writes their digests to $work/digests, one setting of
-# .env for each: compose.images.yaml runs that very digest, so that a tag that moves after the check,
-# or later, changes nothing. With --skip-signatures, the settings are empty: the images run by tag.
+# .env for each, and LIBREDI_DIGESTS_OF, the version they are those of: compose.images.yaml runs that
+# very digest, so that a tag that moves after the check, or later, changes nothing. With --skip-signatures, the settings are empty: the images run by tag.
 check_images() {
   : >"$work/digests"
+  # The files of a release before 1.0.0-rc.2 name their images by tag only.
+  they_run="they run by digest"
+  if [ -f "$dir/compose.images.yaml" ] && ! grep -q 'LIBREDI_DIGEST_' "$dir/compose.images.yaml"; then
+    they_run="this release runs them by tag all the same"
+  fi
+  # A release that this installation already runs by digests: they were checked, and the tag of a
+  # release is signed once. So adding an option, or rebuilding a lost machine from its .env, does not
+  # need Sigstore, and --skip-signatures does not undo a check. LIBREDI_VERSION does not say whose
+  # they are: a person, or an install.sh from before the digests, can have changed it alone.
+  if [ -z "$images" ] && [ "$(env_get LIBREDI_DIGESTS_OF)" = "$image_tag" ]; then
+    for image in $release_images; do
+      setting=LIBREDI_DIGEST_$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')
+      env_get "$setting" | grep -qE '^@sha256:[0-9a-f]{64}$' || break
+      printf '%s=%s\n' "$setting" "$(env_get "$setting")" >>"$work/digests"
+    done
+    if [ "$(grep -c . "$work/digests")" -eq "$(printf '%s' "$release_images" | wc -w)" ]; then
+      printf 'LIBREDI_DIGESTS_OF=%s\n' "$image_tag" >>"$work/digests"
+      echo "    the images $image_tag were checked before: they run by the digests of .env"
+      return
+    fi
+    : >"$work/digests"
+  fi
   if [ -n "$dry" ] && [ -z "$skip_signatures" ]; then
     echo "    would check the signature of each image $image_tag, and run it by its digest"
     return
@@ -587,9 +610,11 @@ check_images() {
     printf 'LIBREDI_DIGEST_%s=%s\n' "$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')" "$digest" >>"$work/digests"
   done
   if [ -n "$skip_signatures" ]; then
+    echo "LIBREDI_DIGESTS_OF=" >>"$work/digests"
     echo "    the signatures of the images were NOT checked (--skip-signatures)"
   else
-    echo "    the images $image_tag are signed by $repository's images workflow: they run by digest"
+    printf 'LIBREDI_DIGESTS_OF=%s\n' "$image_tag" >>"$work/digests"
+    echo "    the images $image_tag are signed by $repository's images workflow: $they_run"
   fi
 }
 
@@ -816,7 +841,7 @@ compose() {
   fi
 }
 # Runs a command with the images of the new version: their digests too, once their signatures are
-# checked. The file holds the settings that check_images wrote, names and digests only.
+# checked. The file holds the settings that check_images wrote: names, digests, and the version.
 with_new_images() {
   (
     export LIBREDI_VERSION="$image_tag"

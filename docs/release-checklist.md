@@ -6,6 +6,10 @@ cannot be moved or deleted, and a published release cannot be changed, so the ch
 
 ## Before merging the release pull request
 
+- [ ] **The environment `release` has a required reviewer** (Settings, Environments), and the ruleset
+      *Protect release tags* restricts who creates a tag `v*`. Without them, whoever can push can
+      have a version signed: the workflows ask for an approval that nobody gives.
+      `gh api repos/imapanda/libredi/environments/release --jq .protection_rules` must not be empty.
 - [ ] **`main` is green**: the last run of CI on `main` passed, Compose acceptance test included
       (`scripts/smoke-compose.sh`: health, isolation, pgmq, a backup restored).
 - [ ] **No open security alert**: CodeQL, Dependabot and the image scan of the CI have nothing
@@ -17,7 +21,9 @@ cannot be moved or deleted, and a published release cannot be changed, so the ch
       following the upgrade policy
       (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
-      contract, no long lock.
+      contract, no long lock. And no number is free below the highest one, nor taken by a pull request
+      that is still open: once the release is out, an installation refuses a migration older than
+      the last one it applied.
 - [ ] **The mapping engine**: when the release changes `jsonata` in the catalog of
       `pnpm-workspace.yaml`, a promoted mapping version (frozen) may give another output on the
       new engine. Run `libredi recheck --api <url>` from the release candidate against an instance
@@ -60,8 +66,11 @@ whose files or images are missing:
    gh run list --workflow bundle.yml --limit 1 --json databaseId,headSha,createdAt,status
    ```
 
-   It is the run you just started (`createdAt`), and its `headSha` must be the commit of the release
-   pull request. If it is not, `main` moved: stop, and release the later commit in its turn.
+   It is the run you just started (`createdAt`), and its `headSha` is the commit to release. When it
+   is not that of the release pull request, `main` moved in between: the release then also holds what
+   was merged since (`git log --oneline <release pull request>..<headSha>`). Check that as you checked
+   the rest, and write it in the notes by hand: no changelog will have it, as the next one starts
+   after the tag.
 2. **Check them**: the signature of `SHA256SUMS`, the checksums and the attestations
    ([CI/CD](ci-cd.md#the-files-of-a-release)).
 
@@ -75,13 +84,15 @@ whose files or images are missing:
    (cd bundle && sha256sum --check SHA256SUMS)
    for file in bundle/libredi-X.Y.Z.tar.gz bundle/install.sh; do
      gh attestation verify "$file" --repo imapanda/libredi \
-       --signer-workflow imapanda/libredi/.github/workflows/bundle.yml --source-digest <headSha>
+       --signer-workflow imapanda/libredi/.github/workflows/bundle.yml \
+       --source-ref refs/heads/main --source-digest <headSha>
    done
    ```
 
-3. **Tag that commit.** This starts `images.yml`, which builds, tests, signs and publishes the eight
-   images under `X.Y.Z` (and, when it is not a pre-release, `X.Y`, `X` and `latest`). If the tag is
-   already there, somebody else made it: do not go on before you know why.
+3. **Tag that commit.** This starts `images.yml`, which builds and tests the eight images, waits for
+   your approval in the environment `release`, then signs and publishes them under `X.Y.Z` (and, when
+   it is not a pre-release, `X.Y`, `X` and `latest`, unless they have a later version). If the tag is
+   already there, somebody else made it: do not go on, nor approve its run, before you know why.
 
    ```bash
    gh api repos/imapanda/libredi/git/refs -f ref=refs/tags/vX.Y.Z -f sha=<headSha>
@@ -98,8 +109,10 @@ whose files or images are missing:
    done
    ```
 
-   If the run fails for a passing reason, run its failed jobs again. If it cannot pass, do not
-   publish: the tag stays, unused. Do step 6, and the fix is the next version.
+   If the run fails for a passing reason, run its failed jobs again. When you approve more than 7 days
+   after the build, run all the jobs again: the digests it passes on are kept that long. If it cannot
+   pass, do not publish: the tag stays, unused. Do step 6, and the fix is the next version, to prepare
+   at once: until it is out, the guides on `main` name one that nobody can install.
 5. **Publish**, with the notes of the changelog. `--prerelease` is for `-rc.N` only: without it, a
    candidate becomes the latest release, the one that `install.sh` takes without `--version`.
 

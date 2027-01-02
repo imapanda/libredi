@@ -10,7 +10,8 @@
 #   .github/scripts/build-image.sh <image> push <repository>
 #       builds it again, from the cache of the tested build, with an SBOM and a provenance
 #       attestation, pushes it to <repository> by digest only (no tag), and prints the digest. The
-#       SBOM is written by the scanner that .github/build-tools/Dockerfile pins.
+#       SBOM is written by the scanner that .github/build-tools/Dockerfile pins. Every file of the
+#       image has the time of the commit at most, so that two builds of it can be compared.
 #
 # <image> is api, worker, translator, mcp, web, connectors, postgres or proxy. The builder must use
 # the docker-container driver (docker/setup-buildx-action): it keeps the cache between the two
@@ -68,9 +69,12 @@ case "$mode" in
     [ -n "$scanner" ] || { echo "build-image: no SBOM scanner in .github/build-tools/Dockerfile" >&2; exit 1; }
     metadata=$(mktemp)
     trap 'rm -f "$metadata"' EXIT
+    # The time of the commit, for the files the build wrote and the date of the image.
+    SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct)
+    export SOURCE_DATE_EPOCH
     # mode=max records the build arguments and every step; there is no secret in either.
     docker buildx build --provenance=mode=max --attest "type=sbom,generator=$scanner" \
-      --output "type=image,name=$repository,push-by-digest=true,name-canonical=true,push=true" \
+      --output "type=image,name=$repository,push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true" \
       --metadata-file "$metadata" --file "$file" "$context" >&2
     digest=$(jq -r '."containerimage.digest" // empty' "$metadata")
     case "$digest" in

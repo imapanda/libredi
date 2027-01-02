@@ -34,9 +34,10 @@ LABEL org.opencontainers.image.title="libredi-web" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 # The image of Node.js lags behind Alpine's security fixes (OpenSSL, zlib...): take them now. The
-# service runs `node` and nothing else, so npm, whose bundled packages the scans flag, goes.
+# service runs `node` and nothing else, so npm, whose bundled packages the scans flag, goes. So does
+# the log of apk, which holds the time of the build: two builds of a commit give the same image.
 RUN apk upgrade --no-cache && \
-    rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
+    rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /var/log/apk.log
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/web/dist-server/main.js /repo/services/web/dist-server/main.js.map ./

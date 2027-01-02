@@ -139,9 +139,10 @@ on `alerts.test.yml` and `backups.test.yml` (each alert fires on what it is for)
 writes as recording rules of a file of its own: the syntax, the PromQL of every alert and every
 panel, the templates of the annotations, and when the alerts fire. With `amtool`, it checks the
 example configuration of Alertmanager and its routes, and it runs Alertmanager on the incidents of
-`incidents.test`, to check that each tells an operator of its cause only. It downloads promtool from
-the release of Prometheus, at a pinned version and checksum, and needs no Docker. CI runs it when
-`infra/observability` or the script changes.
+`incidents.test`, to check that each tells an operator of its cause only. The programs are those of
+the images of Prometheus and Alertmanager that `compose.monitoring.yaml` pins, copied out of them, so
+it needs Docker. CI runs it when `infra/observability`, the script or `compose.monitoring.yaml`
+changes.
 
 `packages/contracts/src/observability-metrics.test.ts`, in `pnpm verify`, checks that every metric
 an alert reads is exported: registered by a service, by a file of a package that a service uses,

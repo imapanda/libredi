@@ -615,7 +615,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
 
   it("wants every published image to run by the digest whose signature install.sh checked", () => {
     const images = ["API", "CONNECTORS", "MCP", "POSTGRES", "PROXY", "TRANSLATOR", "WEB", "WORKER"];
-    const withDigests = (names: string[]) => {
+    const withDigests = (names: string[], of = "1.2.3") => {
       const digests = names.map((name) => `LIBREDI_DIGEST_${name}=@sha256:${"0".repeat(64)}`);
       writeFileSync(
         join(install, ".env"),
@@ -623,6 +623,8 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
           "LIBREDI_SEAL_PUBLIC_KEY=p",
           "LIBREDI_SEAL_PRIVATE_KEYS=k",
           "COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml",
+          "LIBREDI_VERSION=1.2.3",
+          `LIBREDI_DIGESTS_OF=${of}`,
           ...digests,
           "",
         ].join("\n"),
@@ -636,6 +638,10 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     // Installed with --skip-signatures, or by an install.sh that did not check them.
     expect(problems(withDigests(images.filter((name) => name !== "WEB")).out)).toEqual([
       "images that run by their tag, whose signatures install.sh did not check: web (run install.sh again, without --skip-signatures: docs/install.md#signatures)",
+    ]);
+    // LIBREDI_VERSION changed by hand: the digests decide, and they are those of another version.
+    expect(problems(withDigests(images, "1.2.2").out)).toEqual([
+      "the images that run are those of 1.2.2, and .env says 1.2.3: change versions with install.sh --upgrade (docs/upgrades.md)",
     ]);
   });
 

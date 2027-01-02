@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -764,7 +765,7 @@ describe("scripts/install.sh", () => {
       const cosign = result.calls.find((call) => call.includes(" verify-blob "));
       // In a container of the pinned image that can change nothing here.
       expect(cosign).toMatch(
-        /^docker run --rm --read-only .*--cap-drop ALL .*\/signed:ro ghcr\.io\/sigstore\/cosign\/cosign:v[\d.]+@sha256:[0-9a-f]{64} verify-blob /,
+        /^docker run .*--rm --read-only .*--cap-drop ALL .*\/signed:ro ghcr\.io\/sigstore\/cosign\/cosign:v[\d.]+@sha256:[0-9a-f]{64} verify-blob /,
       );
       expect(cosign).toContain(
         "--certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main",
@@ -950,15 +951,79 @@ describe("scripts/install.sh", () => {
       ).toHaveLength(9);
     });
 
+    it("keeps the digests it checked when the same release is installed again", () => {
+      const dir = join(folder, "again");
+      const args = ["--source", source, "--version", "v1.2.3", "--dir", dir];
+      install(args);
+      // Sigstore out of reach, or --skip-signatures: what was checked stays checked.
+      for (const more of [[], ["--skip-signatures"]]) {
+        const again = install([...args, ...more], { STUB_UNSIGNED: "api" });
+        expect(again.out).toContain("the images 1.2.3 were checked before");
+        expect(again.calls.filter((call) => call.includes("cosign"))).toEqual([]);
+        expect(again.calls).toContain(`.env at the pull: LIBREDI_DIGEST_API=${digest("api")}`);
+      }
+      // One digest lost: they are all checked again.
+      const text = readFileSync(join(dir, ".env"), "utf8");
+      writeFileSync(join(dir, ".env"), text.replace(digest("web"), ""));
+      const repaired = install(args);
+      expect(repaired.calls.filter((call) => call.includes(" verify "))).toHaveLength(8);
+      expect(env(dir)[setting("web")]).toBe(digest("web"));
+    });
+
+    it("checks the images again when the digests of .env are those of another version", () => {
+      const dir = join(folder, "by-hand");
+      const args = ["--source", source, "--dir", dir];
+      install([...args, "--version", "v1.2.3"]);
+      expect(env(dir)).toMatchObject({ LIBREDI_VERSION: "1.2.3", LIBREDI_DIGESTS_OF: "1.2.3" });
+      // The version changed by hand, or by an install.sh that knows no digests: then the command
+      // that puts it right, which must not take the digests of 1.2.3 for those of 1.2.4.
+      const text = readFileSync(join(dir, ".env"), "utf8");
+      writeFileSync(
+        join(dir, ".env"),
+        text
+          .replace("LIBREDI_VERSION=1.2.3", "LIBREDI_VERSION=1.2.4")
+          .replaceAll(/^(LIBREDI_DIGEST_\w+=@sha256:).*$/gm, `$1${"1".repeat(64)}`),
+      );
+      const upgrade = [...args, "--version", "v1.2.4", "--upgrade", "--backup-plaintext"];
+      const refused = install(upgrade, { STUB_UNSIGNED: "api" });
+      expect(refused.status).not.toBe(0);
+      expect(refused.out).not.toContain("were checked before");
+      const upgraded = install(upgrade);
+      expect(upgraded.calls.filter((call) => call.includes(" verify "))).toHaveLength(8);
+      expect(env(dir)).toMatchObject({
+        LIBREDI_VERSION: "1.2.4",
+        LIBREDI_DIGESTS_OF: "1.2.4",
+        LIBREDI_DIGEST_API: digest("api"),
+      });
+    });
+
+    it("gives cosign the proxy of the shell, and says when a release runs by tag", () => {
+      const old = join(folder, "old-source");
+      cpSync(source, old, { recursive: true });
+      const overlay = `services: { api: { image: libredi-api:\${LIBREDI_VERSION} } }\n`;
+      writeFileSync(join(old, "compose.images.yaml"), overlay);
+      const result = install([
+        "--source",
+        old,
+        "--version",
+        "v1.0.0",
+        "--dir",
+        join(folder, "old"),
+      ]);
+      expect(result.out).toContain("images workflow: this release runs them by tag all the same");
+      const check = result.calls.find((call) => call.includes(" verify "));
+      expect(check).toContain("docker run --env HTTPS_PROXY --env https_proxy --env NO_PROXY");
+    });
+
     it("runs them by tag with --skip-signatures, without the digests of before", () => {
       const dir = join(folder, "skipped");
-      install(["--source", source, "--version", "v1.2.3", "--dir", dir]);
+      install(["--source", source, "--images", "edge", "--dir", dir]);
       expect(env(dir)[setting("api")]).toBe(digest("api"));
       const result = install([
         "--source",
         source,
-        "--version",
-        "v1.2.3",
+        "--images",
+        "edge",
         "--dir",
         dir,
         "--skip-signatures",

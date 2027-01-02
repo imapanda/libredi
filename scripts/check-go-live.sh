@@ -640,7 +640,9 @@ for image in API CONNECTORS MCP POSTGRES PROXY TRANSLATOR WEB WORKER; do
 done
 case ":$(setting COMPOSE_FILE):" in
   *:compose.images.yaml:*)
-    if [ -z "$unchecked" ]; then
+    if [ -z "$unchecked" ] && [ "$(setting LIBREDI_DIGESTS_OF)" != "$(setting LIBREDI_VERSION)" ]; then
+      problem "the images that run are those of $(setting LIBREDI_DIGESTS_OF | clean), and .env says $(setting LIBREDI_VERSION | clean): change versions with install.sh --upgrade (docs/upgrades.md)"
+    elif [ -z "$unchecked" ]; then
       ok "the images run by the digests whose signatures install.sh checked"
     else
       problem "images that run by their tag, whose signatures install.sh did not check:$(echo "$unchecked" | tr '[:upper:]' '[:lower:]') (run install.sh again, without --skip-signatures: docs/install.md#signatures)"

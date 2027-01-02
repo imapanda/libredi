@@ -69,15 +69,20 @@ script downloads and checks against it before it uses a file of it.
 
 ### Signatures
 
-The script also checks **who made** what it runs, and installs nothing when a check fails:
+**From 1.0.0-rc.2 on**, the script also checks **who made** what it runs, and installs nothing when
+a check fails. The script of 1.0.0-rc.1 does not: it checks the signature of `SHA256SUMS` only where
+cosign is installed, and never that of an image, so check those by hand
+([CI/CD](ci-cd.md#verifying-an-image)). What is checked:
 
 - `SHA256SUMS`, signed by the workflow that builds the releases of this repository (`bundle.yml`);
 - each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
   version. The tag of an image can move; its digest cannot: the script writes the digests it checked
-  to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
-  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first. Nor
-  export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
-  `docker compose` that you type takes them before those of `.env`.
+  to `.env` (`LIBREDI_DIGEST_API` and the others, and the version they are those of,
+  `LIBREDI_DIGESTS_OF`), and every `docker compose` in the folder runs them. So never change
+  `LIBREDI_VERSION` by hand: it changes the name and not the images. `--upgrade` checks the new images
+  first. Nor export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
+  `docker compose` that you type takes them before those of `.env`. Running the script again for the
+  same release keeps the digests it checked.
 
 It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
 pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.

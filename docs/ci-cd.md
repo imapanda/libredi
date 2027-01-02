@@ -63,10 +63,24 @@ flowchart LR
   severity or higher. Its one exception, three advisories of `go-jose` v3 inside the proxy with
   no fixed version, is justified in `ci.yml` and in the
   [development guide](development.md#the-reverse-proxy-image).
+- **Workspace**: [Biome](https://biomejs.dev/) over the whole repository, `scripts/check-pins.sh`
+  ([versions to bump together](development.md#versions-to-bump-together)), then typecheck and tests
+  of the shared packages, including the checks of the files in `contracts/`, of the Compose files,
+  the scripts and the runbook, of the examples against the sample corpus, and the tokenizer tests
+  against `samples/`. Among them, 400 seeds of the [simulation](../packages/simulation/README.md) of
+  the message pipeline, always the same ones, so that a pull request fails for its own change only.
+  Other seeds are for a longer run, by hand
+  (`node packages/simulation/src/main.ts --from 1000000 --runs 1000000 --seconds 3600`); a nightly one
+  would start from the number of its run, file what it finds, and is not enabled. This job runs on
+  every pull request too: its tests read nearly the whole tree.
 - **Changes** decides which of the jobs below have something to check, from the files of the
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
-  `CI result`, and the required check would block the merge. A manual run checks everything.
+  `CI result`, and the required check would block the merge. A manual run checks everything. See
+  [Path filters](#path-filters). On a pull request that adds a migration, it also fails when
+  another open pull request, draft or not, gives the same number to another file
+  ([`check-migration-numbers.sh`](../.github/scripts/check-migration-numbers.sh)): one of the two
+  takes the next free one.
 - **Fuzzing** (EDIFACT and X12 engines): property-based fuzzing of the tokenizer, parser, serializer,
   validator and CONTRL, 20,000 seeded runs of each property, when an engine changes. A manual run
   takes a `fuzz-seed` and `fuzz-runs`. See [Performance](performance.md#fuzzing).
@@ -76,20 +90,9 @@ flowchart LR
   time, one of 20 % about every other time) or a memory grows by more than 25 %, or when the pull
   request no longer has a metric the base has; the table goes to the summary of the run. See
   [Performance](performance.md#the-gate).
-- **Workspace**: [Biome](https://biomejs.dev/) over the whole repository, `scripts/check-pins.sh`
-  (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
-  typecheck and tests of the shared packages, including the checks of the files in
-  `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
-  `samples/`. Among them, 400 seeds of the
-  [simulation](../packages/simulation/README.md) of the message pipeline, always the same ones,
-  so that a pull request fails for its own change only. Other seeds are for a longer run, by hand
-  (`node packages/simulation/src/main.ts --from 1000000 --runs 1000000 --seconds 3600`); a nightly
-  one would start from the number of its run, file what it finds, and is not enabled. It also
-  runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read them, to check
-  how the containers run and that pages such as the runbook, the [permissions](permissions.md)
-  and the limits of the [threat model](threat-model.md) say what the code does.
-- **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
-  service or a shared package changed. Typecheck, tests, build, then
+- **Service (api, worker, translator, mcp, web)**: one job per TypeScript service, run when the
+  service, a package it is built or tested with, or a file its tests read changed. Typecheck,
+  tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
   its health check, check that it is not root and that `SIGTERM` stops it with exit code 0, then
   `scripts/scan-image.sh` on that same image (see "Image scan" below).
@@ -103,19 +106,38 @@ flowchart LR
   no service publishes a host port, that the proxy routes work, that the translator cannot
   reach PostgreSQL and that a message goes through a pgmq queue. It also scans the two images
   of the stack that are not services: PostgreSQL, and the reverse proxy.
-- **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
-  scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
-  checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
+- **Observability (promtool, amtool, compose)**: `scripts/check-observability.sh` checks the alert
+  rules and the scrape configuration of `infra/observability` with promtool, and the example
+  configuration of Alertmanager with amtool, in the images that `compose.monitoring.yaml` pins,
+  when they or those images change. See [Health dashboards](health-dashboards.md#checks).
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
+
+### Path filters
+
+A job with a filter runs only when a file of its filter changes, so its tests must read no other
+file: otherwise a change of that file merges green and breaks `main`, where the next pull request
+meets it ([#619](https://github.com/imapanda/libredi/pull/619) bumped the images of two Compose files,
+and neither the contract tests nor the console's, which read them, had run).
+
+So each of these jobs begins with [`keep-paths.sh`](../.github/scripts/keep-paths.sh), which takes
+out of its checkout every file that its filter does not name. A test, a build or an image that needs
+another one fails at once, in the pull request that adds the need: **name the file in the filter**,
+in the job `changes` of `ci.yml`. A test that passes when its file is absent still passes: compare
+with something that must be there. **Changes** also checks that every pattern matches a file, and that
+every job which waits for a filter keeps to it.
+
+The `paths` of the other workflows (`images.yml`, `install.yml`, `e2e.yml`, `upgrade.yml`) are chosen
+by what is worth their minutes, not by all that they read: these build every image, and run every
+week or night too.
 
 ### End to end
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
 by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
-suite itself, the backup scripts or the restore drill. It is not required to merge: it builds every
-image and runs the whole chain with fictitious data, about fifteen minutes, too long for each pull
-request.
+scripts of the chain (`e2e/`), the backup scripts or the restore drill. It is not required to merge:
+it builds every image and runs the whole chain with fictitious data, about fifteen minutes, too long
+for each pull request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
@@ -155,13 +177,13 @@ only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
 ### Upgrade drill
 
 [`upgrade.yml`](../.github/workflows/upgrade.yml) runs
-[`scripts/upgrade-drill.sh`](../scripts/upgrade-drill.sh) every week, by hand (with **from**, a
-tag or a commit), and on a pull request that adds a migration. The previous release (the latest
-`v*` tag, or `6175c0b` until there is one) runs its own end-to-end test, a job waits in a queue,
-and the commit's stack starts on the same volumes and archive, after a backup. The messages and
-archive files of before must be unchanged, every migration applied, and the job that waited
-delivered ([upgrades](upgrades.md#the-upgrade-drill)). About twenty minutes: two versions are
-built.
+[`scripts/upgrade-drill.sh`](../scripts/upgrade-drill.sh) every week, by hand (with **from**, a tag
+or a commit), and on a pull request that adds a migration or changes a pre-upgrade check. The
+previous release (the latest `v*` tag, or `6175c0b` until there is one) runs its own end-to-end
+test, a job waits in a queue, and the commit's stack starts on the same volumes and archive, after a
+backup. The messages and archive files of before must be unchanged, every migration applied, and the
+job that waited delivered ([upgrades](upgrades.md#the-upgrade-drill)). About twenty minutes: two
+versions are built.
 
 ### Container images
 
@@ -190,7 +212,12 @@ required check: `ci.yml` keeps testing the amd64 image of what a pull request to
 On a push to `main` (except one that changes only documentation) and on a tag `v*`, the same jobs
 then publish what they have just tested to GitHub Container Registry, with the `GITHUB_TOKEN` of the
 run and no other secret. A **preflight** job runs first: it refuses a tag that is not a semantic
-version, and a tag whose commit is not on `main`, before anything is built.
+version, and a tag whose commit is not on `main`, before anything is built. The images of a tag then
+wait for a maintainer in the environment `release`, as the [files of the
+release](#the-files-of-a-release) do. Two settings go together there: required reviewers for that
+environment, without whom the job passes at once, and a limit on who creates a tag `v*`, since a tag
+runs the workflow of its own commit ([repository protection](#repository-protection)). The images of
+`main` do not wait.
 
 | Image                                  | From                                 |
 | -------------------------------------- | ------------------------------------ |
@@ -234,6 +261,12 @@ one by tag) and the scanner that writes the SBOM. Their versions, and that of th
 is never built: Dependabot updates it with the base images. `scripts/check-pins.sh` fails when a
 Dockerfile, `images.yml` or `install.sh` uses anything else.
 
+**Two builds of a commit give the same image**, as long as Alpine has not published new packages in
+between: the files of an image have the time of the commit at most (`SOURCE_DATE_EPOCH`,
+`rewrite-timestamp`), and nothing in it records when it was built. So anyone can rebuild a release
+and compare the images. What changes between two days is `apk upgrade`, which takes the security
+fixes of the day, on purpose.
+
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
 
@@ -246,9 +279,10 @@ The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested b
 Any other tag is refused, so nothing is published under a name nobody chose. A running publication
 is never cancelled; GitHub keeps one run waiting behind it and replaces it with a newer one, so runs
 publish in the order of the commits and `edge` ends on the last one. A fork publishes nothing
-(`github.repository` is checked). `latest`, `X` and `X.Y` follow the last tag pushed: tag a fix of an
-older line only once a newer release exists in the same line, never after a newer major or minor
-version (before 1.0 there is one line, so this cannot happen).
+(`github.repository` is checked). `latest`, `X` and `X.Y` never go back:
+one that already has a later version keeps it, so the run of an earlier release can be started again,
+and an older line can be fixed after a newer one. Starting again an old run of `main` does move `edge`
+back, until the next push.
 
 #### Verifying an image
 
@@ -317,7 +351,7 @@ and the folders it refuses.
 
 A release carries the files that [`scripts/install.sh`](../scripts/install.sh) downloads, made
 and signed by [`bundle.yml`](../.github/workflows/bundle.yml) with
-[`bundle.sh`](../.github/scripts/bundle.sh):
+[`bundle.sh`](../.github/scripts/bundle.sh), which **Workspace** tests on every pull request:
 
 | File | What it is |
 | --- | --- |
@@ -436,10 +470,12 @@ and the differences accepted with their reasons).
 
 ### Adding a job
 
-Add the job to `ci.yml` and list it in the `needs` of `ci-result`. Branch protection only
-requires `CI result`, so the ruleset does not change. For a new service, see "One image per
-service" in the [development guide](development.md), and add its image to the matrices of
-`images.yml` and `image-scan.yml` and to `build-image.sh`. Still to come: per-service benchmarks.
+Add the job to `ci.yml` and list it in the `needs` of `ci-result`. If it runs only for some files,
+give it a filter in `changes` and `keep-paths.sh` as its first step ([path filters](#path-filters)).
+Branch protection only requires `CI result`, so the ruleset does not change. For a new service, see
+"One image per service" in the [development guide](development.md), and add its image to the
+matrices of `images.yml` and `image-scan.yml` and to `build-image.sh`. Still to come: per-service
+benchmarks.
 
 ## Conventions enforced by the workflows
 
@@ -467,8 +503,9 @@ Ruleset **Protect main** (default branch):
 - required CodeQL results: no new alert of high or critical severity;
 - signed commits, linear history, no force push, no deletion; nobody can bypass these rules.
 
-Ruleset **Protect release tags** (`v*`): tags cannot be moved or deleted. Releases are also
-immutable once published.
+Ruleset **Protect release tags** (`v*`): tags cannot be moved or deleted, and creating one is to be
+restricted too, before the next release ([checklist](release-checklist.md)). Releases are also immutable
+once published.
 
 Repository settings: secret scanning with push protection, Dependabot alerts and security
 updates, private vulnerability reporting, read-only `GITHUB_TOKEN` by default, SHA pinning

@@ -13,7 +13,9 @@
 #       that BuildKit attached to it.
 #   .github/scripts/publish-image.sh tags <repository> <digest of the index>
 #       points the other tags (edge; X.Y, X and latest) to that index, once it is signed and
-#       attested, and checks that each of them is that very index.
+#       attested, and checks that each of them is that very index. A tag X.Y, X or latest that
+#       already has a newer version keeps it: a run of an earlier release, started again, or a fix of
+#       an older line, does not take users back.
 #
 # Needs docker (with Buildx) and jq. GitHub Container Registry does not always serve a manifest
 # right after it was pushed (#463): every call to the registry is tried again, PUBLISH_TRIES times
@@ -95,6 +97,23 @@ points_to() { read_raw "$1" && [ "$(read_digest)" = "$2" ]; }
 tags=$("$here/image-tags.sh")
 first=$(printf '%s\n' "$tags" | head -n 1)
 
+# Whether a tag already points to a later release than the one published now (X.Y.Z), as the
+# annotation of its index says. A tag that is still not found after every try does not exist yet, and
+# holds nothing (the registry can answer so once for a tag that is there, #463); any other failure to
+# read it stops the run, rather than move it blindly.
+holds_newer() {
+  case "$first" in *[!0-9.]*) return 1 ;; esac
+  if ! retry read_raw "$repository:$1" 2>"$work/error"; then
+    cat "$work/error" >&2
+    # The last answer: the line of `retry` that counts the tries comes after it.
+    if tail -n 2 "$work/error" | grep -qi 'not found'; then return 1; fi
+    exit 1
+  fi
+  held=$(jq -r '.annotations["org.opencontainers.image.version"] // ""' "$work/manifest") || exit 1
+  case "$held" in "" | *[!0-9.]*) return 1 ;; esac
+  [ "$held" != "$first" ] && [ "$(printf '%s\n%s\n' "$held" "$first" | sort -V | tail -n 1)" = "$held" ]
+}
+
 case "$mode" in
   index)
     digests=$3
@@ -157,7 +176,13 @@ case "$mode" in
       echo "publish-image: $repository:$first is no longer $digest" >&2
       exit 1
     fi
+    moved=""
     for tag in $tags; do
+      if [ "$tag" != "$first" ] && holds_newer "$tag"; then
+        echo "$repository:$tag stays on $held, which is newer than $first" | tee -a "$summary"
+        continue
+      fi
+      moved="$moved $tag"
       [ "$tag" != "$first" ] || continue
       retry registry create --tag "$repository:$tag" "$repository@$digest"
       if ! retry points_to "$repository:$tag" "$digest"; then
@@ -170,10 +195,10 @@ case "$mode" in
       echo
       echo "Digest \`$digest\`, signed and attested, tags:"
       echo
-      for tag in $tags; do echo "- \`$repository:$tag\`"; done
+      for tag in $moved; do echo "- \`$repository:$tag\`"; done
       echo
     } >> "$summary"
-    echo "$repository@$digest: $(printf '%s' "$tags" | tr '\n' ' ')"
+    echo "$repository@$digest:$moved"
     ;;
   *) usage ;;
 esac

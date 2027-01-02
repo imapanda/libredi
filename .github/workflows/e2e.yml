@@ -3,8 +3,9 @@
 # A second job, on a stack of its own, puts a partner in place through the MCP server alone
 # (e2e/assistant.sh).
 # Not required to merge: it builds every image and runs the whole chain, about fifteen minutes, so
-# it runs on a pull request only when the suite itself, the backup scripts or the drill change (the
-# minutes of the CI are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
+# it runs on a pull request only when the scripts of the chain, the backup scripts or the drill
+# change (the minutes of the CI are limited). Its report goes to the summary of the job. See
+# docs/ci-cd.md.
 name: E2E
 
 on:
@@ -23,8 +24,9 @@ on:
     paths:
       - ".github/workflows/e2e.yml"
       - "e2e/**"
-      - "scripts/e2e-compose.sh"
       - "scripts/backup.sh"
+      - "scripts/e2e-compose.sh"
+      - "scripts/init-env.sh"
       - "scripts/restore.sh"
       - "scripts/verify-backup.sh"
       - "scripts/check-archive.sh"

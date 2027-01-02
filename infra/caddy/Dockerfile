@@ -21,7 +21,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # CA certificates for the authority (ACME) and for the services behind it, mailcap for the types of
 # files, libcap for setcap below. Upgraded first: the base image is older than the fixes.
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates libcap mailcap
+# The log of apk goes: it holds the time of the build.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates libcap mailcap && \
+    rm -f /var/log/apk.log
 COPY --from=build /out/caddy /usr/bin/caddy
 # compose.yaml runs both proxies without any capability: ports 80 and 443 are opened through
 # net.ipv4.ip_unprivileged_port_start, a setting of their own network namespace. The file

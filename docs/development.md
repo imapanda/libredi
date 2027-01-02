@@ -263,7 +263,7 @@ against the partner's identifiers. So (#480):
 | `scripts/test-restore.sh` | Restore and verify backups that are cut, forged, incomplete or encrypted for someone else, with the real PostgreSQL, age and ssh-keygen: each is refused with nothing changed, then a good one restores (needs `docker`, `ssh-keygen`): see [Backup and restore](backup.md#restore). |
 | `pnpm --filter @libredi/web dev` | Run the console with Vite; it forwards `/api` to `API_URL` (default `http://127.0.0.1:8080`, the api run as above with `PORT=8080`). Sign in with an API token. |
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
-| `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
+| `scripts/check-pins.sh` | Check that the versions pinned in several files agree ([versions to bump together](#versions-to-bump-together)). |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
 | `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
@@ -298,7 +298,7 @@ against the partner's identifiers. So (#480):
 | `.github/scripts/build-image.sh`, `publish-image.sh`, `image-tags.sh` | How `images.yml` builds, tags and publishes the images to GitHub Container Registry ([CI/CD](ci-cd.md#publishing)); `test-image-tags.sh` tests the tags, `test-publish-image.sh` the publication against a registry that answers late. |
 | `.github/scripts/bundle.sh vX.Y.Z <folder>` | The files of a release that `install.sh` downloads, and their `SHA256SUMS`, which `bundle.yml` signs ([CI/CD](ci-cd.md#the-files-of-a-release)). |
 | `scripts/probe.sh` | The synthetic probe: a fictitious order through the intake, the worker, the translator and the connectors of an installation, in the test environment, followed until it is delivered; for cron and node_exporter ([monitoring](monitoring.md#the-synthetic-probe)). |
-| `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, and the example configuration of Alertmanager with `amtool`, which it downloads at pinned versions; nothing is started ([Health dashboards](health-dashboards.md), [monitoring](monitoring.md)). |
+| `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, and the example configuration of Alertmanager with `amtool`, and run it on the incidents of `incidents.test`; the programs are those of the images that `compose.monitoring.yaml` pins ([Health dashboards](health-dashboards.md), [monitoring](monitoring.md)). |
 | `scripts/restart-drill.sh` | The restart drill: two replicas of the api and two of the worker, on a real PostgreSQL (needs `docker`), restarted one after the other while files come in; fails if a file is lost, recorded or mapped twice, or its delivery asked twice, or if a service does not stop by itself ([stopping and starting](operations.md#stopping-and-starting)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
@@ -479,8 +479,11 @@ update, and remove the line when Caddy's go-jose is v4 only.
 | pnpm | `packageManager` and `engines.pnpm` in `package.json`, the `npm install` line of each TypeScript `Dockerfile`, `.devcontainer/devcontainer.json`, this page |
 | Go | `go.mod` of `services/connectors`, `tools/codegen`, `infra/caddy` and `tools/as2-partner`, the build `FROM` line of `services/connectors/Dockerfile`, `infra/caddy/Dockerfile` and `infra/postgres/Dockerfile` (which builds age), `.devcontainer/devcontainer.json`, this page |
 | Biome | the `catalog:` of `pnpm-workspace.yaml` and the `$schema` URL of `biome.json` |
+| Playwright | the `catalog:` of `pnpm-workspace.yaml` and the browser image of `e2e/console.sh` |
+| SFTPGo | `compose.yaml`, and what its licence asks to link for the version in use: `SFTPGO_VERSION` in `services/web/src/licences.ts` (and its test, `about.test.tsx`), `README.md`, `docs/sftp-gateway.md` |
 
-Dependabot proposes the Docker and npm updates and leaves the other places alone, so
-`scripts/check-pins.sh` runs in CI and fails when two of them disagree: change them in the
-same pull request. Dependabot's `ignore` rules keep `node`, `postgres` and `@types/node` on
-their current major: moving to a new Node.js LTS is a deliberate pull request.
+Dependabot proposes the Docker, Compose and npm updates and leaves the other places alone, so
+`scripts/check-pins.sh` runs in CI on every pull request and fails when two of them disagree: push
+the missing changes to Dependabot's branch, so that they land in the same pull request. Dependabot's
+`ignore` rules keep `node`, `postgres` and `@types/node` on their current major: moving to a new
+Node.js LTS is a deliberate pull request.
