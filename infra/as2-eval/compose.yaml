@@ -49,8 +49,8 @@ x-gateway: &gateway
   memswap_limit: 1536m
   environment: &settings
     # Short here: the partner that never sends its receipt, a message sent again. Longer than any
-    # station takes for 50 MB on a busy machine.
-    AS2_RECEIPT_WAIT_SECONDS: "100"
+    # station of the run takes for 50 MB on a busy machine (matrix.py).
+    AS2_RECEIPT_WAIT_SECONDS: "${BENCH_RECEIPT_WAIT:-100}"
     AS2_RESEND_SECONDS: "5"
   volumes:
     - ./run/config:/run/as2:ro

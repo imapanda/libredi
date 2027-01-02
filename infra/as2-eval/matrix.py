@@ -37,6 +37,10 @@ class Bench:
     def __init__(self, stations):
         self.stations = stations
         self.rows = []
+        # Seconds the gateway waits for a receipt: mendelson has taken 187 to read 50 MB on a busy machine.
+        # And how long we wait for an outcome, which comes up to two minutes after that.
+        self.receipt_wait = 300 if "mendelson" in stations else 100
+        self.patience = self.receipt_wait + 200
         table = subprocess.run(["sh", os.path.join(HERE, "scripts", "partnerships.sh"), "list"],
                                capture_output=True, text=True, check=True).stdout
         self.endpoints = {line.split()[1]: line.split()[0] for line in table.splitlines()}
@@ -46,7 +50,8 @@ class Bench:
         profiles = [x for s in self.stations for x in ("--profile", s)]
         run = subprocess.run(["docker", "compose", *profiles, *args], cwd=HERE, capture_output=True,
                              text=True, check=False, timeout=timeout,
-                             env={**os.environ, "BENCH_UID": str(os.getuid()), "BENCH_GID": str(os.getgid())})
+                             env={**os.environ, "BENCH_UID": str(os.getuid()), "BENCH_GID": str(os.getgid()),
+                                  "BENCH_RECEIPT_WAIT": str(self.receipt_wait)})
         if check and run.returncode != 0:
             sys.exit(f"docker compose {' '.join(args)} failed:\n{run.stdout}{run.stderr}")
         return run.stdout
@@ -180,7 +185,7 @@ def inbound(bench, group, station, service, variant, name, asynchronous=False, c
 def outbound(bench, group, station, service, variant, name, size=0):
     digest = new_file(name, size)
     began = time.time()
-    outcome = bench.wait_outcome(bench.hand_over(service, name), 300)
+    outcome = bench.wait_outcome(bench.hand_over(service, name), bench.patience)
     ms = round((time.time() - began) * 1000)
     got = received_by(bench, station, service).count(digest)
     ok = outcome.get("outcome") == "delivered" and got == 1
@@ -323,7 +328,7 @@ def receipts(bench):
     new_file("receipt.edi")
     deliveries = [bench.hand_over(partner, "receipt.edi") for partner, *_ in cases]
     with concurrent.futures.ThreadPoolExecutor(len(cases)) as pool:
-        outcomes = list(pool.map(lambda d: bench.wait_outcome(d, 260), deliveries))
+        outcomes = list(pool.map(lambda d: bench.wait_outcome(d, bench.patience), deliveries))
     answered = [json.loads(line) for line in bench.compose("exec", "-T", "tools", "cat", "/capture/receipts.log").splitlines()]
     reached = {(a["mode"], a.get("messageId")) for a in answered}
     for (partner, case, expected, word), delivery, outcome in zip(cases, deliveries, outcomes):
@@ -426,7 +431,7 @@ def many_at_once(bench):
     partners = (["gosync", "goasync", "gosyncz", "goasyncz"] if "go" in bench.stations else []) + ["r-good"]
     deliveries = [bench.hand_over(partners[n % len(partners)], name) for n, name in enumerate(names)]
     with concurrent.futures.ThreadPoolExecutor(10) as pool:
-        outcomes = [o.get("outcome") for o in pool.map(lambda d: bench.wait_outcome(d, 300), deliveries)]
+        outcomes = [o.get("outcome") for o in pool.map(lambda d: bench.wait_outcome(d, bench.patience), deliveries)]
     bench.record(group, "go, openssl", "ten files of 50 MB sent at once", "all delivered",
                  f"{outcomes.count('delivered')} delivered", outcomes.count("delivered") == 10)
     for name in names:
@@ -461,7 +466,7 @@ def nothing_lost(bench):
     taken = wait_for(lambda: "configuration 3 handed over" in bench.log(), 60, 2)
     waiting = len(os.listdir(os.path.join(EXCHANGE, "outbox", bench.endpoints["r-silent"])))
     with concurrent.futures.ThreadPoolExecutor(len(backlog)) as pool:
-        ended = list(pool.map(lambda d: bench.wait_outcome(d, 300), backlog))
+        ended = list(pool.map(lambda d: bench.wait_outcome(d, bench.patience), backlog))
     asked = sum(o.get("outcome") == "failed" and "timed out" in str(o.get("detail")) for o in ended)
     bench.record(group, "openssl", "a new configuration while files wait", "each waiting file is sent all the same",
                  f"{'taken' if taken else 'NOT taken'} while {waiting} waited, {asked} of 60 sent", taken and waiting > 5 and asked == 60)
