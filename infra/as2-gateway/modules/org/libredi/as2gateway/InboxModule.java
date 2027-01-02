@@ -27,9 +27,11 @@ import org.openas2.processor.storage.StorageModule;
  * {@code inbox/<endpoint>/<random>.data}, then what the message said of it in {@code <random>.json},
  * which is what the connectors look for. No name of the folder comes from the message: the endpoint is
  * an attribute of our side of the partnership. An error here refuses the message: the partner gets a
- * negative MDN and sends again.
+ * negative MDN and sends again. So does a content that Libredi would not record, empty or over
+ * {@code as2.max_file_bytes}: a receipt says that we have a file.
  */
 public class InboxModule extends BaseProcessorModule implements StorageModule {
+    private final long largest = Long.getLong("as2.max_file_bytes", 50L << 20);
     private Path folder;
 
     @Override
@@ -73,11 +75,16 @@ public class InboxModule extends BaseProcessorModule implements StorageModule {
                     throw new IOException(e);
                 }
             });
+            long size = Files.size(data);
+            if (size == 0 || size > largest) {
+                throw new IOException("The content has " + size + " bytes: nothing between 1 and " + largest
+                        + ", which Libredi records" + msg.getLogMsgID());
+            }
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("messageId", msg.getMessageID());
             fields.put("fileName", msg.getPayloadFilename());
             fields.put("contentType", msg.getContentType());
-            fields.put("size", Files.size(data));
+            fields.put("size", size);
             fields.put("sha256", HexFormat.of().formatHex(digest.digest()));
             fields.put("encrypted", message.isRxdMsgWasEncrypted());
             fields.put("signedWith", msg.getSenderX509Alias());

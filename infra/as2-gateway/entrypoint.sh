@@ -15,6 +15,7 @@ exchange=/var/lib/libredi/as2
 work=/tmp/as2
 home=/opt/openas2
 max_bytes=${AS2_MAX_BYTES:-73400320}
+max_file_bytes=${AS2_MAX_FILE_BYTES:-52428800}
 # AS2_SENDS=false: a replica that only receives. One replica sends, any number receive.
 sends=${AS2_SENDS:-true}
 
@@ -28,6 +29,7 @@ case $sends in
   *) stop "AS2_SENDS is true or false" ;;
 esac
 case $max_bytes in '' | *[!0-9]*) stop "AS2_MAX_BYTES is a number of bytes" ;; esac
+case $max_file_bytes in '' | *[!0-9]*) stop "AS2_MAX_FILE_BYTES is a number of bytes" ;; esac
 mkdir -p "$work"
 # The private keys are written there.
 [ "$(stat -f -c %T "$work")" = tmpfs ] || stop "$work is not in memory: mount a tmpfs on /tmp"
@@ -68,7 +70,7 @@ done &
 # the heap for itself.
 # Each thread keeps its buffers outside the heap, and there are three for a partner: none larger than 16 KiB.
 exec java -XX:+UseG1GC -Djdk.nio.maxCachedBufferSize=16384 -Xms32m "-Xmx${AS2_HEAP:-768m}" -XX:+ExitOnOutOfMemoryError \
-  "-Das2.max_bytes=$max_bytes" ${AS2_MIN_FREE_BYTES:+"-Das2.min_free_bytes=$AS2_MIN_FREE_BYTES"} \
+  "-Das2.max_bytes=$max_bytes" "-Das2.max_file_bytes=$max_file_bytes" ${AS2_MIN_FREE_BYTES:+"-Das2.min_free_bytes=$AS2_MIN_FREE_BYTES"} \
   "-Djdk.serialFilter=org.openas2.**;java.lang.*;java.util.*;java.net.*;maxdepth=20;!*" \
   -Dopenas2.config.file="$home/config/config.xml" -Dopenas2.properties.file="$work/openas2.properties" \
   -cp "$home/config:$home/modules:$home/lib/*" org.openas2.app.OpenAS2Server

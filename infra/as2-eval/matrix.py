@@ -257,6 +257,15 @@ def received_messages(bench):
         bench.record(group, "openssl", case, "taken" if taken else "refused, nothing stored",
                      f"{'taken' if stored else 'refused'}, {len(kept)} stored ({said})", ok, result.get("ms"))
 
+    for case, size in (("an empty file", 0), ("a file of 60 MB, which Libredi would not record", 60 * MB)):
+        digest = new_file("case-size.bin", size)
+        result = bench.json_line("tools", "as2send.py", "/files/case-size.bin", "--wait", "120")
+        said = result.get("disposition") or f"HTTP {result.get('http')}"
+        stored = len(bench.received("openssl", digest))
+        bench.record(group, "openssl", case, "refused, nothing stored", f"{stored} stored ({said})",
+                     not result["ok"] and "error" in said.lower() and stored == 0)
+    os.remove(os.path.join(FILES, "case-size.bin"))
+
     digest = new_file("case-twice.edi")
     twice = [bench.json_line("tools", "as2send.py", "/files/case-twice.edi", "--id", "<the-same-id@openssl.test>") for _ in "12"]
     stored = len(bench.received("openssl", digest))

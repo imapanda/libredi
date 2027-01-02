@@ -76,6 +76,8 @@ x-as2-gateway: &as2-gateway
   environment: &as2-settings
     # infra/as2-gateway/README.md, "Settings". The heap is ten times the largest message, and 64 MiB.
     AS2_MAX_BYTES: ${LIBREDI_AS2_MAX_BYTES:-73400320}
+    # What the api records of a partner (compose.yaml): more gets a negative receipt.
+    AS2_MAX_FILE_BYTES: ${LIBREDI_PARTNER_MAX_FILE_BYTES:-52428800}
     AS2_HEAP: ${LIBREDI_AS2_HEAP:-768m}
   volumes:
     - type: volume

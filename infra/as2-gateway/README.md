@@ -54,6 +54,7 @@ one writes is for its owner only, and the gateway renames the files it takes.
 | Variable | Default | |
 | --- | --- | --- |
 | `AS2_MAX_BYTES` | 73400320 | The largest request, and the largest content once expanded: 70 MiB, room for 50 MiB in base64 |
+| `AS2_MAX_FILE_BYTES` | 52428800 | The largest file Libredi records: 50 MiB. A larger one, or an empty one, gets a negative receipt, as the partner must not hold the proof of a file we do not have |
 | `AS2_HEAP` | `768m` | At least 64 MiB and ten times `AS2_MAX_BYTES`: a content takes up to six times its size when it is received and four when it is sent, and each direction has its part. The gateway does not start with less |
 | `AS2_MIN_FREE_BYTES` | four times `AS2_MAX_BYTES` | With less than this free on the disk, requests get HTTP 503: the partner sends again later |
 | `AS2_RECEIPT_WAIT_SECONDS` | 3600 | How long an asynchronous receipt is waited for |

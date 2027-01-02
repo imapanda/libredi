@@ -94,6 +94,21 @@ describe("compose.as2.yaml", () => {
     );
   });
 
+  it("gives a receipt for no file that the api would refuse for its size", () => {
+    // One variable for both, and the same default: a partner never holds the proof of a file we lack.
+    const limits = read("services/api/src/messages/partner-limits.ts");
+    expect(limits).toMatch(/maxFileBytes: 50 \* 1024 \* 1024/);
+    expect(gateway.environment?.["AS2_MAX_FILE_BYTES"]).toBe(
+      `\${LIBREDI_PARTNER_MAX_FILE_BYTES:-${50 * 1024 * 1024}}`,
+    );
+    expect(base.services["api"]?.environment?.["LIBREDI_PARTNER_MAX_FILE_BYTES"]).toContain(
+      "LIBREDI_PARTNER_MAX_FILE_BYTES",
+    );
+    expect(read("infra/as2-gateway/README.md")).toContain(
+      `| \`AS2_MAX_FILE_BYTES\` | ${50 * 1024 * 1024} |`,
+    );
+  });
+
   it("gives the gateway no way out", () => {
     expect(overlay.networks["as2"]?.internal).toBe(true);
     for (const [, service] of added) expect(Object.keys(service.networks ?? {})).toEqual(["as2"]);
