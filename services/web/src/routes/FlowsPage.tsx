@@ -92,10 +92,7 @@ export function FlowsPage() {
                     ))}
                   </ol>
                 </td>
-                <td>
-                  {t(`flows.validation.${flow.validation}`)},{" "}
-                  {t(`flows.acknowledgement.${flow.acknowledgement}`)}
-                </td>
+                <td>{t(`flows.acknowledgement.${flow.acknowledgement}`)}</td>
                 {editable && (
                   <td>
                     <Link
@@ -144,7 +141,6 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
     messageType: "ORDERS",
     messageVersion: "D96A",
     associationCode: "",
-    validation: "strict" as NonNullable<NewFlow["validation"]>,
     acknowledgement: "none" as NonNullable<NewFlow["acknowledgement"]>,
     sourceEndpointId: "",
     destinationEndpointId: "",
@@ -169,7 +165,6 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
           messageType: flow.messageType.trim(),
           messageVersion: flow.messageVersion.trim(),
           associationCode: flow.associationCode.trim(),
-          validation: flow.validation,
           acknowledgement: flow.acknowledgement,
           sourceEndpointId: flow.sourceEndpointId === "" ? null : flow.sourceEndpointId,
           destinationEndpointId:
@@ -243,11 +238,6 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
       <input {...set("messageVersion")} required maxLength={17} />
       <label htmlFor={`${id}-associationCode`}>{t("flows.field.associationCode")}</label>
       <input {...set("associationCode")} maxLength={35} />
-      <label htmlFor={`${id}-validation`}>{t("flows.field.validation")}</label>
-      <select {...set("validation")}>
-        <option value="strict">{t("flows.validation.strict")}</option>
-        <option value="lenient">{t("flows.validation.lenient")}</option>
-      </select>
       <label htmlFor={`${id}-acknowledgement`}>{t("flows.field.acknowledgement")}</label>
       <select {...set("acknowledgement")}>
         <option value="none">{t("flows.acknowledgement.none")}</option>

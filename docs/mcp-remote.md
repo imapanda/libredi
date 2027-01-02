@@ -91,8 +91,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `run_mapping` | Run a mapping version in test | **`mappingId`**, **`version`**, **`input`**, `environment`, `idempotency_key`, `dry_run` |
 | `list_flows` | List flows | **`environment`**, `text`, `partnerId`, `start`, `limit` |
 | `get_flow` | Read a flow | **`environment`**, **`id`**, `start` |
-| `create_flow` | Create a flow in test | **`partnerId`**, **`direction`**, **`messageType`**, **`messageVersion`**, **`name`**, **`mappings`**, `environment`, `associationCode`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `dry_run` |
-| `update_flow` | Change a flow in test | **`id`**, `environment`, `name`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `mappings`, `dry_run` |
+| `create_flow` | Create a flow in test | **`partnerId`**, **`direction`**, **`messageType`**, **`messageVersion`**, **`name`**, **`mappings`**, `environment`, `associationCode`, `sourceEndpointId`, `destinationEndpointId`, `acknowledgement`, `settings`, `enabled`, `dry_run` |
+| `update_flow` | Change a flow in test | **`id`**, `environment`, `name`, `sourceEndpointId`, `destinationEndpointId`, `acknowledgement`, `settings`, `enabled`, `mappings`, `dry_run` |
 | `check_promotion` | Check whether a flow can be promoted | **`id`**, `environment` |
 | `validate_sample` | Validate a sample file in test | **`content`**, `environment`, `encoding`, `overrides`, `idempotency_key`, `dry_run` |
 | `ingest_specification` | Keep a partner's specification or sample privately, in test | **`name`**, **`content`**, `environment`, `kind`, `partnerId`, `encoding`, `dry_run` |
