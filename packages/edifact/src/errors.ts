@@ -69,6 +69,14 @@ export const ParseErrorCode = {
   TreeTooLarge: "TREE_TOO_LARGE",
   /** An element has more repetitions than the parser counts (65,535). */
   TooManyElementRepetitions: "TOO_MANY_ELEMENT_REPETITIONS",
+  /** A segment is longer than any segment of a message can be (64 KiB). */
+  SegmentTooLong: "SEGMENT_TOO_LONG",
+  /** A file has more interchanges and messages than are read, or kept to answer it, of one file. */
+  TooManyRecords: "TOO_MANY_RECORDS",
+  /** A validation has found more issues than are worth counting. */
+  TooManyIssues: "TOO_MANY_ISSUES",
+  /** A file has more UCI, UCM, UCS and UCD segments than `readContrl` reads. */
+  TooManyAcknowledgements: "TOO_MANY_ACKNOWLEDGEMENTS",
 } as const;
 
 export type ParseErrorCode = (typeof ParseErrorCode)[keyof typeof ParseErrorCode];

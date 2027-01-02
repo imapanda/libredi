@@ -109,8 +109,9 @@ flowchart LR
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
 by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
-backup scripts or the restore drill. It is not required to merge: it builds every image and runs
-the whole chain with fictitious data, about twelve minutes, too long for each pull request.
+suite itself, the backup scripts or the restore drill. It is not required to merge: it builds every
+image and runs the whole chain with fictitious data, about fifteen minutes, too long for each pull
+request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
@@ -119,6 +120,15 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
 - **#452**: the two flows are created through the api; the flow of orders is promoted to
   production, which runs its promoted mapping version only while test runs a new draft, and the
   new version once it is promoted too (`e2e/promotion.sh`).
+- **The first production setup** (`e2e/pilot.sh`): two partners with servers of their own, one over
+  SFTP (OpenSSH, its host key pinned) and one over FTP with TLS (its certificate checked), set up
+  through the api as an operator does. With each, an order polled from its server and the CONTRL it
+  asked for, and a despatch pushed there, which the partner's CONTRL acknowledges. Then a despatch
+  the partner refuses, and its replay as the console sends it; an order with an error and its
+  negative CONTRL; an interchange received again; a file of exactly the size limit (50 MiB) and one
+  a byte larger; a partner at its daily limit; and the flows promoted to production, on
+  endpoints of their own. It ends with the accounts: every file sent is one message, and the files
+  the partners and the ERP hold are those the api recorded as delivered, byte for byte.
 - **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60
   orders dropped at once in the partner's folder, which three replicas of the connectors poll under
   their leases. Each order must be one message and one CSV, and the replicas' own counters, added
@@ -208,6 +218,13 @@ the registry again, six times over 45 seconds (each call at most 2 minutes), bef
 and waits for a tag it moved to point to the new index. Before it is signed, the index read back
 must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
 checks all of it with a stand-in for `docker`.
+
+**What runs in those builds is pinned by digest**, like the base images: BuildKit (with the
+Dockerfile frontend it contains, so no Dockerfile has a `# syntax=` line, which would pull another
+one by tag) and the scanner that writes the SBOM. Their versions, and that of the cosign image of
+`install.sh`, are in [`.github/build-tools/Dockerfile`](../.github/build-tools/Dockerfile), a file that
+is never built: Dependabot updates it with the base images. `scripts/check-pins.sh` fails when a
+Dockerfile, `images.yml` or `install.sh` uses anything else.
 
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
@@ -312,9 +329,10 @@ signature and the checksums as `install.sh` does. Nothing is published by the wo
 runs in the environment `release`: with required reviewers set there, a maintainer approves each
 run before it may sign, so that a write token alone cannot have a version signed.
 
-`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
-is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
-To check them by hand:
+`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and `SHA256SUMS`
+against its signature, pinned to the identity of `bundle.yml` on `main`. It then checks the signature
+of each image, pinned to the identity of `images.yml` at the tag of the version, and runs the digests
+it checked ([install](install.md#signatures)). To check the files by hand:
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
