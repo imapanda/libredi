@@ -88,3 +88,11 @@ accepted:
       A CONTRL counts the tag of a segment as its first position; the element it blames was shown one
       too far (#549).
     note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - 'contracts/overrides/overrides.schema.json: severity (names): the value "MISSING_ENVELOPE_SEGMENT" is no longer accepted'
+      - 'contracts/overrides/overrides.schema.json: severity (names): the value "UNEXPECTED_SEGMENT" is no longer accepted'
+    why: >-
+      A file cut between two segments, or with a segment out of its place, would lose its end or
+      that segment without a word if its error could be turned off (#836).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
