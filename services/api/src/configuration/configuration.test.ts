@@ -1631,7 +1631,7 @@ describe("configuration over HTTP", () => {
     const began = performance.now();
     const refusedLarge = await send(`${valid}${large}`);
     expect(refusedLarge.statusCode).toBe(400);
-    expect(refusedLarge.json().detail).toMatch(/aliases make it too large/);
+    expect(refusedLarge.json().detail).toMatch(/more than 5 MiB once its aliases are written out/);
     expect(performance.now() - began).toBeLessThan(5_000);
     // Nested deeper than a request may: said as such, by the reader or by the check of every body.
     for (const levels of [300, 5_000]) {
