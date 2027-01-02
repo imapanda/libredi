@@ -111,9 +111,10 @@ fails no document for being slow. One that has not had its time after `longestMs
 `timeoutMs`) fails with `WORKER_FAILED`, to be sent again. In the browser, and in a pool of threads,
 the clock decides.
 
-**A document may have a time of its own**: `runJson(source, bytes, { timeoutMs })`. Mapping takes
-time in proportion to the document, so a caller that accepts large files gives them more, and keeps
-the limit of the others short: the translator counts it by the MiB.
+**A document may have a time of its own**: `runJson(source, bytes, { timeoutMs, until })`. Mapping
+takes time in proportion to the document, so a caller that accepts large files gives them more, and
+keeps the limit of the others short: the translator gives a second for each MiB. `until` is when the
+caller stops waiting: a document still in a worker then fails with `WORKER_FAILED`.
 
 **A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is
 JSON in UTF-8: the worker reads it and writes the output, within the limits, and the process of the

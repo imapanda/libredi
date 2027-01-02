@@ -7,6 +7,9 @@ import { createMappingPool, type MappingPool, mappingSource, type PoolOptions } 
 import { residentBytes } from "./resident.ts";
 import { example, exampleNames } from "./testing.ts";
 
+/** How long a test waits for what should come at once: a runner may be very busy. */
+const SOON = { timeout: 10_000 };
+
 /*
  * What the pool guarantees of its workers whatever runs in them: these tests give it workers of
  * their own, which do on purpose what no mapping should get to do.
@@ -176,7 +179,7 @@ describe("the whole memory of a worker process", () => {
       { size: 1 },
     );
     const held = killed.run(one("'hold'"), {});
-    await vi.waitFor(() => expect(started).toHaveLength(1));
+    await vi.waitFor(() => expect(started).toHaveLength(1), SOON);
     await new Promise((resolve) => setTimeout(resolve, 150));
     process.kill(started[0] as number, "SIGKILL");
     expect(await held).toMatchObject({ given: 1, pid: started[1] });
@@ -220,7 +223,7 @@ describe("what a pool says of its workers", () => {
     expect(told.workers()).toEqual({ busy: 1, idle: 0, stopping: 0 });
     await first;
     expect(told.workers()).toEqual({ busy: 0, idle: 1, stopping: 0 });
-    await vi.waitFor(() => expect(ended).toEqual(["idle"]));
+    await vi.waitFor(() => expect(ended).toEqual(["idle"]), SOON);
     await expect(told.run(one("'stuck'"), {})).rejects.toMatchObject({ code: "TIMEOUT" });
     expect(told.workers()).toEqual({ busy: 0, idle: 0, stopping: 1 });
     await expect(told.run(one("'crash'"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
@@ -239,17 +242,23 @@ describe("the time of a document", () => {
     const looping = mappingSource(one("($f := function($n){ $f($n) }; $f(1))"));
     // A single step: the pool is who stops it.
     const stuck = mappingSource(one(`$match("${"a".repeat(40)}!", /(a+)+$/)`));
-    for (const endless of [looping, stuck]) {
+    // The worker says at which field it was; the pool, which stops it from outside, cannot.
+    for (const [endless, field] of [
+      [looping, "a"],
+      [stuck, null],
+    ] as const) {
       await expect(some.runJson(endless, bytes("{}"), { timeoutMs: 100 })).rejects.toMatchObject({
         code: "TIMEOUT",
+        field,
         message: expect.stringContaining("longer than 100 ms"),
       });
     }
+    await expect(some.runJson(looping, bytes("{}"), { timeoutMs: 0 })).rejects.toThrow(RangeError);
     const short = pool({ size: 1, limits: { timeoutMs: 20 } });
-    const long = mappingSource(one("$count([1..100000].$string($))"));
+    const long = mappingSource(one("$count([1..300000].$string($))"));
     await expect(short.runJson(long, bytes("{}"))).rejects.toMatchObject({ code: "TIMEOUT" });
     expect(text(await short.runJson(long, bytes("{}"), { timeoutMs: 20_000 }))).toBe(
-      '{"a":100000}',
+      '{"a":300000}',
     );
   });
 
@@ -272,6 +281,19 @@ describe("the time of a document", () => {
     },
   );
 
+  it("ends when its caller stops waiting for it, whatever time it has left", async () => {
+    const some = pool({ size: 1, limits: { timeoutMs: 20_000 } });
+    const looping = mappingSource(one("($f := function($n){ $f($n) }; $f(1))"));
+    await some.runJson(source, bytes("{}"));
+    const until = performance.now() + 200;
+    // Its time is not over: it may be sent again, which a TIMEOUT would forbid.
+    await expect(some.runJson(looping, bytes("{}"), { until })).rejects.toMatchObject({
+      code: "WORKER_FAILED",
+    });
+    expect(performance.now()).toBeGreaterThanOrEqual(until - 1);
+    expect(text(await some.runJson(source, bytes("{}")))).toBe('{"a":1}');
+  });
+
   it.runIf(linux)("does not last for ever by the clock: the document is given back", async () => {
     const stopped = pool({ size: 1, limits: { timeoutMs: 50 }, longestMs: 300 });
     await stopped.run(one("1"), {});
@@ -291,7 +313,7 @@ describe("the places of a pool", () => {
     const starts: string[] = [];
     const first = slow.runJson(source, bytes("{}"), { onStart: () => starts.push("first") });
     const second = slow.runJson(source, bytes("{}"), { onStart: () => starts.push("second") });
-    await vi.waitFor(() => expect(starts).toEqual(["first"]), { interval: 5 });
+    await vi.waitFor(() => expect(starts).toEqual(["first"]), { interval: 5, ...SOON });
     await first;
     await second;
     expect(starts).toEqual(["first", "second"]);

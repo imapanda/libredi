@@ -144,6 +144,11 @@ export interface WorkerCounts {
 export interface DocumentOptions {
   /** The time of this document, in milliseconds, when it is not that of the limits of the pool. */
   readonly timeoutMs?: number;
+  /**
+   * When the caller stops waiting for it, as `performance.now()` gives it: a document still in a worker
+   * then is given back with `WORKER_FAILED`.
+   */
+  readonly until?: number;
   /** Called when a worker takes the document: what it waited is not what it cost. */
   readonly onStart?: () => void;
 }
@@ -188,6 +193,7 @@ interface Pending {
   alone?: true;
   readonly resolve: (output: Output) => void;
   readonly reject: (error: MappingError) => void;
+  readonly until: number;
   readonly onStart: (() => void) | undefined;
 }
 
@@ -607,8 +613,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const arm = (slot: Slot): void => {
     slot.current?.onStart?.();
     const timeoutMs = slot.current?.job.timeoutMs ?? limits.timeoutMs;
-    const longestMs = Math.min(timeoutMs * 10, options.longestMs ?? Number.POSITIVE_INFINITY);
     const since = performance.now();
+    const longestMs = Math.min(
+      timeoutMs * 10,
+      options.longestMs ?? Number.POSITIVE_INFINITY,
+      Math.max(0, (slot.current?.until ?? Number.POSITIVE_INFINITY) - since),
+    );
     const before = slot.worker.processorMs?.();
     const look = () => {
       const now = slot.worker.processorMs?.();
@@ -621,11 +631,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       } else if (clock > 0) {
         slot.timer = setTimeout(look, Math.min(now === undefined ? 0 : left, clock) + graceMs);
       } else {
-        const message = `The machine did not give the document its time within ${longestMs} ms.`;
+        const message = `The machine did not give the document its time within ${Math.round(longestMs)} ms.`;
         discard(slot, failure("WORKER_FAILED", message), "time");
       }
     };
-    slot.timer = setTimeout(look, timeoutMs + graceMs);
+    slot.timer = setTimeout(look, Math.min(timeoutMs + graceMs, longestMs));
     if (slot.worker.residentBytes === undefined) return;
     slot.watch = setInterval(() => {
       if ((slot.worker.residentBytes?.() ?? 0) > residentMb * 1024 * 1024) {
@@ -691,9 +701,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     return failure("BUSY", `${queue.length} documents are already waiting.`);
   };
 
-  const enqueue = (job: DistributiveOmit<Job, "id">, onStart?: () => void): Promise<Output> =>
+  const enqueue = (
+    job: DistributiveOmit<Job, "id">,
+    { until = Number.POSITIVE_INFINITY, onStart }: DocumentOptions = {},
+  ): Promise<Output> =>
     new Promise((resolve, reject) => {
-      queue.push({ job: { ...job, id: nextJob++ }, resolve, reject, onStart });
+      queue.push({ job: { ...job, id: nextJob++ }, resolve, reject, until, onStart });
       dispatch();
     });
 
@@ -713,13 +726,19 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       return (await enqueue({ ...known, input })) as Record<string, unknown>;
     },
 
-    async runJson({ key, source }, json, { timeoutMs, onStart } = {}) {
+    async runJson({ key, source }, json, options = {}) {
       const refused = refusal();
       if (refused !== undefined) throw refused;
-      return (await enqueue(
-        { key, source, json, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
-        onStart,
-      )) as Uint8Array;
+      const { timeoutMs } = options;
+      if (timeoutMs === undefined) {
+        return (await enqueue({ key, source, json }, options)) as Uint8Array;
+      }
+      if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
+        throw new RangeError(
+          `The time of a document is a number of milliseconds, not ${timeoutMs}`,
+        );
+      }
+      return (await enqueue({ key, source, json, timeoutMs }, options)) as Uint8Array;
     },
 
     workers() {

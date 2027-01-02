@@ -319,12 +319,14 @@ async function runMeasured(
   { pool, metrics, config }: App,
   mapping: MappingSource,
   bytes: Uint8Array,
+  until: number,
   spent: (workerMs: number) => void,
 ): Promise<Uint8Array> {
   let started: number | undefined;
   try {
     return await pool.runJson(mapping, bytes, {
       timeoutMs: timeFor(bytes.length, config.timeoutMs),
+      until,
       onStart() {
         started ??= performance.now();
       },
@@ -384,7 +386,8 @@ async function runMapping(
   }
   const { mapping, input } = parsed.value;
   const { maxInputBytes, archiveTimeoutMs } = app.config;
-  // All its steps together: past that, the caller gives the call up and sends it again.
+  // All its steps together, its turn and its mapping included: past that, the caller gives the call up
+  // and sends it again.
   const until = performance.now() + LONGEST_MS;
   const archiveMs = () => Math.max(1, Math.min(archiveTimeoutMs, until - performance.now()));
   // Its size first: what it may cost decides its turn, and nothing is read before that.
@@ -403,7 +406,7 @@ async function runMapping(
       readInput(archive, input.sha256, maxInputBytes, signal),
     );
     if (left.aborted) throw new CallerLeftError();
-    const output = await runMeasured(app, mapping, bytes, (ms) => {
+    const output = await runMeasured(app, mapping, bytes, until, (ms) => {
       workerMs = ms;
     });
     return await withinTime(archiveMs(), held, () => storeOutput(archive, output));

@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Probe, Readiness } from "./readiness.ts";
 import { archiveWith, json, memoryArchive, post, startReplica } from "./testing.ts";
 
+/** How long a test waits for what should come at once: a runner may be very busy. */
+const SOON = { timeout: 10_000 };
+
 const settled = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("a probe", () => {
@@ -167,9 +170,9 @@ describe("GET /readyz", () => {
       const { sha256 } = await working.put(new TextEncoder().encode("{}"));
       const ask = () => post(replica, json({ mapping: one("1"), input: { sha256 } }));
       const placed = [ask(), ask()];
-      await vi.waitFor(() => expect(replica.app.places.taken).toBe(2));
+      await vi.waitFor(() => expect(replica.app.places.taken).toBe(2), SOON);
       const waiting = ask();
-      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(1));
+      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(1), SOON);
       replica.app.drain();
       for (const answer of [await waiting, await ask()]) {
         expect(answer.status).toBe(503);

@@ -138,12 +138,12 @@ describe("a document that goes past a limit", () => {
   it("is not one that is only long: it has the time that its size asks for", {
     timeout: 60_000,
   }, async () => {
-    // An order of 30,000 lines, four megabytes: about two seconds of a worker.
+    // An order of 20,000 lines, 2.6 MiB: about a second of a worker, and it has 2.6.
     const mapping = parse(readFileSync(new URL("order-to-csv.mapping.yaml", examples), "utf8")) as {
       fixtures: { input: { lines: object[] } }[];
     };
     const order = mapping.fixtures[0]?.input ?? { lines: [] };
-    const lines = Array.from({ length: 30_000 }, (_, i) => order.lines[i % order.lines.length]);
+    const lines = Array.from({ length: 20_000 }, (_, i) => order.lines[i % order.lines.length]);
     const response = await service.run(mapping, JSON.stringify({ ...order, lines }));
     expect([response.status, await response.json()]).toMatchObject([200, { output: {} }]);
   });

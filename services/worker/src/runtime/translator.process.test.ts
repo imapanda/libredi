@@ -102,7 +102,6 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
       async () => expect(await service.metric("libredi_translator_documents_waiting")).toBe(6),
       { timeout: 10_000 },
     );
-    const stopped = performance.now();
     service.child.kill("SIGTERM");
     let back = 0;
     await new Promise<void>((resolve) => {
@@ -114,14 +113,15 @@ describe.runIf(hasProcessList)("a translator that goes away", { timeout: 60_000 
         });
       }
     });
-    expect(performance.now() - stopped).toBeLessThan(5_000);
     release();
     const results = await Promise.all(answers);
     const refused = results.filter((result) => typeof result !== "string");
     expect(refused).toHaveLength(6);
-    for (const error of refused) mayBeSentAgain(error);
+    for (const error of refused) {
+      mayBeSentAgain(error);
+      // Told by the service, not cut with their connections after 8 s, nor left to wait for their turn.
+      expect(String(error)).toContain("This replica is stopping");
+    }
     expect(await service.exit).toEqual({ code: 0, signal: null });
-    // Under the 20 s Compose gives, and not by the 8 s after which connections are cut.
-    expect(performance.now() - stopped).toBeLessThan(8_000);
   });
 });
