@@ -401,13 +401,15 @@ The file:
 - **How it runs**: every replica of the worker looks every 30 seconds for the schedules that are
   due (`worker.schedules`); each minute gives one sweep per environment, which one replica takes
   (queue `worker_schedules`), one at a time per environment. The sweep looks at the messages
-  received in the last 9 days, sends at most 100 incidents (the others the next minute, those
-  nobody was told of first, then oldest ids first), and records each alert in `worker.alert_sends`,
-  in the same transaction as the job that carries it to the connectors.
+  received in the last 9 days, sends at most 100 incidents (the others the next minute, those that
+  no channel has told anyone of first, then those tried the longest ago), and records each alert in
+  `worker.alert_sends`, in the same transaction as the job that carries it to the connectors.
 - **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
   error) is sent again after 5 minutes, then 10, 20, 40, and every hour for as long as the incident
-  lasts (#748). The worker logs `an alert was not delivered` each time, with when it is sent again,
-  as an error from the fifth failure on: check the endpoint of the channel. Each alert carries the
+  lasts (#748). Once the channel answers, an alert arrives within the hour, and one minute more for
+  each 100 that wait. It leaves no dead letter: `reason` in `worker.alert_sends` says why it
+  failed. The worker logs `an alert was not delivered` each time, with when it is sent again, as an
+  error from the fifth failure on: check the endpoint of the channel. Each alert carries the
   incident's id (`Libredi-Event-Id`, `Idempotency-Key`), so a receiver can drop a repeat. A channel
   is known by its recipients or its URL: changing only its `endpoint` sends nothing again.
 - **Check** what was sent:
@@ -477,6 +479,8 @@ Each queue has one, where a job goes after its last attempt or when it cannot be
 and how many times it was tried. Its `id` is a string, in the connectors (Go) as in the worker
 (TypeScript), as #312 decides. The connectors write `connectors_deliver_dlq`, and the worker
 `messages_dlq`, `worker_events_dlq` and `worker_schedules_dlq` (migrations `0011` and `0016`).
+
+The delivery of an alert leaves no letter: the worker sends it again itself ([alerts](#alerts)).
 
 **Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
 

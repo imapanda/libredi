@@ -458,6 +458,26 @@ export function claimableNow(record: AlertRecord | undefined, now: Date): boolea
   );
 }
 
+/**
+ * The incidents in the order a sweep sends them, which takes the first {@link SWEEP_INCIDENTS}:
+ * those that no channel has told anyone of first, then the one tried the longest ago, or never. A
+ * channel that has been down for long has all its alerts due again each hour: they hold back no
+ * incident that nobody knows of, and none of them waits for ever behind the others.
+ */
+export function inOrder<T>(
+  incidents: readonly T[],
+  recordsOf: (incident: T) => readonly (AlertRecord | undefined)[],
+): T[] {
+  return incidents
+    .map((incident) => {
+      const records = recordsOf(incident);
+      const told = records.some((record) => record?.status === "sent");
+      return { incident, told, tried: Math.max(0, ...records.map((r) => r?.at.getTime() ?? 0)) };
+    })
+    .sort((a, b) => Number(a.told) - Number(b.told) || a.tried - b.tried)
+    .map(({ incident }) => incident);
+}
+
 export interface AlertSweepOptions {
   /** The settings of the file, for the environments that have none saved through the api. */
   readonly settings: AlertSettingsByEnvironment;
@@ -608,12 +628,10 @@ export function createAlertSweep(options: AlertSweepOptions) {
     ]);
     const recorded = new Map(records.map((row) => [row.key, row]));
     const claimable = (key: string) => claimableNow(recorded.get(key), now);
-    // Those nobody was told of come first: a channel that has been down for long has all its alerts
-    // due again, and they would fill the sweeps.
-    const tried = (incident: Incident) => keys(incident).every((key) => recorded.has(key));
-    const pending = incidents
-      .filter((incident) => keys(incident).some(claimable))
-      .sort((a, b) => Number(tried(a)) - Number(tried(b)));
+    const pending = inOrder(
+      incidents.filter((incident) => keys(incident).some(claimable)),
+      (incident) => keys(incident).map((key) => recorded.get(key)),
+    );
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
       senders,

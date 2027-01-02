@@ -79,7 +79,7 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_http_requests_total` | counter | `method`, `route`, `status` | Requests answered; `status` is `aborted` when the client left |
 | `libredi_http_request_duration_seconds` | histogram | `method`, `route` | Time to answer |
 | `libredi_http_requests_in_flight` | gauge | | Requests being handled |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt) |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt); the connectors add `deferred` and `given_up` ([connectors](connectors.md)) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
 | `libredi_queue_depth` | gauge | `queue` | Messages waiting in a queue |

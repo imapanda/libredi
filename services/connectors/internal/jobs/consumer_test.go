@@ -102,6 +102,40 @@ func TestConsumerDeadLettersPermanentAndExhaustedJobs(t *testing.T) {
 	}
 }
 
+// A job whose sender tries again itself leaves its result, and no letter. Without a result nobody
+// would know of it: the letter stays.
+func TestConsumerLeavesNoLetterOfAJobItsSenderSendsAgain(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"kind":"alert"}`)
+	send(t, q, `{"kind":"alert, not trusted"}`)
+	send(t, q, `{"kind":"file"}`)
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { return errors.New("still down") },
+		func(o *Options) {
+			o.MaxAttempts = 2
+			o.NoLetter = func(j ClaimedJob) bool { return strings.Contains(string(j.Message), "alert") }
+			o.Result = func(j ClaimedJob, _ error) []Outgoing {
+				if strings.Contains(string(j.Message), "not trusted") {
+					return nil
+				}
+				return []Outgoing{{Queue: "results", Message: j.Message}}
+			}
+		})
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the three jobs given up on", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return s.Depth == 0 && s.InFlight == 0 && len(q.Dead("deliver")) == 2
+	})
+	for _, d := range q.Dead("deliver") {
+		if string(d.Message) == `{"kind":"alert"}` {
+			t.Errorf("a letter for a job its sender sends again: %+v", d)
+		}
+	}
+	if s, _ := q.Stats(t.Context(), "results"); s.Depth != 2 {
+		t.Errorf("%d results, want those of the alert and of the file", s.Depth)
+	}
+}
+
 // A job that keeps killing its worker comes back with a higher attempt each time; past
 // MaxAttempts it is dead-lettered without running.
 func TestConsumerGivesUpOnAJobThatKeepsStoppingItsWorker(t *testing.T) {

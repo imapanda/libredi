@@ -26,6 +26,7 @@ import {
   askedForAcknowledgement,
   claimableNow,
   createAlertSweep,
+  inOrder,
   loadAlertSettings,
   PgAlertStore,
   parseAlertSettings,
@@ -862,6 +863,35 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       endpoint: string;
     };
     expect(alertDeliveryId("a".repeat(64), channel)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+  });
+});
+
+describe("the incidents of a sweep", () => {
+  it("come in the order of who knows: nobody first, then the one tried the longest ago", () => {
+    const at = (minutes: number) => new Date(Date.UTC(2030, 9, 20, 10, minutes));
+    const sent = (minutes: number): AlertRecord => ({ status: "sent", attempts: 1, at: at(minutes) });
+    const failed = (minutes: number): AlertRecord => ({
+      status: "failed",
+      attempts: 3,
+      at: at(minutes),
+    });
+    // The mail left and the webhook is down; both are down; never tried; a channel added since.
+    const incidents: Record<string, (AlertRecord | undefined)[]> = {
+      "mail sent, webhook tried at 30": [sent(1), failed(30)],
+      "both tried at 40": [failed(40), failed(39)],
+      "mail sent, webhook tried at 20": [sent(1), failed(20)],
+      "never tried": [undefined, undefined],
+      "both tried at 10": [failed(10), failed(9)],
+      "mail sent, webhook new": [sent(1), undefined],
+    };
+    expect(inOrder(Object.keys(incidents), (name) => incidents[name] ?? [])).toEqual([
+      "never tried",
+      "both tried at 10",
+      "both tried at 40",
+      "mail sent, webhook new",
+      "mail sent, webhook tried at 20",
+      "mail sent, webhook tried at 30",
+    ]);
   });
 });
 

@@ -50,6 +50,10 @@ type Options struct {
 	// in the same transaction as its end. err is nil for a job done. A job given back
 	// for a retry, or whose lease was lost, has no result yet.
 	Result func(job ClaimedJob, err error) []Outgoing
+	// NoLetter, when set, says that a job given up on leaves no dead letter: its sender learns it
+	// from the result, keeps the reason, and sends another job when it is time. One that has no
+	// result (an envelope that cannot be trusted) is dead-lettered whatever this says.
+	NoLetter func(job ClaimedJob) bool
 	// Metrics, when set, receives libredi_jobs_total, libredi_job_duration_seconds and
 	// libredi_job_wait_seconds, as @libredi/service-kit counts them.
 	Metrics *obs.Registry
@@ -148,7 +152,7 @@ func NewConsumer(o Options) (*Consumer, error) {
 		stop: make(chan struct{}), halted: make(chan struct{}), loop: make(chan struct{})}
 	if o.Metrics != nil {
 		c.m = &jobMetrics{
-			total:    o.Metrics.Counter("libredi_jobs_total", "Jobs processed, by outcome: succeeded, retried or dead_lettered", "queue", "type", "outcome"),
+			total:    o.Metrics.Counter("libredi_jobs_total", "Jobs processed, by outcome: succeeded, retried, dead_lettered or given_up (no letter: its sender tries again)", "queue", "type", "outcome"),
 			duration: o.Metrics.Histogram("libredi_job_duration_seconds", "Time to process a job", "queue", "type"),
 			wait:     o.Metrics.Histogram("libredi_job_wait_seconds", "Time a job waited in its queue before it was taken", "queue", "type"),
 		}
@@ -293,8 +297,8 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	}
 	if job.Attempt > o.MaxAttempts {
 		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
-		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
-			c.count(job, kind, "dead_lettered")
+		if outcome, ok, _ := c.giveUp(bg, job, reason, ErrPoison); ok {
+			c.count(job, kind, outcome)
 			log.Error("job given up on: it keeps stopping its worker", "attempt", job.Attempt)
 		}
 		return
@@ -463,6 +467,19 @@ func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
 	return c.o.Result(job, err)
 }
 
+// giveUp ends a job that will not be tried again, with its result: in the dead-letter queue, or
+// without a letter when its sender sends another itself (Options.NoLetter). It gives the outcome to
+// count, and whether the claim was still the current one.
+func (c *Consumer) giveUp(ctx context.Context, job ClaimedJob, reason string, err error) (string, bool, error) {
+	then := c.result(job, err)
+	if len(then) > 0 && c.o.NoLetter != nil && c.o.NoLetter(job) {
+		ok, qerr := c.o.Queue.Complete(ctx, job.Claim, then...)
+		return "given_up", ok, qerr
+	}
+	ok, qerr := c.o.Queue.DeadLetter(ctx, job.Claim, reason, then...)
+	return "dead_lettered", ok, qerr
+}
+
 // ErrBusy is what a handler returns, wrapped, when it could not start the job yet (for instance
 // its endpoint has all the deliveries it may take at once, or no destination here serves its
 // environment): the job is deferred, its attempt not counted, for the wait in retry.After, or
@@ -477,8 +494,7 @@ const DefaultBusyDelay = 5 * time.Second
 // times without ever finishing: it keeps stopping its worker.
 var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
 
-// fail gives a failed job back with a backoff, or dead-letters it.
-// fail gives a failed job back with a backoff, or dead-letters it. The reason stored with
+// fail gives a failed job back with a backoff, or gives it up (giveUp). The reason stored with
 // a dead letter keeps the error's text; logs only say its kind (docs/observability.md).
 func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *slog.Logger, err error) {
 	o := c.o
@@ -503,12 +519,12 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
 		}
-		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
+		outcome, ok, qerr := c.giveUp(ctx, job, reason, err)
 		switch {
 		case qerr != nil:
 			obs.LogError(ctx, log, "could not give the failed job back", qerr)
 		case ok:
-			c.count(job, kind, "dead_lettered")
+			c.count(job, kind, outcome)
 			obs.LogError(ctx, log, "job given up on", err, "attempt", job.Attempt, "permanent", retry.IsPermanent(err))
 		}
 		return

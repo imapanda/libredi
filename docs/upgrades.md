@@ -87,6 +87,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Alerts** (#748): an alert that its channel refuses is sent again until its incident ends, where
+  1.0.0-rc.1 gave it up after 6 tries. Just after the upgrade, expect those it gave up for messages
+  received in the last 9 days that still wait.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
