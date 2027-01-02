@@ -1446,6 +1446,12 @@ export interface MappingRunResult {
     code: string;
     field: string | null;
     message: string;
+    /**
+     * The limit that the run reached, when that is why it stopped: `timeoutMs`,
+     * `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
+     *
+     */
+    limit?: string;
   } | null;
   durationMs: number;
 }
