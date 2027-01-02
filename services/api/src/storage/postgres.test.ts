@@ -1231,6 +1231,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           value.id,
           daysAgo(1),
         ]);
+        await owner.query(
+          "UPDATE api.interchanges SET acknowledgement_awaited_since = $2 WHERE message_id = $1 AND acknowledgement_awaited_since IS NOT NULL",
+          [value.id, daysAgo(1)],
+        );
         return value.id;
       };
       try {
