@@ -51,11 +51,17 @@ registry for is acknowledged as rejected.
 - **In, for the interchanges you send**: ask for it in the outbound flow's envelope
   (`acknowledgementRequest`, [flow files](../examples/README.md#flow-files)), and let the
   partner's CONTRL arrive through one of its endpoints. The worker matches it with the
-  interchanges sent and delivered to that partner (by reference and parties, once its sender is
+  interchanges sent to that partner (by reference and parties, once its sender is
   one of the partner's identifiers): accepted, the message moves to `acknowledged`; rejected, to
-  `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent fails with
-  `CONTRL_NOT_MATCHED`. An interchange left without its CONTRL raises the alert
-  `LibrediAcknowledgementsOverdue` ([operations](operations.md)).
+  `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent, or says the
+  contrary of an earlier one, fails with `CONTRL_NOT_MATCHED`
+  ([every case](../services/worker/README.md#when-an-acknowledgement-goes-wrong)). An interchange
+  left without its CONTRL raises the alert `LibrediAcknowledgementsOverdue`
+  ([operations](operations.md)).
+
+A partner that answers nothing, by agreement, or answers with an APERAK, which Libredi does not
+read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
+for an answer.
 
 ## From a reference flow to yours
 
