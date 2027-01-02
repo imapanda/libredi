@@ -900,6 +900,97 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       ).rejects.toThrow(/permission denied/);
     });
 
+    it("waits for the acknowledgements asked of partners only, and lists those of ours that did not arrive (#653)", async () => {
+      const messages = new PgMessageRepository(api);
+      const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const delivered = async (
+        direction: "inbound" | "outbound",
+        asks?: boolean,
+      ): Promise<string> => {
+        const value = message({ receivedAt: daysAgo(2), direction });
+        await messages.insert(value);
+        if (direction === "outbound") {
+          const sent = {
+            reference: `IC${value.id.slice(-6)}`,
+            sender: "9520000000035",
+            recipient: "9520000000011",
+          };
+          await store.setSent(worker, value.id, sent, asks);
+        }
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+          ["mapped", "delivered"],
+        ] as const) {
+          await store.record(worker, value.id, { from, to, at: new Date(), component: "worker" });
+        }
+        await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
+          value.id,
+          daysAgo(1),
+        ]);
+        return value.id;
+      };
+      try {
+        const [toErp, asked, silent, unknown] = [
+          await delivered("inbound"),
+          await delivered("outbound", true),
+          await delivered("outbound", false),
+          // Sent before the migration, or by a worker of the version before.
+          await delivered("outbound"),
+        ];
+        const answered = { sha256: "c0".repeat(32), at: daysAgo(1) };
+        await store.recordAcknowledgementsSent(worker, toErp as string, [
+          {
+            sha256: answered.sha256,
+            size: 200,
+            name: "12.contrl.edi",
+            position: 1,
+            interchange: "IC000112",
+            outcome: "accepted",
+            reference: "12",
+          },
+        ]);
+        const settings = new AlertSettingsService();
+        await settings.save("test", {
+          failed: true,
+          stuckAfterMinutes: null,
+          acknowledgementWithinMinutes: 60,
+          consoleUrl: "https://libredi.example.com",
+          channels: [],
+        });
+        const incidents = new AlertIncidentService(
+          settings,
+          new PgAlertMessageSource(api),
+          new PgAcknowledgementStore(api),
+        );
+        const listed = async () =>
+          (await incidents.list("test", 500)).items
+            .filter((item) => [toErp, asked, silent, unknown].includes(item.messageId))
+            .map((item) => [item.messageId, item.kind, item.error?.code ?? null]);
+        const waiting = [
+          [asked, "missing-acknowledgement", null],
+          [unknown, "missing-acknowledgement", null],
+        ];
+        expect((await listed()).sort()).toEqual(waiting.sort());
+        const error = { code: "REFUSED", message: "The server refused the password." };
+        await store.acknowledgementResult(worker, toErp as string, { ...answered, error });
+        expect((await listed()).sort()).toEqual(
+          [...waiting, [toErp, "acknowledgement-not-delivered", "REFUSED"]].sort(),
+        );
+        await store.acknowledgementResult(worker, toErp as string, answered);
+        expect((await listed()).sort()).toEqual(waiting.sort());
+      } finally {
+        await worker.end();
+      }
+    });
+
     it("keeps the alert settings of each environment, which the worker reads (#548)", async () => {
       const settings = new AlertSettingsService(
         new PgAlertSettingsRepository(api),

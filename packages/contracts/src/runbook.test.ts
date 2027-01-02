@@ -65,6 +65,7 @@ describe("docs/runbook.md", () => {
         "failed",
         "stuck",
         "missing-acknowledgement",
+        "acknowledgement-not-delivered",
         "certificate-expiring",
         "certificate-expired",
         "certificate-untrusted",

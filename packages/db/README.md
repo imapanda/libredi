@@ -638,6 +638,22 @@ works in a database of its own, copied from a template.
 - `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
   `received` (#606), and locks the first of them until the transaction ends.
 
+### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
+
+- **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
+  asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).
+  `acknowledgement_awaited_since` is set while its message is `delivered`, by a trigger on
+  `transitions`, and its partial index holds only what is outstanding: counting it does not read
+  the history.
+- **`acknowledgements`**: one row for each CONTRL sent (`acknowledgement-sent`, on the message
+  received) or read (`acknowledgement-received`, on the message sent), with its outcome, its file (a
+  row of `message_files`, so that retention keeps it as long as that message and removes it then)
+  and, for one sent, what became of its delivery. An interchange received has one CONTRL at most: a
+  unique index refuses a second.
+- The worker writes through `api.worker_record_acknowledgements_sent`,
+  `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
+  the messages sent to the partner of the CONTRL only. The api reads the table.
+
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 
 - A move to `failed` with `MISSING_PARTY` or `UNEXPECTED_PARTY` (the flow's expected parties,

@@ -68,7 +68,7 @@ export class PostgresPipeline {
     await this.#database.drop();
   }
 
-  async #insert(table: string, row: Record<string, unknown>): Promise<string> {
+  async insert(table: string, row: Record<string, unknown>): Promise<string> {
     const names = Object.keys(row);
     const { rows } = await this.owner.query(
       `INSERT INTO api.${table} (${names.join(", ")}) VALUES (${names.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING id`,
@@ -78,13 +78,13 @@ export class PostgresPipeline {
   }
 
   async #configure(): Promise<void> {
-    const environment = await this.#insert("environments", { key: "test", name: "Test" });
+    const environment = await this.insert("environments", { key: "test", name: "Test" });
     const of = { environment_id: environment };
     this.#environment = environment;
-    this.partner = await this.#insert("partners", { ...of, name: "Sample Retail" });
+    this.partner = await this.insert("partners", { ...of, name: "Sample Retail" });
     await this.identify(PARTNER_GLN);
-    const erp = await this.#insert("endpoints", { ...of, name: "erp-in", kind: "local-folder" });
-    const partnerIn = await this.#insert("endpoints", {
+    const erp = await this.insert("endpoints", { ...of, name: "erp-in", kind: "local-folder" });
+    const partnerIn = await this.insert("endpoints", {
       ...of,
       partner_id: this.partner,
       name: "partner-in",
@@ -112,7 +112,7 @@ export class PostgresPipeline {
   ): Promise<string> {
     const folder = `examples/flows/${name}/`;
     const file = await yaml(`${folder}flow.yaml`);
-    const flow = await this.#insert("flows", {
+    const flow = await this.insert("flows", {
       environment_id: this.#environment,
       partner_id: this.partner,
       name,
@@ -129,7 +129,7 @@ export class PostgresPipeline {
     });
     for (const [i, path] of (file["mappings"] as string[]).entries()) {
       const document = JSON.stringify(await yaml(`${folder}${path}`));
-      const mapping = await this.#insert("mappings", { name: `${name} ${i + 1}` });
+      const mapping = await this.insert("mappings", { name: `${name} ${i + 1}` });
       const { rows } = await this.owner.query(
         `INSERT INTO api.mapping_versions (mapping_id, version, document, sha256)
           VALUES ($1, 1, $2::jsonb, sha256(convert_to($2::text, 'UTF8'))) RETURNING id`,
@@ -145,7 +145,7 @@ export class PostgresPipeline {
 
   /** Gives the partner an identifier, with the qualifier of a GLN. */
   async identify(value: string): Promise<void> {
-    await this.#insert("partner_identifiers", {
+    await this.insert("partner_identifiers", {
       environment_id: this.#environment,
       partner_id: this.partner,
       scheme: "gln",
@@ -171,8 +171,15 @@ export class PostgresPipeline {
     return new TextEncoder().encode(text.replaceAll("DES-0001", `DES-${1000 + this.#sent}`));
   }
 
-  /** What the api's intake does: the file in the archive, the message, its first job. */
-  async receive(flow: string, bytes: Uint8Array): Promise<string> {
+  /**
+   * What the api's intake does: the file in the archive, the message, its first job. `from` is
+   * another partner, or another environment (and its partner and flow), than those of the tests.
+   */
+  async receive(
+    flow: string,
+    bytes: Uint8Array,
+    from: { environment?: string; partner?: string } = {},
+  ): Promise<string> {
     const sha256 = await this.archive.put(bytes);
     await this.owner.query(
       "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
@@ -182,9 +189,9 @@ export class PostgresPipeline {
       `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name)
         VALUES ($1, $2, $3, $4, decode($5, 'hex'), 'received') RETURNING id`,
       [
-        this.#environment,
+        from.environment ?? this.#environment,
         flow === this.despatches ? "outbound" : "inbound",
-        this.partner,
+        from.partner ?? this.partner,
         flow,
         sha256,
       ],
@@ -339,6 +346,18 @@ export class PostgresPipeline {
     );
     done.then(reached, reached);
     return { paused, release, done };
+  }
+
+  /** What the partners' CONTRLs said of a message, or the CONTRLs sent for it: its record. */
+  async acknowledgements(messageId: string): Promise<Record<string, unknown>[]> {
+    const { rows } = await this.owner.query(
+      `SELECT role, position, interchange_reference AS interchange, outcome, control_reference AS reference,
+          delivered_at IS NOT NULL AS delivered, error ->> 'code' AS code, contrl_message_id AS contrl,
+          applied, encode(sha256, 'hex') AS sha256
+        FROM api.acknowledgements WHERE message_id = $1 ORDER BY id`,
+      [messageId],
+    );
+    return rows;
   }
 
   /** What the connectors say of the delivery of each file of a message, applied by the worker. */

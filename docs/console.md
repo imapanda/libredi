@@ -239,9 +239,11 @@ A flow is a partner, a direction and a message (type and version), with its vali
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
+- Each flow says what its message is in words next to its code: `RECADV`, a receiving advice.
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
-  CONTRL), the endpoints, then the mapping and its version.
+  such as `ORDERS`; the form suggests those of the reference flows) and version, validation strict
+  or lenient, the acknowledgement (none or CONTRL), the endpoints, then the mapping and its
+  version.
 - **In production, flows are never edited**: they arrive by promotion from test.
 
 ### Promotion to production
@@ -305,7 +307,9 @@ Everyone sees it; it shows the environment chosen (production first, when the to
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. It uses the thresholds saved through the API, or else
+and says when there are more than it shows. A message sent before the upgrade that records whether an
+interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
+or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
 from those of the worker's file.
 
