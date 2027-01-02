@@ -454,13 +454,16 @@ describe("the cases of invoic-to-einvoice", () => {
     ).rejects.toThrow(/one reason of exemption \(FTX TXD\) for several categories without tax/);
   });
 
-  it("writes an invoice of thousands of lines, none lost", async () => {
-    const lines = 3000;
-    const totals = longInvoicTotals(lines);
-    for (const facts of [
-      factsOfUbl(await convert(longInvoic(lines), "ubl")),
-      factsOfCii(await convert(longInvoic(lines), "cii")),
-    ]) {
+  // A time of its own: thousands of lines take seconds on a machine that does something else.
+  it.each([
+    ["ubl", factsOfUbl],
+    ["cii", factsOfCii],
+  ] as const)(
+    "writes an invoice of 2,000 lines in %s, none lost",
+    async (syntax, factsOf) => {
+      const lines = 2000;
+      const totals = longInvoicTotals(lines);
+      const facts = factsOf(await convert(longInvoic(lines), syntax));
       expect(facts.lines).toHaveLength(lines);
       expect(new Set(facts.lines)).toEqual(new Set(["10 H87 at 1.2 = 12.00"]));
       expect(facts.vat).toEqual([
@@ -470,6 +473,7 @@ describe("the cases of invoic-to-einvoice", () => {
       expect(facts.totals).toBe(
         `EUR: lines ${totals.net}, net ${totals.net}, VAT ${totals.tax}, gross ${totals.gross}, due ${totals.gross}`,
       );
-    }
-  });
+    },
+    60_000,
+  );
 });

@@ -191,7 +191,7 @@ All amounts are written with two decimals; prices and quantities as given.
   ([`cases/`](../../examples/flows/invoic-to-einvoice/cases): discounts and charges on lines and on
   the invoice, five VAT categories and rates, invoices prepaid in part and in full, a VAT rounded
   line by line, prices for a thousand, US dollars with the VAT in euros, credit notes, an
-  intra-Community supply, an export, a reverse charge) and one of 3,000 lines. What each says is
+  intra-Community supply, an export, a reverse charge) and one of 2,000 lines. What each says is
   written by hand, and read back from the UBL and from the CII, which must say the same.
 - `scripts/en16931-validate.sh` (and the CI job `EN 16931 invoices`, when this package or the
   canonical contract changes): the official validation, below.
