@@ -452,7 +452,7 @@ export function registerMessageRoutes(
     api.post(
       "/messages",
       {
-        config: { access: "operator", readsBody: true },
+        config: { access: "operator", assistant: true, readsBody: true },
         schema: {
           querystring: IntakeQuery,
           headers: IntakeHeaders,
@@ -796,7 +796,7 @@ export function registerMessageRoutes(
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/:id/replay",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({
           environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -836,7 +836,7 @@ export function registerMessageRoutes(
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/replays",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({ environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/) }),
         headers: BulkHeaders,

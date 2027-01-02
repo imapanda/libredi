@@ -1,0 +1,24 @@
+{
+  "name": "@libredi/mcp-text",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What the two MCP servers say to an AI assistant: sentences made of their own words only, and the one envelope around text that comes from partners, users and files",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
