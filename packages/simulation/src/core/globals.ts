@@ -13,6 +13,8 @@ import zlib from "node:zlib";
 export interface VirtualGlobals {
   /** The time of the clock of the process that asks, in milliseconds since 1970. */
   readonly now: () => number;
+  /** Milliseconds since the run began: what measures a time, whatever the clocks do. */
+  readonly elapsed: () => number;
   readonly random: () => number;
   readonly setTimer: (callback: () => void, delayMs: number, repeat: boolean) => object;
   /** False for a timer that is not of the run. */
@@ -26,6 +28,7 @@ const real = {
   setInterval: globalThis.setInterval,
   clearInterval: globalThis.clearInterval,
   random: Math.random,
+  elapsed: performance.now,
   randomBytes: crypto.randomBytes,
   randomUUID: crypto.randomUUID,
 };
@@ -143,6 +146,7 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
   globalThis.clearTimeout = clear as typeof clearTimeout;
   globalThis.clearInterval = clear as typeof clearInterval;
   Math.random = virtual.random;
+  performance.now = virtual.elapsed;
   // The named imports of a built-in module (`import { randomBytes } from "node:crypto"`) follow
   // its default export once it is synchronised.
   Object.assign(crypto, { randomBytes: bytes, randomUUID: uuid });
@@ -156,6 +160,7 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
     globalThis.clearTimeout = real.clearTimeout;
     globalThis.clearInterval = real.clearInterval;
     Math.random = real.random;
+    performance.now = real.elapsed;
     Object.assign(crypto, { randomBytes: real.randomBytes, randomUUID: real.randomUUID });
     syncBuiltinESMExports();
   };
