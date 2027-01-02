@@ -1,5 +1,10 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { fixtureRunner } from "../server.ts";
 import { FixturesBusy, PooledFixtureRunner } from "./mappings.ts";
@@ -291,6 +296,31 @@ describe("the runner the api starts with", () => {
     await runner.close?.();
     expect(fixtureRunner({ TRANSLATOR_URL: "" }, bundled)).toBeInstanceOf(PooledFixtureRunner);
   });
+
+  it("runs them in the worker process that the build of the image places next to it", async () => {
+    // The entry and the options of the "build" script of package.json, which the image runs.
+    const service = fileURLToPath(new URL("../..", import.meta.url));
+    const { scripts } = JSON.parse(readFileSync(join(service, "package.json"), "utf8")) as {
+      scripts: { build: string };
+    };
+    const entry = /mapping-worker=(\S+)/.exec(scripts.build)?.[1] ?? "";
+    const banner = /--banner:js=(.*)"$/.exec(scripts.build)?.[1]?.replace(/\\$/, "") ?? "";
+    expect(banner).toContain("createRequire");
+    const folder = mkdtempSync(join(tmpdir(), "libredi-api-worker-"));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+    await build({
+      entryPoints: { "mapping-worker": join(service, entry) },
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      banner: { js: banner },
+      outdir: folder,
+      logLevel: "silent",
+    });
+    const runner = fixtureRunner({}, pathToFileURL(join(folder, "mapping-worker.js")));
+    onTestFinished(() => runner.close?.());
+    expect(await runner.run(document)).toMatchObject([{ passed: true, error: null }]);
+  }, 30_000);
 
   it("runs them in the translator when it is set, with the archive they share", () => {
     const runner = fixtureRunner(
