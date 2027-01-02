@@ -5177,7 +5177,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "console",
           "mcp"
         ],
-        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond).\n"
+        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond). One that is not a read and acts on a production\nenvironment (named, or changed besides, as by a promotion) is refused (403), whatever its\nrole: a person changes production (ADR 8).\n"
       },
       "AuditEntry": {
         "type": "object",
