@@ -11,6 +11,11 @@
 # read. COMPOSE_PROJECT_NAME selects another stack, as for scripts/backup.sh.
 set -eu
 
+case "${1:-}" in
+  "") ;;
+  -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+  *) echo "check-upgrade: it takes no argument, not $1" >&2; echo "Usage: scripts/check-upgrade.sh" >&2; exit 2 ;;
+esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # The folder of the running stack: this one, or the installation that install.sh --upgrade checks
 # with the checks of the version it is about to install (LIBREDI_STACK_DIR).

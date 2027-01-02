@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --backups) [ $# -ge 2 ] || usage; backups=$2; shift 2 ;;
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
-    -h | --help) usage ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-go-live: unknown argument $1" >&2; usage ;;
   esac
 done
@@ -428,12 +428,79 @@ if [ ! -f "$connectors" ]; then
 elif ! jq -e . "$connectors" >/dev/null 2>&1; then
   problem "$connectors is not valid JSON"
 else
-  intake=$(jq -r '.intake.environment // empty' "$connectors" | clean)
-  case "$intake" in
-    production) ok "the connectors record what they take in production ($connectors)" ;;
-    "") note "no intake in $connectors: the connectors take nothing in" ;;
-    *) problem "the connectors record what they take in $intake, not production (intake.environment of $connectors)" ;;
-  esac
+  # Where the files go is said by each endpoint that polls and each user of the gateway;
+  # intake.environment is for those that say nothing (docs/connectors.md#environments). So it is worked
+  # out for each, as the connectors do, and compared with the partners and the flows of the database.
+  : >"$work/partners"
+  : >"$work/api-endpoints"
+  outbound=0
+  known=""
+  if [ -n "$database" ]; then
+    # id, environment, whether a flow of it is enabled for what it sends, name (last: it may hold a |).
+    known=1
+    query >"$work/partners" <<'SQL' || known=""
+SELECT p.id, e.key, (EXISTS (SELECT FROM api.flows f WHERE f.partner_id = p.id AND f.environment_id = p.environment_id
+    AND f.enabled AND f.direction = 'inbound'))::int, p.name
+  FROM api.partners p JOIN api.environments e ON e.id = p.environment_id ORDER BY p.id
+SQL
+    echo "SELECT e.key, coalesce(p.partner_id::text, ''), p.name FROM api.endpoints p JOIN api.environments e ON e.id = p.environment_id" |
+      query >"$work/api-endpoints" || known=""
+    outbound=$(echo "SELECT count(*) FROM api.flows f JOIN api.environments e ON e.id = f.environment_id WHERE e.key = 'production' AND f.enabled AND f.direction = 'outbound'" | query) || known=""
+    [ -n "$known" ] || problem "cannot read the partners and the endpoints (api.partners, api.endpoints): where their files go is not checked"
+  else
+    note "the database does not answer: where the files go is not compared with its partners and flows"
+  fi
+  # `<ok, note or problem>|<text>` for each thing found.
+  jq -r --rawfile partners "$work/partners" --rawfile endpoints "$work/api-endpoints" --arg known "$known" --arg outbound "${outbound:-0}" '
+    def rows($text; $n): $text | split("\n")[] | select(. != "") | split("|") | .[0:$n] + [.[$n:] | join("|")];
+    def names: map(.label) | unique | join(", ");
+    (.intake.environment // "") as $default
+    | [rows($partners; 3) | {id: .[0], env: .[1], sends: (.[2] == "1"), name: .[3]}] as $partner
+    | (reduce $partner[] as $p ({}; .[$p.id] = $p)) as $byId
+    | (reduce rows($endpoints; 2) as $e ({}; .[$e[0] + "/" + $e[2]] = $e[1])) as $owner
+    | (.sftpGateway // {}) as $gateway
+    | (($gateway.endpoints // {}) | keys) as $accepted
+    | ((($gateway.partners // {}) | keys) + (($gateway.environments // {}) | keys) + ($gateway.sweep.users // []) | unique) as $named
+    # Every source of files: where it records them, and whose they are (none: the ERP).
+    | ([ (.endpoints // [])[] | select(.poll != null) | (.environment // $default) as $env
+        | {label: .name, env: $env, partner: ((.partner // $owner[$env + "/" + .name] // "") | tostring)} ]
+      # Once `endpoints` names a user, the connectors refuse the others.
+      + [ (if $accepted != [] then $accepted else $named end)[] as $user | ($gateway.environments[$user] // $default) as $env
+        | {label: "\($user) (SFTP)", env: $env,
+            partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ])
+      as $source
+    | if ($source | length) == 0 then "note|no endpoint polls and the gateway has no user: the connectors take nothing in"
+      else
+        (select($accepted != []) | ($named - $accepted)[]
+          | "unnamed|\(.) (SFTP) is not in sftpGateway.endpoints, which names others: the connectors refuse its files"),
+        ($source | group_by(.env)[] | "\(if .[0].env == "production" then "ok" else "note" end)|files taken in and recorded in \(.[0].env): \(names)"),
+        if $known == "" then empty else
+          # A partner of one environment, and its files in the other: the api refuses each of them.
+          ($source[] | select(.partner != "" and ($byId[.partner].env // .env) != .env)
+            | "problem|\(.label) records in \(.env) the files of \($byId[.partner].name), a partner of \($byId[.partner].env): the api refuses them"),
+          # Live in production, and every file of it in test, or nowhere.
+          ($partner[] | select(.env == "production" and .sends) | . as $p
+            | select([$source[] | select(.env == "production" and .partner == $p.id)] | length == 0)
+            | [$source[] | select(.env != "production") | select(($byId[.partner].name // "") == $p.name)] as $elsewhere
+            | if ($elsewhere | length) > 0
+              then "problem|\($p.name) has a flow enabled in production, and its files go to \($elsewhere[0].env): \($elsewhere | names)"
+              else "note|\($p.name) has a flow enabled in production, and no endpoint or SFTP user that records its files there: does it send them through the api?" end),
+          (select(($outbound | tonumber? // 0) > 0 and ([$source[] | select(.env == "production" and (.partner == "" ))] | length) == 0)
+            | "note|flows to partners are enabled in production, and no endpoint or SFTP user takes in the files of the ERP there: does the ERP send them through the api?")
+        end
+      end' "$connectors" >"$work/found" 2>"$work/jq" || : >"$work/found"
+  clean <"$work/found" >"$work/sources"
+  if [ ! -s "$work/sources" ]; then
+    problem "cannot work out where the files go from $connectors: $(tail -n 1 "$work/jq" | clean | cut -c1-160)"
+  fi
+  while IFS='|' read -r level text; do
+    case "$level" in
+      ok) ok "$text" ;;
+      note) note "$text" ;;
+      unnamed) problem "$text (sftpGateway.endpoints of $connectors)" ;;
+      problem) problem "$text (environment of the endpoint, or sftpGateway.environments, in $connectors)" ;;
+    esac
+  done <"$work/sources"
 fi
 
 # 7. The SFTP gateway, when the stack runs it: keys only, limits, its admin API kept local.

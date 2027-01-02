@@ -740,6 +740,15 @@ fails, a code and a generic message; the whole test takes at most 10 seconds. We
 endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
 The SFTP gateway's folders and AS2 cannot be tested from the connectors.
 
+Every endpoint of `connectors.json` at once, with an `id` or not, from the command line of the
+machine: `docker compose exec connectors /connectors check-endpoints`, which
+[`scripts/diagnose.sh`](operations.md#diagnose-an-installation) runs. It takes the same steps, with
+the secrets the endpoints use, and also logs in to the `smtp` endpoints, checks that a drop folder
+can be written to, and asks the api whether it takes the intake token and has the endpoints that
+files come through. Nothing is transferred, written or sent. It prints one line for each, its
+fields separated by tabs (`pass`, `warn` or `fail`; the endpoint; what was found; what to do), and
+exits 1 when one failed, 2 when the configuration cannot be used.
+
 The request comes from the api, but the connectors do not trust the paths in it: every
 file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a
 `local-folder` test must lie under one of `connectionTest.allowedDirs`, once the symbolic

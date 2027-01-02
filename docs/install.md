@@ -21,7 +21,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 | A certificate from Let's Encrypt | [DNS and HTTPS](#dns-and-https) |
 | Sign in, and API tokens for people and programs | [Sign in](#sign-in) |
 | A partner over SFTP, then email and webhooks | [First partner](#first-partner-over-sftp), [other transports](#email-and-webhooks) |
-| Backups, upgrades, everyday commands | [Backups](#backups), [Upgrades](#upgrades), [Everyday](#everyday-commands) |
+| Backups, then the check of the whole installation | [Backups](#backups), [Check](#check-the-installation) |
+| Upgrades, everyday commands | [Upgrades](#upgrades), [Everyday](#everyday-commands) |
 | When something is wrong | [Troubleshooting](#troubleshooting) |
 
 ## Requirements
@@ -225,8 +226,13 @@ machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-g
 port in the cloud's security group to your partners' addresses only, when you know them: as for
 HTTPS, the host firewall does not filter it. The gateway takes keys only and bans an address whose
 logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give
-partners the fingerprint of its host key, which they pin:
-`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+partners the fingerprint of its host key, which they pin, and keep what you gave them in the
+configuration folder, so that [the diagnosis](#check-the-installation) tells you when the gateway
+presents another one:
+
+```bash
+ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf - | tee config/sftp-host-keys   # your port
+```
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and for
@@ -283,12 +289,13 @@ head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-
 scripts/sftp-gateway.sh sweeper
 ```
 
-The intake token expires in a year: note the date, and rotate it before
-([operations](operations.md#api-tokens)). The connectors record each file in the environment of
-its endpoint, with this one token: once endpoints serve production too, the token must be allowed
-both, `"environments":["test","production"]` (a new token, then the old one revoked). The sweeper's
-key does not expire, and reads the files of every partner's `in/`: keep it with the connectors'
-secrets and change it with them ([security operations](security-operations.md#when-to-change-what)).
+The intake token expires in a year: note the date, and rotate it before (`scripts/rotate.sh
+connectors-token`, [rotations](security-operations.md#rotations)). The connectors record each file
+in the environment of its endpoint, with this one token: once endpoints serve production too, the
+token must be allowed both, `"environments":["test","production"]` (a new token, then the old one
+revoked). The sweeper's key does not expire, and reads the files of every partner's `in/`: keep it
+with the connectors' secrets and change it with them ([security
+operations](security-operations.md#when-to-change-what)).
 
 Then `config/connectors/connectors.json` says which partner each SFTPGo user is, and where the
 results go ([connectors](connectors.md)):
@@ -575,6 +582,22 @@ proves that a backup restores; `scripts/restore.sh` restores it, checking every 
 night from cron, and keep the backups off the machine: [backup and restore](backup.md) has the keys,
 the crontab and the alerts.
 
+## Check the installation
+
+Last, and after each upgrade or restore, in the folder of the installation:
+
+```bash
+scripts/diagnose.sh --backups /backups        # the folder of the backups
+```
+
+It checks the images, the settings, the networks, the migrations, the database with the role of each
+service, the clocks, the certificate, the SFTP gateway's host keys, every endpoint of the connectors
+(a connection, no transfer), the alerts, the disks and the last backup, and prints one line for each,
+with what to do for a `warn` or a `fail` ([what each one
+means](operations.md#diagnose-an-installation)). The installation is ready when nothing fails: on a
+new machine, `backups` fails until the first one is made. Before real partner traffic, go through the
+[go-live checklist](go-live-checklist.md) too.
+
 ## Upgrades
 
 Read the release notes of every version between yours and the new one, then take `install.sh` from
@@ -638,12 +661,15 @@ dashboards and alerts, storage, tokens, certificates and host keys.
 
 ## Troubleshooting
 
+- You do not know where to look: `scripts/diagnose.sh` ([what it
+  checks](operations.md#diagnose-an-installation)).
 - The install script, Docker, HTTPS: [troubleshooting](troubleshooting.md#installing).
 - A service that is not healthy, a 421, a port in use: [the Compose
   stack](troubleshooting.md#the-compose-stack). `docker compose logs <service>` says why, in JSON
   lines; `migrate` first, when the services do not start.
 - A message that failed, a queue that does not drain: [operations](operations.md).
-- Still stuck: [support](../SUPPORT.md).
+- Still stuck: [support](../SUPPORT.md), with the archive that `scripts/support-bundle.sh` makes, without
+  your secrets or your partners' names ([a support bundle](operations.md#a-support-bundle)).
 
 ## The stack with Docker Compose
 

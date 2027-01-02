@@ -263,6 +263,10 @@ The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@
 it). Their own durations, which add to the time a table stays locked, are in the output of
 `migrate`.
 
+Once the services have started, `scripts/diagnose.sh` says whether the new version runs as it should:
+its images and its migrations in place, each service's role logging in, every endpoint answering
+([diagnose an installation](operations.md#diagnose-an-installation)).
+
 ## Rolling back
 
 Migrations never run backwards: going back to the earlier version is a restore of the backup taken
@@ -436,6 +440,14 @@ Upgrade the api before using `libredi flow import` of this version against it: a
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### The command line and plain http (#828)
+
+`libredi flow import` and `libredi recheck` send their token over https, or over http to this
+machine only (`localhost`, `127.0.0.1`, `::1`). A job that calls an api of another machine over
+http stops with a message that says so: put https in front of that api, or, on a network that is
+yours from end to end, add `--allow-http`. In the scripts, `scripts/new-admin-token.sh` refuses an
+argument, and a shell where `LIBREDI_ADMIN_TOKEN` is set, which would win over the one it writes.
 
 ### PostgreSQL itself
 

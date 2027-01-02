@@ -28,6 +28,7 @@ signer="${LIBREDI_BACKUP_SIGNER:-}"
 metrics=""
 
 usage() {
+  [ $# -eq 0 ] || echo "verify-backup: $*" >&2
   echo "Usage: scripts/verify-backup.sh <backup folder> [--signer <file>] [--identity <file>] [--metrics <folder>]" >&2
   exit 2
 }
@@ -38,15 +39,15 @@ fail() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
-    --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
-    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
-    -h | --help) usage ;;
-    -*) echo "verify-backup: unknown option $1" >&2; usage ;;
-    *) [ -z "$backup" ] || usage; backup=$1; shift ;;
+    --identity) [ $# -ge 2 ] || usage "$1 needs a value"; identity=$2; shift 2 ;;
+    --signer) [ $# -ge 2 ] || usage "$1 needs a value"; signer=$2; shift 2 ;;
+    --metrics) [ $# -ge 2 ] || usage "$1 needs a value"; metrics=$2; shift 2 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+    -*) usage "unknown option $1" ;;
+    *) [ -z "$backup" ] || usage "one backup at a time: $backup, then $1"; backup=$1; shift ;;
   esac
 done
-[ -n "$backup" ] || usage
+[ -n "$backup" ] || usage "give the folder of a backup"
 [ -d "$backup" ] || fail "$backup is not a folder"
 backup=$(cd "$backup" && pwd)
 if [ -n "$metrics" ]; then

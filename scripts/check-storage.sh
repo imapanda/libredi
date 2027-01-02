@@ -45,7 +45,7 @@ while [ $# -gt 0 ]; do
     --critical) [ $# -ge 2 ] || usage; percent "$1" "$2"; critical=$2; shift 2 ;;
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     --verbose) verbose=1; shift ;;
-    -h | --help) usage ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-storage: unknown argument $1" >&2; usage ;;
   esac
 done

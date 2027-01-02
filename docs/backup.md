@@ -41,8 +41,10 @@ with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the
 - **`libredi-backup.key`** never goes to the server. Keep it in a password manager and on paper in a
   safe: **without it, no backup can be restored.** Give it to `verify-backup.sh` and
   `restore.sh` only when they run.
-- **Rotation**: add the new public key to the file, then remove the old one once you no longer need
-  the backups made with it. Old backups still open with the old private key.
+- **Rotation**: `scripts/rotate.sh backup-key --recipients <file> --add <new public key file>`, which
+  tries the key before the night does; then a backup, checked with the new private key; then
+  `--remove <old public key> --backups <folder>` ([rotations](security-operations.md#rotations)). Old
+  backups still open with the old private key: keep it as long as you keep them.
 - **Post-quantum keys**: since age 1.4 (the image of PostgreSQL from January 2027), `age-keygen`
   makes post-quantum keys (`age1pq1...`, a longer line), and `age` warns each time it encrypts to
   a key made before (`age1...` without `pq`), as `backup.sh` then does: a backup that such a key
@@ -199,6 +201,10 @@ docker compose up --wait
    a link cannot cross, each is copied under a temporary name and renamed. The others are left
    alone: an object never changes. If one cannot be written, the script says so and fails: run it
    again once the cause is fixed.
+
+After a restore, once the stack has started, run `scripts/diagnose.sh`
+([diagnose an installation](operations.md#diagnose-an-installation)): among others, it checks that the
+SFTP gateway presents the host keys that partners pin, and that every endpoint has its secrets back.
 
 To restore on a new machine, follow [disaster recovery](disaster-recovery.md#on-the-new-machine),
 timed by its drill: put the kept `.env`, the `secrets/` (and `alertmanager/`) of the configuration
