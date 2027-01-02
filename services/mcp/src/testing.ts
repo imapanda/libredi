@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { startTestApi, type TestApi } from "@libredi/api/testing";
 import { createApiClient, type LibrediApi } from "@libredi/api-client";
 import { openapi } from "@libredi/contracts/openapi";
+import { dataIn } from "@libredi/mcp-text";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { parse } from "yaml";
 import { createServer } from "./server.ts";
@@ -144,11 +145,9 @@ export async function startInstance(
 
 /** The JSON between the markers of untrusted content of an answer. */
 export function dataOf(text: string): unknown {
-  const inside = /<untrusted-content id="(\w+)">\n([\s\S]*)\n<\/untrusted-content id="\1">/.exec(
-    text,
-  );
-  if (inside === null) throw new Error(`no untrusted content in: ${text}`);
-  return JSON.parse(inside[2] as string);
+  const inside = dataIn(text);
+  if (inside === undefined) throw new Error(`no untrusted content in: ${text}`);
+  return JSON.parse(inside);
 }
 
 /** A small mapping (contracts/mapping): an order number, with one fixture. All invented. */

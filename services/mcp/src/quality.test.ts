@@ -154,7 +154,7 @@ describe("the tools, as an assistant meets them", () => {
     const anything = tools
       .flatMap(({ name, inputSchema }) => [...open(inputSchema, name)])
       // What is made from a contract is as open as the contract is.
-      .filter((path) => !/^create_flow\.settings\.(format|envelope|parties)/.test(path));
+      .filter((path) => !/^create_flow\.settings\.(format|envelope|parties|overrides)/.test(path));
     expect([...new Set(anything)].sort()).toEqual(Object.keys(ANYTHING).sort());
   });
 
