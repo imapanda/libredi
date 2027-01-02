@@ -57,7 +57,7 @@ describe("compose.as2.yaml", () => {
   it("adds the gateway and its replicas behind the as2 profile, none of them by default", () => {
     expect(added.map(([name]) => name).sort()).toEqual(["as2-gateway", "as2-receiver"]);
     for (const [, service] of added) expect(service.profiles).toEqual(["as2"]);
-    expect(overlay.services["as2-receiver"]?.scale).toBe("${LIBREDI_AS2_RECEIVERS:-0}");
+    expect(overlay.services["as2-receiver"]?.scale).toMatch(/^\$\{LIBREDI_AS2_RECEIVERS:-0\}$/);
     // Two that send would send each message twice.
     expect(overlay.services["as2-receiver"]?.environment?.["AS2_SENDS"]).toBe("false");
     expect(gateway.scale).toBeUndefined();
