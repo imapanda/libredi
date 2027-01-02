@@ -159,6 +159,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | Setting | Default | What it limits |
 | --- | --- | --- |
 | `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
+| `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -179,8 +181,16 @@ counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RA
 (`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
 rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+time is not cancelled: a change it asked for may still complete, so check before retrying it.
+
+A browser opens one connection, or six over HTTP/1.1, and a program as many as it sends requests at
+once: 200 leave room for an office behind one address. Behind the plain proxy, the connections come
+from your front, so it is the front that limits those of each client. Where Docker hides the address
+of the clients of the `tls` profile (IPv6 clients above, rootless Docker), they share one limit: set
+`LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS=0`, which is none, if `client` in the line below is not the
+address of a client. A proxy that closes connections says so, with the address and how many, in one
+line every 10 seconds at most: `docker compose logs proxy-tls | grep "too many connections"`. To
+raise `LIBREDI_PROXY_CONNECTIONS`, raise the memory of the proxies in `compose.override.yaml` too.
 
 ## How the containers run
 
@@ -909,11 +919,24 @@ What a sweep that applies does:
   place, and leaves what was stored in the time between. It leaves what was there before its first
   sweep too.
 
-  **One archive has one database.** The first sweep writes the id of its database in the archive
-  (the file `owner`), and a database with another id removes nothing that it does not know:
-  `could not look for files that nothing refers to`, with both ids, is an error at each sweep until
-  each has its own folder. A copy of a database has its id, and is not told apart: give the folder
-  of the archive to one only.
+  **One archive has one database.** The first sweep leaves the id of its database in the archive
+  (an empty file, `databases/<id>`). While two databases have left theirs, no file goes from the
+  archive, whichever lets it go: the log of each worker says so at every sweep (`no file is removed
+  from the archive, which 2 databases use`), with both ids. Messages go from each database all the
+  same.
+
+  - **This database is alone**, and took the place of another by other means than
+    `scripts/restore.sh --archive`, which forgets the ids there: remove the file of the other id,
+    `rm data/archive/databases/<other id>`. Nothing that is there is at risk: a database answers
+    for nothing that was stored before its first sweep. Do not give it a new folder: the archive
+    holds the files of all its messages.
+  - **There are two**: stop the services of one, copy the **whole** folder of the archive for it,
+    point its `LIBREDI_ARCHIVE_PATH` at the copy, and remove from each folder the id of the other.
+
+  A copy of a database has its id, and is not told apart: give the folder of the archive to one
+  only. Nor is a snapshot of the whole volume of PostgreSQL put back within an hour and a half of
+  when it was taken: after one, leave `LIBREDI_RETENTION_APPLY` off for a month, for what was
+  received in between to be found by [the check of the archive](#the-check-of-the-archive).
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
@@ -946,7 +969,7 @@ accident. None is needed to run Libredi.
 | Deleting files under `./data/archive` | Files the database refers to: messages that can no longer be read, replayed or delivered again |
 | `scripts/restore.sh` while the services run | The writes of the services during the restore, and their jobs: stop `api worker connectors sftp-gateway` first |
 | Restoring over an upgraded database to roll back | Nothing at once, but the tables of the newer migrations stay and the next upgrade fails: roll back into a fresh database ([upgrades](upgrades.md)) |
-| Two stacks on one database or one archive folder | Each takes the other's jobs: one stack per database |
+| Two stacks on one database or one archive folder | On one database, each takes the other's jobs; on one archive, retention no longer removes any file ([retention](#retention)): one stack, one database, one archive |
 
 A partner that sends the same file again (the same bytes) gets a message in the state `duplicate`,
 recorded and not processed: replay the original if it must go through again
@@ -1011,6 +1034,15 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, stat
 
 More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
 about 300, give the postgres service more memory in an override file.
+
+### Settings
+
+`compose.yaml` starts PostgreSQL with `random_page_cost=1.1` and `jit=off`, as the [measures on a
+year of messages](performance.md#the-database-at-a-year-of-production-2027-01-01) call for. They
+suppose a disk without a spindle (SSD, NVMe, the volumes of a cloud). On a hard disk, give the
+`command` of the service with `random_page_cost=4` in `compose.override.yaml`. An installation on
+a PostgreSQL of its own sets both there, and lets the role that runs the migrations create the
+extension `pg_trgm`.
 
 ## Upgrades
 

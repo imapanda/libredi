@@ -1,6 +1,7 @@
 import {
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
@@ -23,7 +24,7 @@ import {
 export class MemoryArchive implements RemovableArchive, ListableArchive {
   readonly #objects = new Map<Sha256, Uint8Array>();
   readonly #storedAt = new Map<Sha256, Date>();
-  #owner: string | undefined;
+  readonly #claims = new Set<string>();
 
   async put(content: Content, options: PutOptions = {}): Promise<PutResult> {
     if (options.expectedSha256 !== undefined) checkAddress(options.expectedSha256);
@@ -75,9 +76,13 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
     }
   }
 
-  async claim(owner: string): Promise<string> {
-    this.#owner ??= owner;
-    return this.#owner;
+  async claim(database: string): Promise<string[]> {
+    this.#claims.add(checkClaim(database));
+    return this.claims();
+  }
+
+  async claims(): Promise<string[]> {
+    return [...this.#claims].sort();
   }
 
   async storedAt(sha256: Sha256): Promise<Date | undefined> {

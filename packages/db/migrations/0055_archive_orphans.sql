@@ -13,7 +13,7 @@ SET LOCAL ROLE libredi_owner;
 -- When the last sweep looked at the archive, and the part that the next one looks at: one row, none
 -- before the first. `place` is where the database then was: another server, another timeline (a
 -- recovery to a point in time) or another table (a dump restored) is another place. `installation` is
--- written in the archive too: the files of an archive are not for another database to judge.
+-- left in the archive too, where the worker sees that another database uses it: it then removes none.
 CREATE TABLE worker.archive_watch (
   only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
   installation uuid NOT NULL DEFAULT gen_random_uuid(),

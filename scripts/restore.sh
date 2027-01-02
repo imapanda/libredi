@@ -386,6 +386,9 @@ if [ -n "$archive" ]; then
   # Folders and files as the archive makes them: readable by the group of the services.
   umask 027
   mkdir -p "$archive/objects"
+  # Whose it is (contracts/archive): the database that it was of is replaced. One that still uses it
+  # leaves its id again at its next sweep of retention.
+  rm -rf "$archive/databases"
   # Every name has been checked above: <2 hex>/<2 hex>/<64 hex>, nothing to quote.
   (cd "$objects" && find . -type f | sed 's|^\./||' | sort) >"$work/wanted"
   # Those the archive has, and among them those whose bytes match their name, in one pass.

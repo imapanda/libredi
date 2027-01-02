@@ -11,7 +11,7 @@ import {
 } from "@libredi/archive";
 import { type Job, type SqlClient, sendJob } from "@libredi/queue";
 import { RETENTION_QUEUE, retentionJobs } from "../pipeline/jobs.ts";
-import { findOrphans, nextTurn, ORPHAN_AGE_DAYS } from "./orphans.ts";
+import { findOrphans, nextTurn, ORPHAN_AGE_DAYS, SharedArchive } from "./orphans.ts";
 
 /*
  * Retention (#456): the policy of contracts/retention, applied by the worker to each environment
@@ -210,6 +210,10 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       });
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT orphans");
+      if (error instanceof SharedArchive) {
+        options.log({ level: "error", msg: error.message, environment });
+        return;
+      }
       options.log({
         level: "error",
         msg: "could not look for files that nothing refers to in a part of the archive: it waits for a month",
@@ -217,6 +221,21 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
         part,
         error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
       });
+    }
+  };
+  /** Whether one database claims the archive, and no other: none does before its first sweep. */
+  const mayRemoveFiles = async (environment: string): Promise<boolean> => {
+    if (options.orphans === undefined) return true;
+    try {
+      return (await options.orphans.archive.claims()).length === 1;
+    } catch (error) {
+      options.log({
+        level: "error",
+        msg: "could not read whose the archive is: no file is removed from it, and the next sweep tries again",
+        environment,
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+      });
+      return false;
     }
   };
   return async (job: Job, client: SqlClient): Promise<void> => {
@@ -292,12 +311,15 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       return;
     }
 
+    // A file that this database lets go may be one that another needs, when they share the archive
+    // (said above, at each scheduled sweep): the plans wait until it is alone.
+    const alone = await mayRemoveFiles(environment);
     const files: RetentionResult = { dryRun: false, removed: 0, missing: 0, failed: [] };
     const storedAgain: string[] = [];
     const perJob = options.perJob ?? SWEEP_MESSAGES;
     let after = "";
     let read = 0;
-    while (read < Math.min(perJob, SWEEP_FILES)) {
+    while (alone && read < Math.min(perJob, SWEEP_FILES)) {
       const { rows: batch } = await client.query<{
         file: string;
         keep: boolean;

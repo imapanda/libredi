@@ -18,11 +18,13 @@ import {
   answering,
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
   damaged,
   isAddress,
+  isClaim,
   type ListableArchive,
   type ListedObject,
   type ListOptions,
@@ -156,6 +158,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
   readonly root: string;
   readonly #objects: string;
   readonly #tmp: string;
+  readonly #databases: string;
   /**
    * The folders of objects whose names this process has flushed to disk, by the 2 or 4 hexadecimal
    * characters they stand for (65,792 at most): each costs its flush once.
@@ -166,6 +169,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     this.root = root;
     this.#objects = join(root, "objects");
     this.#tmp = join(root, "tmp");
+    this.#databases = join(root, "databases");
   }
 
   /**
@@ -373,38 +377,30 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     });
   }
 
-  async claim(owner: string): Promise<string> {
-    const path = join(this.root, "owner");
-    return answering("read whose it is", null, async () => {
-      const temporary = join(this.#tmp, `${randomBytes(16).toString("hex")}.part`);
-      const file = await open(
-        temporary,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
-        0o440,
-      );
+  async claim(database: string): Promise<string[]> {
+    const path = join(this.#databases, checkClaim(database));
+    return answering("leave the id of the database", null, async () => {
+      await mkdir(this.#databases, { recursive: true, mode: 0o750 });
+      const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
       try {
-        try {
-          await writeAll(file, new TextEncoder().encode(owner));
-          await file.sync();
-        } finally {
-          await file.close();
-        }
-        // Whole or not at all, and never over another's, as an object.
-        await link(temporary, path).catch((error: unknown) => {
-          if (!isCode(error, "EEXIST")) throw error;
-        });
+        // Its name says it all: nothing is written in it.
+        await (await open(path, flags, 0o440)).close();
+        await flushFolder(this.#databases);
         await flushFolder(this.root);
-      } finally {
-        await unlink(temporary).catch(() => undefined);
+      } catch (error) {
+        if (!isCode(error, "EEXIST")) throw error;
       }
-      const { file: written, size } = await openFile(path);
-      try {
-        const buffer = new Uint8Array(Math.min(size, 1024));
-        const { bytesRead } = await written.read(buffer, 0, buffer.length, 0);
-        return new TextDecoder().decode(buffer.subarray(0, bytesRead));
-      } finally {
-        await written.close();
-      }
+      return this.claims();
+    });
+  }
+
+  async claims(): Promise<string[]> {
+    return answering("read whose it is", null, async () => {
+      const names = await readdir(this.#databases).catch(async (error: unknown) => {
+        if (isCode(error, "ENOENT") && (await this.#isThere())) return [];
+        throw error;
+      });
+      return names.filter(isClaim).sort();
     });
   }
 

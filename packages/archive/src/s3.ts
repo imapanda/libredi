@@ -4,11 +4,13 @@ import {
   answering,
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
   damaged,
   isAddress,
+  isClaim,
   type ListableArchive,
   type ListedObject,
   type ListOptions,
@@ -628,10 +630,13 @@ export class S3Archive implements RemovableArchive, ListableArchive {
     });
   }
 
-  async claim(owner: string): Promise<string> {
-    const target = { Bucket: this.#bucket, Key: `${this.#prefix}owner` };
-    const request = { ...target, ...bodyFor(new TextEncoder().encode(owner)) };
-    return answering("read whose it is", null, async () => {
+  async claim(database: string): Promise<string[]> {
+    const target = {
+      Bucket: this.#bucket,
+      Key: `${this.#prefix}databases/${checkClaim(database)}`,
+    };
+    const request = { ...target, ...bodyFor(new TextEncoder().encode(database)) };
+    return answering("leave the id of the database", null, async () => {
       try {
         await this.#call((options) =>
           this.#client.putObject({ ...request, IfNoneMatch: "*" }, options),
@@ -639,10 +644,19 @@ export class S3Archive implements RemovableArchive, ListableArchive {
       } catch (error) {
         if (!isTaken(error)) throw error;
       }
-      const { Body } = await this.#call((options) => this.#client.getObject(target, options));
-      const chunks: Uint8Array[] = [];
-      for await (const chunk of bodyOf(Body)) chunks.push(chunk);
-      return Buffer.concat(chunks).toString("utf8");
+      return this.claims();
+    });
+  }
+
+  async claims(): Promise<string[]> {
+    const Prefix = `${this.#prefix}databases/`;
+    return answering("read whose it is", null, async () => {
+      // One page, of a thousand: two are too many already.
+      const { Contents } = await this.#call((options) =>
+        this.#client.listObjectsV2({ Bucket: this.#bucket, Prefix }, options),
+      );
+      const names = (Contents ?? []).map(({ Key }) => Key?.slice(Prefix.length) ?? "");
+      return names.filter(isClaim).sort();
     });
   }
 

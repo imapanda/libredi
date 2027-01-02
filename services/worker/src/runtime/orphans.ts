@@ -29,7 +29,7 @@ export interface Turn {
   readonly now: Date;
   /** The address after which to go on, when the sweep before had no time for the whole part. */
   readonly after: string | undefined;
-  /** The id of the database, which the archive has to have too. */
+  /** The id of the database, which the archive has to have, and no other. */
   readonly installation: string;
 }
 
@@ -73,21 +73,22 @@ export async function nextTurn(
   };
 }
 
-/** The archive is that of another database, which alone knows what its files are. */
-export class AnothersArchive extends Error {
-  override readonly name = "AnothersArchive";
+/** Several databases claim the archive: none knows what the files of the others are. */
+export class SharedArchive extends Error {
+  override readonly name = "SharedArchive";
 
-  constructor(owner: string, installation: string) {
+  constructor(claims: readonly string[], installation: string) {
+    const others = claims.filter((id) => id !== installation);
     super(
-      `the archive is that of the database ${owner.slice(0, 80)}, not of this one (${installation}): give each its own folder (docs/operations.md, "Retention")`,
+      `no file is removed from the archive, which ${claims.length} databases use: this one (${installation}) and ${others.join(", ")}. If this one is alone (it took the place of another, and not through scripts/restore.sh), remove databases/<other id> from the archive; otherwise give each an archive of its own (docs/operations.md, "One archive has one database")`,
     );
   }
 }
 
 /**
  * Looks for the files that nothing refers to in a part of the archive, and plans their removal with
- * `apply`. In the transaction of the sweep. Throws AnothersArchive for the archive of another
- * database.
+ * `apply`. In the transaction of the sweep. Throws SharedArchive when another database claims the
+ * archive too.
  */
 export async function findOrphans(
   client: SqlClient,
@@ -95,8 +96,8 @@ export async function findOrphans(
   turn: Turn,
   { environment, apply, budgetMs = BUDGET_MS }: OrphanOptions,
 ): Promise<Orphans> {
-  const owner = await archive.claim(turn.installation);
-  if (owner !== turn.installation) throw new AnothersArchive(owner, turn.installation);
+  const claims = await archive.claim(turn.installation);
+  if (claims.length > 1) throw new SharedArchive(claims, turn.installation);
   const found: Orphans = { whole: true, asked: 0, files: 0, bytes: 0 };
   const range = addressesOfPart(turn.part, turn.parts);
   const after = turn.after ?? range.after;

@@ -192,12 +192,19 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
       });
     });
 
-    it("belongs to the first who claims it, and says to whom", async () => {
+    it("says which databases claimed it, each once, whatever they know of each other", async () => {
       await withArchive(async (archive) => {
         const mine = archive as ListableArchive;
-        const claims = await Promise.all(["a", "b", "c"].map((owner) => mine.claim(owner)));
-        expect(new Set(claims).size).toBe(1);
-        expect(await mine.claim("d")).toBe(claims[0]);
+        const ids = ["a", "b", "c"].map((letter) => `00000000-0000-4000-8000-${letter.repeat(12)}`);
+        const [a, b, c] = ids as [string, string, string];
+        expect(await mine.claims()).toEqual([]);
+        expect(await mine.claim(b)).toEqual([b]);
+        expect(await mine.claim(b)).toEqual([b]);
+        // Together: the last to ask sees them all.
+        const seen = await Promise.all([a, c].map((id) => mine.claim(id)));
+        for (const claims of seen) expect(claims.length).toBeGreaterThanOrEqual(2);
+        expect(await mine.claims()).toEqual(ids);
+        await expect(mine.claim("../objects")).rejects.toThrow(RangeError);
         // And it is none of its objects.
         for await (const _ of mine.list({ stray: () => expect.unreachable() }))
           expect.unreachable();
