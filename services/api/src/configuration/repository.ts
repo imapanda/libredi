@@ -7,6 +7,7 @@ import {
   type MappingVersion,
   type MappingVersionInfo,
   type Partner,
+  type RoutedMessage,
 } from "./model.ts";
 
 /**
@@ -35,6 +36,8 @@ export interface ConfigurationRepository {
   findEndpoint(environment: string, idOrName: string): Promise<Endpoint | undefined>;
   /** Inside a transaction: another change of the endpoint waits until it ends (#699). */
   lockEndpoint(id: string): Promise<void>;
+  /** Whether a file came through an endpoint, or left by it. */
+  endpointUsed(id: string): Promise<boolean>;
   saveEndpoint(endpoint: Endpoint): Promise<void>;
 
   /** Every mapping, each with its newest version's number: no version is read for it (#581). */
@@ -58,6 +61,8 @@ export interface ConfigurationRepository {
 
   listFlows(environment: string): Promise<Flow[]>;
   getFlow(environment: string, id: string): Promise<Flow | undefined>;
+  /** The enabled flows that could handle a message, by id: see `ConfigurationService.flowsFor`. */
+  flowsFor(message: RoutedMessage): Promise<Flow[]>;
   /** Inside a transaction: another change of the flow waits until it ends (#699). */
   lockFlow(id: string): Promise<void>;
   saveFlow(flow: Flow): Promise<void>;
@@ -118,6 +123,11 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   }
   /** Nothing to take, as for the mappings. */
   async lockEndpoint(_id: string): Promise<void> {}
+  /** The messages are kept elsewhere: a test says which endpoints were used. */
+  readonly usedEndpoints = new Set<string>();
+  async endpointUsed(id: string): Promise<boolean> {
+    return this.usedEndpoints.has(id);
+  }
   async saveEndpoint(endpoint: Endpoint) {
     this.#endpoints.set(endpoint.id, endpoint);
   }
@@ -167,6 +177,18 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
 
   async listFlows(environment: string) {
     return [...this.#flows.values()].filter((f) => f.environment === environment).sort(byName);
+  }
+  async flowsFor({ environment, direction, partnerId, endpointId }: RoutedMessage) {
+    return [...this.#flows.values()]
+      .filter(
+        (flow) =>
+          flow.environment === environment &&
+          flow.enabled &&
+          flow.direction === direction &&
+          (flow.partnerId === partnerId ||
+            (partnerId === null && endpointId !== null && flow.sourceEndpointId === endpointId)),
+      )
+      .sort((a, b) => Number(a.id) - Number(b.id));
   }
   async getFlow(environment: string, id: string) {
     const flow = this.#flows.get(id);

@@ -292,10 +292,20 @@ sendings, ask it to hold its files, or to name each one differently.
 A promotion says what is turned off in production (`warnings` of its report), and does not copy
 there a partner that is turned off in test.
 
+**The partner of an endpoint** says whose files come through it. It can be corrected
+(`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`) until the first file,
+and again once retention has removed every message of the endpoint.
+
 What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
-disable its flows (`enabled: false`, each message then fails with the reason until it is replayed)
-or remove its outbound endpoints from the connectors
+disable its flows (`PATCH /api/environments/<env>/flows/<id>` with `{"enabled": false}`, in
+production too: each message then fails with the reason until it is replayed) or remove its outbound
+endpoints from the connectors
 ([a compromised partner account](security-operations.md#a-compromised-partner-account)).
+
+A flow that shares the ERP's endpoint with another enabled one, as an earlier version let it, is not
+stopped alone (409, `SOURCE_TAKEN`): the other would take its files, and send them to the other
+partner. Disable the other first when it never ran, or turn the endpoint off: nothing comes in
+through it until each flow has an endpoint of its own.
 
 ## Health of the services and their logs
 
@@ -671,7 +681,8 @@ segment and what to do (#335); the codes and what to do are in
    mapping version (#271; from the console, #370; many at once from *Messages*, #124). A replay
    is a **new message**, linked to the original, which keeps its state and history;
    it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
-   delivered or acknowledged message can be replayed, not one still in progress. In production,
+   delivered or acknowledged message can be replayed, and a duplicate with other bytes than its
+   original, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
@@ -701,7 +712,10 @@ segment and what to do (#335); the codes and what to do are in
 A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+the job would find the same flow. A message that had no flow, because its file came before the flow
+or while it was disabled, is replayed with the one that handles it now. When several could (two on
+the endpoint, or the partner's when none takes the files of the endpoint), the replay asks which
+one.
 
 ## Interchanges received again
 
@@ -718,8 +732,11 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
+  compare each with its original; replay those that are new, one by one, from the page of each: it
+  asks you to say that you looked at its orders (`newOrders` in the api, which refuses one whose
+  bytes are those of its original). Tell the partner that they are processed, since its CONTRL said
+  duplicate (26) and a replay does not answer again, and ask it to number its interchanges on from
+  where it was. A replay claims nothing: replay each such message once.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange. A replay of a duplicate claims nothing

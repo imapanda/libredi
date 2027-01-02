@@ -18,7 +18,7 @@ export const TOOL_OPERATIONS = {
   get_message_history: ["getMessageHistory"],
   read_message_file: ["getMessage", "getMessageHistory", "getMessageContent", "getMessageFile"],
   message_statistics: ["getMessageCounts", "listPartners"],
-  replay_messages: acting("getMessage", "replayMessages"),
+  replay_messages: acting("getMessage", "replayMessages", "replayMessage"),
   send_test_file: acting("listPartners", "receiveMessage"),
   list_incidents: ["listAlertIncidents"],
   acknowledge_incident: acting("listAlertIncidents", "acknowledgeAlertIncident"),
@@ -114,7 +114,6 @@ export const WITHOUT_TOOL: Partial<Record<keyof LibrediApi, string>> = {
   setEndpointSecret: SECRET,
   deleteEndpointSecret:
     "No tool can store a secret, so none removes one that only a person can put back.",
-  replayMessage: "`replay_messages` replays one message as well as several.",
   receiveArchivedMessage:
     "For the services of the deployment, on its private network; `send_test_file` sends a file in test.",
   getHealth: PROBE,

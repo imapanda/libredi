@@ -1314,9 +1314,12 @@ type EndpointUpdate struct {
 
 	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
 	// and nothing is changed. Without it, the change is made to whatever is there.
-	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
-	Name              *string                 `json:"name,omitempty"`
-	Settings          *map[string]interface{} `json:"settings,omitempty"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	Name              *string    `json:"name,omitempty"`
+
+	// PartnerId Whose files come through the endpoint; null for the ERP's.
+	PartnerId *string                 `json:"partnerId,omitempty"`
+	Settings  *map[string]interface{} `json:"settings,omitempty"`
 }
 
 // Environment defines model for Environment.
@@ -1755,10 +1758,18 @@ type MessageReplay struct {
 	// a replay is refused (409, `WOULD_DELIVER_AGAIN`).
 	DeliverAgain *bool `json:"deliverAgain,omitempty"`
 
+	// FlowId The flow that handles a message that had none, when several could (422,
+	// `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+	FlowId *string `json:"flowId,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
 	// versions the message's flow runs now: what sends back a message whose processing
 	// stopped (#439).
 	Mappings *[]FlowMapping `json:"mappings,omitempty"`
+
+	// NewOrders Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+	// refused (409, `DUPLICATE_TO_CONFIRM`).
+	NewOrders *bool `json:"newOrders,omitempty"`
 
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
@@ -1931,7 +1942,8 @@ type Problem struct {
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
 	// `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
 	// `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-	// twice has `WOULD_DELIVER_AGAIN` (409).
+	// twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+	// replay that several flows could run has `FLOW_AMBIGUOUS` (422).
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
@@ -1973,8 +1985,9 @@ type PromotionReport struct {
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
 
-	// Warnings What does not stop the promotion, and keeps the files of the flow out of production until
-	// it changes: its partner, or the endpoint its files come through, is turned off there.
+	// Warnings What does not stop the promotion, and a person should know before it: the partner, or the
+	// endpoint the files come through, is turned off in production; the partner has identifiers
+	// in test that it lacks there; an older flow of the same message goes on there.
 	Warnings []string `json:"warnings"`
 }
 

@@ -438,7 +438,7 @@ export function registerConfigurationRoutes(
         const { flow, report } = await config.promoteFlow(environment, id, {
           reviewed: request.body.reviewed,
           // Both environments were acted on: an administrator of either finds what was done (#696).
-          record: async ({ flow, partner, replaced }) => {
+          record: async ({ flow, partner, replaced, endpoints }) => {
             const versions = flow.mappings.map((step) => `${step.mappingId}@${step.version}`);
             await recordChange(log, request, {
               action: "flow.promote",
@@ -454,6 +454,15 @@ export function registerConfigurationRoutes(
               targetId: flow.id,
               details: { name: flow.name, from: environment, fromFlowId: id, versions, replaced },
             });
+            for (const endpoint of endpoints) {
+              await recordChange(log, request, {
+                action: "endpoint.update",
+                environment: endpoint.environment,
+                targetType: "endpoint",
+                targetId: endpoint.id,
+                details: { name: endpoint.name, partnerId: flow.partnerId, promotedWith: flow.id },
+              });
+            }
             if (partner === undefined) return;
             await recordChange(log, request, {
               action: "partner.create",

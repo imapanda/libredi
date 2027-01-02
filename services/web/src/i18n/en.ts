@@ -213,6 +213,10 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
+  "replay.newOrders":
+    "Its interchanges carry references received before. I looked at its orders: they are new, and will be delivered.",
+  "replay.flow": "Several flows could handle this message. Which one?",
+  "replay.chooseFlow": "Choose a flow",
   "replay.redeliverFile":
     "Its file was delivered, whole or in part, or is on its way: it will be delivered again. I confirm the replay.",
   "replay.versions": "Mapping versions",
@@ -291,7 +295,7 @@ export const en = {
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
-  "promotion.checkWarnings": "Once promoted, the flow will not receive its files:",
+  "promotion.checkWarnings": "To check before you promote:",
   "promotion.checkFailed": "The promotion would be refused:",
   "promotion.checkAgain": "Check again",
   "tokens.title": "API tokens",

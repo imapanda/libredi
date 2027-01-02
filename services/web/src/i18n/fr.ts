@@ -218,6 +218,10 @@ export const fr: Messages = {
     "En production, un message est rejoué par un administrateur de la production, avec une version de mapping promue seulement.",
   "replay.redeliver":
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
+  "replay.newOrders":
+    "Ses interchanges portent des références déjà reçues. J’ai regardé ses commandes\u00A0: elles sont nouvelles, et seront livrées.",
+  "replay.flow": "Plusieurs flux pourraient traiter ce message. Lequel\u00A0?",
+  "replay.chooseFlow": "Choisir un flux",
   "replay.redeliverFile":
     "Son fichier a été livré, en tout ou en partie, ou va l’être\u00A0: il sera livré à nouveau. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
@@ -299,7 +303,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
-  "promotion.checkWarnings": "Une fois promu, le flux ne recevra pas ses fichiers\u00A0:",
+  "promotion.checkWarnings": "À vérifier avant de promouvoir\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",

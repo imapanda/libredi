@@ -8,6 +8,7 @@ import type {
   MappingVersionInfo,
   Partner,
   PartnerIdentifier,
+  RoutedMessage,
 } from "../configuration/model.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import { change, inOpenTransaction, sharedPool } from "./transaction.ts";
@@ -272,6 +273,19 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     );
   }
 
+  /**
+   * No index finds it, and every file would pay for one: an endpoint without messages reads the
+   * whole table, when a person corrects its partner or asks for a promotion, before its locks.
+   */
+  async endpointUsed(id: string): Promise<boolean> {
+    if (!isRowId(id)) return false;
+    const { rows } = await this.#pool.query<{ used: boolean }>(
+      "SELECT EXISTS (SELECT FROM api.messages WHERE endpoint_id = $1::bigint) AS used",
+      [id],
+    );
+    return rows[0]?.used ?? false;
+  }
+
   /** One row by the primary key or by the name, which is unique in an environment. */
   async findEndpoint(environment: string, idOrName: string) {
     return (
@@ -465,6 +479,19 @@ export class PgConfigurationRepository implements ConfigurationRepository {
 
   listFlows(environment: string) {
     return this.#flows("WHERE e.key = $1", [environment]);
+  }
+
+  async flowsFor({ environment, direction, partnerId, endpointId }: RoutedMessage) {
+    const flows = await this.#flows(
+      `WHERE e.key = $1 AND f.enabled AND f.direction = $2
+          AND (f.partner_id = $3::bigint OR ($3 IS NULL AND f.source_endpoint_id = $4::bigint))`,
+      [
+        environment,
+        direction,
+        ...[partnerId, endpointId].map((id) => (id !== null && isRowId(id) ? id : null)),
+      ],
+    );
+    return flows.sort((a, b) => Number(a.id) - Number(b.id));
   }
 
   async getFlow(environment: string, id: string) {

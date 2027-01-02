@@ -310,6 +310,8 @@ describe("mappings and flows", () => {
   });
 });
 
+type Replayed = { readonly replayId: string };
+
 describe("messages", () => {
   const tree = JSON.stringify({ BGM: { e2: "PO-1" } });
 
@@ -437,13 +439,26 @@ describe("messages", () => {
   });
 
   it("replays messages once per key, and says what it refuses", async () => {
-    const [failed, received, missing] = [messageId(1), messageId(2), messageId(99)];
-    const mappings = [
-      {
-        mappingId: idIn(await ok(admin, "create_mapping", { name: "Sample orders" })),
-        version: 1,
-      },
-    ];
+    const [received, missing] = [messageId(2), messageId(99)];
+    const mappingId = idIn(await ok(admin, "create_mapping", { name: "Sample orders" })) as string;
+    const mappings = [{ mappingId, version: 1 }];
+    // A file that came before the flow of its partner.
+    const { configuration } = instance.api;
+    const partner = await configuration.createPartner("test", { name: "Sample early sender" });
+    const flow = async (messageType: string) =>
+      (
+        await configuration.createFlow("test", {
+          partnerId: partner.id,
+          name: messageType,
+          direction: "inbound",
+          messageType,
+          messageVersion: "D96A",
+          mappings,
+        })
+      ).id;
+    await flow("ORDERS");
+    const failed = messageId(8);
+    await instance.api.message({ id: failed, state: "failed", partnerId: partner.id });
     const planned = await refused(operator, "replay_messages", {
       messageIds: [failed, received, missing],
       mappings,
@@ -469,6 +484,21 @@ describe("messages", () => {
     );
     expect(await ok(operator, "replay_messages", { ...second, deliverAgain: [failed] })).toMatch(
       /^1 replayed/,
+    );
+    // Several flows could handle it now: the user says which.
+    const orders = await flow("ORDCHG");
+    const third = { ...second, deliverAgain: [failed], idempotency_key: "fix-3" };
+    expect(await refused(operator, "replay_messages", third)).toContain("FLOW_AMBIGUOUS");
+    const named = { ...third, flowId: orders, idempotency_key: "fix-4" };
+    const [replayOne] = dataOf(await ok(operator, "replay_messages", named)) as Replayed[];
+    expect(dataOf(await ok(operator, "replay_messages", named))).toEqual([replayOne]);
+    expect(dataOf(await ok(operator, "get_message", { id: replayOne?.replayId }))).toMatchObject({
+      replayOf: failed,
+    });
+    const two = { ...named, messageIds: [failed, received] };
+    expect(await refused(operator, "replay_messages", two)).toMatch(/^Nothing was replayed: /);
+    expect(await refused(operator, "replay_messages", { ...two, dry_run: true })).toContain(
+      "`flowId` is for one message",
     );
     const delivered = messageId(9);
     await instance.api.message({ id: delivered, state: "delivered" }, new Uint8Array([1]));

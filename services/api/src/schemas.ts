@@ -120,6 +120,10 @@ export const MessageReplay = z.strictObject({
   reason: z.string().max(500).optional(),
   /** Deliver the file again, when it was delivered already or is on its way (#665, #686). */
   deliverAgain: z.boolean().optional(),
+  /** The orders of a duplicate are new: somebody looked at them (#680). */
+  newOrders: z.boolean().optional(),
+  /** The flow that handles a message that had none, when several could (#680). */
+  flowId: z.string().optional(),
 });
 
 /** Messages replayed at most by one bulk action: the confirmation names each of them. */
@@ -344,6 +348,7 @@ export const NewEndpoint = z.strictObject({
 export const EndpointUpdate = z.strictObject({
   expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
+  partnerId: z.string().nullable().optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
 });

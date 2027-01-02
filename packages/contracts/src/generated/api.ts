@@ -561,6 +561,11 @@ export interface EndpointUpdate {
    */
   expectedUpdatedAt?: string;
   name?: string;
+  /**
+   * Whose files come through the endpoint; null for the ERP's.
+   *
+   */
+  partnerId?: string | null;
   settings?: {
     [k: string]: unknown;
   };
@@ -843,8 +848,9 @@ export interface PromotionReport {
    */
   problems: string[];
   /**
-   * What does not stop the promotion, and keeps the files of the flow out of production until
-   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
    *
    */
   warnings: string[];
@@ -1164,6 +1170,18 @@ export interface MessageHistory {
  * How a message is replayed.
  */
 export interface MessageReplay {
+  /**
+   * The flow that handles a message that had none, when several could (422,
+   * `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+   *
+   */
+  flowId?: string;
+  /**
+   * Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+   * refused (409, `DUPLICATE_TO_CONFIRM`).
+   *
+   */
+  newOrders?: boolean;
   /**
    * Deliver the file again, when it was delivered already or is on its way: without it, such
    * a replay is refused (409, `WOULD_DELIVER_AGAIN`).
@@ -1836,7 +1854,8 @@ export interface Problem {
    * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
    * `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
    * `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-   * twice has `WOULD_DELIVER_AGAIN` (409).
+   * twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+   * replay that several flows could run has `FLOW_AMBIGUOUS` (422).
    *
    */
   code?: string;
@@ -1879,8 +1898,9 @@ export interface PromotionReport1 {
    */
   problems: string[];
   /**
-   * What does not stop the promotion, and keeps the files of the flow out of production until
-   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
    *
    */
   warnings: string[];

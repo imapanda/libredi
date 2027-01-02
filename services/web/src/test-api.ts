@@ -24,6 +24,8 @@ export function fakeApi() {
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
+    /** Messages without a flow that several could handle. */
+    ambiguous: new Set<string>(),
     /** Failed messages whose file went through by another replay, which the lists do not say. */
     delivered: new Set<string>(),
     /** The digest of the promotion there is to review. */
@@ -166,8 +168,16 @@ export function fakeApi() {
       if (replayRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
       const original = messages.find((m) => m.id === replayRoute[2]);
       if (original === undefined) return problem(404, "Not Found");
-      if (!["failed", "delivered", "acknowledged"].includes(original.state)) {
+      if (!["failed", "delivered", "acknowledged", "duplicate"].includes(original.state)) {
         return problem(409, "Conflict");
+      }
+      if (config.ambiguous.has(original.id) && !String(init?.body).includes('"flowId"')) {
+        return json(422, {
+          type: "about:blank",
+          title: "Unprocessable Content",
+          status: 422,
+          code: "FLOW_AMBIGUOUS",
+        });
       }
       if (
         config.delivered.has(original.id) &&

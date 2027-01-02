@@ -109,6 +109,14 @@ export interface Flow {
   readonly updatedAt: Date;
 }
 
+/** What decides which flow handles a message: where it came from. */
+export interface RoutedMessage {
+  readonly environment: string;
+  readonly direction: "inbound" | "outbound";
+  readonly partnerId: string | null;
+  readonly endpointId: string | null;
+}
+
 /** What makes a flow unique in its environment: one flow decides for a given message. */
 export function flowKey(
   flow: Pick<

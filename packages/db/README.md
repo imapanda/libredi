@@ -351,6 +351,12 @@ Every call takes the connection it is given: the one of the job's or the request
   another message is refused (`unique_violation`). The key is kept as the new message's
   `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
 
+- Since [`0045`](migrations/0045_replay_what_is_stuck.sql), it also replays two kinds of message that
+  nothing could (#680): one that had no flow, with the flow given (`p_flow_id`, one of its partner,
+  environment and direction), or none for an acknowledgement that could not be read; and a duplicate
+  whose bytes are not those of its original, as when a partner's control references start again,
+  once the caller says that its orders are new (`p_new_orders`).
+
 ### Documents of a message ([`0015`](migrations/0015_message_documents.sql))
 
 The console shows each document of a message with its EDIFACT tree and its canonical document side

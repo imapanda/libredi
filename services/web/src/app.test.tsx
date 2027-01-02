@@ -1240,7 +1240,7 @@ describe("promotion screen", () => {
     const button = () =>
       screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement;
     await waitFor(() => expect(button().disabled).toBe(false));
-    expect(screen.getByText(/the flow will not receive its files/)).toBeTruthy();
+    expect(screen.getByText("To check before you promote:")).toBeTruthy();
     expect(screen.getByText('The partner "Shop" is turned off in production.')).toBeTruthy();
     await user.click(button());
     expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();

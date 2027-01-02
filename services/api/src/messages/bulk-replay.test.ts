@@ -64,6 +64,10 @@ async function setup() {
   await messages.insert(message({ id: PRODUCTION, environment: "production" }));
   await messages.insert(message({ id: RECEIVED, state: "received" }));
   await messages.insert(message({ id: ACKNOWLEDGED, state: "acknowledged" }));
+  // The flow that intake or the worker gave each.
+  for (const id of [FAILED, DELIVERED, PRODUCTION, RECEIVED, ACKNOWLEDGED]) {
+    messages.setFlow(id, "1");
+  }
   const queue = new MemoryProcessingQueue();
   configuration = new ConfigurationService();
   const mapping = await configuration.createMapping({ name: "orders" });
