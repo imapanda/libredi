@@ -963,8 +963,9 @@ thirtieth of the archive, so that a month of nights reads all of it:
 With `--metrics`, each part leaves its result to Prometheus, and three alerts read it
 ([runbook](runbook.md#the-archive)): `LibrediArchiveNotSound` tells of files that are missing, damaged
 or unreadable until their part is checked again, `LibrediArchiveCheckStopped` of a check that did not
-go to its end, and `LibrediArchiveNotChecked` of a part that its night forgot. They need a first result: run the line
-once by hand. Without Prometheus, leave `--metrics` out: the exit code and the log say the same.
+go to its end, and `LibrediArchiveNotChecked` of a part that its night forgot. They need a first
+result: run the line once by hand. Without Prometheus, leave `--metrics` out: the exit code and the
+log say the same.
 
 | Exit code | Meaning |
 | --- | --- |
