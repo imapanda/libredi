@@ -26,6 +26,7 @@ const KIND: Record<AlertEvent["kind"], string> = {
   failed: "Failed",
   stuck: "Stuck",
   "missing-acknowledgement": "No acknowledgement",
+  "acknowledgement-not-delivered": "Acknowledgement not delivered",
   "certificate-expiring": "Certificate expiring",
   "certificate-expired": "Certificate expired",
   "certificate-untrusted": "Certificate not trusted",
@@ -47,7 +48,9 @@ function subjectLines(event: AlertEvent): string[] {
       `Message:     ${event.messageId}`,
       ...(event.reference === undefined ? [] : [`Reference:   ${event.reference}`]),
       ...(event.partner === undefined ? [] : [`Partner:     ${event.partner}`]),
-      `State:       ${event.state} since ${event.since}`,
+      event.kind === "acknowledgement-not-delivered"
+        ? `State:       ${event.state}; its acknowledgement failed at ${event.since}`
+        : `State:       ${event.state} since ${event.since}`,
       ...(event.error === undefined ? [] : ["", `Error ${event.error.code}:`, event.error.message]),
     ];
   }
