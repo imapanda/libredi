@@ -173,6 +173,41 @@ describe("a record that someone else changes while its form is open (#687)", () 
     });
   }, 20_000);
 
+  it("knows the version and the endpoint that the other person gave a flow", async () => {
+    const { api, user } = await open("/flows", (api) => {
+      api.config.mappings.push({
+        id: "7",
+        name: "orders in",
+        latestVersion: 1,
+        createdAt: stamp.createdAt,
+      });
+      Object.assign(api.config.flows[0] ?? {}, { mappings: [{ mappingId: "7", version: 1 }] });
+    });
+    await user.click(await screen.findByRole("button", { name: "Change the flow “orders”" }));
+    Object.assign(api.config.mappings[0] ?? {}, { latestVersion: 2 });
+    api.config.endpoints.push({ ...ENDPOINT, id: "13", name: "new-sftp" });
+    theyChange(api.config.flows[0], {
+      mappings: [{ mappingId: "7", version: 2 }],
+      sourceEndpointId: "13",
+    });
+    await user.type(screen.getByLabelText("Name"), " 2");
+    await user.click(save());
+    await screen.findByText(/^Not saved yet/);
+    expect(shownIn("Mapping version")).toBe("2");
+    // The browser sends nothing of a form that has an invalid field.
+    await waitFor(() =>
+      expect((screen.getByLabelText("Mapping version") as HTMLInputElement).max).toBe("2"),
+    );
+    const source = screen.getByLabelText("Source endpoint") as HTMLSelectElement;
+    await waitFor(() => expect(source.selectedOptions[0]?.textContent).toBe("new-sftp"));
+    await user.click(save());
+    expect(await screen.findByText("“orders 2” is saved.")).toBeTruthy();
+    expect(api.config.flows[0]).toMatchObject({
+      mappings: [{ mappingId: "7", version: 2 }],
+      sourceEndpointId: "13",
+    });
+  }, 20_000);
+
   it("does the same for the alert settings, which stay on the page once saved", async () => {
     const { api, user } = await open("/alerts");
     const stuck = (await screen.findByLabelText(/^A message stays in a step/)) as HTMLInputElement;

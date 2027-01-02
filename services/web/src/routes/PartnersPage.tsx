@@ -350,7 +350,13 @@ function PartnerForm({
                 ? now.name
                 : field === "active"
                   ? t(now.active ? "partners.active" : "partners.inactive")
-                  : now.identifiers.map(({ value }) => value).join(", ") || t("changed.none")
+                  : now.identifiers
+                      .map(({ scheme, qualifier, value }) =>
+                        [t(`partners.scheme.${scheme}`), qualifier, value]
+                          .filter(Boolean)
+                          .join(" "),
+                      )
+                      .join(", ") || t("changed.none")
             }
           />
         ))}

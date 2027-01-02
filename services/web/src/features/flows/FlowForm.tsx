@@ -82,6 +82,9 @@ function Chain({
                 }}
               >
                 <option value="">{t("flows.noMapping")}</option>
+                {step.mappingId !== "" && chosen === undefined && (
+                  <option value={step.mappingId}>{step.mappingId}</option>
+                )}
                 {mappings.map((mapping) => (
                   <option
                     key={mapping.id}
@@ -172,10 +175,16 @@ export function FlowForm({
     held: draft,
     heldOf: flowDraft,
     read: async () => {
-      const { items } = await queryClient.fetchQuery({
-        queryKey: ["flows", environment],
-        queryFn: () => api.listFlows({ params: { environment } }),
-      });
+      // With what the flow may now name: a version just published, an endpoint just made. Without
+      // them, the form shows their ids, and refuses nothing.
+      const [{ items }] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: ["flows", environment],
+          queryFn: () => api.listFlows({ params: { environment } }),
+        }),
+        queryClient.invalidateQueries({ queryKey: ["mappings"] }),
+        queryClient.invalidateQueries({ queryKey: ["endpoints", environment] }),
+      ]);
       return items.find(({ id: of }) => of === flow?.id);
     },
     take: setDraft,
@@ -290,9 +299,13 @@ export function FlowForm({
         return canonical(now[field]);
     }
   };
-  const endpointOptions = (
+  const endpointOptions = (chosen: string) => (
     <>
       <option value="">{t("flows.noEndpoint")}</option>
+      {/* One the flow has and the list does not is shown, as it is what would be saved. */}
+      {chosen !== "" && endpoints.data?.items.some(({ id: of }) => of === chosen) === false && (
+        <option value={chosen}>{chosen}</option>
+      )}
       {endpoints.data?.items.map((endpoint) => (
         <option key={endpoint.id} value={endpoint.id}>
           {endpoint.name}
@@ -409,9 +422,11 @@ export function FlowForm({
         </>
       )}
       <label htmlFor={`${id}-sourceEndpointId`}>{t("flows.field.source")}</label>
-      <select {...field("sourceEndpointId")}>{endpointOptions}</select>
+      <select {...field("sourceEndpointId")}>{endpointOptions(draft.sourceEndpointId)}</select>
       <label htmlFor={`${id}-destinationEndpointId`}>{t("flows.field.destination")}</label>
-      <select {...field("destinationEndpointId")}>{endpointOptions}</select>
+      <select {...field("destinationEndpointId")}>
+        {endpointOptions(draft.destinationEndpointId)}
+      </select>
       <Chain
         steps={draft.mappings}
         mappings={mappings.data?.items ?? []}
