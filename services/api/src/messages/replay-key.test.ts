@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IntakeService } from "./intake.ts";
+import { IntakeService, ReplayRefused } from "./intake.ts";
 import { MemoryProcessingQueue } from "./ports.ts";
 import { MemoryMessageRepository, type StoredMessage } from "./repository.ts";
 
@@ -24,7 +24,7 @@ const message = (id: string): StoredMessage => ({
 });
 
 describe("the key of a replay", () => {
-  it("finds the replay of its own message, and none of another message or environment", async () => {
+  it("finds the replay of its own message, is refused for another, and is free in another environment", async () => {
     const messages = new MemoryMessageRepository();
     const [original, other] = [
       "01900000-0000-7000-8000-000000000001",
@@ -39,7 +39,9 @@ describe("the key of a replay", () => {
     );
     const intake = new IntakeService({ messages, queue: new MemoryProcessingQueue() });
     expect((await intake.earlierReplay("test", original, "replay-1"))?.id).toBe(replay);
-    expect(await intake.earlierReplay("test", other, "replay-1")).toBeUndefined();
+    await expect(intake.earlierReplay("test", other, "replay-1")).rejects.toBeInstanceOf(
+      ReplayRefused,
+    );
     expect(await intake.earlierReplay("production", original, "replay-1")).toBeUndefined();
     expect(await intake.earlierReplay("test", original, undefined)).toBeUndefined();
   });
