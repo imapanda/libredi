@@ -78,7 +78,7 @@ scripts/sftp-gateway.sh user one-session --sessions 1
 # A quota under what the user holds already: the script says it. The file takes no room (sparse).
 scripts/sftp-gateway.sh user full --key "$work/partner.pub" >/dev/null
 docker exec "$name" truncate -s 2G /srv/sftpgo/full/in/.processed/1797048895164265382-large.edi
-scripts/sftp-gateway.sh user full --quota 1 | grep -q '^full already holds 2.2 GB, its whole quota' ||
+scripts/sftp-gateway.sh user full --quota 1 | grep -q '^full already holds 2.2 GB in 1 files, its whole quota' ||
   { echo "the script does not say that a user holds more than its new quota" >&2; exit 1; }
 # A user set up while the sweeper has no account in connectors.json, and acts as it: 1.0.0-rc.1's.
 mkdir "$work/config/connectors"

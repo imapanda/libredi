@@ -171,7 +171,9 @@ func (s Silent) Unwrap() error { return s.error }
 func NewClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 30 * time.Second
-	transport.Proxy = nil                              // on the private network
+	transport.Proxy = nil // on the private network
+	// Before SFTPGo closes an idle connection, after 60 seconds: a call that is not a GET would fail on it.
+	transport.IdleConnTimeout = 30 * time.Second
 	transport.MaxIdleConnsPerHost = 4 + outboxesAtOnce // the sweeper (Parallel) and the deliveries
 	return &http.Client{Timeout: 10 * time.Minute, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

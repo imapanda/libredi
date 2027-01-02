@@ -23,7 +23,8 @@
 #       line), from the addresses given, with at most n sessions at once (2); it puts files in in/ and
 #       renames them there, overwrites none, and takes files from out/, and deletes them there. No
 #       file is over the 50 MiB that the connectors take, and all of its files, those of in/.processed
-#       and out/ included, hold in the quota (0 for none).
+#       and out/ included, hold in the quota (0 for none), which also bounds their number: 700,000, the
+#       20,000 files a day that the api takes of a partner, for more than a month.
 #       A user that exists keeps what is not given. Disabled, or given other keys, its open sessions
 #       are closed. One that has a password and no key keeps its password login while
 #       LIBREDI_SFTP_PASSWORD_LOGIN is true, until it is given a key. While the sweeper has no account
@@ -331,7 +332,7 @@ user() {
     | if $password == "" then . else .filters.denied_login_methods = ["keyboard-interactive"] end
     | if ($keys | lines) != [] then .public_keys = ($keys | lines) else . end
     | if ($addresses | lines) != [] then .filters.allowed_ip = ($addresses | lines) else . end
-    | if $quota != "" then .quota_size = ($quota | tonumber * 1000000000) else . end
+    | if $quota != "" then .quota_size = ($quota | tonumber * 1000000000) | .quota_files = (if $quota == "0" then 0 else 700000 end) else . end
     | if (.filters.max_upload_file_size // 0) == 0 then .filters.max_upload_file_size = 52428800 else . end
     | if $state != "" then .status = ($state | tonumber) else . end
     | if $sessions != "" then .max_sessions = ($sessions | tonumber)
@@ -357,7 +358,8 @@ user() {
       sleep 1
     done
     ! exists "users/$name" ||
-      over=$(jq -r 'if (.used_quota_size // 0) >= .quota_size then "\(.used_quota_size / 100000000 | ceil / 10)" else empty end' "$work/answer")
+      over=$(jq -r 'if (.used_quota_size // 0) >= .quota_size or ((.quota_files // 0) > 0 and (.used_quota_files // 0) >= .quota_files)
+        then "\(.used_quota_size / 100000000 | ceil / 10) GB in \(.used_quota_files // 0) files" else empty end' "$work/answer")
   fi
   # Its folders, which the user may not make: with the right to list / only, it cannot.
   # shellcheck disable=SC2086 # a command and its arguments
@@ -366,7 +368,7 @@ user() {
     fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
   echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1000000000 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
   [ -z "$over" ] ||
-    echo "$name already holds $over GB, its whole quota: its uploads are refused until it holds less. Delete the old copies (rules --keep-processed <days>, and --keep-out), which a rule does at night, or give a larger --quota."
+    echo "$name already holds $over, its whole quota: its uploads are refused until it holds less. Delete the old copies (rules --keep-processed <days>, and --keep-out), which a rule does at night, or give a larger --quota."
   [ -z "$password" ] ||
     echo "$name has no public key and still logs in with its password, which can be guessed: ask it for a key, then give it with --key."
   [ -z "$acts" ] ||

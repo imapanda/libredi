@@ -37,6 +37,9 @@ const (
 	silentPause = 10 * time.Second
 )
 
+// patience is how long the last calls of a delivery wait for a gateway that is full (whileFull).
+const patience = 30 * time.Second
+
 // outboxes is what the deliveries of an API share: their slots, and the time when none may call. Each call
 // refused for the key, the account or a ban counts against the address of the connectors, and hundreds
 // of deliveries would get it banned, or keep it so, which stops the sweeper too. After one, whoever made
@@ -259,19 +262,38 @@ func (u *upload) Close() error {
 }
 
 func (o *outbox) Rename(from, to string) error {
-	if _, err := o.api.outboxes.state(); err != nil {
-		return err
-	}
-	return o.api.Move(o.ctx, o.user, from, to)
+	return o.whileFull(o.ctx, func(ctx context.Context) error { return o.api.Move(ctx, o.user, from, to) })
 }
 
 func (o *outbox) Remove(p string) error {
 	// Also after the session's own time is over: a temporary file is not left in the partner's folder.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(o.ctx), 10*time.Second)
+	return o.whileFull(context.WithoutCancel(o.ctx), func(ctx context.Context) error {
+		resp, err := o.api.call(ctx, "remove", o.user, http.MethodDelete, "files", url.Values{"path": {p}})
+		if err != nil {
+			return err
+		}
+		return done(resp)
+	})
+}
+
+// whileFull makes the last call of a delivery, whose file is there already, again and again while the
+// gateway takes no more connections, for patience at most: given up, it would leave the file under its
+// temporary name, and the delivery send it again.
+func (o *outbox) whileFull(ctx context.Context, call func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	resp, err := o.send(ctx, "remove", http.MethodDelete, "files", url.Values{"path": {p}}, nil)
-	if err != nil {
-		return err
+	for {
+		_, err := o.api.outboxes.state()
+		if err == nil {
+			err = call(ctx)
+		}
+		if refusalOf(err) != gatewayFull {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Second):
+		}
 	}
-	return done(resp)
 }

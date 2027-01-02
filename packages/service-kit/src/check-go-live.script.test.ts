@@ -111,7 +111,7 @@ const READY: Record<string, string> = {
   // user | password | keys | max_sessions | allowed addresses | an API key may act as it |
   // password denied (an API key too) | what the sweeper lacks on /in | overwrites in /in |
   // makes folders in /in | home folder | what else it may do that a partner does not need |
-  // a quota | a limit to the size of a file
+  // a quota (2: of size and of files) | a limit to the size of a file
   STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|", "wholesale|0|2|4|0|0|1||0|0|"),
   STUB_UNSWEPT: "0",
 };
@@ -124,7 +124,7 @@ function gatewayUsers(...partners: string[]) {
 /** A user with its home folder in its place, a quota and a limit to its files unless it says. */
 function homed(row: string) {
   const cells = row.split("|");
-  const [risky = "", quota = "1", size = "1"] = cells.slice(10);
+  const [risky = "", quota = "2", size = "1"] = cells.slice(10);
   return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size, ""].join("|");
 }
 // An age private key of the right shape, made here so that no file of the repository holds one.
@@ -648,9 +648,13 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(run.out)).toEqual([
       "1 users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)",
     ]);
-    expect(run.out).toContain("note     retail has no quota: what it sends can fill the disk");
+    expect(run.out).toContain("note     retail has no quota, or one that does not bound both");
     expect(run.out).toContain("note     retail may send files of any size");
     expect(run.out).not.toContain("wholesale has no quota");
+    const sizeOnly = check({
+      STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0||1|1", "wholesale|0|2|4|1|0|1||0|0|"),
+    });
+    expect(sizeOnly.out).toContain("note     retail has no quota, or one that does not bound both");
     const unlimited = check({
       STUB_SFTP_USERS: gatewayUsers(
         "retail|0|1|2|1|0|1||0|0||0|1",

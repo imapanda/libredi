@@ -114,9 +114,9 @@ For an installation that runs it (profile `sftp`) and was made by 1.0.0-rc.1:
    }
    ```
 
-4. **Each user**, the ERP's too: what it may do, its folders, and, with `--quota`, how many gigabytes
-   it may leave on the disk. Its keys and its addresses stay. The script says when a user already
-   holds more than its quota, which refuses its uploads:
+4. **Each user**, the ERP's too: what it may do, its folders, and, with `--quota`, how many
+   gigabytes (and 700,000 files) it may leave on the disk. Its keys and its addresses stay. The
+   script says when a user already holds more than its quota, which refuses its uploads:
 
    ```bash
    scripts/sftp-gateway.sh user <name> --quota 5

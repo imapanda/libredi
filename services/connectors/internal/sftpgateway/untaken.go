@@ -17,7 +17,7 @@ type Untaken struct {
 }
 
 // Untaken looks at the out folders of users, one after the other, and gives what waits in each it could
-// read: the error joins those of the others. A delivery is done once its file is in the folder, so only
+// read, nothing when there is no such folder: the error joins those of the others. A delivery is done once its file is in the folder, so only
 // this tells a partner that stopped coming. A name that begins with a dot is a file being written.
 func (a *API) Untaken(ctx context.Context, users []string) ([]Untaken, error) {
 	if a.Account == "" {
@@ -42,8 +42,7 @@ func (a *API) Untaken(ctx context.Context, users []string) ([]Untaken, error) {
 		switch {
 		case errors.Is(err, fs.ErrPermission):
 			return found, errors.Join(append(errs, outFolderError{err})...) // the account's, whoever the user is
-		case errors.Is(err, fs.ErrNotExist): // no such user yet, or no folder: a delivery would say so
-		case err != nil:
+		case err != nil && !errors.Is(err, fs.ErrNotExist): // not no such user, or no folder: a delivery says it
 			errs = append(errs, err)
 		default:
 			found = append(found, u)

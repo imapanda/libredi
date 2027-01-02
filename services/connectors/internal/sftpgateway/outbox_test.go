@@ -235,7 +235,7 @@ func TestOutboxSaysWhyALargeFileIsRefused(t *testing.T) {
 	}
 }
 
-// What waits in the out folders: the files, not those being written; a user without a folder is left out,
+// What waits in the out folders: the files, not those being written; a user without a folder has none,
 // and an account without rights there, or refused, ends the look at the first user.
 func TestUntaken(t *testing.T) {
 	fake, api, _, _ := outboxSetup(t, "UNB'")
@@ -246,7 +246,7 @@ func TestUntaken(t *testing.T) {
 		"/globex": {dir: true}, "/globex/out": {dir: true}})
 	users := []string{"retail", "nobody", "globex"}
 	got, err := api.Untaken(t.Context(), users)
-	if want := []Untaken{{"retail", 2, old}, {User: "globex"}}; err != nil || !slices.Equal(got, want) {
+	if want := []Untaken{{"retail", 2, old}, {User: "nobody"}, {User: "globex"}}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %+v, %v, want %+v", got, err, want)
 	}
 	for _, c := range []struct {
@@ -269,6 +269,41 @@ func TestUntaken(t *testing.T) {
 	}
 	if _, err := (&API{}).Untaken(t.Context(), users); !errors.Is(err, ErrNoAccount) {
 		t.Errorf("without an account: %v", err)
+	}
+}
+
+// A gateway that fills in the middle of a delivery, its file there under its temporary name: the delivery
+// ends once there is room, with the file sent once, and nothing else is left.
+func TestOutboxDeliveryEndsOnceAFullGatewayHasRoom(t *testing.T) {
+	fake, api, pusher, ref := outboxSetup(t, "UNB'")
+	pusher.Retry.MaxAttempts = 1
+	var mu sync.Mutex
+	now, full, uploads := time.Now(), 0, 0
+	api.outboxes.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	api.URL = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if strings.HasSuffix(r.URL.Path, "/upload") {
+			uploads++
+		}
+		refuse := strings.HasSuffix(r.URL.Path, "/move") && full < 2
+		if refuse {
+			full++
+			now = now.Add(fullPause) // the rest of the refusal before is over
+		}
+		mu.Unlock()
+		if refuse {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"you are not allowed to connect"}`))
+			time.AfterFunc(100*time.Millisecond, func() { mu.Lock(); defer mu.Unlock(); now = now.Add(fullPause) })
+			return
+		}
+		fake.ServeHTTP(w, r)
+	})
+	if _, err := pusher.Push(t.Context(), "a.edi", ref); err != nil {
+		t.Fatal(err)
+	}
+	if names := fake.in("libredi-sweeper", "/retail/out"); !slices.Equal(names, []string{"a.edi"}) || uploads != 1 || full != 2 {
+		t.Errorf("left %v after %d uploads, refused %d times", names, uploads, full)
 	}
 }
 

@@ -439,11 +439,11 @@ SELECT username,
       -- Into out/, a partner could put the name of its next delivery; nothing takes a file left in /.
       OR (perm = 'upload' AND path IN ('/', '/out', '/*/in')) OR (perm = 'overwrite' AND path NOT IN ('/', '/in'))
     ORDER BY perm), ','),
-  (coalesce(quota_size, 0) > 0)::int,
+  (coalesce(quota_size, 0) > 0)::int + (coalesce(quota_files, 0) > 0)::int,
   (coalesce(f ->> 'max_upload_file_size', '0') <> '0')::int,
   array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'upload', 'rename_files', 'delete_files']) AS need
     WHERE NOT coalesce(p -> '/*/out', '[]'::jsonb) ? need), ',')
-FROM (SELECT username, password, max_sessions, home_dir, quota_size, nullif(public_keys::text, '')::jsonb AS k,
+FROM (SELECT username, password, max_sessions, home_dir, quota_size, quota_files, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
 ORDER BY username
@@ -462,7 +462,7 @@ SQL
       [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
       [ "$overwrite" -eq 0 ] || printf '  PROBLEM  %s\n' "$user may overwrite in in/: its next file of the same name replaces one that waits there, which is then lost (scripts/sftp-gateway.sh user $user)"
       [ -z "$account" ] || [ "$folders" -eq 0 ] || printf '  note     %s\n' "$user may make folders in in/, where nothing looks for files (scripts/sftp-gateway.sh user $user)"
-      [ "$quota" -ne 0 ] || printf '  note     %s\n' "$user has no quota: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
+      [ "$quota" -eq 2 ] || printf '  note     %s\n' "$user has no quota, or one that does not bound both the size and the number of its files: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
       [ "$size" -ne 0 ] || printf '  note     %s\n' "$user may send files of any size, which stay on the gateway once refused (scripts/sftp-gateway.sh user $user)"
       [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
     done

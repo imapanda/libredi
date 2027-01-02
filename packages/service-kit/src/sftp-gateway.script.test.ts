@@ -420,6 +420,7 @@ describe("scripts/sftp-gateway.sh", () => {
     expect(quota.out).toContain("5 GB at most");
     expect(objects.get("users/retail")).toMatchObject({
       quota_size: 5_000_000_000,
+      quota_files: 700_000,
       filters: { max_upload_file_size: 9 },
     });
     expect(calls).toContain("POST quotas/users/retail/scan");
@@ -427,9 +428,12 @@ describe("scripts/sftp-gateway.sh", () => {
     objects.set("users/retail", { ...objects.get("users/retail"), used_quota_size: 6_140_000_000 });
     const full = await run("user", "retail", "--quota", "5");
     expect(full.status).toBe(0);
-    expect(full.out).toContain("retail already holds 6.2 GB, its whole quota");
+    expect(full.out).toContain("retail already holds 6.2 GB in 0 files, its whole quota");
     expect((await run("user", "retail", "--quota", "7")).out).not.toContain("already holds");
+    objects.set("users/retail", { ...objects.get("users/retail"), used_quota_files: 700_000 });
+    expect((await run("user", "retail", "--quota", "7")).out).toContain("6.2 GB in 700000 files");
     expect((await run("user", "retail", "--quota", "0")).out).toContain("no quota");
+    expect(objects.get("users/retail")?.["quota_files"]).toBe(0);
     expect(objects.get("users/retail")?.["quota_size"]).toBe(0);
     expect((await run("user", "retail", "--quota", "5GB")).status).toBe(1);
 

@@ -566,15 +566,16 @@ permissions, not `*`:
 - **Keys only**: `filters.denied_login_methods` denies `password`, `password-over-SSH` and
   `keyboard-interactive`, which asks for the same password.
 
-- **A limit to what it leaves on the disk** (#672). No file over 50 MiB, which the connectors do not
-  take (`filters.max_upload_file_size`): SFTPGo cuts the upload as it passes the limit, and removes
-  what came. With `--quota <GB>`, everything in its home folder holds in that size, `in/.processed/`,
-  `in/.rejected/` and the files that wait for it in `out/` included; over it, its uploads are refused
-  until something goes (the deliveries to it are not), so a quota needs the rule that empties
-  `in/.processed/` ([the gateway's disk](#the-gateways-disk)). Both look
-  alike to the partner, whose client reports a failure ("denying write due to space limit"); the
-  gateway's log says which, and Libredi, which got no file, says nothing. After removing files of a
-  user on the disk by hand, run `scripts/sftp-gateway.sh user <name>` again: SFTPGo counts what is left.
+- **A limit to what it leaves on the disk** (#672). No file over 50 MiB, which the connectors do
+  not take (`filters.max_upload_file_size`): SFTPGo cuts the upload as it passes the limit, and
+  removes what came. With `--quota <GB>`, everything in its home folder holds in that size, and in
+  700,000 files, `in/.processed/`, `in/.rejected/` and the files that wait for it in `out/`
+  included; over it, its uploads are refused until something goes (the deliveries to it are not),
+  so a quota needs the rule that empties `in/.processed/` ([the gateway's
+  disk](#the-gateways-disk)). Both look alike to the partner, whose client reports a failure
+  ("denying write due to space limit"); the gateway's log says which, and Libredi, which got no
+  file, says nothing. After removing files of a user on the disk by hand, run
+  `scripts/sftp-gateway.sh user <name>` again: SFTPGo counts what is left.
 
 `scripts/sftp-gateway.sh user <name> --key <file>` creates a user so, with its folders, and gives a
 user that exists these permissions and filters. `scripts/test-sftp-intake.sh` checks on SFTPGo what
