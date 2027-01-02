@@ -402,14 +402,16 @@ the parts of an EDI type (`application/edifact`, `application/edi-x12`,
 `application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
 charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
 of an HTML body (inline, with a `Content-ID`) are not files, nor is the signature of a signed mail
-(`smime.p7s`, `.asc`, `.sig`), which is not checked either. What holds other files is taken as it is, and not opened: a zip, or
-a mail attached to the mail (`message/rfc822`). Such a message fails in the worker as a file of an
-unknown format, where a person sees it. A mail without any file is never
-consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
-reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
-does a mail that does not parse or was cut short, with a file that cannot be decoded, or with more
-than 100 files or 1,000 parts; such a mail delivers none of its files, and leaves none in the archive.
-A file the intake refuses for good (over what its partner may send, or empty) sends its mail to
+(`smime.p7s`, `.asc`, `.sig`), which is not checked either. What holds other files is taken as it
+is, and not opened: a zip, or a mail attached to the mail (`message/rfc822`). Such a message fails in
+the worker as a file of an unknown format, where a person sees it.
+
+A mail without any file is never consumed silently: it goes to `errorMailbox`, or is marked as seen
+when there is none, and is reported as a failed poll (`poll failed` in the logs,
+`libredi_connector_poll_errors_total`). So does a mail that does not parse or was cut short, with a
+file that cannot be decoded, or with more than 100 files or 1,000 parts; such a mail delivers none
+of its files, and leaves none in the archive. A file the intake refuses for good (over what its
+partner may send, or empty) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
 mails; a refusal of the connectors or of their configuration (a token the api refuses, an endpoint
 it does not have) leaves the mail unseen, and
