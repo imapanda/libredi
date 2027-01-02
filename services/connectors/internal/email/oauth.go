@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +51,8 @@ const (
 	maxTokenAnswer = 64 << 10
 	// A token is asked for again tokenMargin before its end, so that it does not end on the way.
 	tokenMargin = 5 * time.Minute
+	// tokenPause is how long a refusal is given as the answer before the server is asked again.
+	tokenPause = 5 * time.Second
 )
 
 // tokens gives the token of an endpoint, and keeps it while it is good. Safe for concurrent use: the
@@ -61,9 +63,13 @@ type tokens struct {
 	client *http.Client
 	now    func() time.Time
 
-	mu    sync.Mutex // held during a request, for which the others wait
-	token string
-	until time.Time
+	asking   chan struct{} // holds one while a request is made, for which the others wait
+	mu       sync.Mutex    // of what follows
+	token    string
+	until    time.Time
+	failures int       // how many requests gave no token
+	failed   error     // the last request's, if it gave none
+	refused  time.Time // until when failed is the answer for those who come after it too
 }
 
 // newTokens reads the client's secret once. The requests go through the egress policy, as every
@@ -78,7 +84,7 @@ func newTokens(o OAuth2, getenv func(string) string) (*tokens, error) {
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return egress.Dial(ctx, network, addr, tokenTimeout)
 	}
-	return &tokens{config: o, secret: string(value), now: time.Now, client: &http.Client{
+	return &tokens{config: o, secret: string(value), now: time.Now, asking: make(chan struct{}, 1), client: &http.Client{
 		Transport: transport, Timeout: tokenTimeout,
 		// The secret is in the request: it goes nowhere else.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -86,28 +92,62 @@ func newTokens(o OAuth2, getenv func(string) string) (*tokens, error) {
 }
 
 // tokenRefused is the token server's refusal of the client, its secret or what it asks for: a person
-// has to change something. What is not one may pass: a server that does not answer, or is busy.
+// has to change something. What is not one may pass: a server that does not answer or is busy, or
+// something before it that answers in its place.
 type tokenRefused struct{ code string }
 
 func (t tokenRefused) Error() string { return "the token server refused the client: " + t.code }
 
-// errorCode is an error of RFC 6749, section 5.2. The description beside it is the server's own text,
-// with ids of the account in it: it is not kept.
-var errorCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
+// refusals are the errors of RFC 6749, section 5.2. The description beside them is the server's own
+// text, with ids of the account in it: it is not kept.
+var refusals = map[string]bool{"invalid_client": true, "unauthorized_client": true, "invalid_scope": true,
+	"invalid_grant": true, "unsupported_grant_type": true, "invalid_request": true}
+
+// known is the token that is good, or the error that is the answer without another request, if there is
+// one: a refusal for a while, and the failure of a request made since seen, the number of failures there
+// were. Those who waited for it do not each ask a server that is down.
+func (t *tokens) known(seen int) (token string, failures int, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch now := t.now(); {
+	case t.token != "" && now.Before(t.until):
+		token = t.token
+	case t.failed != nil && (t.failures > seen || now.Before(t.refused)):
+		err = t.failed
+	}
+	return token, t.failures, err
+}
 
 // get returns a token, and whether it was just made.
 func (t *tokens) get(ctx context.Context) (token string, fresh bool, err error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.token != "" && t.now().Before(t.until) {
-		return t.token, false, nil
+	token, seen, err := t.known(math.MaxInt)
+	if token != "" || err != nil {
+		return token, false, err
+	}
+	select {
+	case t.asking <- struct{}{}:
+		defer func() { <-t.asking }()
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	}
+	if token, _, err := t.known(seen); token != "" || err != nil { // of the request waited for
+		return token, false, err
 	}
 	asked := t.now()
 	token, life, err := t.ask(ctx)
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if err != nil {
-		return "", false, fmt.Errorf("oauth2: %w", err)
+		err = fmt.Errorf("oauth2: %w", err)
+		if ctx.Err() == nil { // else it says nothing of the server
+			t.failed, t.refused, t.failures = err, time.Time{}, t.failures+1
+			if errors.As(err, new(tokenRefused)) {
+				t.refused = t.now().Add(tokenPause)
+			}
+		}
+		return "", false, err
 	}
-	t.token, t.until = token, asked.Add(life-min(tokenMargin, life/2))
+	t.token, t.until, t.failed = token, asked.Add(life-min(tokenMargin, life/2)), nil
 	return token, true, nil
 }
 
@@ -153,13 +193,7 @@ func (t *tokens) ask(ctx context.Context) (token string, life time.Duration, err
 	}
 	parsed := len(body) <= maxTokenAnswer && json.Unmarshal(body, &answer) == nil
 	switch {
-	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		if !parsed || !errorCode.MatchString(answer.Error) {
-			answer.Error = fmt.Sprintf("status %d", resp.StatusCode)
-		}
-		if answer.Error == "temporarily_unavailable" {
-			return "", 0, errors.New("the token server is busy")
-		}
+	case parsed && resp.StatusCode >= 400 && resp.StatusCode < 500 && refusals[answer.Error]:
 		return "", 0, tokenRefused{answer.Error}
 	case resp.StatusCode != http.StatusOK:
 		return "", 0, fmt.Errorf("the token server answered %d", resp.StatusCode)
@@ -177,7 +211,7 @@ func (t *tokens) ask(ctx context.Context) (token string, life time.Duration, err
 
 // xoauth2 is the client of the XOAUTH2 mechanism, which Microsoft and Google document: the user and the
 // token in one message. A server that refuses says why in a challenge, and waits for an empty answer
-// before it ends the login.
+// before it ends the login. (go-imap writes that answer as "=", which ends it as well.)
 type xoauth2 struct{ user, token string }
 
 // Start implements sasl.Client.

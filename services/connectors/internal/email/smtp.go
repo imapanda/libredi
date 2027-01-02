@@ -169,7 +169,7 @@ func (s *Sender) Send(ctx context.Context, m Mail) (string, error) {
 	}
 	tries, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
-	var ended error // by Ending, which is not a failure of the mail
+	var ended error // for now, which is not a failure of the mail
 	_, err = retry.Do(tries, policy, func(tries context.Context, _ int) error {
 		err := s.submit(ctx, tries, m, h, int64(size))
 		if errors.As(err, new(givenUp)) {
@@ -191,7 +191,8 @@ func (s *Sender) Send(ctx context.Context, m Mail) (string, error) {
 	return id, nil
 }
 
-// givenUp is the error of Mail.Ending.
+// givenUp is an error that Send does not try again, and its job may: that of Mail.Ending, or of a login
+// with a token.
 type givenUp struct{ err error }
 
 func (g givenUp) Error() string { return g.err.Error() }
@@ -301,6 +302,17 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	if port == 0 {
 		port = map[string]int{"": 587, TLSStartTLS: 587, TLSImplicit: 465, TLSNone: 25}[c.TLS]
 	}
+	// Before the connection, which would wait for it.
+	var token string
+	fresh := true
+	if s.tokens != nil {
+		var err error
+		if token, fresh, err = s.tokens.get(tries); errors.As(err, new(tokenRefused)) {
+			return givenUp{fmt.Errorf("%w: %w", ErrLogin, err)}
+		} else if err != nil {
+			return err
+		}
+	}
 	conn, err := dialIdle(tries, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
 	if err != nil {
 		return err
@@ -310,7 +322,7 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	defer untilTheEnd()
 	// What the server says is held whole, and one mail takes a few replies. The limit is around conn,
 	// whose waits and failed writes are looked at below.
-	client, err := s.connect(tries, replies.Limit(conn, replies.Reply))
+	client, err := s.connect(replies.Limit(conn, replies.Reply), token, fresh)
 	if err != nil {
 		_ = conn.Close()
 		return err
@@ -379,8 +391,10 @@ func (s *Sender) submit(ctx, tries context.Context, m Mail, h gomail.Header, siz
 	return nil
 }
 
-// connect greets the server, starts TLS and logs in, as the configuration says.
-func (s *Sender) connect(ctx context.Context, conn net.Conn) (*smtp.Client, error) {
+// connect greets the server, starts TLS and logs in, as the configuration says: with the password, or a
+// token, fresh when it was just made. No account is locked by a token refused, and a permission just given
+// takes its time to be known: the delivery is tried again by its job, and not at once.
+func (s *Sender) connect(conn net.Conn, token string, fresh bool) (*smtp.Client, error) {
 	c := s.Config
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
@@ -408,18 +422,10 @@ func (s *Sender) connect(ctx context.Context, conn net.Conn) (*smtp.Client, erro
 		return nil, retry.Permanent(fmt.Errorf("%w: it offers none", ErrLogin))
 	}
 	var login sasl.Client
-	var token string
-	fresh := true
 	switch {
 	case s.tokens != nil && !client.SupportsAuth(mechanismXOAUTH2):
 		return nil, retry.Permanent(fmt.Errorf("%w: it takes no token (XOAUTH2)", ErrLogin))
 	case s.tokens != nil:
-		if token, fresh, err = s.tokens.get(ctx); err != nil {
-			if errors.As(err, new(tokenRefused)) {
-				return nil, retry.Permanent(fmt.Errorf("%w: %w", ErrLogin, err))
-			}
-			return nil, err
-		}
 		login = xoauth2{c.User, token}
 	case client.SupportsAuth(sasl.Plain):
 		login = sasl.NewPlainClient("", c.User, s.password)
@@ -432,14 +438,17 @@ func (s *Sender) connect(ctx context.Context, conn net.Conn) (*smtp.Client, erro
 		var refused *smtp.SMTPError
 		// RFC 4954, section 6: the user or the password, or this way to give them.
 		if errors.As(err, &refused) && (refused.Code == 535 || refused.Code == 534 || refused.Code == 538) {
-			if token != "" {
+			switch {
+			case s.tokens == nil:
+				return nil, fmt.Errorf("%w: %w", ErrLogin, err)
+			case fresh:
 				s.tokens.forget(token)
-			}
-			if !fresh {
+				return nil, givenUp{fmt.Errorf("%w: the token just made: %w", ErrLogin, err)}
+			default:
 				// A token can be taken back before its end: the next try has a new one.
-				return nil, errors.New("the mail server refused a token it took before")
+				s.tokens.forget(token)
+				return nil, fmt.Errorf("%w: a token it took before: %v", ErrLogin, err)
 			}
-			return nil, fmt.Errorf("%w: %w", ErrLogin, err)
 		}
 		return nil, err
 	}

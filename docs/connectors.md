@@ -351,8 +351,11 @@ The check relies on that server, which must do four things:
   signatures hold anything but plain addresses, domains and names;
 - write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
   `AuthservIDWithJobID`). For a server that writes no id at all, as Microsoft 365, set
-  `"authServId": "none"`: its headers are then the ones without an id at the top of the mail. Set it
-  for no other reason.
+  `"authServId": "none"`: its headers are then the ones without an id at the top of the mail.
+  **This is weaker**: nothing but its place tells the server's header from one that a sender
+  wrote, so a mail to which the server adds none would be taken at its word. Microsoft 365 adds
+  one to the mail it takes in; set it for no other server without reading what it writes, and not
+  for a mailbox that other systems write to without passing by it.
 
 Either of the first two keeps out the headers a sender wrote; a server that does neither for some
 mail lets one of them be the topmost. Check both: each protects when the other fails, for example
@@ -611,11 +614,14 @@ describes:
 3. Note the day the client secret ends: the connectors read it at start, so put the new one in place
    and restart them before.
 
-A token is kept until five minutes before its end, and asked for again when the mail server refuses
-it. When the token server refuses the client (`invalid_client`, `unauthorized_client`), a mailbox says
-so at each poll and goes on trying, less and less often, up to once an hour; a delivery fails with
-`AUTHENTICATION_FAILED`. The token server is a destination like the others
-([below](#outbound-destinations)). The connection test does not know `oauth2` yet (#944).
+A token is kept until five minutes before its end (half its life when that is under ten minutes),
+and asked for again when the mail server refuses it. When the token server refuses the client
+(`invalid_client`, `unauthorized_client`), or the mail server a token just made, a mailbox says so
+at each poll and goes on trying, less and less often, up to once an hour; a delivery is tried
+again as after any other failure, then fails with `AUTHENTICATION_FAILED`. Permissions just given
+in Exchange Online can take a while to be known. The token server is a destination like the others
+([below](#outbound-destinations)), and needs a certificate of a public authority. The connection
+test does not know `oauth2` yet (#944).
 
 ## Outbound destinations
 

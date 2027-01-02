@@ -1,6 +1,7 @@
 package email
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
@@ -102,9 +105,9 @@ func TestTokenAnswersThatGiveNone(t *testing.T) {
 	}{
 		"a wrong secret":       {401, `{"error":"invalid_client","error_description":"AADSTS7000215: Invalid client secret of tenant 1234"}`, "invalid_client", true},
 		"a wrong scope":        {400, `{"error":"invalid_scope"}`, "invalid_scope", true},
-		"a refusal of another": {403, `<html>no</html>`, "status 403", true},
-		"an error with a text": {400, `{"error":"Dear user, 1234"}`, "status 400", true},
-		"busy":                 {400, `{"error":"temporarily_unavailable"}`, "busy", false},
+		"a page of a firewall": {403, `<html>no</html>`, "answered 403", false},
+		"an error with a text": {400, `{"error":"Dear user, 1234"}`, "answered 400", false},
+		"busy":                 {400, `{"error":"temporarily_unavailable"}`, "answered 400", false},
 		"down":                 {503, ``, "answered 503", false},
 		"a redirect":           {302, ``, "answered 302", false},
 		"no token":             {200, `{"token_type":"Bearer","expires_in":1}`, "no token that can be used", false},
@@ -137,6 +140,130 @@ func TestTokenAnswersThatGiveNone(t *testing.T) {
 	}
 }
 
+// The secret goes to the token server, and nowhere else: not where it redirects, nor to an address that
+// the egress policy refuses.
+func TestTheClientSecretGoesNowhereElse(t *testing.T) {
+	elsewhere := &tokenServer{}
+	other := httptest.NewTLSServer(elsewhere)
+	defer other.Close()
+	srv := httptest.NewTLSServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer srv.Close()
+	source := (&tokenServer{}).start(t)
+	source.config.TokenURL = srv.URL
+	source.client.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true // both servers' certificates
+	if _, _, err := source.get(t.Context()); err == nil || !strings.Contains(err.Error(), "answered 307") || elsewhere.asked.Load() != 0 {
+		t.Fatalf("%v, asked elsewhere %d times", err, elsewhere.asked.Load())
+	}
+	egress.SetDefault(egress.Policy{})
+	defer egress.Reset()
+	source, err := newTokens(OAuth2{TokenURL: srv.URL, ClientID: "c", ClientSecret: secret.Ref{Env: "S"}}, func(string) string { return "s" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := source.get(t.Context()); !errors.Is(err, egress.ErrForbidden) {
+		t.Fatalf("a token server on this machine: %v, want %v", err, egress.ErrForbidden)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A token server that is down is asked once for all the deliveries that wait, none of which waits longer
+// than its own job does, and again for those that come after. One that refuses is left alone for a while.
+func TestTokensOfAServerThatHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		asked, release := 0, make(chan struct{})
+		answer := func() (*http.Response, error) { <-release; return nil, errors.New("connection reset") }
+		source, err := newTokens(OAuth2{TokenURL: "https://tokens.libredi.test/tenant-1", ClientID: "c", ClientSecret: secret.Ref{Env: "S"}},
+			func(string) string { return "private" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		source.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) { asked++; return answer() })}
+		failed := make(chan error, 4)
+		for range cap(failed) {
+			go func() { _, _, err := source.get(t.Context()); failed <- err }()
+		}
+		synctest.Wait()
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, _, err := source.get(short); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("one that cannot wait: %v", err)
+		}
+		close(release)
+		for range cap(failed) {
+			if err := <-failed; err == nil || !strings.Contains(err.Error(), "connection reset") ||
+				strings.Contains(err.Error(), "tenant-1") || strings.Contains(err.Error(), "private") {
+				t.Fatalf("those that waited: %v", err)
+			}
+		}
+		get := func(what string, want int) {
+			t.Helper()
+			if _, _, err := source.get(t.Context()); err == nil || asked != want {
+				t.Fatalf("%s: %v, asked %d times, want %d", what, err, asked, want)
+			}
+		}
+		if asked != 1 {
+			t.Fatalf("asked %d times for those that waited", asked)
+		}
+		get("one that comes after", 2)
+		answer = func() (*http.Response, error) {
+			return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_client"}`))}, nil
+		}
+		get("a refusal", 3)
+		get("right after it", 3)
+		time.Sleep(tokenPause)
+		get("later", 4)
+	})
+}
+
+// A server that takes no first answer with the command gets it after, and a login that does not end as it
+// should holds the poll no longer than that.
+func TestIMAPLoginsWithATokenThatGoAnotherWay(t *testing.T) {
+	first := base64.StdEncoding.EncodeToString([]byte("user=edi@partner.test\x01auth=Bearer token-1\x01\x01"))
+	given := 0
+	p := scriptedWith(t, "IMAP4rev1 AUTH=XOAUTH2", func(_ int, command string) string {
+		switch command {
+		case "AUTHENTICATE XOAUTH2":
+			return "+ "
+		case first:
+			given++
+			return "OK"
+		}
+		return usual(command, "")
+	})
+	p.Config.User, p.tokens = "edi@partner.test", (&tokenServer{}).start(t)
+	if _, err := p.PollOnce(t.Context()); err != nil || given != 1 {
+		t.Fatalf("in two lines: %v, given %d times", err, given)
+	}
+	p = scripted(t, func(_ int, command string) string {
+		if strings.HasPrefix(command, "AUTHENTICATE") {
+			return "+ " // asks for what it has
+		}
+		return usual(command, "")
+	})
+	p.tokens = (&tokenServer{}).start(t)
+	start := time.Now()
+	if _, err := p.PollOnce(t.Context()); err == nil || retry.IsPermanent(err) {
+		t.Fatalf("a login that does not end: %v", err)
+	}
+	if took := time.Since(start); took > p.Config.timeout()/2 {
+		t.Fatalf("it held the poll %s", took)
+	}
+}
+
+// The end of a poll, or of the process, while a token is asked for is no refused login, after which the
+// mailbox would wait.
+func TestIMAPPollThatEndsBeforeItsToken(t *testing.T) {
+	p := scripted(t, func(_ int, command string) string { return usual(command, "") })
+	ctx, cancel := context.WithCancel(t.Context())
+	p.tokens = (&tokenServer{answer: func(int64, url.Values) (int, string) { cancel(); return 503, "" }}).start(t)
+	if _, err := p.PollOnce(ctx); !errors.Is(err, context.Canceled) || errors.As(err, new(loginFailed)) {
+		t.Fatalf("%v", err)
+	}
+}
+
 // A mailbox that takes a token: it is given with XOAUTH2, kept from one poll to the next, and asked for
 // again when the server refuses it. A refusal does not stop the mailbox for good.
 func TestIMAPLogsInWithAToken(t *testing.T) {
@@ -147,9 +274,12 @@ func TestIMAPLogsInWithAToken(t *testing.T) {
 			raw, _ := base64.StdEncoding.DecodeString(response)
 			logins = append(logins, string(raw))
 			if refuse {
-				return "NO AUTHENTICATE failed."
+				return "+ eyJzdGF0dXMiOiI0MDEifQ==" // why, and it waits for an answer
 			}
 			return "OK"
+		}
+		if command == "=" { // nothing, as go-imap writes it
+			return "NO AUTHENTICATE failed."
 		}
 		if strings.HasPrefix(command, "LOGIN") {
 			t.Error("a LOGIN")
@@ -174,6 +304,7 @@ func TestIMAPLogsInWithAToken(t *testing.T) {
 	poll(false, "token-2")
 	s.answer = func(int64, url.Values) (int, string) { return 401, `{"error":"invalid_client"}` }
 	p.tokens.forget("token-2")
+	p.tokens.failed = nil
 	n := len(logins)
 	_, err := p.PollOnce(t.Context())
 	var failed loginFailed
@@ -231,16 +362,36 @@ func TestSMTPLogsInWithAToken(t *testing.T) {
 	r.answers = map[string]string{"AUTH": "535 5.7.3 Authentication unsuccessful"}
 	r.mu.Unlock()
 	snd.tokens.forget("token-2")
-	if err := send(); !errors.Is(err, ErrLogin) || !retry.IsPermanent(err) || len(logins()) != 1 {
+	// Once, and its job tries again: the permission may have just been given.
+	if err := send(); !errors.Is(err, ErrLogin) || retry.IsPermanent(err) || len(logins()) != 1 {
 		t.Fatalf("a new token refused: %v", err)
 	}
 	s.answer = func(int64, url.Values) (int, string) { return 400, `{"error":"unauthorized_client"}` }
-	if err := send(); !errors.Is(err, ErrLogin) || !retry.IsPermanent(err) || !strings.Contains(err.Error(), "unauthorized_client") {
+	connections, _, _ := r.counts()
+	if err := send(); !errors.Is(err, ErrLogin) || retry.IsPermanent(err) || !strings.Contains(err.Error(), "unauthorized_client") {
 		t.Fatalf("no token for this client: %v", err)
 	}
+	if n, _, _ := r.counts(); n != connections {
+		t.Fatalf("%d connections without a token", n-connections)
+	}
 	s.answer = func(int64, url.Values) (int, string) { return 503, "" }
-	if err := send(); err == nil || retry.IsPermanent(err) || errors.Is(err, ErrLogin) {
-		t.Fatalf("the token server is down: %v, want to try again", err)
+	snd.tokens.failed = nil
+	snd.Retry = retry.Policy{MaxAttempts: 3, Initial: time.Millisecond, Max: time.Millisecond}
+	asked := s.asked.Load()
+	if err := send(); err == nil || retry.IsPermanent(err) || errors.Is(err, ErrLogin) || s.asked.Load() != asked+3 {
+		t.Fatalf("the token server is down: %v, asked %d times; want a request at each of 3 tries", err, s.asked.Load()-asked)
+	}
+	// A token as long as they are goes after the command, which has 512 bytes (RFC 5321).
+	long := strings.Repeat("t", 1500)
+	response := base64.StdEncoding.EncodeToString([]byte("user=edi@libredi.test\x01auth=Bearer " + long + "\x01\x01"))
+	two := &relay{extensions: []string{"AUTH XOAUTH2"}, answers: map[string]string{"AUTH": "334 ", strings.ToUpper(response): "235 welcome"}}
+	snd = sender(t, two.start(t), a)
+	snd.Config.User, snd.tokens = "edi@libredi.test", s.start(t)
+	s.answer = func(int64, url.Values) (int, string) {
+		return 200, `{"token_type":"Bearer","expires_in":3599,"access_token":"` + long + `"}`
+	}
+	if err := send(); err != nil {
+		t.Fatalf("a long token: %v", err)
 	}
 	none := &relay{extensions: []string{"AUTH PLAIN LOGIN"}}
 	snd = sender(t, none.start(t), a)

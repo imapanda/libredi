@@ -262,20 +262,27 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 	return p, nil
 }
 
-// login gives the server the password, or a token. A token refused is not kept: another is asked for at
-// the next poll.
-func (p *Poller) login(ctx context.Context, client *imapclient.Client) error {
+// login gives the server the password, or the token. A token refused is not kept: another is asked for at
+// the next poll. No account is locked by one, and the next may be good: such a mailbox is tried again, less
+// and less often (loginBackoff), while every poll says what is wrong.
+func (p *Poller) login(client *imapclient.Client, token string) error {
+	host := p.Config.Host
 	if p.tokens == nil {
-		return client.Login(p.Config.User, p.password).Wait()
+		if err := client.Login(p.Config.User, p.password).Wait(); err != nil {
+			return loginError(host, err)
+		}
+		return nil
 	}
-	token, _, err := p.tokens.get(ctx)
-	if err != nil {
-		return err
-	}
-	if err = client.Authenticate(xoauth2{p.Config.User, token}); err != nil {
+	err := client.Authenticate(xoauth2{p.Config.User, token})
+	var answer *imap.Error
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &answer):
 		p.tokens.forget(token)
+		return loginFailed{fmt.Errorf("imap %s: login: %w", host, err)}
 	}
-	return err
+	return loginError(host, err) // a certificate that fails verification still stops the poller
 }
 
 // PollOnce processes the unseen messages under the mailbox lease. It returns
@@ -417,6 +424,16 @@ type pollRun struct {
 // the connection ended before they did, and the poll may go on through another.
 func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err error) {
 	c := p.Config
+	token := ""
+	if p.tokens != nil { // before the connection, which would wait for it
+		token, _, err = p.tokens.get(ctx)
+		if ctx.Err() != nil { // the end of the poll, and no refusal
+			return false, fmt.Errorf("imap %s: a token: %w", c.Host, ctx.Err())
+		}
+		if err != nil {
+			return false, loginFailed{fmt.Errorf("imap %s: login: %w", c.Host, err)}
+		}
+	}
 	client, conn, err := p.dial(ctx)
 	if err != nil {
 		return false, fmt.Errorf("imap %s: connect: %w", c.Host, err)
@@ -433,16 +450,15 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		_ = conn.Close()
 		_ = client.Close()
 	}()
-	switch err := p.login(ctx, client); {
-	case err != nil && run.loggedIn:
-		// The password is good: the server has enough of our connections.
-		return false, loginFailed{fmt.Errorf("imap %s: login again: %w", c.Host, err)}
-	case err != nil && p.tokens != nil:
-		// No account is locked by a token refused, and the next one may be good: the mailbox is tried
-		// again, less and less often (loginBackoff), while every poll says what is wrong.
-		return false, loginFailed{fmt.Errorf("imap %s: login: %w", c.Host, err)}
-	case err != nil:
-		return false, loginError(c.Host, err)
+	if err := p.login(client, token); err != nil {
+		if !errors.As(err, new(*imap.Error)) {
+			_ = conn.Close() // the login did not end: the server would take the LOGOUT for its next line
+		}
+		if run.loggedIn {
+			// The password is good: the server has enough of our connections.
+			return false, loginFailed{fmt.Errorf("again, in the same poll: %w", retry.NotPermanent(err))}
+		}
+		return false, err
 	}
 	run.loggedIn = true
 	mailbox := c.Mailbox
