@@ -586,14 +586,17 @@ describe.each(["thread", "process"] as const)(
         await pool.run(base, {});
         const [alone] = await pool.kept();
         expect(alone?.expressions).toBeGreaterThan(20);
-        // A partner each: the same mapping but for a field.
-        for (let n = 1; n <= 300; n++) {
+        // A partner each: the same mapping but for a field. As many as the two million characters that a
+        // worker keeps, whatever the length of the example.
+        const partners = Math.floor(2_000_000 / (ordersMapping.length + 100)) - 1;
+        expect(partners).toBeGreaterThan(100);
+        for (let n = 1; n <= partners; n++) {
           const own = { partner: { expression: `"partner ${n}"` } };
           const output = await pool.run({ ...base, fields: { ...base.fields, ...own } }, {});
           expect(output["partner"]).toBe(`partner ${n}`);
         }
         expect(await pool.kept()).toEqual([
-          { mappings: 301, expressions: (alone?.expressions ?? 0) + 300 },
+          { mappings: partners + 1, expressions: (alone?.expressions ?? 0) + partners },
         ]);
       } finally {
         await pool.close();
