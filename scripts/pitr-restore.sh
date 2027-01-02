@@ -677,12 +677,29 @@ numbering=none
 [ -z "$no_advance" ] || numbering=none
 [ -z "$keep_numbering" ] || [ -n "$carry" ] || numbering=keep
 [ -z "$advance" ] || numbering=$advance
+# The api tokens that the files of this installation hold (the connectors', config/secrets): kept,
+# made since or not. Their ids, which are no secret.
+held=""
+if [ -n "$carry" ]; then
+  config=${LIBREDI_CONFIG_PATH:-$(sed -n 's/^LIBREDI_CONFIG_PATH=//p' "$repo/.env" 2>/dev/null |
+    tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/")}
+  case "${config:=./config}" in /*) ;; *) config="$repo/$config" ;; esac
+  for file in "$config"/secrets/*; do
+    [ -f "$file" ] || continue
+    if [ -r "$file" ]; then
+      grep -aoE 'libredi_[0-9a-f]{16}_' "$file" | cut -d_ -f2 >>"$work/held" || true
+    else
+      echo "pitr-restore: cannot read $file: if it holds an api token made after that time, make another one" >&2
+    fi
+  done
+  [ ! -s "$work/held" ] || held=$(sort -u "$work/held" | paste -sd, -)
+fi
 for file in "$identity" "$work/signed" "$work/counters"; do
   base64 -w 0 <"$file"
   echo
 done | compose run --rm --no-deps --no-TTY \
   --volume "$repo/scripts/pitr-carry.sh:/usr/local/lib/libredi/pitr-carry.sh:ro" \
-  --env "LIBREDI_MAX_CONNECTIONS=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}" --entrypoint bash postgres \
+  --env "LIBREDI_MAX_CONNECTIONS=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}" --env "LIBREDI_PITR_TOKENS=$held" --entrypoint bash postgres \
   -c "$recover" pitr-restore "$system" "$base" "$start" "${target:--}" "$timeline" "$stamp" "$numbering" \
   "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" "${carry:-0}" "$ahead" "$newest" >"$work/report" ||
   fail "the database is as it was before: start it again with docker compose up --detach --wait"

@@ -640,6 +640,17 @@ documents edifact read
 receive answered-since "Sample Retail" inbound
 receive deleted-and-sent-again "Sample Retail" inbound
 receive deleted-after-its-step
+# A file kept as evidence; and a token that ends tomorrow, as another took its place.
+hold() { sql "SELECT api.set_legal_hold('sample', id, $2, 'user', 'sample-operator') FROM api.messages WHERE file_name = '$1'" >/dev/null; }
+hold sent-before true
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, revoked_at) VALUES ('t4', 'sample-retiring', 'operator', repeat('4', 64), now(), now() + interval '1 day')"
+# The database of the SFTP gateway, with three partners in it.
+[ "$(sql "SELECT count(*) FROM pg_database WHERE datname = 'sftpgo'")" = 1 ] || sql "CREATE DATABASE sftpgo"
+gateway() {
+  in_dir docker compose exec -T postgres psql --username=libredi --dbname=sftpgo --quiet --set ON_ERROR_STOP=1 --command "$1" </dev/null
+}
+gateway "CREATE TABLE users (username text, status integer, public_keys text, last_login bigint)"
+gateway "INSERT INTO users VALUES ('sample-open', 1, 'k1', 0), ('sample-closed', 1, 'k2', 0), ('sample-removed', 1, 'k3', 0)"
 sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now()), ('t0', 'sample-rotated', 'operator', repeat('0', 64), now())"
 partners=$(sql "SELECT count(*) FROM api.partners")
 sleep 1
@@ -662,7 +673,20 @@ audit token.create token t2
 # The ERP's token was rotated: the old one ends tomorrow, and the ERP uses the new one.
 sql "UPDATE api.tokens SET revoked_at = now() + interval '1 day' WHERE id = 't0'"
 sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id, details) VALUES ('user', 'sample-operator', 'token.rotate', 'token', 't0', '{\"replacedBy\": \"t3\"}')"
-sql "UPDATE api.tokens SET revoked_at = now() WHERE id = 't1'"
+sql "UPDATE api.tokens SET revoked_at = now() WHERE id IN ('t1', 't4')"
+# The connectors got a token of their own, which their file holds.
+sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('a1b2c3d4e5f60718', 'sample-connectors', 'operator', repeat('d', 64), now())"
+audit token.create token a1b2c3d4e5f60718
+printf 'libredi_%s_%s' a1b2c3d4e5f60718 a-fictitious-secret >"$dir/config/secrets/intake-token"
+# What people did with messages and alerts, or only looked at.
+hold sent-before false
+audit message.bulk-replay messages m1
+audit alert.acknowledge alert a1
+audit mcp.call mcp search
+gateway "UPDATE users SET status = 0 WHERE username = 'sample-closed'"
+gateway "UPDATE users SET last_login = 1 WHERE username = 'sample-open'"
+gateway "DELETE FROM users WHERE username = 'sample-removed'"
+gateway "INSERT INTO users VALUES ('sample-made', 1, 'k4', 0)"
 # The password of the database was changed, here and in .env.
 sql "ALTER ROLE libredi PASSWORD 'a-new-fictitious-password'"
 sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=a-new-fictitious-password/' "$dir/.env"
@@ -703,6 +727,13 @@ grep -q "its partner was made after the time recovered, and is gone" "$work/repo
 ok "the configuration is what it was, and the report lists what was undone"
 [ "$(sql "SELECT (revoked_at IS NOT NULL)::text FROM api.tokens WHERE id = 't1'")$(sql "SELECT count(*) FROM api.tokens WHERE id = 't2'")" = true0 ] || die "a token revoked since is valid again"
 [ "$(sql "SELECT count(*) FROM api.tokens WHERE (id = 't0' AND revoked_at > now()) OR (id = 't3' AND revoked_at IS NULL)")" = 2 ] || die "a client whose token was rotated since is locked out"
+[ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 't4' AND revoked_at <= now()")" = 1 ] || die "a token revoked at once since works until the day planned before"
+[ "$(sql "SELECT count(*) FROM api.tokens WHERE id = 'a1b2c3d4e5f60718'")" = 1 ] || die "the connectors hold a token that the api does not know"
+! grep -q "message[.]bulk-replay\|alert[.]acknowledge\|mcp[.]call\|a1b2c3d4e5f60718\|a-fictitious-secret" "$work/report" || { cat "$work/report" >&2; die "the report says to do again what is kept"; }
+grep -q "is under legal hold again" "$work/report" || { cat "$work/report" >&2; die "the report does not say that a hold is back"; }
+[ "$(grep "of the SFTP gateway" "$work/report" | sed 's/^ *the user //; s/ of the SFTP gateway was / /; s/ since.*//' | tr '\n' ',')" = "sample-closed changed,sample-made made,sample-removed removed," ] ||
+  { cat "$work/report" >&2; die "the report does not name the users of the SFTP gateway that were changed"; }
+ok "the report names what was closed on the SFTP gateway and is open again, and nothing that is kept"
 ! grep -q "token.rotate" "$work/report" || die "the report lists as undone a rotation that is kept"
 ok "a token revoked since stays revoked, and one that replaced another is kept"
 grep -q "the delivery of under-way.edi to partner-in was tried (1)" "$work/report" || die "the report does not name the delivery that was under way"
@@ -773,5 +804,16 @@ must scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $id
 [ "$(known arrived-since,arrived-last,after-both)" = "$after_moment" ] || { known arrived-since,arrived-last,after-both >&2; die "what was done after the last recovery is not carried over"; }
 [ "$(counter)" = "$next" ] || die "the counter is at $(counter), not $next, after $went_on"
 ok "what was done since an earlier recovery is carried over by the next one to the same time"
+
+# A backup that is restored makes the tables again, and gives ids again that were given since.
+moment=$(clock)
+sleep 1
+sql "CREATE TABLE api.again (LIKE api.alert_acknowledgements INCLUDING ALL)"
+sql "DROP TABLE api.alert_acknowledgements"
+sql "ALTER TABLE api.again RENAME TO alert_acknowledgements"
+close_log
+# shellcheck disable=SC2086
+refused "were made again after that time" scripts/pitr-restore.sh --to "$moment" $signer $sign $identity --yes
+ok "across a backup that was restored since, what came after is not guessed"
 
 echo "OK: point-in-time recovery"

@@ -238,10 +238,23 @@ despatch 5001
 wait_for "the first order at the ERP" at_erp 1101
 wait_for "the first despatch at the partner" at_partner IC000901
 lines=$(most PO-1101 "$work/erp/in")
+# In the tables that the SFTP gateway makes itself.
+gateway() {
+  in_dir "$old" docker compose exec -T postgres psql --username=libredi --dbname=sftpgo --quiet --set=ON_ERROR_STOP=1 --command="$1" </dev/null
+}
+gateway "INSERT INTO users (username, home_dir, permissions, status, expiration_date, uid, gid, max_sessions, quota_size, quota_files,
+    used_quota_size, used_quota_files, last_quota_update, upload_bandwidth, download_bandwidth, last_login, created_at, updated_at,
+    upload_data_transfer, download_data_transfer, total_data_transfer, used_upload_data_transfer, used_download_data_transfer,
+    deleted_at, first_download, first_upload, last_password_change)
+  SELECT name, '/srv/' || name, '{}', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  FROM (VALUES ('drill-closed'), ('drill-open')) AS u (name)"
 sleep 2
 moment=$(query "$old" "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
 sleep 1
 order 1102
+# One of them is turned off; the other only uses the gateway.
+gateway "UPDATE users SET status = 0, updated_at = 1 WHERE username = 'drill-closed'"
+gateway "UPDATE users SET last_login = 1, used_quota_files = 1, updated_at = 1 WHERE username = 'drill-open'"
 wait_for "the second order at the ERP" at_erp 1102
 flows=$(query "$old" "SELECT count(*) FROM api.flows")
 query "$old" "BEGIN; UPDATE api.messages SET flow_id = NULL WHERE flow_id IN (SELECT id FROM api.flows WHERE direction = 'inbound'); DELETE FROM api.flow_mappings WHERE flow_id IN (SELECT id FROM api.flows WHERE direction = 'inbound'); DELETE FROM api.flows WHERE direction = 'inbound'; COMMIT;"
@@ -258,6 +271,8 @@ step "$old" docker compose up --detach --wait
 took "undo the mistake, the services up" "$start"
 sed -n '/^What /,$p' "$work"/old-machine/*/recovery-*.txt | head -n 20
 [ "$(query "$old" "SELECT count(*) FROM api.flows")" = "$flows" ] || die "the flow that was deleted is not back"
+[ "$(grep -h "of the SFTP gateway" "$work"/old-machine/*/recovery-*.txt | awk '{ print $3 }')" = drill-closed ] ||
+  die "the report does not name the user of the SFTP gateway that was turned off, and it alone"
 after=$(query "$old" "SELECT count(*) || ' ' || count(*) FILTER (WHERE state = 'delivered') FROM api.messages")
 [ "$after" = "$before" ] || die "the messages (all, delivered) are $after, not $before"
 order 1103

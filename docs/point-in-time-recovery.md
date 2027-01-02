@@ -265,9 +265,9 @@ send it a second time, under another reference. So `--to` carries over, from the
 | Kept as it is now | As it was at the time recovered |
 | --- | --- |
 | The messages received since, and those of before that moved on: their state, history, interchanges, outputs, deliveries and acknowledgements | The partners, endpoints, flows, mappings, alert settings |
-| Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone, but for one that replaced another (a rotation) |
+| Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone, but for one that replaced another (a rotation) or that a file of `config/secrets` holds (the connectors') |
 | The counters of references | Everything of PostgreSQL that is not Libredi's messages, the SFTP gateway's users included |
-| A token revoked, a file under legal hold: they stay so | What was deleted since: it is back |
+| A token revoked, a file under legal hold: they stay so. A revocation made since always wins over one planned before | What was deleted since: it is back. So is a hold lifted since |
 | The passwords of the database: those of `.env` | |
 | The entries of the audit log | |
 
@@ -277,8 +277,9 @@ send it a second time, under another reference. So `--to` carries over, from the
   next step may have been done before the deletion: it is `failed`, with the code `RECOVERED`, and
   waits for a person, who replays it or leaves it.
 - **It is all or nothing**: one transaction, before the recovered database takes its place.
-- **Not across an upgrade** that changed the tables: give a time after it. `--forget` carries nothing
-  over, and the gateway sends again what it sent since: for a copy, or a test installation.
+- **Not across an upgrade** that changed the tables, nor across a backup that was restored since
+  (`restore.sh`): give a time after it. `--forget` carries nothing over, and the gateway sends again
+  what it sent since: for a copy, or a test installation.
 
 ### After a recovery
 
@@ -288,12 +289,15 @@ services:
 1. **What was rolled back**, from the audit log: who changed what since. Do again what you want to
    keep, first of all what closed a door:
    - a partner or an endpoint that was turned off since is **on again**;
+   - a user of the SFTP gateway that was turned off or removed since, or whose key or password was
+     replaced, **opens again as before**: the report names them, under what needs a person;
    - the secret of an endpoint that was replaced since is the one of before. If it is sealed to a key
      that is no longer in `.env`, the connectors do not start: store the secret again, or give back
      the key for the time of it;
    - an API client that was given a token since needs another one.
 2. **What needs a person**: messages whose partner was made since, and is gone; messages that are back
-   and may have been processed; a file that was deleted, and sent again since.
+   and may have been processed; a file that was deleted, and sent again since; the users of the SFTP
+   gateway that were changed.
 3. **[Files that no message names](#files-that-no-message-names)**.
 
 Then start them, and take a new base backup at once, so that the next recovery is short:
