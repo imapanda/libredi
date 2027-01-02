@@ -11,7 +11,7 @@ import {
   MESSAGES_QUEUE,
   pipelineJobs,
 } from "@libredi/worker/pipeline";
-import { PIPELINE_RETRY } from "@libredi/worker/start";
+import { PIPELINE_RETRY, RESULTS_RETRY } from "@libredi/worker/start";
 import { Wakeup } from "@libredi/worker/wakeup";
 import type pg from "pg";
 import type { SimProcess } from "../core/simulation.ts";
@@ -94,7 +94,7 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
     ),
     consume(connection(), eventJobs, EVENTS_QUEUE, events, {
       ...common(EVENTS_QUEUE, wakeups.events),
-      retry: PIPELINE_RETRY,
+      retry: RESULTS_RETRY,
     }),
   ]);
 }

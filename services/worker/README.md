@@ -254,8 +254,9 @@ leaves it as it is, with a `warn` line. A job that names no message gets an `err
 are logged by level: a dead letter at `error`, a retry or a lost lease at `warn`.
 
 The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes,
-so that an outage of the translator, of the archive's disk or of the database needs no person. So
-are the transport results: one given up would leave its message `mapped`, though it was delivered.
+so that an outage of the translator, of the archive's disk or of the database needs no person.
+The transport results are tried for three days, every 5 minutes at most: one given up would leave
+its message `mapped`, though it was delivered.
 A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
 fails the message at once with `ERP_FILE_NOT_WRITTEN`: sending it again would fail the same way.
 Also given up at once: a request the translator refuses (a 4xx but 408 and 429), and a step that

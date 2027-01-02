@@ -30,7 +30,7 @@ import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
 
 /**
- * The retries of the jobs of the pipeline and of the results of deliveries: an outage of the translator, of the archive's disk or of the
+ * The retries of the pipeline's jobs: an outage of the translator, of the archive's disk or of the
  * database, of up to about 50 minutes, needs no person. 16 attempts leave 15 delays: 5, 10, 20, 40,
  * 80 and 160 s (315 s), then 300 s nine times (2 700 s), 3 015 s in all, with the time each attempt
  * takes to fail on top. A job that fails on its data gives up at once (PermanentError).
@@ -40,6 +40,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
   baseDelaySeconds: 5,
   maxDelaySeconds: 300,
 };
+
+/**
+ * The retries of the results of deliveries: about three days, every 5 minutes once 5 minutes have
+ * passed. A result given up leaves a message that was delivered `mapped` for ever, as nobody else
+ * tells what became of it; and a database whose disk is full, which a night may last, refuses the
+ * dead letter too. Recording one twice changes nothing, and one that can never be recorded (a
+ * message that is not known) is given up at once (PermanentError).
+ */
+export const RESULTS_RETRY: Partial<RetryPolicy> = { ...PIPELINE_RETRY, maxAttempts: 875 };
 
 export type Log = (entry: Record<string, unknown>) => void;
 
@@ -237,9 +246,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         signal: stop.signal,
         batch: config.batch,
         heartbeat,
-        // As many attempts as the pipeline: a result given up leaves a message that was delivered
-        // `mapped` for ever, as nobody else tells what became of it.
-        retry: PIPELINE_RETRY,
+        retry: RESULTS_RETRY,
         ...waitFor(EVENTS_QUEUE),
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),

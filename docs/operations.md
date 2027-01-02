@@ -537,12 +537,24 @@ What a delivery sent twice does depends on the endpoint:
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
 
+### A letter of the results (`worker_events_dlq`)
+
+The result of a delivery is tried for three days, every 5 minutes at most, so that a database that
+could not write for a night (a full disk) needs nobody. One is given up at once when its message is
+not known, or when it is not valid. Its message stays `mapped`, though the connectors delivered its
+file, or gave it up: nothing else says so. **Once the cause is fixed, send the letter back**, which
+is always safe, as a result recorded twice changes nothing:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('worker_events', message->'message') FROM pgmq.q_worker_events_dlq WHERE msg_id = 42; SELECT pgmq.delete('worker_events_dlq', 42::bigint); COMMIT;"
+```
+
 ### A letter of the worker's pipeline (`messages_dlq`)
 
 A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes
 (16 attempts, the delay doubling from 5 s up to 5 minutes), so an outage of the translator, the
-archive's disk or the database that ends within that time needs nobody (#439). The results of
-deliveries (`worker_events`) are tried as long. When the worker gives a job of the pipeline up:
+archive's disk or the database that ends within that time needs nobody (#439). When the worker
+gives a job up:
 
 - **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
   names the step, the attempts and the reason. It is moved in the same transaction as the letter,
