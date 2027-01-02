@@ -66,6 +66,16 @@ run. So:
   until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
+**ERP files of more than 10,000 documents** (outbound flows) now fail with `TOO_MANY_DOCUMENTS`, as
+partners' files of more than 10,000 messages already do. There was no limit before, and such a file
+ended the time of its job. Have the ERP write them in several files.
+
+**Version 2 of `message.map`**: the worker maps a file of many messages in several jobs, and those
+after the first are of version 2, which workers from before it do not know: one that reads such a
+job gives it up, and the message fails with `PROCESSING_STOPPED`. Only a file of more than about a
+thousand messages is concerned, and only while replicas of both versions run. Replace every
+replica of the worker together, or replay such a message once they all are.
+
 **The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
 connectors from before it refuse a job with a field they do not know. The other way round, the
 connectors since #486 refuse the file name that a worker from before gave its alert mails
@@ -111,6 +121,12 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
   nothing: upgrade both together, or the jobs of the other environment go on failing after
   `deliver.foreignWait`.
+- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
+  while the services are stopped, about a minute for two million messages, and then `migrate` asks
+  you to accept that time ([what the start does](#what-the-start-does)). It needs the
+  extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
+  that runs the migrations must be able to create it. A message that failed without a recorded error
+  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
@@ -239,6 +255,8 @@ stopped and the database unchanged. Set the variable in `.env`, then run the sam
 | Migration | Holds | Measured |
 | --- | --- | --- |
 | 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
+| 0039 | `api.messages`, for five indexes and a check | 38 s on 2,081,612 rows |
+| 0039 | `api.audit_log`, for four indexes | 26 s on 2,494,853 rows |
 
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
 it). Their own durations, which add to the time a table stays locked, are in the output of
