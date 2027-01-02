@@ -6,8 +6,9 @@ description: >-
   date, who sends it to whom, then one NAD per company or location and role, with its name, its
   address, its numbers, its validity and its contacts. D.96A says once for the whole message
   whether it adds, changes or removes: a list of changes with several actions is refused, and is to
-  be sent as one list per action. Refused too: a parent company, references and notes on a
-  location. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+  be sent as one list per action. Refused too: a parent company, references, notes on a location
+  and a party without a GLN. The locations have no number of their own in PARTIN: they keep their
+  order. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
   direction: outbound
@@ -58,7 +59,7 @@ fields:
         expression: >-
           ($actions := $distinct(lines.action);
           listKind = "full"
-            ? "9"
+            ? $exists($actions) ? $error("list " & documentNumber & " is a full one, and a line of it has an action") : "9"
             : $count($actions) > 1
               ? $error("list " & documentNumber & " mixes several actions (" & $join($actions, ", ") & "): send one list per action")
               : $lookup($lookups.messageFunctions, $actions)
@@ -83,8 +84,9 @@ fields:
           e1: { expression: qualifier }
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
   UNS:
     fields:
       e1: { expression: '"D"' }
@@ -93,11 +95,15 @@ fields:
     fields:
       NAD:
         fields:
-          e1: { expression: "$lookup($lookups.roleQualifiers, role)" }
+          e1:
+            expression: >-
+              $lookup($lookups.roleQualifiers, role)
+              ?? $error("line " & lineNumber & ": no qualifier agreed for the role " & role)
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("line " & lineNumber & " is about a party without a GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
           e4:
             fields:
               c1: { expression: party.name }

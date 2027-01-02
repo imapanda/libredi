@@ -4,8 +4,9 @@ name: ERP sales prices (CSV) to canonical price catalogue
 description: >-
   Reads one price list of the ERP (its H row, its L rows and its P rows) and builds the canonical
   price catalogue. Prices are copied as the ERP computed them. Refused: a P row whose product is not
-  in the list, a line number given twice, and a product without a price, unless it is withdrawn or
-  unchanged. A VAT rate above zero is the standard category in France; the others are refused.
+  in the list, a line number given twice, a product without a price, unless it is withdrawn or
+  unchanged, and two prices of one kind for the same quantity and dates. A VAT rate above zero is
+  the standard category in France; the others are refused.
 version: 1
 flow:
   direction: inbound
@@ -39,10 +40,11 @@ fields:
     expression: '$lookup($lookups.kinds, header.kind) ?? $error("unknown kind of price list " & header.kind)'
   documentNumber:
     expression: >-
-      ($lost := prices[$not(line in $root.lines.line)];
+      ($known := lines{$string(line): true};
+      $lost := prices[$not($exists($lookup($known, $string(line))))];
       $exists($lost)
         ? $error("price list " & header.catalogueNumber & " has a P row for line " & $lost[0].line & ", which has no L row")
-        : $count($distinct(lines.line)) < $count(lines)
+        : $count($keys($known)) < $count(lines)
           ? $error("price list " & header.catalogueNumber & " has two L rows with the same line number")
           : header.catalogueNumber)
   issueDate:
@@ -62,29 +64,35 @@ fields:
         fields:
           gln: { expression: header.buyerGln }
   lines:
-    forEach: lines
+    forEach: >-
+      ($byLine := prices{$string(line): [$]};
+      lines.{"row": $, "prices": $lookup($byLine, $string(line))})
+    note: An L row with its P rows, found by the number of the line.
     fields:
-      lineNumber: { expression: line }
+      lineNumber: { expression: row.line }
       action:
         expression: >-
-          action
-            ? $lookup($lookups.actions, action) ?? $error("line " & line & ": unknown action " & action)
-            : $root.header.kind = "CHANGES"
-              ? $error("line " & line & " of a list of changes has no action")
+          $root.header.kind = "CHANGES"
+            ? $lookup($lookups.actions, row.action)
+              ?? $error("line " & row.line & " of a list of changes has no action, or an unknown one: " & row.action)
+            : row.action
+              ? $error("line " & row.line & " of a full list has an action, which only a list of changes gives")
       product:
         fields:
-          gtin: { expression: gtin }
-          supplierItemId: { expression: supplierItem }
-          buyerItemId: { expression: buyerItem }
-          description: { expression: description }
-      validFrom: { expression: validFrom }
-      validTo: { expression: validTo }
+          gtin: { expression: row.gtin }
+          supplierItemId: { expression: row.supplierItem }
+          buyerItemId: { expression: row.buyerItem }
+          description: { expression: row.description }
+      validFrom: { expression: row.validFrom }
+      validTo: { expression: row.validTo }
       prices:
         forEach: >-
-          ($line := line; $unit := unit; $prices := $root.prices[line = $line];
-          $exists($prices) or action in ["DEL", "NOP"]
-            ? $prices.{"item": $, "unit": $unit}
-            : $error("line " & line & " has no price"))
+          ($row := row;
+          $not($exists(prices)) and $not($row.action in ["DEL", "NOP"])
+            ? $error("line " & $row.line & " has no price")
+            : $count($distinct(prices.$join([kind, fromQuantity ?? "", validFrom ?? "", validTo ?? ""], "/"))) < $count(prices)
+              ? $error("line " & $row.line & " has two prices of one kind for the same quantity and dates")
+              : prices.{"item": $, "unit": $row.unit})
         fields:
           kind:
             expression: '$lookup($lookups.priceKinds, item.kind) ?? $error("unknown kind of price " & item.kind)'
@@ -101,30 +109,30 @@ fields:
         fields:
           category:
             expression: >-
-              vatRate
-                ? $number(vatRate) > 0 ? "standard" : $error("line " & line & ": no VAT category for the rate " & vatRate)
+              row.vatRate
+                ? $number(row.vatRate) > 0 ? "standard" : $error("line " & row.line & ": no VAT category for the rate " & row.vatRate)
             confidence: medium
             note: The ERP gives a rate only; at 0 % the category is the partner's to agree on.
-          rate: { expression: vatRate }
+          rate: { expression: row.vatRate }
       ordering:
         fields:
           minimumQuantity:
             fields:
-              value: { expression: minimumOrder }
-              unit: { expression: 'minimumOrder ? unit' }
+              value: { expression: row.minimumOrder }
+              unit: { expression: 'row.minimumOrder ? row.unit' }
           unitsPerPackage:
             fields:
-              value: { expression: unitsPerPackage }
-              unit: { expression: 'unitsPerPackage ? unit' }
-      countryOfOrigin: { expression: origin }
+              value: { expression: row.unitsPerPackage }
+              unit: { expression: 'row.unitsPerPackage ? row.unit' }
+      countryOfOrigin: { expression: row.origin }
       netWeight:
         fields:
-          value: { expression: netWeight }
-          unit: { expression: 'netWeight ? "KGM"' }
+          value: { expression: row.netWeight }
+          unit: { expression: 'row.netWeight ? "KGM"' }
       grossWeight:
         fields:
-          value: { expression: grossWeight }
-          unit: { expression: 'grossWeight ? "KGM"' }
+          value: { expression: row.grossWeight }
+          unit: { expression: 'row.grossWeight ? "KGM"' }
 fixtures:
   - name: a product with a price by quantity
     input:

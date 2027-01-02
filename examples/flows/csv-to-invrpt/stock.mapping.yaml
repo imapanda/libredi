@@ -4,7 +4,8 @@ name: ERP stock (CSV) to canonical inventory report
 description: >-
   Reads the rows of one stock report of the ERP, one per quantity, and builds the canonical
   inventory report: the rows of a line number are the states of one product at one location.
-  Refused: rows of one line number about several products or locations.
+  Refused: rows of one line number about several products or locations, or with the same state
+  twice for one batch, and rows that do not agree on the dates or the parties of the report.
 version: 1
 flow:
   direction: inbound
@@ -32,7 +33,10 @@ fields:
   schemaVersion:
     expression: "1"
   documentNumber:
-    expression: rows[0].report_number
+    expression: >-
+      $count($distinct(rows.$join([issue_date, stock_date, reporter_gln, recipient_gln], " "))) > 1
+        ? $error("the rows of report " & rows[0].report_number & " do not agree on its dates or its parties")
+        : rows[0].report_number
   issueDate:
     expression: rows[0].issue_date
   stockDate:
@@ -46,7 +50,8 @@ fields:
         fields:
           gln: { expression: 'rows[0].recipient_gln' }
   lines:
-    forEach: '$distinct(rows.line).($line := $; {"rows": [$root.rows[line = $line]]})'
+    forEach: 'rows{"line " & line: {"rows": [$]}}.*'
+    note: The rows of each line number, in the order the numbers first come.
     fields:
       lineNumber:
         expression: >-
@@ -62,7 +67,10 @@ fields:
         fields:
           gln: { expression: 'rows[0].location_gln' }
       quantities:
-        forEach: rows
+        forEach: >-
+          $count($distinct(rows.$join([state, batch ?? "", expiry_date ?? ""], "/"))) < $count(rows)
+            ? $error("line " & rows[0].line & " gives the same state of the stock more than once")
+            : rows
         fields:
           kind:
             expression: '$lookup($lookups.kinds, state) ?? $error("line " & line & ": unknown state of the stock " & state)'

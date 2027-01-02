@@ -4,9 +4,10 @@ name: Canonical inventory report to the partner stock file of the ERP
 description: >-
   Turns a canonical inventory report into what the ERP of the recipient imports: one row per
   quantity, with the product and the location it is about. The supplier and the buyer are not
-  written: the reporter and the recipient say who holds the stock. Refused, as this file has no
-  place for it: notes, references, a location without its GLN, and a report that replaces or
-  cancels an earlier one.
+  written: the reporter and the recipient say who holds the stock. Nor is the buyer's own number of
+  a product, which goes with its GTIN or the supplier's number: a product that has neither is
+  refused. Refused too, as this file has no place for it: notes, references, a location without its
+  GLN, and a report that replaces or cancels an earlier one.
 version: 1
 flow:
   direction: outbound
@@ -30,15 +31,14 @@ lookups:
     maximum: MAXIMUM
 fields:
   rows:
-    forEach: 'lines.($line := $; quantities.{"line": $line, "stock": $})'
+    forEach: >-
+      documentFunction in ["replacement", "cancellation"]
+        ? $error("report " & documentNumber & " is a " & documentFunction & ", and the ERP only imports new ones")
+        : $exists([notes, lines.notes, references][0])
+          ? $error("report " & documentNumber & " has notes or references, which this file has no column for")
+          : lines.($line := $; quantities.{"line": $line, "stock": $})
     fields:
-      report_number:
-        expression: >-
-          $root.documentFunction in ["replacement", "cancellation"]
-            ? $error("report " & $root.documentNumber & " is a " & $root.documentFunction & ", and the ERP only imports new ones")
-            : $exists([$root.notes, $root.lines.notes, $root.references][0])
-              ? $error("report " & $root.documentNumber & " has notes or references, which this file has no column for")
-              : $root.documentNumber
+      report_number: { expression: $root.documentNumber }
       issue_date: { expression: "$substring($root.issueDate, 0, 10)" }
       stock_date: { expression: "$substring($root.stockDate, 0, 10)" }
       reporter_gln: { expression: $root.parties.reporter.gln }
@@ -49,7 +49,11 @@ fields:
             ? $error("line " & line.lineNumber & " is at a location without a GLN, and the ERP knows its locations by it")
             : line.location.gln
       line: { expression: line.lineNumber }
-      gtin: { expression: line.product.gtin }
+      gtin:
+        expression: >-
+          $exists([line.product.gtin, line.product.supplierItemId][0])
+            ? line.product.gtin
+            : $error("line " & line.lineNumber & " names its product by neither a GTIN nor the number of its supplier, and the ERP knows it by these")
       supplier_item: { expression: line.product.supplierItemId }
       description: { expression: line.product.description }
       state: { expression: "$lookup($lookups.states, stock.kind)" }

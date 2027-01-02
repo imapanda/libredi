@@ -118,7 +118,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'PIA.e2[c2 = "SA"].c1' }
+          supplierItemId: { expression: 'PIA.(e2[c2 = "SA"] ?? e3[c2 = "SA"]).c1' }
+          buyerItemId: { expression: 'PIA.(e2[c2 = "IN"] ?? e3[c2 = "IN"]).c1' }
           description: { expression: 'IMD[e1 = "F"].e3.c4' }
       quantity:
         fields:

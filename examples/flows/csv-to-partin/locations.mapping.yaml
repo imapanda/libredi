@@ -4,7 +4,8 @@ name: ERP locations (CSV) to canonical party information
 description: >-
   Reads the rows of one list of locations of the ERP, one per company or location and role, and
   builds the canonical party information. The lines are numbered in the order of the rows. Refused:
-  a row of a list of changes without its action, and a code this file does not define.
+  a row of a list of changes without its action, a code this file does not define, and rows that do
+  not agree on the kind, the date or the parties of the list.
 version: 1
 flow:
   direction: inbound
@@ -51,7 +52,10 @@ fields:
     expression: >-
       $lookup($lookups.kinds, rows[0].kind) ?? $error("unknown kind of list " & rows[0].kind)
   documentNumber:
-    expression: rows[0].list_number
+    expression: >-
+      $count($distinct(rows.$join([kind, issue_date, sender_gln, recipient_gln], " "))) > 1
+        ? $error("the rows of list " & rows[0].list_number & " do not agree on its kind, its date or its parties")
+        : rows[0].list_number
   issueDate:
     expression: rows[0].issue_date
   parties:
@@ -68,9 +72,9 @@ fields:
       lineNumber: { expression: $index + 1 }
       action:
         expression: >-
-          action
-            ? $lookup($lookups.actions, action) ?? $error("unknown action " & action & " of " & gln)
-            : kind = "CHANGES" ? $error(gln & " is in a list of changes and has no action")
+          kind = "CHANGES"
+            ? $lookup($lookups.actions, action) ?? $error(gln & " is in a list of changes and has no action, or an unknown one: " & action)
+            : action ? $error(gln & " has an action, and is in a full list")
       role:
         expression: '$lookup($lookups.roles, role) ?? $error("unknown role " & role & " of " & gln)'
       party:

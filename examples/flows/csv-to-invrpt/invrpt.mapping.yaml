@@ -5,8 +5,8 @@ description: >-
   Writes the stock report that a fictitious supplier reads: its number and dates, who reports to
   whom, then per product and location the quantity in each state, with its batch and expiry date.
   INVRPT D.96A has no free text, so a report with notes is refused rather than sent without them;
-  so are references, which this supplier does not use. The envelope (UNB, UNH, UNT, UNZ) comes from
-  the flow.
+  so are references, which this supplier does not use, a party or a location without a GLN, and a
+  product without a number. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
   direction: outbound
@@ -65,8 +65,9 @@ fields:
           e1: { expression: qualifier }
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
   SG9:
     forEach: lines
     fields:
@@ -75,10 +76,19 @@ fields:
           e1: { expression: $string(lineNumber) }
           e3:
             fields:
-              c1: { expression: product.gtin }
+              c1:
+                expression: >-
+                  $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                    ? product.gtin
+                    : $error("line " & lineNumber & " gives no number of its product")
               c2: { expression: 'product.gtin ? "EN"' }
       PIA:
-        expression: 'product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]'
+        expression: >-
+          ($ids := [
+            product.supplierItemId ? {"c1": product.supplierItemId, "c2": "SA"},
+            product.buyerItemId ? {"c1": product.buyerItemId, "c2": "IN"}
+          ];
+          $count($ids) > 0 ? [{"e1": "1", "e2": $ids[0], "e3": $ids[1]}])
       IMD:
         expression: 'product.description ? [{"e1": "F", "e3": {"c4": product.description}}]'
       LOC:

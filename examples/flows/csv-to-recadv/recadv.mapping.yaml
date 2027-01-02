@@ -6,7 +6,8 @@ description: >-
   despatch advice and the order it answers, the parties, then every line in one hierarchy level,
   with the quantities despatched, received and accepted, the variances and their reason, the SSCC
   of the units and the batch. RECADV D.96A has no free text, so an advice with notes is refused
-  rather than sent without them. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+  rather than sent without them; so are a party without a GLN and a product without a number. The
+  description of a product is not written. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
   direction: outbound
@@ -43,7 +44,7 @@ fields:
           c1: { expression: '"632"' }
       e2:
         expression: >-
-          $exists(notes) or $exists(lines.notes)
+          $exists([notes, lines.notes, lines.discrepancies.note][0])
             ? $error("receiving advice " & documentNumber & " has notes, and RECADV D.96A has no segment for them")
             : documentNumber
       e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
@@ -81,8 +82,9 @@ fields:
           e1: { expression: qualifier }
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
   SG16:
     forEach: '{"lines": lines}'
     note: One hierarchy level with every line; the SSCC of the units stand on the lines.
@@ -98,10 +100,19 @@ fields:
               e1: { expression: $string(lineNumber) }
               e3:
                 fields:
-                  c1: { expression: product.gtin }
+                  c1:
+                    expression: >-
+                      $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                        ? product.gtin
+                        : $error("line " & lineNumber & " gives no number of its product")
                   c2: { expression: 'product.gtin ? "EN"' }
           PIA:
-            expression: 'product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]'
+            expression: >-
+              ($ids := [
+                product.supplierItemId ? {"c1": product.supplierItemId, "c2": "SA"},
+                product.buyerItemId ? {"c1": product.buyerItemId, "c2": "IN"}
+              ];
+              $count($ids) > 0 ? [{"e1": "1", "e2": $ids[0], "e3": $ids[1]}])
           QTY:
             expression: >-
               [

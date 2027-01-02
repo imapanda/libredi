@@ -5,7 +5,8 @@ description: >-
   Turns a canonical price catalogue into what the ERP of the buyer imports: a header, one line per
   product, and one line per price with the number of its product. The weights of this ERP are in
   kilograms and its quantities in one unit per product: another unit is refused. So are a product
-  that is not taxed at a rate, and what this file has no column for: notes, references, brands.
+  whose VAT the rate alone does not say (exempt, reverse charge), a buyer without a GLN, a product
+  without a number, and what this file has no column for: notes, references, brands.
 version: 1
 flow:
   direction: outbound
@@ -44,13 +45,21 @@ fields:
       validTo: { expression: validTo }
       currency: { expression: currency }
       supplierGln: { expression: parties.supplier.gln }
-      buyerGln: { expression: parties.buyer.gln }
+      buyerGln:
+        expression: >-
+          $exists(parties.buyer) and $not($exists(parties.buyer.gln))
+            ? $error("the buyer of the catalogue " & documentNumber & " has no GLN, and the ERP knows it by that")
+            : parties.buyer.gln
   lines:
     forEach: lines
     fields:
       action: { expression: 'action ? $lookup($lookups.actions, action)' }
       line: { expression: lineNumber }
-      gtin: { expression: product.gtin }
+      gtin:
+        expression: >-
+          $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+            ? product.gtin
+            : $error("line " & lineNumber & " gives no number of its product")
       supplierItem: { expression: product.supplierItemId }
       buyerItem: { expression: product.buyerItemId }
       description: { expression: product.description }
@@ -77,8 +86,8 @@ fields:
             : grossWeight.value
       vatRate:
         expression: >-
-          $exists(tax) and $not($exists(tax.rate))
-            ? $error("line " & lineNumber & " has no VAT rate (" & tax.category & "), and this file has the rate only")
+          $exists(tax) and $not($exists(tax.rate) and (tax.category = "standard" or tax.category = "zero" and $number(tax.rate) = 0))
+            ? $error("line " & lineNumber & ": a VAT of category " & tax.category & " at the rate " & (tax.rate ?? "none") & ", and this file has the rate only")
             : tax.rate
   prices:
     forEach: 'lines.($line := lineNumber; prices.{"line": $line, "item": $})'

@@ -6,7 +6,9 @@ description: >-
   advice: the payment with its date, its total, its means and its reference, then per invoice,
   debit note or credit note the amount due, the amount paid and what was deducted, with the reason.
   The retailer sends positive amounts, those of a credit note too: a negative one is refused. The
-  total is copied, not added up.
+  total is copied, not added up. Refused too: an amount in another currency than the payment's or
+  with a qualifier that this mapping does not read, the same one twice for a document, and the
+  amounts of each line of an invoice (DLI).
 version: 1
 flow:
   direction: inbound
@@ -58,7 +60,16 @@ fields:
         ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
         : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
   currency:
-    expression: 'SG3.CUX.e1[c1 = "2"].c2 ?? $error("the remittance advice gives no currency")'
+    expression: >-
+      (
+        $currency := SG3.CUX.e1[c1 = "2"].c2 ?? $error("the remittance advice gives no currency");
+        $other := ([MOA, SG4.MOA, SG4.SG6.MOA].e1.c3)[$not($ = $currency)];
+        $exists($other)
+          ? $error("an amount is in " & $other[0] & ", and the payment in " & $currency)
+          : $exists([SG3.CUX.e2, SG4.SG5][0])
+            ? $error("the remittance advice gives a second currency, which this mapping does not read")
+            : $currency
+      )
   parties:
     fields:
       payer:
@@ -74,9 +85,17 @@ fields:
           DTM.e1[c1 = "138"].(c3 = "102"
             ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
             : $error("the date of the payment is in format " & c3 & ", and this partner sends 102"))
+          ?? $error("the remittance advice does not give the date of the payment (DTM 138)")
       amount:
         expression: >-
-          MOA.e1[c1 = "12"].c2 ?? $error("the remittance advice does not give its total (MOA 12)")
+          (
+            $total := MOA.e1[c1 = "12"].c2 ?? $error("the remittance advice does not give its total (MOA 12)");
+            $count(MOA) > 1
+              ? $error("the remittance advice gives another amount than its total, or gives it twice (MOA " & $join(MOA.e1.c1, ", ") & ")")
+              : $substring($total, 0, 1) = "-"
+                ? $error("the total of the remittance advice is negative")
+                : $total
+          )
       method:
         expression: >-
           PAI.e1.c3
@@ -106,10 +125,19 @@ fields:
       dueAmount: { expression: 'MOA.e1[c1 = "9"].c2' }
       paidAmount:
         expression: >-
-          ($paid := MOA.e1[c1 = "12"].c2 ?? $error("the document " & DOC.e2.c1 & " has no amount paid (MOA 12)");
-          $substring($paid, 0, 1) = "-"
-            ? $error("the document " & DOC.e2.c1 & " has a negative amount: its kind says which way it goes")
-            : $paid)
+          (
+            $of := "the document " & DOC.e2.c1;
+            $unread := MOA.e1[$not(c1 in ["9", "12"])];
+            $exists($unread)
+              ? $error($of & " gives an amount that this mapping does not read: MOA " & $unread[0].c1)
+              : $count($distinct(MOA.e1.c1)) < $count(MOA)
+                ? $error($of & " gives the same amount more than once")
+                : "-" in [MOA, SG6.MOA].e1.$substring(c2, 0, 1)
+                  ? $error($of & " has a negative amount: its kind says which way it goes")
+                  : $exists(SG8)
+                    ? $error($of & " gives amounts line by line (DLI), which this mapping does not read")
+                    : MOA.e1[c1 = "12"].c2 ?? $error($of & " has no amount paid (MOA 12)")
+          )
       deductions:
         forEach: SG6
         fields:

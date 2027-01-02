@@ -4,8 +4,9 @@ name: Canonical remittance advice to the supplier's REMADV (EDIFACT D.96A)
 description: >-
   Writes the remittance advice that a fictitious supplier reads: the payment with its date, its
   means, its reference and the account it goes to, then one group per document with the amount due,
-  the amount paid and the deductions with their reason, and the total. Refused: a note longer than
-  the 70 characters of one line of FTX, a note on a document, references, and a means of payment
+  the amount paid and the deductions with their reason, and the total. The documents have no number
+  of their own in REMADV: they keep their order. Refused: a note longer than the 70 characters of
+  one line of FTX, a note on a document, references, a party without a GLN, and a means of payment
   without an agreed code. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
@@ -85,8 +86,9 @@ fields:
           e1: { expression: qualifier }
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
   SG3:
     expression: '[{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "11"}}}]'
   SG4:

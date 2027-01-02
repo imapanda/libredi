@@ -5,8 +5,8 @@ description: >-
   Writes the price catalogue that a fictitious retailer reads: its number, its validity, the
   parties and the currency, then every product in one group (PGI), with its identifiers, weights,
   ordering conditions, origin, VAT and prices. The brand of a product is refused, as D.96A has no
-  code for it in IMD and this retailer has agreed none. The envelope (UNB, UNH, UNT, UNZ) comes
-  from the flow.
+  code for it in IMD and this retailer has agreed none; so are a party without a GLN and a product
+  without a number. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
   direction: outbound
@@ -89,8 +89,9 @@ fields:
           e1: { expression: qualifier }
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
   SG6:
     expression: '[{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "8"}}}]'
   SG16:
@@ -109,7 +110,11 @@ fields:
               e2: { expression: 'action ? $lookup($lookups.lineActions, action)' }
               e3:
                 fields:
-                  c1: { expression: product.gtin }
+                  c1:
+                    expression: >-
+                      $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                        ? product.gtin
+                        : $error("line " & lineNumber & " gives no number of its product")
                   c2: { expression: 'product.gtin ? "EN"' }
           PIA:
             expression: >-

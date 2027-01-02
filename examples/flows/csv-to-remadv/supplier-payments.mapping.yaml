@@ -4,8 +4,9 @@ name: ERP supplier payments (CSV) to canonical remittance advice
 description: >-
   Reads one payment of the ERP's supplier payments file (its H row, its L rows and its D rows) and
   builds the canonical remittance advice. Amounts are copied as the ERP computed them: nothing is
-  added up here. Refused: a D row whose line is not in the payment, a line number given twice, and
-  a code this file does not define.
+  added up here. Refused: a D row whose line is not in the payment, a line number given twice, a
+  negative amount, since the kind of a document says which way it goes, and a code this file does
+  not define.
 version: 1
 flow:
   direction: inbound
@@ -45,12 +46,15 @@ fields:
     expression: "1"
   documentNumber:
     expression: >-
-      ($lost := deductions[$not(line in $root.lines.line)];
+      ($known := lines{$string(line): true};
+      $lost := deductions[$not($exists($lookup($known, $string(line))))];
       $exists($lost)
         ? $error("payment " & header.remittanceNumber & " has a D row for line " & $lost[0].line & ", which has no L row")
-        : $count($distinct(lines.line)) < $count(lines)
+        : $count($keys($known)) < $count(lines)
           ? $error("payment " & header.remittanceNumber & " has two L rows with the same line number")
-          : header.remittanceNumber)
+          : "-" in [header.amount, lines.due, lines.paid, deductions.amount].$substring($, 0, 1)
+            ? $error("payment " & header.remittanceNumber & " has a negative amount")
+            : header.remittanceNumber)
   issueDate:
     expression: header.issueDate
   currency:
@@ -74,19 +78,22 @@ fields:
       reference: { expression: header.paymentReference }
       payeeIban: { expression: header.payeeIban }
   lines:
-    forEach: lines
+    forEach: >-
+      ($byLine := deductions{$string(line): [$]};
+      lines.{"row": $, "deductions": $lookup($byLine, $string(line))})
+    note: An L row with its D rows, found by the number of the line.
     fields:
-      lineNumber: { expression: line }
+      lineNumber: { expression: row.line }
       document:
         fields:
           kind:
-            expression: '$lookup($lookups.kinds, kind) ?? $error("line " & line & ": unknown kind of document " & kind)'
-          number: { expression: documentNumber }
-          date: { expression: documentDate }
-      dueAmount: { expression: due }
-      paidAmount: { expression: paid }
+            expression: '$lookup($lookups.kinds, row.kind) ?? $error("line " & row.line & ": unknown kind of document " & row.kind)'
+          number: { expression: row.documentNumber }
+          date: { expression: row.documentDate }
+      dueAmount: { expression: row.due }
+      paidAmount: { expression: row.paid }
       deductions:
-        forEach: ($line := line; $root.deductions[line = $line])
+        forEach: deductions
         fields:
           reason:
             expression: '$lookup($lookups.reasons, reason) ?? $error("unknown reason of a deduction " & reason)'

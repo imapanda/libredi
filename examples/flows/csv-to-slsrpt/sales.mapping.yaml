@@ -4,7 +4,8 @@ name: ERP sales (CSV) to canonical sales report
 description: >-
   Reads the rows of one sales report of the ERP, one per product and point of sale, and builds the
   canonical sales report. The lines are numbered in the order of the rows. Refused: a price or an
-  amount without its currency.
+  amount without its currency, and rows that do not agree on the dates, the currency or the parties
+  of the report.
 version: 1
 flow:
   direction: inbound
@@ -21,7 +22,10 @@ fields:
   schemaVersion:
     expression: "1"
   documentNumber:
-    expression: rows[0].report_number
+    expression: >-
+      $count($distinct(rows.$join([issue_date, period_start, period_end, currency ?? "none", reporter_gln, recipient_gln], " "))) > 1
+        ? $error("the rows of report " & rows[0].report_number & " do not agree on its dates, its currency or its parties")
+        : rows[0].report_number
   issueDate:
     expression: rows[0].issue_date
   periodStart:

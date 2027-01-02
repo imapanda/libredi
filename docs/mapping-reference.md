@@ -138,7 +138,12 @@ needs a field, or an `$error` that refuses it.
 | [REMADV](#remadv-remittance-advice) | `remittanceAdvice` | [`remadv-to-csv`](../examples/flows/remadv-to-csv), [`csv-to-remadv`](../examples/flows/csv-to-remadv) |
 | [PARTIN](#partin-party-information) | `partyInformation` | [`partin-to-csv`](../examples/flows/partin-to-csv), [`csv-to-partin`](../examples/flows/csv-to-partin) |
 
-Dates are in format 102 in every one of them: another format is refused, in words.
+In the seven types that have a section here, dates are in format 102, and another format is refused
+in words.
+
+**What would change a quantity, an amount, a price or its dates is refused when the mapping does not
+read it**, in the same seven types: another qualifier, the same one twice, a second currency. What only adds to the document (a transport mode, a contact, a serial number of no
+use to the ERP) is not read, and nothing says so, as above.
 
 ### RECADV, receiving advice
 
@@ -214,9 +219,20 @@ The products of a supplier and their prices, whole or with what changes only.
 
 - **A price with a type the table does not name is refused**, a price per traded unit among them:
   taken for the price of a consumer unit, it would be wrong by the size of the box.
+- **What changes a price is refused**, since the price of the line alone would be wrong: an
+  allowance or a charge (`ALC`), a price, a tax or a currency of a whole group of lines or of the
+  catalogue, a currency or a multiplier of one price, a price that ends at a quantity (`RNG`, third
+  component), another tax than VAT. So are another `QTY` or `DTM` than those of the table, a line
+  without a price unless it is withdrawn or unchanged, and two prices of one type for the same
+  quantity and dates.
 - **A product leaves a full catalogue by not being in it**, and a catalogue of changes with action
-  2. Each line of a catalogue of changes says what changes, or is refused.
-- **Refused on the way out**: the brand of a product, for which D.96A has no code in `IMD`.
+  2. Each line of a catalogue of changes says what changes, or is refused; only there does a line
+  have an `action`.
+- **The VAT rate is a text** (`5278`) and not a number: it comes as the supplier wrote it, `5,5` or
+  `20.`, and the mapping gives it the form of a decimal.
+- **Refused on the way out**: the brand of a product, for which D.96A has no code in `IMD`. Refused
+  by the ERP mapping, whose file has the VAT rate only: a product that is exempt or under reverse
+  charge.
 
 ### INVRPT, inventory report
 
@@ -235,6 +251,12 @@ The stock someone holds: a retailer's for its supplier, or the other way round.
   them.
 - **Another state is refused**, and so is a location given with a quantity instead of its product:
   ask your partner which qualifiers it uses, and add them to the lookup table.
+- **A movement is not a stock.** A quantity with an `INV` or a `STS` says what came in or went out,
+  or what became of it: refused, as is the stock by package (`CPS`).
+- **The same state twice would count twice**: refused in one line, unless the batch or the expiry
+  date differs. 145 and 17 are the same state here.
+- **One batch for a quantity**: a `GIN` with several numbers, a range or another qualifier than `BX`
+  is refused, and so is another date than the expiry date.
 
 ### SLSRPT, sales report
 
@@ -253,6 +275,10 @@ What was sold over a period, by point of sale.
 
 - **D.96A has no document code for a sales report**: the outbound mapping sends its name in words
   (`BGM.e1.c4`), and the inbound one does not look at it.
+- **Refused on the way in**: a `QTY` that is neither sold nor returned, or given twice, another
+  price or amount than those of the table, a group whose `LOC` or `DTM` it does not name, and an
+  amount in another currency than the report's.
+- **Tax included** is what this retailer sends: D.96A does not say it. Ask your partner.
 
 ### REMADV, remittance advice
 
@@ -275,6 +301,9 @@ does not make it.
   them turned round in its mapping: this one refuses them, as the total would come out wrong.
 - **Nothing is added up.** Neither mapping checks that the lines make the total: the ERP that
   matches the payment does.
+- **An amount that the table does not name is refused**, and so are the same one twice for a
+  document, an amount in another currency than the payment's (`C516`, third component), a second
+  currency with its rate, and the amounts of each line of an invoice (`DLI`).
 - **The unknown reason of a deduction is refused.** `ZZZ` is `other`, and its note says what it is.
 
 ### PARTIN, party information
@@ -286,14 +315,17 @@ The companies and the locations a partner tells you about: where to deliver, who
 | `BGM.e3` 9 or 5; 2, 4, 3 | `listKind` `full`; `changes`, where each line gets the `action` `added`, `changed` or `removed` |
 | `BGM.e2`; `DTM` 137 | `documentNumber`; `issueDate` |
 | `SG2.NAD` `MS`, `MR` | `parties`: `sender`, `recipient` |
-| `SG4.NAD` `BY`, `SU`, `DP`, `SF`, `IV`, `PR`, `PE`, `CO`, `WH`, `SN` | One of `lines`, with its `role`: `buyer`, `supplier`, `shipTo`, `shipFrom`, `invoicee`, `payer`, `payee`, `headOffice`, `warehouse`, `pointOfSale` |
-| `SG4.DTM` 157, 36 | `validFrom`, `validTo` |
+| `SG4.NAD` `BY`, `SU`, `DP`, `SF`, `IV`, `PR`, `PE`, `CO`, `WH`, `SN` | One of `lines`, with its `role`: `buyer`, `supplier`, `shipTo`, `shipFrom`, `invoicee`, `payer`, `payee`, `headOffice`, `warehouse`, `pointOfSale`. Another role is refused |
+| `NAD.e4`, `e5`; `e6`, `e8`, `e9` | The `name` and the `street` of the party, their lines joined with a space; its `city`, `postalCode`, `country` |
+| `SG4.DTM` 157, 36 | `validFrom`, `validTo`. Another date is refused: a change would be taken for one of today |
 | `SG6.RFF` `VA`, `XA` | The `identifiers` of the party: `vat`, `siret` |
 | `SG7.CTA` `OC`, `DL`, `AP`, `AR`, `IC`, and its `COM` `TE`, `EM` | One of `contacts`, with its `purpose`: `orders`, `deliveries`, `invoices`, `payments`, `edi` |
 
 - **The action is that of the whole message** in D.96A: on the way out, a list of changes with
   several actions is refused, and is to be sent as one list per action.
 - **A location in two roles is two lines**, as it is two `NAD`.
+- **A name and address in free text** (`NAD.e3`) is refused, since no field says which part is the
+  street. A bank account (`FII`) is not read: take it from a signed document, not from a message.
 - **An e-mail address does not fit in UNOA**, which has no `@` nor lower case: the flow writes UNOC.
 - **The name of a person is personal data.** Name a service wherever there is one, and keep the
   files no longer than you need ([retention](../contracts/retention/README.md)).
@@ -338,6 +370,9 @@ Pitfalls:
   `($byLine := taxes{$string(line): [$]}; lines.{"row": $, "taxes": $lookup($byLine, $string(line))})`.
   Keep `function` out of an expression that groups: with one, more than a few hundred groups fail
   with `TOO_DEEP` ([#724](https://github.com/imapanda/libredi/issues/724)).
+- **A filter with `$not` lets a missing value through** when the path before it has several steps:
+  `SG37.RNG[$not(e1 = "4")]` gives one nothing for each `SG37` without `RNG`, and two of them make
+  `$exists(...)` true. Put the path in parentheses: `(SG37.RNG)[$not(e1 = "4")]`.
 - **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A date that does not exist fails the document.** `$toMillis` refuses `"20300231"` read with

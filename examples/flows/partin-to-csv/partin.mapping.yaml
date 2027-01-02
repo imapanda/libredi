@@ -5,8 +5,9 @@ description: >-
   Reads the PARTIN a fictitious retailer sends about its companies and locations and builds the
   canonical party information: each in one role, with its name, its address, its VAT and
   registration numbers, its validity and its contacts. A message that adds, changes or removes
-  locations says so once, for all of them: each line gets that action. Refused: a role or a purpose
-  of a contact that is not in the lookup tables.
+  locations says so once, for all of them: each line gets that action. A name or a street on
+  several lines becomes one, with a space between. Refused: a role or a purpose of a contact that
+  is not in the lookup tables, an address in free text, and a date that is not one of the validity.
 version: 1
 flow:
   direction: inbound
@@ -86,10 +87,14 @@ fields:
       party:
         fields:
           gln: { expression: NAD.e2.c1 }
-          name: { expression: NAD.e4.c1 }
+          name:
+            expression: >-
+              $exists(NAD.e3)
+                ? $error("the party " & NAD.e2.c1 & " gives its name and address in free text (C058), which this mapping does not read")
+                : NAD.e4.$join([c1, c2, c3, c4, c5], " ")
           address:
             fields:
-              street: { expression: NAD.e5.c1 }
+              street: { expression: 'NAD.e5.$join([c1, c2, c3, c4], " ")' }
               city: { expression: NAD.e6 }
               postalCode: { expression: NAD.e8 }
               country: { expression: NAD.e9 }
@@ -103,9 +108,14 @@ fields:
               value: { expression: e1.c2 }
       validFrom:
         expression: >-
-          DTM.e1[c1 = "157"].(c3 = "102"
-            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-            : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          (
+            $unread := DTM.e1[$not(c1 in ["157", "36"])];
+            $exists($unread)
+              ? $error("the party " & NAD.e2.c1 & " has a date that this mapping does not read: DTM " & $unread[0].c1)
+              : DTM.e1[c1 = "157"].(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          )
       validTo:
         expression: >-
           DTM.e1[c1 = "36"].(c3 = "102"
@@ -119,7 +129,11 @@ fields:
               $lookup($lookups.contactPurposes, CTA.e1)
               ?? $error("unknown purpose of a contact " & CTA.e1)
           name: { expression: CTA.e2.c2 }
-          phone: { expression: 'COM.e1[c2 = "TE"].c1' }
+          phone:
+            expression: >-
+              $count($distinct(COM.e1.c2)) < $count(COM)
+                ? $error("the contact " & CTA.e1 & " of a party has several numbers of one kind")
+                : COM.e1[c2 = "TE"].c1
           email: { expression: 'COM.e1[c2 = "EM"].c1' }
 fixtures:
   - name: a depot with its contact

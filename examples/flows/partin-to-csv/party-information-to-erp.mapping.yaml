@@ -45,12 +45,15 @@ lookups:
     other: OTHER
 fields:
   rows:
-    forEach: lines
+    forEach: >-
+      $exists([notes, references][0])
+        ? $error("list " & documentNumber & " has notes or references, which this file has no column for")
+        : lines
     fields:
       list_number:
         expression: >-
-          $exists([$root.notes, $root.references, notes, parentGln][0])
-            ? $error("list " & $root.documentNumber & ", line " & lineNumber & ": notes, references or a parent company, which this file has no column for")
+          $exists([notes, parentGln][0])
+            ? $error("list " & $root.documentNumber & ", line " & lineNumber & ": notes or a parent company, which this file has no column for")
             : $count(contacts) > 1
               ? $error("list " & $root.documentNumber & ", line " & lineNumber & " has several contacts, and this file has room for one")
               : $root.documentNumber
@@ -59,7 +62,10 @@ fields:
       sender_gln: { expression: $root.parties.sender.gln }
       recipient_gln: { expression: $root.parties.recipient.gln }
       action: { expression: 'action ? $lookup($lookups.actions, action)' }
-      role: { expression: "$lookup($lookups.roles, role)" }
+      role:
+        expression: >-
+          $lookup($lookups.roles, role)
+          ?? $error("line " & lineNumber & ": this file has no code for the role " & role)
       gln: { expression: party.gln }
       name: { expression: party.name }
       street: { expression: party.address.street }

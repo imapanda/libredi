@@ -4,8 +4,10 @@ name: Canonical order change to the supplier's ORDCHG (EDIFACT D.96A)
 description: >-
   Writes the order change that a fictitious supplier reads: the number and the date of the change,
   the order it is about, the new delivery date, the parties, and per line the action and the values
-  after the change, with the quantity before it. A replacement gives the whole order again. A note longer than the 70 characters of one line
-  of FTX is refused rather than cut. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+  after the change, with the quantity before it. A replacement gives the whole order again. A note
+  longer than the 70 characters of one line of FTX is refused rather than cut; so are a party
+  without a GLN and a product without a number. The envelope (UNB, UNH, UNT, UNZ) comes from the
+  flow.
 version: 1
 flow:
   direction: outbound
@@ -81,8 +83,9 @@ fields:
           e1: { expression: qualifier }
           e2:
             fields:
-              c1: { expression: party.gln }
-              c3: { expression: 'party.gln ? "9"' }
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
           e4:
             fields:
               c1: { expression: party.name }
@@ -97,10 +100,19 @@ fields:
           e2: { expression: 'action ? $lookup($lookups.lineActions, action)' }
           e3:
             fields:
-              c1: { expression: product.gtin }
+              c1:
+                expression: >-
+                  $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                    ? product.gtin
+                    : $error("line " & lineNumber & " gives no number of its product")
               c2: { expression: 'product.gtin ? "EN"' }
       PIA:
-        expression: 'product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]'
+        expression: >-
+          ($ids := [
+            product.supplierItemId ? {"c1": product.supplierItemId, "c2": "SA"},
+            product.buyerItemId ? {"c1": product.buyerItemId, "c2": "IN"}
+          ];
+          $count($ids) > 0 ? [{"e1": "1", "e2": $ids[0], "e3": $ids[1]}])
       IMD:
         expression: 'product.description ? [{"e1": "F", "e3": {"c4": product.description}}]'
       QTY:

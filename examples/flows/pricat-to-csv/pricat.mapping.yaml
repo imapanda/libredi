@@ -7,7 +7,10 @@ description: >-
   ordering conditions, its weights, its VAT and its prices. The supplier sends one product group
   (PGI) with no meaning of its own, so the groups are not kept: a catalogue with several gives the
   lines of all of them, as long as no line number comes back. Refused: a line of a catalogue of
-  changes without its action, and a price whose type is not one of the lookup table.
+  changes without its action, a line without a price unless it is withdrawn or unchanged, a price
+  whose type is not one of the lookup table or that ends at a quantity, and what would change the
+  prices without being read: an allowance or a charge, a price or a tax of a whole group, a second
+  currency, another tax than VAT, a quantity or a date with another qualifier.
 version: 1
 flow:
   direction: inbound
@@ -57,9 +60,11 @@ fields:
       location: Data element 1225, message function (4 change, 5 replace, 9 original)
   documentNumber:
     expression: >-
-      $count($distinct(SG16.SG33.LIN.e1)) < $count(SG16.SG33.LIN)
-        ? $error("the catalogue " & BGM.e2 & " gives a line number more than once")
-        : BGM.e2
+      $count($keys(SG16.SG33.LIN{e1: true})) < $count(SG16.SG33.LIN)
+        ? $error("a line of the catalogue " & BGM.e2 & " has no number, or is given more than once")
+        : $exists([SG10, SG16.SG17, SG16.SG18, SG16.SG19, SG16.SG20, SG16.SG33.SG36, SG16.SG33.SG38][0])
+          ? $error("the catalogue " & BGM.e2 & " gives an allowance, a charge or a second currency, or a price or a tax for a whole group of lines, which this mapping does not read: the prices would be wrong")
+          : BGM.e2
   issueDate:
     expression: >-
       DTM.e1[c1 = "137"].(c3 = "102"
@@ -67,9 +72,14 @@ fields:
         : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
   validFrom:
     expression: >-
-      DTM.e1[c1 = "157"].(c3 = "102"
-        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "157", "36"])];
+        $exists($unread)
+          ? $error("the catalogue gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : DTM.e1[c1 = "157"].(c3 = "102"
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+      )
   validTo:
     expression: >-
       DTM.e1[c1 = "36"].(c3 = "102"
@@ -101,10 +111,12 @@ fields:
         expression: $number(LIN.e1)
       action:
         expression: >-
-          LIN.e2
-            ? $lookup($lookups.lineActions, LIN.e2) ?? $error("line " & LIN.e1 & ": unknown action " & LIN.e2)
-            : $root.BGM.e3 = "4"
-              ? $error("line " & LIN.e1 & " does not say what changes: a catalogue of changes needs the action of each line")
+          $root.BGM.e3 = "4"
+            ? $lookup($lookups.lineActions, LIN.e2)
+              ?? $error("line " & LIN.e1 & " does not say what changes, or not with an action this partner uses: " & LIN.e2)
+            : LIN.e2 = "2"
+              ? $error("line " & LIN.e1 & " is withdrawn in a full catalogue: a product leaves it by not being in it")
+        note: In a full catalogue, another action than 2 only says that the product is there.
       product:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
@@ -113,16 +125,34 @@ fields:
           description: { expression: 'IMD[e1 = "F"].e3.c4' }
       validFrom:
         expression: >-
-          DTM.e1[c1 = "157"].(c3 = "102"
-            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-            : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          (
+            $unread := $append(DTM, SG37.DTM).e1[$not(c1 in ["157", "36"])];
+            $exists($unread)
+              ? $error("line " & LIN.e1 & " gives a date that this mapping does not read: DTM " & $unread[0].c1)
+              : DTM.e1[c1 = "157"].(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          )
+        note: The dates of the line's prices are checked here too, once for all of them.
       validTo:
         expression: >-
           DTM.e1[c1 = "36"].(c3 = "102"
             ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
             : $error("the end of the validity is in format " & c3 & ", and this partner sends 102"))
       prices:
-        forEach: SG37
+        forEach: >-
+          (
+            $line := "line " & LIN.e1;
+            $not($exists(SG37)) and $not($root.BGM.e3 = "4" and LIN.e2 in ["2", "4"])
+              ? $error($line & " has no price")
+              : $exists([SG37.CUX, SG37.APR, SG37.PCD][0])
+                ? $error($line & " has a price with a currency, a multiplier or a percentage of its own, which this mapping does not read")
+                : $exists((SG37.RNG)[$not(e1 = "4") or $exists(e2.c3)])
+                  ? $error($line & " has a price that ends at a quantity, and this mapping reads from which one it applies")
+                  : $count($distinct(SG37.$join([$lookup($lookups.priceKinds, $join([PRI.e1.c1, PRI.e1.c4], ":")), RNG.e2.c2 ?? "", DTM.e1.(c1 & c2)], "/"))) < $count(SG37)
+                    ? $error($line & " has two prices of one type for the same quantity and dates")
+                    : SG37
+          )
         fields:
           kind:
             expression: >-
@@ -153,14 +183,29 @@ fields:
           category:
             expression: >-
               ($vat := SG35.TAX[e2.c1 = "VAT"];
-              $exists($vat)
-                ? $lookup($lookups.taxCategories, $vat.e6) ?? $error("line " & LIN.e1 & ": unknown tax category " & $vat.e6))
-          rate: { expression: 'SG35.TAX[e2.c1 = "VAT"].e5.c4' }
+              $count(SG35) > $count($vat)
+                ? $error("line " & LIN.e1 & " has a tax that is not VAT, which this mapping does not read")
+                : $exists($vat)
+                  ? $lookup($lookups.taxCategories, $vat.e6) ?? $error("line " & LIN.e1 & ": unknown tax category " & $vat.e6))
+          rate:
+            expression: 'SG35.TAX[e2.c1 = "VAT"].e5.c4.$string($number($replace($, ",", ".")))'
+            note: >-
+              The rate is a text in D.96A, so it comes as the supplier wrote it ("5,5", "20."): the
+              reader gives the form of a decimal to numbers only.
       ordering:
         fields:
           minimumQuantity:
             fields:
-              value: { expression: 'QTY.e1[c1 = "53"].c2' }
+              value:
+                expression: >-
+                  (
+                    $unread := QTY.e1[$not(c1 in ["53", "59"])];
+                    $exists($unread)
+                      ? $error("line " & LIN.e1 & " gives a quantity that this mapping does not read: QTY " & $unread[0].c1)
+                      : $count($distinct(QTY.e1.c1)) < $count(QTY)
+                        ? $error("line " & LIN.e1 & " gives the same quantity more than once")
+                        : QTY.e1[c1 = "53"].c2
+                  )
               unit: { expression: 'QTY.e1[c1 = "53"].c3' }
           unitsPerPackage:
             fields:
@@ -201,7 +246,7 @@ fixtures:
                 - { e1: { c1: "59", c2: "12", c3: PCE } }
               ALI: [{ e1: FR }]
               SG35:
-                - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "5.5" }, e6: S }
+                - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "5,5" }, e6: S }
               SG37:
                 - PRI: { e1: { c1: AAA, c2: "1.00" } }
                 - PRI: { e1: { c1: AAA, c2: "0.95" } }
