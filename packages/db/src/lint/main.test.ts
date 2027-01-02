@@ -12,7 +12,8 @@ const COUNT = MERGED.length;
 /** Not the count: migrations may be merged out of order, and leave numbers free for a while. */
 const LAST = Math.max(...MERGED.map((migration) => migration.version));
 
-describe("pnpm lint:migrations", () => {
+// Each run starts a process, which takes seconds on a busy machine.
+describe("pnpm lint:migrations", { timeout: 30_000 }, () => {
   let folder: string;
   beforeAll(async () => {
     folder = await mkdtemp(join(tmpdir(), "libredi-lint-"));

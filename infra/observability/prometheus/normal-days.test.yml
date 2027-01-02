@@ -1,0 +1,255 @@
+# Three normal days, on which no alert may fire (promtool test rules, run by
+# scripts/check-observability.sh): a Friday (minutes 0 to 1439), a Saturday without traffic (1440 to
+# 2879) and a Monday (2880 to 4319). An alert that fires here wakes someone for nothing: fix the rule,
+# not this file. What happens on them, and is normal:
+#
+# - quiet hours: nothing but health checks at night and on the Saturday; one file at 03:10 on Friday,
+#   tried three times in four minutes while the translator restarts; a request that fails, alone;
+#   one file that fails once on Saturday and passes at the next poll;
+# - a restart: an upgrade on Friday at 12:00. Every service is away for a minute, the counters start
+#   again at 0, four requests get a 503, a probe fails, the sweeper records the files the hook missed;
+# - a partner's server down for 40 minutes on Saturday from 01:00: its polls fail, and one delivery is
+#   tried again until it passes;
+# - a mail relay that refuses one alert of Alertmanager, once; mails of strangers, every hour;
+# - a burst: Monday at 08:00, a weekend of orders in one hour. The queue is 8 minutes late at its
+#   worst, 2 deadlocks are broken, 78 % of the connections are used and 3 GB are written;
+# - the backup of 02:30 each night, whose dump is not a transaction to worry about and whose volume
+#   fills and empties; a weekly check of a backup; a certificate that renews at 30 days.
+#
+# packages/contracts/src/alert-tests.test.ts checks that every metric an alert reads has a series here:
+# an alert whose metric is missing would be silent, and prove nothing.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: nobody is told anything on a Friday, a Saturday and a Monday like any other
+    interval: 1m
+    input_series:
+      # Prometheus, Alertmanager and node_exporter.
+      - series: 'up{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x4319'
+      - series: 'prometheus_rule_evaluation_failures_total{job="prometheus", instance="localhost:9090", rule_group="/etc/prometheus/alerts.yml;libredi"}'
+        values: '0x4319'
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="email"}'
+        values: '0x199 1x4119'
+
+      # The services: two replicas of the api and of the worker, whose addresses stay. The upgrade
+      # stops them all for a minute, then the second ones start again two minutes later.
+      - series: 'up{job="libredi", service="api", instance="10.0.0.1:9464"}'
+        values: '1x719 0 1x3598'
+      - series: 'up{job="libredi", service="api", instance="10.0.0.2:9464"}'
+        values: '1x719 0x2 1x3596'
+      - series: 'up{job="libredi", service="worker", instance="10.0.0.3:9464"}'
+        values: '1x719 0 1x3598'
+      - series: 'up{job="libredi", service="worker", instance="10.0.0.4:9464"}'
+        values: '1x719 0x2 1x3596'
+      - series: 'up{job="libredi", service="translator", instance="10.0.0.5:9464"}'
+        values: '1x719 0 1x3598'
+      - series: 'up{job="libredi", service="mcp", instance="10.0.0.6:9464"}'
+        values: '1x719 0 1x3598'
+      - series: 'up{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '1x719 0 1x3598'
+      - series: 'process_uptime_seconds{job="libredi", service="api", instance="10.0.0.1:9464"}'
+        values: '900000+60x719 _ 0+60x3598'
+      - series: 'process_uptime_seconds{job="libredi", service="api", instance="10.0.0.2:9464"}'
+        values: '900000+60x719 _x3 0+60x3596'
+      - series: 'process_uptime_seconds{job="libredi", service="worker", instance="10.0.0.3:9464"}'
+        values: '900000+60x719 _ 0+60x3598'
+      - series: 'process_uptime_seconds{job="libredi", service="worker", instance="10.0.0.4:9464"}'
+        values: '900000+60x719 _x3 0+60x3596'
+      # The translator also restarts at 03:10 on Friday: once, and then the upgrade.
+      - series: 'process_uptime_seconds{job="libredi", service="translator", instance="10.0.0.5:9464"}'
+        values: '900000+60x189 0+60x529 _ 0+60x3598'
+
+      # Requests: the health checks of Docker, and the traffic of the day, from 08:00 to 18:00.
+      - series: 'libredi_http_requests_total{job="libredi", service="api", instance="10.0.0.1:9464", method="GET", route="/healthz", status="200"}'
+        values: '0+6x719 _ 0+6x3598'
+      - series: 'libredi_http_requests_total{job="libredi", service="api", instance="10.0.0.1:9464", method="POST", route="other", status="201"}'
+        values: '0x479 0+20x239 _ 0+20x359 7200x2278 7200+60x59 10800+20x539 21600x359'
+      # A request that fails at 04:00, the only one of the hour; then the 503 of the upgrade.
+      - series: 'libredi_http_requests_total{job="libredi", service="api", instance="10.0.0.1:9464", method="GET", route="other", status="500"}'
+        values: '0x239 1x479 _ 0x3598'
+      - series: 'libredi_http_requests_total{job="libredi", service="api", instance="10.0.0.1:9464", method="POST", route="other", status="503"}'
+        values: '0x718 4 _ 0x3598'
+
+      # Jobs: the day's, and the file of 03:10, retried three times, when it is the only one.
+      - series: 'libredi_jobs_total{job="libredi", service="worker", instance="10.0.0.3:9464", queue="messages", type="message.map", outcome="succeeded"}'
+        values: '0x194 1x284 1+40x239 _ 0+40x359 14400x2278 14400+300x59 32400+40x539 54000x359'
+      - series: 'libredi_jobs_total{job="libredi", service="worker", instance="10.0.0.3:9464", queue="messages", type="message.map", outcome="retried"}'
+        values: '0x190 1 2 2 3x525 _ 0x3598'
+      - series: 'libredi_jobs_total{job="libredi", service="worker", instance="10.0.0.3:9464", queue="worker_schedules", type="alerts.sweep", outcome="succeeded"}'
+        values: '0+2x719 _ 0+2x3598'
+      # A delivery of Saturday at 01:00, tried for 40 minutes while the partner's server is down. The
+      # jobs put off while an endpoint is busy, on Monday, are neither failures nor successes.
+      - series: 'libredi_jobs_total{job="libredi", service="connectors", instance="10.0.0.7:9464", queue="connectors_deliver", type="transport.deliver", outcome="succeeded"}'
+        values: '0x479 0+20x239 _ 0+20x359 7200x458 7201x1819 7201+100x59 13201+20x539 24001x359'
+      - series: 'libredi_jobs_total{job="libredi", service="connectors", instance="10.0.0.7:9464", queue="connectors_deliver", type="transport.deliver", outcome="retried"}'
+        values: '0x719 _ 0x779 1 2 2 3x4 4x8 5x12 6x12 6x2775'
+      - series: 'libredi_jobs_total{job="libredi", service="connectors", instance="10.0.0.7:9464", queue="connectors_deliver", type="transport.deliver", outcome="deferred"}'
+        values: '0x719 _ 0x2638 0+50x59 3000x899'
+
+      # Queues, as the services and check-postgres.sh tell them: ready jobs wait a few seconds, and 8
+      # minutes at the worst of Monday.
+      - series: 'libredi_queue_oldest_message_age_seconds{job="libredi", service="worker", instance="10.0.0.3:9464", queue="messages"}'
+        values: '0x719 _ 2x2638 60+60x7 480-60x8 2x942'
+      - series: 'libredi_postgres_queue_oldest_message_age_seconds{job="libredi-host", instance="node-exporter:9100", queue="messages"}'
+        values: '0x3359 60+60x7 480-60x8 2x942'
+      - series: 'libredi_postgres_queue_oldest_message_age_seconds{job="libredi-host", instance="node-exporter:9100", queue="connectors_deliver"}'
+        values: '0x4319'
+      - series: 'libredi_postgres_queue_length{job="libredi-host", instance="node-exporter:9100", queue="connectors_deliver"}'
+        values: '0x1499 1x39 0x2779'
+      - series: 'libredi_postgres_queue_length{job="libredi-host", instance="node-exporter:9100", queue="messages_dlq"}'
+        values: '0x4319'
+
+      # Messages: a failed one replayed within four minutes on Friday at 10:00; the delivery of Saturday
+      # leaves its message mapped for 40 minutes; the partners' CONTRL come within four hours.
+      - series: 'libredi_messages_failed_unhandled{job="libredi", service="api", instance="10.0.0.1:9464", environment="production"}'
+        values: '0x599 1x3 0x3715'
+      - series: 'libredi_messages_failed_unhandled{job="libredi", service="api", instance="10.0.0.1:9464", environment="test"}'
+        values: '0x4319'
+      - series: 'libredi_message_oldest_in_progress_seconds{job="libredi", service="api", instance="10.0.0.1:9464", environment="production", state="mapped"}'
+        values: '3x1499 0+60x39 3x2779'
+      - series: 'libredi_message_oldest_in_progress_seconds{job="libredi", service="api", instance="10.0.0.1:9464", environment="production", state="received"}'
+        values: '0x3359 60+60x7 480-60x8 0x942'
+      - series: 'libredi_acknowledgement_oldest_wait_seconds{job="libredi", service="api", instance="10.0.0.1:9464", environment="production"}'
+        values: '0x479 0+60x239 0+60x239 0+60x239 0x3119'
+      - series: 'libredi_message_figures_timestamp_seconds{job="libredi", service="api", instance="10.0.0.1:9464"}'
+        values: '0+60x4319'
+      - series: 'libredi_api_token_next_expiry_timestamp_seconds{job="libredi", service="api", instance="10.0.0.1:9464"}'
+        values: '7776000x4319'
+      - series: 'libredi_postgres_duplicate_interchanges_last_hour{job="libredi-host", instance="node-exporter:9100", environment="production"}'
+        values: '0x4319'
+
+      # In-app alerts: swept every minute, one sent, none refused.
+      - series: 'libredi_alert_sweep_timestamp_seconds{job="libredi", service="worker", instance="10.0.0.3:9464", environment="production"}'
+        values: '0+60x719 _x3 43380+60x3596'
+      - series: 'libredi_alert_sweep_timestamp_seconds{job="libredi", service="worker", instance="10.0.0.3:9464", environment="test"}'
+        values: '0+60x719 _x3 43380+60x3596'
+      - series: 'libredi_alerts_total{job="libredi", service="worker", instance="10.0.0.3:9464", environment="production", outcome="sent"}'
+        values: '0x599 1x119 _ 0x3598'
+      - series: 'libredi_alerts_total{job="libredi", service="worker", instance="10.0.0.3:9464", environment="production", outcome="failed"}'
+        values: '0x719 _ 0x3598'
+      - series: 'libredi_alert_deliveries_failed_total{job="libredi", service="worker", instance="10.0.0.3:9464"}'
+        values: '0x719 _ 0x3598'
+
+      # The endpoints: a partner's server polled every 5 minutes, down for 40 on Saturday; a mailbox
+      # polled every hour; the SFTP gateway, swept every 5 minutes.
+      - series: 'libredi_connector_last_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '-240+60x719 _ 43260+60x778 89940x40 92460+60x2778'
+      - series: 'libredi_connector_poll_interval_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '300x4319'
+      - series: 'libredi_connector_last_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production"}'
+        values: '-3600+60x719 _ 43260x60 43260+60x3537'
+      - series: 'libredi_connector_poll_interval_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production"}'
+        values: '3600x4319'
+      # The clean polls: as the others, but for the file that fails once, on Saturday at 10:00.
+      - series: 'libredi_connector_last_clean_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '-240+60x719 _ 43260+60x778 89940x40 92460+60x498 122340x4 122640+60x2274'
+      - series: 'libredi_connector_last_clean_poll_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production"}'
+        values: '-3600+60x719 _ 43260x60 43260+60x3537'
+      - series: 'libredi_sftp_gateway_last_sweep_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '-240+60x719 _ 43260+60x3598'
+      - series: 'libredi_sftp_gateway_last_clean_sweep_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '-240+60x719 _ 43260+60x3598'
+      - series: 'libredi_sftp_gateway_sweep_interval_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '300x4319'
+      - series: 'libredi_sftp_gateway_files_left{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '0x4319'
+      - series: 'libredi_connector_endpoint_disabled{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '0x4319'
+      - series: 'libredi_connector_endpoint_untrusted{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '0x4319'
+      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '2678400x1439 7776000x2879'
+      - series: 'libredi_connector_delivery_errors_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '0x719 _ 0x779 1 2 2 3x4 4x8 5x12 6x12 6x2775'
+      - series: 'libredi_connector_files_delivered_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '0x479 0+20x239 _ 0+20x359 7200x458 7201x1819 7201+100x59 13201+20x539 24001x359'
+      - series: 'libredi_connector_files_quarantined_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production", code="REFUSED"}'
+        values: '0x4319'
+      - series: 'libredi_connector_files_too_large_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '0x4319'
+      - series: 'libredi_connector_mails_refused_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production", reason="sender_not_allowed"}'
+        values: '0+0.0166x4319'
+      - series: 'libredi_connector_mails_refused_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production", reason="result_fail"}'
+        values: '0x4319'
+      - series: 'libredi_connector_intake_refusals_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '0x4319'
+      - series: 'libredi_sftp_gateway_unswept_users{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
+        values: '0x4319'
+      - series: 'libredi_sftp_gateway_swept_total{job="libredi", service="connectors", instance="10.0.0.7:9464", outcome="recorded"}'
+        values: '0x719 _ 0x10 3x3587'
+      - series: 'libredi_sftp_gateway_swept_total{job="libredi", service="connectors", instance="10.0.0.7:9464", outcome="rejected"}'
+        values: '0x4319'
+
+      # The probe of every 15 minutes: the figures are never more than 16 minutes old, and 31 when the
+      # probe of the upgrade fails.
+      - series: 'libredi_probe_first_run_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-9000000x4319'
+      - series: 'libredi_probe_last_run_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-960+60x4319'
+      - series: 'libredi_probe_last_success_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-960+60x719 42180x15 43140+60x3583'
+      - series: 'libredi_probe_success{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x719 0x15 1x3583'
+
+      # Storage: the database and the archive grow with the traffic, 3 GB of them on Monday from 08:00 to
+      # 09:00; the backups take 10 GB every night, and give them back once the oldest goes.
+      - series: 'libredi_storage_free_bytes{job="libredi-host", instance="node-exporter:9100", volume="database"}'
+        values: '40e9x479 40e9-1e6x599 39.4e9x2279 39.4e9-50e6x59 36.4e9-1e6x899'
+      - series: 'libredi_storage_used_bytes{job="libredi-host", instance="node-exporter:9100", volume="database"}'
+        values: '60e9x479 60e9+1e6x599 60.6e9x2279 60.6e9+50e6x59 63.6e9+1e6x899'
+      - series: 'libredi_storage_free_bytes{job="libredi-host", instance="node-exporter:9100", volume="backups"}'
+        values: '40e9x149 40e9-500e6x19 40e9x1419 40e9-500e6x19 40e9x1419 40e9-500e6x19 40e9x1269'
+      - series: 'libredi_storage_used_bytes{job="libredi-host", instance="node-exporter:9100", volume="backups"}'
+        values: '60e9x4319'
+      - series: 'libredi_storage_used_files{job="libredi-host", instance="node-exporter:9100", volume="archive"}'
+        values: '200000+10x4319'
+      - series: 'libredi_storage_free_files{job="libredi-host", instance="node-exporter:9100", volume="archive"}'
+        values: '6000000-10x4319'
+      - series: 'libredi_storage_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-600+60x4319'
+      - series: 'node_filesystem_avail_bytes{job="libredi-host", instance="node-exporter:9100", fstype="ext4", mountpoint="/"}'
+        values: '40e9x4319'
+      - series: 'node_filesystem_size_bytes{job="libredi-host", instance="node-exporter:9100", fstype="ext4", mountpoint="/"}'
+        values: '100e9x4319'
+
+      # Backups: every night at 02:30, done at 02:50; a check on Saturday.
+      - series: 'libredi_backup_last_success_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-76200x169 10200x1439 96600x1439 183000x1269'
+      - series: 'libredi_backup_last_verified_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '-507600x1739 104400x2579'
+
+      # PostgreSQL, checked every minute.
+      - series: 'libredi_postgres_up{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x719 0 1x3598'
+      - series: 'libredi_postgres_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0+60x4319'
+      - series: 'libredi_postgres_connections_used{job="libredi-host", instance="node-exporter:9100"}'
+        values: '45x3359 76x59 45x899'
+      - series: 'libredi_postgres_connections_max{job="libredi-host", instance="node-exporter:9100"}'
+        values: '97x4319'
+      - series: 'libredi_postgres_longest_transaction_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '1x3359 40x59 1x899'
+      - series: 'libredi_postgres_longest_idle_in_transaction_seconds{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0x4319'
+      - series: 'libredi_postgres_xid_age{job="libredi-host", instance="node-exporter:9100"}'
+        values: '190e6+1000x4319'
+      - series: 'libredi_postgres_replication_slots_inactive{job="libredi-host", instance="node-exporter:9100"}'
+        values: '0x4319'
+      - series: 'libredi_postgres_deadlocks_total{job="libredi-host", instance="node-exporter:9100", database="libredi"}'
+        values: '4x3369 5x9 6x939'
+
+    promql_expr_test:
+      # Every minute of the three days, for every alert, LibrediWatchdog apart. The alerts that fire are
+      # recorded as the series ALERTS, as the last line checks.
+      - expr: count by (alertname) (count_over_time(ALERTS{alertstate="firing", alertname!="LibrediWatchdog"}[3d]))
+        eval_time: 4319m
+        exp_samples: []
+      - expr: count_over_time(ALERTS{alertstate="firing", alertname="LibrediWatchdog"}[3d])
+        eval_time: 4319m
+        exp_samples:
+          - labels: '{alertname="LibrediWatchdog", alertstate="firing", severity="none"}'
+            value: 4320

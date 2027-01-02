@@ -1195,7 +1195,9 @@ type AuditEntry struct {
 	// Via How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 	// header, `console` or `mcp`), or the api called directly. Informative: the token is what
 	// proves who. The api records every call marked `mcp`, under its token, and allows a token
-	// 300 of them a minute (429 beyond).
+	// 300 of them a minute (429 beyond). One that is not a read and acts on a production
+	// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+	// role: a person changes production (ADR 8).
 	Via AuditVia `json:"via"`
 }
 
@@ -1214,7 +1216,9 @@ type AuditList struct {
 // AuditVia How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 // header, `console` or `mcp`), or the api called directly. Informative: the token is what
 // proves who. The api records every call marked `mcp`, under its token, and allows a token
-// 300 of them a minute (429 beyond).
+// 300 of them a minute (429 beyond). One that is not a read and acts on a production
+// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+// role: a person changes production (ADR 8).
 type AuditVia string
 
 // CreatedApiToken defines model for CreatedApiToken.

@@ -38,6 +38,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
+    TOO_MANY_DOCUMENTS: "The ERP file holds too many documents: write them in several files",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
     MESSAGE_NOT_READ: "The message has what its directory gives no place to",
     CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
