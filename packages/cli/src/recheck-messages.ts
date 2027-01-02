@@ -31,27 +31,13 @@ const MOST_LISTED = 50;
 /** Documents read of one message: a file of a thousand orders says no more than its first ones. */
 const MOST_DOCUMENTS = 100;
 
-/** A promoted version of a mapping. */
-export interface PromotedVersion {
-  readonly mappingId: string;
-  readonly version: number;
-  readonly mapping: MappingDocument;
-}
-
-/**
- * The version that maps the next message like one that `version` of a mapping mapped: that version
- * while it is promoted, else the last promoted one. So that a mapping corrected after a first
- * recheck is checked on the documents that failed.
- */
-function versionNow(
-  promoted: readonly PromotedVersion[],
-  ref: { readonly mappingId: string; readonly version: number },
-): PromotedVersion | undefined {
-  const versions = promoted.filter((candidate) => candidate.mappingId === ref.mappingId);
-  return (
-    versions.find((candidate) => candidate.version === ref.version) ??
-    versions.toSorted((a, b) => b.version - a.version)[0]
-  );
+/** An enabled flow, with what it runs on the next message: null when it cannot be read or run. */
+export interface RunningFlow {
+  readonly id: string;
+  readonly name: string;
+  readonly environment: string;
+  readonly direction: "inbound" | "outbound";
+  readonly mappings: readonly MappingDocument[] | null;
 }
 
 /** Why a document would fail on this release, in a line, or null when it would not. */
@@ -60,7 +46,8 @@ async function refusalOf(
   read: unknown,
   pool: MappingPool,
 ): Promise<string | null> {
-  const reader = mappings[0] as MappingDocument;
+  const [reader] = mappings;
+  if (reader === undefined) return null;
   let current = withCanonicalType(reader, read);
   let problem = inputProblem(reader, current);
   for (const mapping of mappings) {
@@ -100,43 +87,42 @@ export interface RecheckedMessages {
 
 /**
  * The newest `most` messages of each environment in each state of a mapped message, through the
- * versions of `promoted` that would map them now. What is not checked is counted and said.
+ * versions their flow runs now, which would map the next one like them: so that a mapping corrected
+ * after a first recheck is checked on the documents that failed. What is not checked is counted and
+ * said.
  */
 export async function recheckMessages(
   api: LibrediApi,
-  promoted: readonly PromotedVersion[],
+  flows: readonly RunningFlow[],
   options: { readonly most: number; readonly timeoutMs: number },
 ): Promise<RecheckedMessages> {
   const pool = createMappingPool({ size: 1, limits: { timeoutMs: options.timeoutMs } });
   const problems: string[] = [];
-  const used = new Set<PromotedVersion>();
+  const running = new Map(flows.map((flow) => [flow.id, flow]));
+  const used = new Set<string>();
   const seen = new Set<string>();
-  const count = { messages: 0, documents: 0, failing: 0, unmapped: 0, gone: 0, beyond: 0 };
+  const count = { messages: 0, documents: 0, failing: 0, stopped: 0, gone: 0, beyond: 0 };
 
   /**
    * One message, document by document: whether this release takes them all, or null when no mapping
    * ever ran on it, as on an acknowledgement (CONTRL).
    */
-  async function accepts(
-    environment: string,
-    message: { readonly id: string; readonly direction: "inbound" | "outbound" },
-  ): Promise<boolean | null> {
-    const { id, direction } = message;
+  async function accepts(environment: string, id: string): Promise<boolean | null> {
     const history = await kept(api.getMessageHistory({ params: { id } }));
     if (history === undefined) {
       count.gone++;
       return true;
     }
     if (history.processedWith === null) return null;
-    const versions = history.processedWith.mappings.map((ref) => versionNow(promoted, ref));
-    if (versions.length === 0 || versions.includes(undefined)) {
-      count.unmapped++;
+    const flow = running.get(history.processedWith.flow?.id ?? "");
+    if (flow === undefined || flow.mappings === null) {
+      count.stopped++;
       return true;
     }
-    for (const version of versions as PromotedVersion[]) used.add(version);
+    const { direction, mappings } = flow;
+    used.add(flow.id);
     count.messages++;
-    const mappings = (versions as PromotedVersion[]).map((version) => version.mapping);
-    const where = `FAIL message ${id} (${environment})`;
+    const where = `FAIL message ${id} (${environment}, flow ${flow.name})`;
     const chain = chainProblem(direction, mappings);
     if (chain !== null) {
       problems.push(`${where}: FLOW_NOT_CONFIGURED: ${chain}`);
@@ -171,17 +157,17 @@ export async function recheckMessages(
   }
 
   try {
-    for (const { name } of (await api.listEnvironments()).items) {
+    for (const { key } of (await api.listEnvironments()).items) {
       for (const state of MAPPED) {
         // A whole page, for the acknowledgements among them, which take no place of the others.
-        const query = { environment: name, state, limit: String(PAGE) };
+        const query = { environment: key, state, limit: String(PAGE) };
         let taken = 0;
         for (const message of (await api.listMessages({ query })).items) {
           if (taken === options.most) break;
           // A message delivered between two lists is in both.
           if (seen.has(message.id)) continue;
           seen.add(message.id);
-          const accepted = await accepts(name, message);
+          const accepted = await accepts(key, message.id);
           if (accepted !== null) taken++;
           if (accepted === false) count.failing++;
         }
@@ -192,20 +178,20 @@ export async function recheckMessages(
   }
 
   const lines = [
-    `Messages: ${count.documents} documents of ${count.messages} messages mapped lately went through the promoted versions again.`,
+    `Messages: ${count.documents} documents of ${count.messages} messages mapped lately went through their flows again.`,
     ...problems.slice(0, MOST_LISTED),
   ];
   const more = problems.length - MOST_LISTED;
   if (more > 0) lines.push(`... and ${more} more documents`);
   const leftOut = [
-    [count.unmapped, "messages whose mappings have no promoted version"],
+    [count.stopped, "messages whose flow is disabled, gone, or runs a draft"],
     [count.gone, "documents or messages that the instance no longer keeps"],
     [count.beyond, `documents beyond the first ${MOST_DOCUMENTS} of their message`],
   ] as const;
   for (const [number, what] of leftOut) if (number > 0) lines.push(`Left out: ${number} ${what}.`);
-  for (const version of promoted.filter((candidate) => !used.has(candidate))) {
+  for (const { id, name, environment } of flows.filter((flow) => !used.has(flow.id))) {
     lines.push(
-      `Not seen in these messages: mapping ${version.mappingId} version ${version.version} (${version.mapping.name}), checked on its fixtures only.`,
+      `Not seen in these messages: flow ${id} (${environment}, ${name}), checked on its fixtures only.`,
     );
   }
   return { lines, failing: count.failing, documents: count.documents };

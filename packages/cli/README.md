@@ -225,48 +225,62 @@ promotion to production; they do not change the exit status.
 libredi recheck --api <url> [--messages <n>] [--timeout <ms>]
 ```
 
-Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
-**retired** one (replays run them), on the engine of this release (`jsonata` of the catalog, named
-in the first line). A promoted version is frozen, the
-engine is not: run it from the new release, against the instance about to be upgraded, before the
-upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
-API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
-when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
-not a pass: nothing was checked (3).
+Runs again the fixtures of the **promoted** and **retired** mapping versions an instance stores, on
+the engine of this release (`jsonata` of the catalog, named in the first line). A promoted version
+is frozen, the engine is not: run it from the new release, against the instance about to be
+upgraded, before the upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the
+environments, their flows and the mappings through the API (`--api`, or `LIBREDI_API_URL`) with the
+token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and changes nothing.
 
-Then it runs real documents, which take paths that fixtures do not (#638): in each environment the
-token has, the newest `--messages` messages (50 by default, 0 for none, 100 at most) of each state
-of a mapped message (`mapped`, `delivered`, `acknowledged`). Each of their documents goes again
-through the mappings that mapped it, up to its
+- **What decides is the versions that an enabled flow runs**, in any environment. To repair one that
+  fails, make a version that passes, and have the flows run it: the old one stays in the instance,
+  and no longer counts ([#652](https://github.com/imapanda/libredi/issues/652)).
+- **The other versions**, promoted and replaced since, or retired, only run when an old message is
+  replayed with them. They are checked too; one that fails is a warning, which says when a
+  disabled flow runs it: do not enable that flow before it runs a version that passes.
+- **A fixture that this release refuses** (`FIXTURE_INVALID`: it breaks a rule newer than the
+  version) is a warning when the mapping gives the output it expects, which is all the engine is
+  asked. It may say little of real messages, for example when it holds a number where a message
+  gives text: correct it in the next version, whose promotion is refused otherwise.
+- **Drafts are left out**: they run in test only.
+
+An instance whose enabled flows run no promoted version is not a pass: nothing was checked (3).
+
+Then it runs real documents, which take paths that fixtures do not
+([#638](https://github.com/imapanda/libredi/issues/638)): in each environment, the newest
+`--messages` messages (50 by default, 0 for none, 100 at most) of each state of a mapped message
+(`mapped`, `delivered`, `acknowledged`). Each of their documents goes again through the versions its
+flow runs now, up to its
 [canonical document](../../contracts/canonical/README.md#where-a-document-is-checked), which must be
-valid. A mapping runs in the version that ran while it is promoted, else in its last promoted
-version: correct a mapping, promote it, and the same messages say whether it holds. A message that
-fails here would fail in production after the upgrade. Left out, and said so: messages whose mapping
-has no promoted version, documents that retention removed, those past the first 100 of a message,
-and the promoted versions that none of these messages used. When no message could be checked, a
-warning says that the result is of the fixtures only. The lines quote at most 32 characters of a value
-of a document: keep them as you keep the messages.
+valid. A message that fails here would fail in production after the upgrade: correct the mapping, have
+the flow run it, and the same messages say whether it holds. Left out, and said so: messages whose
+flow is disabled, gone or runs a draft, documents that retention removed, those past the first 100
+of a message, and the flows that none of these messages went through. When no message could be
+checked, a warning says that the result is of the fixtures only. The lines quote at most 32
+characters of a value of a document: keep them as you keep the messages.
+
+Each line is printed as it is known, one mapping after the other:
 
 ```text
-Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.
-pass mapping 1 version 1 (Order to CSV): 3 fixtures
-FAIL mapping 2 version 1 (Order to CSV):
+Engine: jsonata 2.3.3.
+warn mapping 1 version 1 (Order to CSV), which no flow runs: the output is not the one expected
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
-Messages: 61 documents of 58 messages mapped lately went through the promoted versions again.
-FAIL message 5b0c7a52-3f0e-4c43-9d53-1d8f5a0c7e11 (production), document 1: CANONICAL_INVALID in issueDate: it is "25/10/2030", and must be a date written YYYY-MM-DD, or a date and a time with its UTC offset (RFC 3339) (contracts/canonical/v1/invoice.schema.json, rule anyOf)
-Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
-Result: 1 messages mapped lately would fail on this release: do not upgrade before their mappings are corrected and promoted again.
+pass mapping 1 version 2 (Order to CSV): 3 fixtures
+Messages: 61 documents of 58 messages mapped lately went through their flows again.
+FAIL message 5b0c7a52-3f0e-4c43-9d53-1d8f5a0c7e11 (production, flow Invoices out), document 1: CANONICAL_INVALID in issueDate: it is "25/10/2030", and must be a date written YYYY-MM-DD, or a date and a time with its UTC offset (RFC 3339) (contracts/canonical/v1/invoice.schema.json, rule anyOf)
+Versions that no enabled flow runs, only the replay of an old message: 1, of which 1 fails. They do not change the result.
+Result: the version that enabled flows run passes on jsonata 2.3.3.
+Result: 1 message mapped lately would fail on this release: do not upgrade before the flows run mappings that take them.
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The fixtures of every promoted and retired version pass, and the messages checked |
-| 1 | A fixture or a message fails, or a version is no longer a valid mapping |
+| 0 | The fixtures of every version that an enabled flow runs pass, and the messages checked |
+| 1 | A fixture of such a version fails, or a message, or the version is no longer a valid mapping |
 | 2 | The command line is wrong |
-| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted version: nothing was checked |
+| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or no enabled flow runs a promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
 
 ## `libredi convert`
