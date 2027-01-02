@@ -32,6 +32,7 @@ import {
   ContentTaken,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
+  idsStartingWith,
   type MappingVersionRef,
   type MessageFilter,
   type MessageHistory,
@@ -152,7 +153,7 @@ export const PARTNER_USAGE_SQL = `SELECT count(*) FILTER (WHERE m.recorded_at >=
   FROM api.messages m
   LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
   WHERE m.environment_id = (SELECT id FROM api.environments WHERE key = $1)
-    AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL
+    AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL AND NOT m.replay
     AND m.recorded_at >= least($3::timestamptz, $4::timestamptz)`;
 
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
@@ -273,7 +274,7 @@ export class PgMessageRepository implements MessageRepository {
             `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
               WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM ${partner}
                 AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL
-                AND m.replay_of IS NULL`,
+                AND NOT m.replay`,
             [
               value.environment,
               value.direction,
@@ -407,27 +408,60 @@ export class PgMessageRepository implements MessageRepository {
     return row === undefined ? undefined : toMessage(row);
   }
 
+  /**
+   * Newest first by the time of reception, each page on an index (migration 0039): that of the
+   * environment or of the partner, those of the failed messages and of the duplicates, all in that
+   * order; the table of the messages in progress; the index of the file names. Only a state that
+   * most messages end in (delivered, acknowledged) has none: a list of it is read from the newest
+   * messages, and is slow where no message is in it. The environment is given by its id, read
+   * first: joined by its key, it would be a filter on the messages of every environment.
+   */
   async list(filter: MessageFilter): Promise<StoredMessage[]> {
+    if (filter.partnerId !== undefined && !isRowId(filter.partnerId)) return [];
     const values: unknown[] = [filter.environment];
-    const where = ["e.key = $1"];
+    const where = ["m.environment_id = (SELECT id FROM api.environments WHERE key = $1)"];
     const parameter = (value: unknown) => {
       values.push(value);
       return `$${values.length}`;
     };
-    if (filter.state !== undefined) where.push(`m.state = ${parameter(filter.state)}`);
+    // No index has `state`: a failed message and a duplicate are found by what only they have, which
+    // the schema guarantees (an error, an original). Not with `state` besides: PostgreSQL would take
+    // the two conditions for independent, and expect next to nothing.
+    if (filter.state === "failed") where.push("m.error IS NOT NULL");
+    else if (filter.state === "duplicate") where.push("m.duplicate_of IS NOT NULL");
+    else if (filter.state !== undefined) {
+      where.push(`m.state = ${parameter(filter.state)}`);
+      if (IN_PROGRESS.includes(filter.state))
+        where.push("m.id IN (SELECT message_id FROM api.messages_in_progress)");
+    }
     if (filter.partnerId !== undefined)
-      where.push(`m.partner_id::text = ${parameter(filter.partnerId)}`);
+      where.push(`m.partner_id =${parameter(filter.partnerId)}::bigint`);
     if (filter.receivedFrom !== undefined)
       where.push(`m.received_at >= ${parameter(filter.receivedFrom)}`);
     if (filter.receivedTo !== undefined)
       where.push(`m.received_at < ${parameter(filter.receivedTo)}`);
     if (filter.text !== undefined) {
-      const text = parameter(containing(filter.text));
-      where.push(`(m.file_name ILIKE ${text} OR m.id::text ILIKE ${text})`);
+      const named = `m.file_name ILIKE ${parameter(containing(filter.text))}`;
+      const ids = idsStartingWith(filter.text);
+      where.push(
+        ids === undefined
+          ? named
+          : `(${named} OR m.id BETWEEN ${parameter(ids.first)}::uuid AND ${parameter(ids.last)}::uuid)`,
+      );
     }
-    if (filter.before !== undefined) where.push(`m.id < ${parameter(filter.before)}::uuid`);
+    if (filter.before !== undefined) {
+      // Where the page before stopped. Retention may have removed that message meanwhile: the time
+      // in its id, when the api recorded it, then stands for it. A file is never recorded before it
+      // is received, so nothing is skipped, and what came between the two is given again. An id
+      // that is no message's and has no time starts from the newest.
+      const before = `${parameter(filter.before)}::uuid`;
+      where.push(`(m.received_at, m.id) < (coalesce(
+          (SELECT received_at FROM api.messages WHERE id = ${before}),
+          uuid_extract_timestamp(${before}), 'infinity'), ${before})`);
+    }
     const limit = parameter(filter.limit);
-    const sql = `${SELECT} WHERE ${where.join(" AND ")} ORDER BY m.id DESC LIMIT ${limit}`;
+    const sql = `${SELECT} WHERE ${where.join(" AND ")}
+      ORDER BY m.received_at DESC, m.id DESC LIMIT ${limit}`;
     return (await this.#pool.query<MessageRow>(sql, values)).rows.map(toMessage);
   }
 
@@ -712,7 +746,11 @@ export class PgMessageRepository implements MessageRepository {
         state: row.state,
         receivedAt: new Date(row.received_at),
       })),
-      replayedWith: message.replay_of === null ? null : named(message.replay_ids),
+      // The versions stay when retention removed the message it replays.
+      replayedWith:
+        message.replay_of === null && message.replay_ids === null
+          ? null
+          : named(message.replay_ids),
       ...(truncated
         ? {
             processedWith:
@@ -817,7 +855,7 @@ export class PgDuplicateCheck implements DuplicateCheck {
         `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
           WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM ${partner}
             AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL
-            AND m.replay_of IS NULL AND m.id <> $5::uuid`,
+            AND NOT m.replay AND m.id <> $5::uuid`,
         [
           intake.environment,
           intake.direction,

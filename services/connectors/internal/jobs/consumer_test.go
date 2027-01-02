@@ -152,6 +152,56 @@ func TestConsumerStopsAHandlerWhoseLeaseIsLost(t *testing.T) {
 	}
 }
 
+// downQueue is a queue whose database does not answer while down.
+type downQueue struct {
+	*Memory
+	down atomic.Bool
+}
+
+func (q *downQueue) Claim(ctx context.Context, queue string, n int, lease time.Duration) ([]ClaimedJob, error) {
+	if q.down.Load() {
+		return nil, errors.New("no database")
+	}
+	return q.Memory.Claim(ctx, queue, n, lease)
+}
+
+// A consumer takes jobs while its queue answers, with or without a job to give, and while every worker
+// has one; not once it stops.
+func TestAConsumerSaysWhetherItTakesJobs(t *testing.T) {
+	q := &downQueue{Memory: &Memory{}}
+	release := make(chan struct{})
+	c, err := NewConsumer(Options{Queue: q, Queues: []string{"deliver"}, Concurrency: 1, Poll: time.Millisecond, Logger: quiet,
+		Handler: func(context.Context, ClaimedJob, JobContext) error { <-release; return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	becomes := func(when string, want bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); c.Taking(time.Second) != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: taking jobs is not %v", when, want)
+			}
+		}
+	}
+	becomes("before it starts", false)
+	c.Start()
+	becomes("with nothing to do", true)
+	q.down.Store(true)
+	becomes("the queue does not answer", false)
+	q.down.Store(false)
+	if _, err := q.Send(t.Context(), "deliver", json.RawMessage(`{"type":"transport.deliver","version":1}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the job to run", func() bool { return c.Running() == 1 })
+	time.Sleep(50 * time.Millisecond) // no claim for longer than that, as the only worker is busy
+	if !c.Taking(20 * time.Millisecond) {
+		t.Error("with every worker busy: not taking jobs")
+	}
+	close(release)
+	c.Stop(time.Second)
+	becomes("stopped", false)
+}
+
 func TestConsumerTimesOutAHangingHandler(t *testing.T) {
 	q := &Memory{}
 	send(t, q, `{}`)

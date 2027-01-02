@@ -102,6 +102,15 @@ describe("the functions the runner replaces give what JSONata's own give", () =>
     await same("$spread(missing)", {});
   });
 
+  it("$merge, of light objects and of heavy ones", async () => {
+    const object = fc.dictionary(key, data, { maxKeys: 3 });
+    const heavy = object.map((o) => ({ ...o, text: "x".repeat(2_000) }));
+    const objects = fc.array(fc.oneof(object, heavy), { maxLength: 4 });
+    await check("$merge(a)", objects);
+    await check("$merge([$merge(a), $merge(a)])", objects, 100);
+    await check("$reduce(a, function($m, $o) { $merge([$m, $o]) }, {})", objects, 100);
+  });
+
   it("$clone, as the transform operator calls it", async () => {
     await check('x ~> |$|{"z": 1}, ["a"]|', fc.record({ x: data }));
     await same('$clone({"a": [1, {"b": null}]})', {});
