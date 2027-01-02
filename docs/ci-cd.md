@@ -134,7 +134,9 @@ request.
   stack down and up, last night's backup restored on a stack that lost everything since, and the
   same with a backup taken in the middle of the traffic. After
   each, every file sent is one message in its final state, every order and despatch arrived once,
-  the CONTRL and the control references are complete, and nothing is left in a queue. After a
+  the CONTRL and the control references are complete, and nothing is left in a queue. One exception:
+  a file delivered just before the connectors are killed may go out again, the same bytes under the
+  same name ([#867](https://github.com/imapanda/libredi/issues/867)). After a
   restore, what was sent since the backup arrives a second time, as
   [disaster recovery](disaster-recovery.md#what-is-lost) says: the drill counts it as such.
 - **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60

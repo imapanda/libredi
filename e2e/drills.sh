@@ -23,13 +23,13 @@
 #   backup     the same, with the backup taken in the middle of the traffic: what it caught goes on
 #              from where it was, and everything is sent again
 #
-# After each, exactly (but for a file the connectors sent just before they were killed, which the
-# drill names): every file sent is one message, in its final state; every order is in the
+# After each, exactly: every file sent is one message, in its final state; every order is in the
 # ERP's folder once and every despatch at its partner's once; every order that asked for one has one
 # CONTRL; the control references follow each other, none missing and none used twice; no state was
-# entered twice; nothing is left in a queue, and no dead letter was added. Only the archive drill
-# (messages an operator replayed) and the restore (what the docs say comes twice) count otherwise,
-# and say how. At the end, every object of the archive that the database names is there, whole.
+# entered twice; nothing is left in a queue, and no dead letter was added. Four drills count some
+# files otherwise, and say which: connectors (what they sent just before they were killed may go
+# out again, #867), archive (what an operator replayed), restore and backup (what the docs say
+# comes twice). At the end, every object of the archive that the database names is there, whole.
 # Fictitious data only.
 
 drill_rounds=${E2E_DRILL_ROUNDS:-30}
@@ -299,7 +299,10 @@ drill_sent_again() {
       done
     done
   done
+  # At most what was under way at the three kills: two deliveries at a time (e2e/connectors.json).
+  [ "$drill_again" -le 6 ] || drill_bad "$drill_again files were sent twice: more than the kills can explain"
   [ "$drill_again" = 0 ] || echo "  Sent a second time, the same bytes under the same name: $drill_again files (the connectors died before they recorded it)"
+  [ "$drill_again" = 0 ] || drill_but=", but for $drill_again sent a second time"
 }
 # drill_counts: after any drill but the two that count otherwise.
 drill_counts() {
@@ -322,7 +325,12 @@ drill_gather() {
   drill_despatches pilot-sftp-in >"$drill/got-DES-S"
   drill_despatches pilot-ftp-in >"$drill/got-DES-F"
 }
-# The checks every drill ends with, whatever happened: messages, CONTRL, references, queues.
+drill_transitions() {
+  drill_twice=$(query "SELECT count(*) FROM (SELECT t.message_id FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
+    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY t.message_id, t.to_state HAVING count(*) > 1) d")
+  [ "$drill_twice" = 0 ] || drill_bad "$drill_twice messages entered a state twice"
+}
+# The checks a drill ends with (the backup has its own): messages, CONTRL, references, queues.
 drill_checks() {
   drill_same "messages recorded for the files sent" "$drill/sent" "$drill/recorded"
   drill_left=$(query "SELECT m.state || coalesce(' ' || (m.error ->> 'code'), '') || ': ' || count(*) FROM api.messages m
@@ -330,9 +338,7 @@ drill_checks() {
       AND NOT EXISTS (SELECT 1 FROM api.messages r WHERE r.replay_of = m.id)
       AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY m.state, m.error ->> 'code'")
   [ -z "$drill_left" ] || drill_bad "messages not in their final state: $drill_left"
-  drill_twice=$(query "SELECT count(*) FROM (SELECT t.message_id FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
-    WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY t.message_id, t.to_state HAVING count(*) > 1) d")
-  [ "$drill_twice" = 0 ] || drill_bad "$drill_twice messages entered a state twice"
+  drill_transitions
   # The CONTRL of each order that asked for one, once, accepting it; the references of everything
   # a partner was sent, each one after the one before.
   for drill_who in "sftp S $pilot_partner" "ftp F $pilot_ftp_partner"; do
@@ -355,7 +361,7 @@ drill_dead_same() {
 
 # drill_start <name>: the files made, the counts before, the partners and the ERP at work.
 drill_start() {
-  drill_name=$1 drill_ok=1
+  drill_name=$1 drill_ok=1 drill_but=""
   drill_make
   echo
   echo "Drill $drill_t, $drill_name: $((drill_rounds * 5)) files..."
@@ -384,7 +390,7 @@ drill_settle() {
 }
 drill_end() {
   if [ "$drill_ok" = 1 ]; then
-    echo "OK: drill $drill_name: $((drill_rounds * 5)) files in, $((drill_rounds * 5)) messages, $((drill_rounds * 5)) deliveries and $((drill_rounds * 2)) CONTRL out, each once; settled ${drill_took} s after the last file, $(($(date +%s) - drill_began)) s in all."
+    echo "OK: drill $drill_name: $((drill_rounds * 5)) files in, $((drill_rounds * 5)) messages, $((drill_rounds * 5)) deliveries and $((drill_rounds * 2)) CONTRL out, each once${drill_but:-}; settled ${drill_took} s after the last file, $(($(date +%s) - drill_began)) s in all."
   else
     drill_failed="$drill_failed $drill_name"
     [ ! -s "$drill/takers.log" ] || { echo "    The partners and the ERP could not take files:"; head -n 3 "$drill/takers.log" | sed 's/^/    /'; }
@@ -539,6 +545,7 @@ drill_restore() {
   drill_settle 240
   drill_counts
   drill_checks
+  drill_dead_same
   echo "  The day's traffic arrived; the machine is lost"
   drill_lose_and_restore
   [ "$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")" = 0 ] ||
@@ -579,6 +586,7 @@ drill_backup() {
   drill_settle 240
   drill_counts
   drill_checks
+  drill_dead_same
   COMPOSE_PROJECT_NAME="$project" scripts/verify-backup.sh "$work/drills/backup" --signer "$work/drills/keys/sign.pub" \
     --identity "$work/drills/keys/identity.txt" >"$drill/verify" 2>&1 || { drill_bad "the backup does not verify"; tail -n 5 "$drill/verify"; }
   echo "  The traffic arrived; the machine is lost"
@@ -587,6 +595,9 @@ drill_backup() {
     WHERE m.file_name ~ '(order|despatch)-d$drill_t-' AND (m.state IN ('delivered', 'acknowledged') OR
       EXISTS (SELECT 1 FROM pgmq.q_worker_events q WHERE q.message ->> 'messageId' = m.id::text))" |
     sed 's/^order /PO-/; s/^despatch /DES-/' | sort >"$work/drills/held-delivered"
+  # The orders of the partners that ask for a CONTRL, among the files the backup holds.
+  query "SELECT regexp_replace(m.file_name, '^.*/order-d([0-9]+)-([SF][0-9]+)[.].*\$', 'D\\1\\2') FROM api.messages m
+    WHERE m.file_name ~ 'order-d$drill_t-[SF]'" | sort >"$work/drills/held-orders"
   # (Delivered too: what only the worker has yet to read of the connectors' results.)
   echo "  In the backup: $(query "SELECT string_agg(state || ' ' || n, ', ' ORDER BY state) FROM (SELECT m.state, count(*) AS n FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY m.state) s"); jobs waiting: $(query "SELECT 'messages ' || (SELECT count(*) FROM pgmq.q_messages) || ', deliveries ' || (SELECT count(*) FROM pgmq.q_connectors_deliver) || ', results ' || (SELECT count(*) FROM pgmq.q_worker_events)")"
   drill_held=$(query "SELECT count(*) FROM api.messages m WHERE m.file_name ~ '(order|despatch)-d$drill_t-'")
@@ -623,6 +634,15 @@ drill_backup() {
   # What the backup did not hold as delivered arrives after the restore.
   cat "$drill"/expect-PO-? "$drill"/expect-DES-? | sort | comm -23 - "$work/drills/held-delivered" >"$drill/due"
   drill_same "files due after the restore" "$drill/due" "$drill/got-all"
+  # A CONTRL for each order the backup did not hold, and never two for one: one it held may have
+  # had its own on the way.
+  as_root sh -c "cat /w/drills/$drill_tag/pilot-sftp-in/*.edi /w/drills/$drill_tag/pilot-ftp-in/*.edi 2>/dev/null" |
+    sed -n "s/^UCI+\([^+]*\)+[^+]*+[^+]*+7.*/\1/p" | sort >"$drill/got-contrl"
+  drill_numbers PO S F | sed 's/^PO-\(D[0-9]*\)-/\1/' | sort | comm -23 - "$work/drills/held-orders" >"$drill/due-contrl"
+  [ -z "$(uniq -d "$drill/got-contrl")" ] || drill_bad "two CONTRL after the restore for $(uniq -d "$drill/got-contrl" | head -n 3 | tr '\n' ' ')"
+  [ -z "$(comm -23 "$drill/due-contrl" "$drill/got-contrl")" ] ||
+    drill_bad "no CONTRL after the restore for $(comm -23 "$drill/due-contrl" "$drill/got-contrl" | head -n 3 | tr '\n' ' ')"
+  drill_transitions
   # A number used both times names the same interchange, byte for byte.
   drill_reused=0
   for drill_s in sftp ftp; do

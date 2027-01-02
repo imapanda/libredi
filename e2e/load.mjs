@@ -234,7 +234,12 @@ function ordersByReference() {
 }
 writeFileSync(
   values.result,
-  JSON.stringify({ wrong, sent: [...sent].map(([number, s]) => ({ number, ...s })), arrived }),
+  JSON.stringify({
+    messages: order + despatch + answers,
+    wrong,
+    sent: [...sent].map(([number, s]) => ({ number, ...s })),
+    arrived,
+  }),
 );
 process.stdout.write(
   `${order + despatch} files sent (${sent.size} documents) and ${answers} CONTRL; ` +

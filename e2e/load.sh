@@ -127,6 +127,15 @@ load_say "- $(cat "$work/load/summary")"
 load_say "- Sent in $load_seconds s, $(awk -v n="$(grep -o '^[0-9]*' "$work/load/summary" || echo 0)" -v s="$load_seconds" 'BEGIN { printf "%.1f", n / s }') files a second on average"
 load_say "- Messages: $load_messages, $(query "SELECT string_agg(state || ' ' || n, ', ' ORDER BY state) FROM (SELECT m.direction || ' ' || m.state AS state, count(*) AS n FROM api.messages m WHERE m.received_at >= '$load_start' GROUP BY 1) s")"
 
+# One message for each file sent, in its final state: a file taken twice would be a duplicate more.
+load_due=$(node -p "JSON.parse(require('node:fs').readFileSync('$work/load/result.json', 'utf8')).messages")
+load_odd=$(query "SELECT count(*) FROM api.messages m WHERE m.received_at >= '$load_start'
+  AND m.state <> CASE WHEN m.direction = 'outbound' OR m.file_name ~ 'contrl-' THEN 'acknowledged' ELSE 'delivered' END")
+if [ "$load_messages" != "$load_due" ] || [ "$load_odd" != 0 ]; then
+  load_say "- NOT AS EXPECTED: $load_messages messages for $load_due files, $load_odd of them not in their final state"
+  load_status=1
+fi
+
 # The steps of each message: when its file was sent and when it arrived, from e2e/load.mjs, and the
 # database's times in between. Steady and burst apart; the files of the size limit on their own.
 query "COPY (SELECT regexp_replace(m.file_name, '^.*/', ''), extract(epoch FROM m.received_at) * 1000,

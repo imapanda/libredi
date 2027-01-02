@@ -348,7 +348,7 @@ counts, the sizes and the memory do not depend on it.
 weeks. This run takes 50,000 messages a day, sent in ten hours: 1.4 files a second. On top, every
 minute, a burst of 20 a second for 10 seconds, so 4.7 files a second on average for 8 minutes. Half
 are orders of 3, 20 and 90 lines, half are despatches, and two files have exactly the size limit,
-50 MiB (1,243 orders of about 50 KB each).
+50 MiB (1,243 orders of about 42 KB each).
 
 **Nothing lost, nothing twice:** 2,273 files sent and 1,135 CONTRL of the partners made 3,408
 messages, each in its final state. The 4,757 orders and despatches in them arrived once, every order
@@ -409,7 +409,7 @@ scripts/e2e-compose.sh` (`e2e/scale.sh`).
 - **Made through the api** in 61 s, 8 requests at a time: 500 partners, 1,000 endpoints, 2,000 flows.
 - **The connectors** with 1,000 more endpoints, 500 of them polled every 10 s: ready in 7 s, 22 MiB,
   9 connections to PostgreSQL. At rest they took 9 % of a core, and **PostgreSQL 41 %**, against 4 %
-  before: the cost of taking turns at each poll.
+  before, probably for the turns the connectors take at each poll.
 - **An order of every partner at once**: each in its own ERP folder within 33 s, once.
 - **A flow changed while its orders come in**: the first message ran the change 2.6 s after it, the
   last ran the version before 0.5 s after it. No restart.

@@ -2,7 +2,9 @@
 # then the restore drill (e2e/restore-drill.sh): back up, destroy every volume, restore, compare.
 # Not required to merge: it builds every image and runs the whole chain, about fifteen minutes, so
 # it runs on a pull request only when the suite itself, the backup scripts or the drill change (the
-# minutes of the CI are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
+# minutes of the CI are limited). Every night also run the failure drills (e2e/drills.sh), on four
+# machines; by hand, they and the load (e2e/load.sh) run when asked. Each job reports in its
+# summary. See docs/ci-cd.md.
 name: E2E
 
 on:
@@ -26,9 +28,9 @@ on:
         description: "Also run the failure drills (e2e/drills.sh), each group on a machine of its own"
         required: false
         type: boolean
-        default: true
+        default: false
       load:
-        description: "Also run the load of the pilot for this many seconds (e2e/load.sh); empty for none"
+        description: "Also run the load of the pilot for this many seconds, 2400 at most (e2e/load.sh); empty for none"
         required: false
         type: string
   pull_request:
