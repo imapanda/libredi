@@ -248,3 +248,55 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
     expect(sorted(await check())).toEqual(sorted(EXPECTED));
   });
 });
+
+describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of the sources", () => {
+  it("lists the flows that share an endpoint, and those that use another partner's (#679, #781)", async () => {
+    const database = await freshDatabase();
+    const pool = new pg.Pool({ connectionString: database.url, max: 1 });
+    try {
+      await migrate({ connection: database.url });
+      await pool.query(`
+        INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
+        INSERT INTO api.partners (environment_id, name)
+          SELECT e.id, x.name FROM api.environments e, unnest(ARRAY['A', 'B', 'C']) AS x (name);
+        INSERT INTO api.endpoints (environment_id, name, kind)
+          SELECT e.id, x.name, 'local-folder'
+            FROM api.environments e, unnest(ARRAY['shared', 'alone']) AS x (name);
+        INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+            message_version, source_endpoint_id, enabled)
+          SELECT p.environment_id, p.id, 'To ' || p.name, f.direction, f.type, 'D96A', n.id, f.enabled
+            FROM (VALUES ('A', 'outbound', 'DESADV', 'shared', true),
+              ('B', 'outbound', 'DESADV', 'shared', true), ('C', 'outbound', 'DESADV', 'shared', false),
+              ('C', 'outbound', 'INVOIC', 'alone', true), ('A', 'inbound', 'ORDERS', 'alone', true),
+              ('B', 'inbound', 'ORDERS', 'alone', true)) AS f (partner, direction, type, source, enabled)
+            JOIN api.partners p ON p.name = f.partner JOIN api.endpoints n ON n.name = f.source
+            ORDER BY p.name`);
+      const check = async (name: string) => {
+        const file = new URL(`../../../scripts/upgrade-checks/${name}.sql`, import.meta.url);
+        const query = await readFile(fileURLToPath(file), "utf8");
+        return (await pool.query({ text: query, rowMode: "array" })).rows;
+      };
+      expect(await check("shared-sources")).toEqual([["test", "shared", "To A (A)", "To B (B)"]]);
+
+      // Of the flows that use the endpoint of another partner (#781), those that run.
+      expect(await check("partner-endpoints")).toEqual([]);
+      await pool.query(`
+        INSERT INTO api.endpoints (environment_id, name, kind, partner_id)
+          SELECT environment_id, 'out-' || name, 'local-folder', id FROM api.partners;
+        UPDATE api.flows SET destination_endpoint_id = (SELECT id FROM api.endpoints WHERE name = 'out-B')
+          WHERE name IN ('To A', 'To B') AND direction = 'outbound';
+        UPDATE api.flows SET destination_endpoint_id = (SELECT id FROM api.endpoints WHERE name = 'out-A')
+          WHERE name = 'To C' AND NOT enabled;
+        UPDATE api.flows SET acknowledgement = 'contrl',
+            settings = '{"acknowledgements":{"endpoint":"out-C"}}'
+          WHERE name = 'To B' AND direction = 'inbound'`);
+      expect(await check("partner-endpoints")).toEqual([
+        ["test", "To A", "A", "out-B", "B"],
+        ["test", "To B", "B", "out-C", "C"],
+      ]);
+    } finally {
+      await pool.end();
+      await database.drop();
+    }
+  });
+});

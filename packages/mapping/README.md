@@ -6,12 +6,13 @@ drafted by an AI assistant and run in a hosted service for many customers, so th
 sandbox ([ADR 6](../../docs/adr/0006-declarative-mappings-with-jsonata.md)): no function that runs
 text as code or reads the clock, and limits on time, recursion depth, sequence length and memory.
 
-It has two layers, so that the browser preview runs exactly what the translator runs
-([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)):
+It has two layers, and the digest of a document, so that the browser preview runs exactly what the
+translator runs ([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)):
 
 | Import | Runs in | What it does |
 | --- | --- | --- |
 | `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture; `lintMapping` reads a mapping for [mistakes](../../docs/mapping-reference.md#what-the-lint-finds); `unreadBy` lists what it does not read of a document |
+| `@libredi/mapping/digest` | Node.js | `documentSha256`, the SHA-256 the api gives a mapping version by, whatever the order of its fields |
 | `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
 ```ts

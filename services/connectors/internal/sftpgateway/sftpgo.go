@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,7 +26,7 @@ type API struct {
 	// and the user's "allow_api_key_auth" is on. What limits the partner then limits the sweeper too:
 	// its addresses, its sessions, its permissions, the logins it is denied (#660).
 	Account string
-	Client  *http.Client // a client with a timeout; 30 s when nil
+	Client  *http.Client // NewClient when nil
 }
 
 // as gives the SFTPGo user a call about a file of user acts as, and the path of the file for it.
@@ -142,17 +144,39 @@ func refusalOf(err error) refusal {
 	return refusalOf(errors.Unwrap(err))
 }
 
+// Silent is an error of a call SFTPGo did not begin to answer: it is down, or hangs, whoever asks. Once
+// it answers, what goes wrong is about the folder or the file asked for.
+type Silent struct{ error }
+
+func (s Silent) Unwrap() error { return s.error }
+
+// NewClient is the http.Client of an API: SFTPGo has 30 seconds to begin its answer, and 10 minutes to
+// give it whole, a large file or the listing of a large folder. It follows no redirect, which would
+// carry the key elsewhere.
+func NewClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.Proxy = nil // on the private network
+	return &http.Client{Timeout: 10 * time.Minute, Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+var defaultClient = sync.OnceValue(NewClient)
+
 func (a *API) client() *http.Client {
 	if a.Client != nil {
 		return a.Client
 	}
-	return &http.Client{Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return defaultClient()
 }
 
 // call sends one request about the files of user, whose paths are the "path" and "target" of query.
 // The caller closes the body of a 2xx answer.
 func (a *API) call(ctx context.Context, op, user, method, path string, query url.Values) (*http.Response, error) {
+	return a.callWith(ctx, op, user, method, path, query, nil)
+}
+
+func (a *API) callWith(ctx context.Context, op, user, method, path string, query url.Values, header http.Header) (*http.Response, error) {
 	account := ""
 	for _, name := range []string{"path", "target"} {
 		if !query.Has(name) {
@@ -170,10 +194,11 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(req.Header, header)
 	req.Header.Set("X-SFTPGO-API-KEY", string(a.Key)+"."+account)
 	resp, err := a.client().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("sftpgo: %s: %w", op, err)
+		return nil, Silent{fmt.Errorf("sftpgo: %s: %w", op, err)}
 	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -187,34 +212,63 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 	return resp, nil
 }
 
-// List returns the entries of a folder of user.
-func (a *API) List(ctx context.Context, user, dir string) ([]Entry, error) {
+// Walk gives each the entries of a folder of user, in no order, until it returns false. They are read
+// as they come: a folder of a million files is never held whole.
+func (a *API) Walk(ctx context.Context, user, dir string, each func(Entry) bool) error {
 	resp, err := a.call(ctx, "list", user, http.MethodGet, "dirs", url.Values{"path": {dir}})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var entries []Entry
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxListing)).Decode(&entries); err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, fmt.Errorf("sftpgo: list: the listing is larger than %d MiB: too many files to sweep", maxListing>>20)
-		}
-		return nil, fmt.Errorf("sftpgo: list: %w", err)
+	entries := json.NewDecoder(resp.Body)
+	if start, err := entries.Token(); err != nil || start != json.Delim('[') {
+		return fmt.Errorf("sftpgo: list: not a list of entries: %w", errors.Join(err, resp.Request.Context().Err()))
 	}
-	return entries, nil
+	for entries.More() {
+		var e Entry
+		if err := entries.Decode(&e); err != nil {
+			return fmt.Errorf("sftpgo: list: %w", err)
+		}
+		if !each(e) {
+			return nil
+		}
+	}
+	if _, err := entries.Token(); err != nil { // the "]", without which the list is cut short
+		return fmt.Errorf("sftpgo: list: %w", err)
+	}
+	return nil
 }
 
-// Open returns the content of a file of user, to read as it comes and close.
-func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, error) {
+// Open returns the content of a file of user, to read as it comes and close, and when the file was
+// written, to the second; zero when SFTPGo does not say.
+func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, time.Time, error) {
 	resp, err := a.call(ctx, "download", user, http.MethodGet, "files", url.Values{"path": {file}})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return resp.Body, nil
+	modified, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
+	return resp.Body, modified, nil
 }
 
-// maxListing bounds the JSON of one listing: about 100 000 files.
-const maxListing = 16 << 20
+// Modified returns when a file of user was written, to the second as a listing gives it; zero when
+// SFTPGo does not say. It has no call for it: the first byte is asked for, and the answer's header
+// read.
+func (a *API) Modified(ctx context.Context, user, file string) (time.Time, error) {
+	resp, err := a.callWith(ctx, "stat", user, http.MethodGet, "files", url.Values{"path": {file}}, http.Header{"Range": {"bytes=0-0"}})
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusRequestedRangeNotSatisfiable {
+		return time.Time{}, nil // an empty file has no first byte
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	_ = resp.Body.Close()
+	modified, err := http.ParseTime(resp.Header.Get("Last-Modified"))
+	if err != nil {
+		return time.Time{}, nil
+	}
+	return modified, nil
+}
 
 // Mkdir creates a folder of user and its parents.
 func (a *API) Mkdir(ctx context.Context, user, dir string) error {
