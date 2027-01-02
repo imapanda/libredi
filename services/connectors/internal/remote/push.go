@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/commit"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -181,6 +182,12 @@ func (p *Pusher) upload(ctx context.Context, s Session, target string, ref archi
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", temp, err)
 	}
+	// From here the partner may have the file, whatever we learn of it.
+	end, err := commit.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer end()
 	if err := s.Rename(temp, target); err != nil {
 		// The rename may have happened with its reply lost, or another replica delivered
 		// the same bytes first: check before retrying. The deferred Remove clears the

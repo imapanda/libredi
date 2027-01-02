@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import rateLimit from "@fastify/rate-limit";
 import { openapi } from "@libredi/contracts/openapi";
-import { errorDetails, errorFields } from "@libredi/service-kit";
+import { errorDetails, errorFields, type ReadinessCheck, sharedChecks } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
   type FastifyReply,
@@ -37,7 +37,6 @@ import {
 import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
 import { refusePath, registerProblemHandlers, sendProblem } from "./problem.ts";
-import { type ReadinessCheck, sharedChecks } from "./readiness.ts";
 import { EMPTY_LIBRARY } from "./samples/library.ts";
 import { registerSampleRoutes } from "./samples/routes.ts";
 import { SampleValidator } from "./samples/validator.ts";

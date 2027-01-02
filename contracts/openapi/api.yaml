@@ -996,8 +996,9 @@ paths:
         the catalogue. A test environment only (409 in production); nothing is stored, and the
         audit log keeps the counts, not the file. Unknown overrides or a sample that is not base64
         or over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5
-        seconds or too much memory is refused (422), another waiting behind two is 503, and a token
-        validates 10 samples a minute (429 beyond).
+        seconds or too much memory is refused (422), another waiting behind two is 503
+        (`OVERLOADED`), and a token validates 10 samples a minute (429 beyond); the tries of one
+        call, with the same `Idempotency-Key`, count once.
       x-libredi-role: operator
       x-libredi-assistant: true
       x-libredi-audit: sample.validate
@@ -1178,7 +1179,8 @@ paths:
         message of what stopped it. A test environment only (409 in production); nothing is stored
         or sent, and the audit log keeps the outcome, not the input or the output. When the api
         runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
-        503, saying so.
+        501, saying so. A token runs 10 a minute (429 beyond); the tries of one call, with the same
+        `Idempotency-Key`, count once.
       x-libredi-role: operator
       x-libredi-assistant: true
       x-libredi-audit: mapping.run
@@ -4821,11 +4823,15 @@ components:
             The reason, for a program: it never changes once it is published, while `detail` is for a
             person and may be reworded. Not every problem has one, and there may be new ones.
 
-            - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-              done: send the request again after `Retry-After`.
+            - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+              work of this kind. Nothing was done: send the request again after `Retry-After`.
             - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
-            - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
-              done: check before sending it again, or send it again with its `Idempotency-Key`.
+            - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+              before its end. What it changes may be done: check before sending it again, or send it
+              again with its `Idempotency-Key`.
+            - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+              used now. With the first, a change may have been recorded when only its answer was
+              lost; with the second, nothing was.
             - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
               after `Retry-After`.
             - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,

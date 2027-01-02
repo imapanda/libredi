@@ -486,7 +486,9 @@ The pollers and the SFTP gateway hook record files through one client
 reading of the answers are written once: a 413 (over what the partner may send, #398) refuses the
 file for good, and sets it aside; anything else leaves it at its source, to be tried again (429: a
 rate or a quota of the partner, later; any other 4xx: once the token or the configuration is
-fixed). See [files that keep failing](#files-that-keep-failing).
+fixed). See [files that keep failing](#files-that-keep-failing). What may pass
+in a moment is asked again at once, twice at most, and an api that keeps failing is left alone for a
+while ([the rules](operations.md#when-a-call-to-the-api-fails)).
 
 ## Files out
 
@@ -568,8 +570,9 @@ mail, and no answer came. The connectors:
   a mail without its end is no mail;
 - try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
   and after a 4xx answer to the end itself: the server said it did not take the mail;
-- do **not** try again when no answer came, or when the connectors were stopped during that wait: the
-  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+- do **not** try again when no answer came, or when the connectors were stopped during that wait and
+  none came in the 4 seconds that a stop leaves it: the message fails with the code `UNCONFIRMED`.
+  Ask the recipient whether the mail came; if it did not,
   [send the delivery again](operations.md#the-dead-letter-queue).
 
 Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
@@ -824,10 +827,11 @@ service restarted; this check then reads the key the server presents and alerts 
 - **PostgreSQL that stops answering** with its connections open holds nothing either:
   - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
     the connectors take and give back jobs again once it answers;
-  - a replica that stops waits for it a second for a claim under way and five to give its jobs
-    back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
-    log line `jobs stopped` counts them (`left`). During those five seconds, a mail that waits for
-    the last answer of its server has three to end (`completing` counts those that did not);
+  - a replica that stops waits for it a second for a claim under way, and a second, past the grace
+    period of the deliveries (10 s), to give its jobs back, all at once; then it leaves them to their
+    leases: the log line `jobs stopped` counts them (`left`). A file that has left has four seconds
+    more to hear from its destination, and a mail three more to end (`completing` counts those that
+    did not);
   - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
     another replica may have the job by then, and runs again. One that was sent and waits for
     its completion is not: it is completed with its claim once PostgreSQL answers. Nor is a mail
@@ -975,9 +979,10 @@ step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_SEAL_P
 
 ## Stopping
 
-On `SIGTERM` the service stops polling, lets running jobs finish for 8 seconds, gives the
-others back to the queue for another replica, then stops its HTTP server: within the
-20 seconds `compose.yaml` allows.
+On `SIGTERM` the service stops polling, lets running jobs finish for 10 seconds, gives the others
+back to the queue for another replica, and ends: within 18 seconds, where `compose.yaml` allows 20.
+A delivery whose file has left has 4 seconds more to hear from its destination
+([what happens then](operations.md#stopping-and-starting)).
 
 ## Not there yet
 

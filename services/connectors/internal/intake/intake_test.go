@@ -45,7 +45,8 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newClient(t *testing.T, url string, mod func(*Options)) *Client {
 	t.Helper()
 	o := Options{URL: url, Token: "secret", Environment: "test",
-		Now: func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) }}
+		Now:   func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) },
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
 	if mod != nil {
 		mod(&o)
 	}

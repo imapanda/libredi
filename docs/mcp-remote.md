@@ -160,7 +160,9 @@ The tools that only read, or that try something and keep nothing (`validate_samp
 
 A tool that did not do what was asked answers an error: `Error <CODE>: why. Next: what to do.` The
 codes do not change, so a script can read them as well as an assistant; the api's own explanation
-follows, as data.
+follows, as data. A call that a moment's trouble stopped was made again already
+([when a call to the api fails](operations.md#when-a-call-to-the-api-fails)), and the error says when
+to call the tool again.
 
 <!-- mcp-errors: written by services/mcp/src/docs.test.ts -->
 
@@ -181,7 +183,7 @@ follows, as data.
 | `TOO_LARGE` | The file is too large to be read or sent through this server. |
 | `RATE_LIMITED` | Too many calls in a minute: nothing was done. |
 | `TIMEOUT` | The api did not answer in time. A change may have been made all the same. |
-| `UNAVAILABLE` | The api cannot do it now. A change may have been made all the same. |
+| `UNAVAILABLE` | The api cannot do it now. A change may have been made all the same, unless the error says that nothing was done. |
 | `SERVER_FAULT` | The MCP server itself failed; its log says why. |
 
 <!-- mcp-errors end -->

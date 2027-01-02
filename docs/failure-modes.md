@@ -5,8 +5,8 @@ slowly, cuts the connection, answers nonsense, or stays down for an hour or a we
 operator who sees one of these, and for whoever changes a call to a dependency: a new call needs its
 row here, and its test.
 
-The page covers the api, the worker, the translator and the connectors. The MCP server, the console
-and the command line follow (their own pages say what they do today:
+The page covers the api, the worker, the translator, the connectors, and what calls the api. The MCP
+server, the console and the command line follow for the rest (their own pages say what they do today:
 [remote MCP server](mcp-remote.md), [console](console.md)).
 
 ## The rules
@@ -40,8 +40,9 @@ and the command line follow (their own pages say what they do today:
 | A partner's server, a mail server or a webhook receiver that is silent | The endpoint's `timeout` (30 s) for the connection, the login (twice that for FTP), then each read and write | The poll or the delivery fails, and is tried again |
 | A poll of an endpoint; a delivery | 10 minutes; 15 minutes, whatever the server sends meanwhile | The same |
 | A mail sent | 5 minutes, and a second more for each 100 KiB; then 10 minutes for the last answer of its server | The same; without that last answer, it is not sent again (`UNCONFIRMED`) |
-| The api, from the connectors | 60 s | The file stays at its source until the next poll |
-| Closing a service | 10 s | The process ends |
+| The api, from the connectors | 60 s, the calls made again included | The file stays at its source until the next poll |
+| Starting without PostgreSQL | 5 minutes, tried again every 10 s at most | The process ends, and is started again |
+| Closing a service | 12 s for what it has in hand, 18 s in all ([stopping](operations.md#stopping-and-starting)) | Jobs go back to their queue, requests get a 503, the process ends |
 
 ## The api
 
@@ -49,7 +50,7 @@ and the command line follow (their own pages say what they do today:
 | --- | --- | --- | --- | --- |
 | PostgreSQL | Refuses connections, restarts, has no free connection, has a full disk, resets | 503 with `Retry-After` (5 to 15 s), never a 500 or a 401. A change may have been recorded when only its answer was lost: the detail says so, and the same `Idempotency-Key` gives the first answer back. The pool drops the broken connection, and the next request opens another | `request refused: a dependency is unavailable`, with `dependency: "database"` and the `fault` (`unreachable`, `lost`, `timeout`, `exhausted`) | `services/api/src/unavailable.test.ts`, `packages/db/src/connection.test.ts` |
 | PostgreSQL | Hangs, or the network drops what is sent | The same, at the limits above. `/healthz` and `/readyz` still answer: `/readyz` runs a statement on the api's own connections, once a second at most, and says `not_ready` after 2 s without an answer, also when every connection is busy | The same, `fault: "timeout"` | The same |
-| PostgreSQL | Is down when the api starts | It stops and is started again until the database answers | `cannot start`, `the database cannot be used (unreachable)` | `services/api/src/unavailable.test.ts` |
+| PostgreSQL | Is down when the api starts | It waits for it, 5 minutes at most, and its container is not healthy meanwhile. A refused password or a missing database is said at once: it does not pass by itself | `waiting for the database to start`, every 30 s; then `the database answers: the start goes on`, or `cannot start`, `the database cannot be used (unreachable)` | `services/api/src/shutdown.process.test.ts`, `packages/service-kit/src/startup.test.ts` |
 | The archive | Full disk, read only, a disk error | 503 with `Retry-After`, and nothing is recorded: the bytes are written before the message | `dependency: "archive"`, and the system's code in `fault` (`ENOSPC`, `EROFS`, `EIO`); `LibrediStorageAlmostFull` before that | `services/api/src/unavailable.test.ts` |
 | The translator (the fixtures of a promotion) | Refuses, hangs, answers 503 or nonsense | Three tries of 10 s at most, then 503: nothing is promoted, and the answer says why | `request refused` | `services/api/src/configuration/translator.test.ts` |
 | The connectors (a connection test) | Refuse, hang, answer something else | 503 after 12 s at most, with what to check | `request refused` | `services/api/src/connectors/endpoint-test.test.ts` |
@@ -59,6 +60,7 @@ and the command line follow (their own pages say what they do today:
 | What fails | How | What the worker does | What you see | Test |
 | --- | --- | --- | --- | --- |
 | PostgreSQL | Refuses, restarts, hangs, cuts the connection | The replica stops and is started again until the database answers. The jobs in hand roll back, and are read again when their lease ends (a minute at most) | `the database cannot be used: the worker stops, and is started again until it can`, with the `fault` | `services/worker/src/runtime/start-failure.test.ts`, `scripts/chaos-queue.sh` |
+| PostgreSQL | Is down when the worker starts | It waits for it, as the api does | `waiting for the database to start` | `packages/service-kit/src/startup.test.ts` |
 | PostgreSQL | Only the notifications are lost | The queues are polled every second until they are back; the flows are read again every minute | `notifications lost: polling until they are back` | `services/worker/src/runtime/wakeup.test.ts` |
 | PostgreSQL | Takes longer than a statement's limit, or a lock is held for as long | The job is rolled back and tried again, its attempt counted | The job's line, `"result":"retry"`, `"errorCode":"57014"` | `packages/queue/src/queue.test.ts` |
 | The translator | Is stopped, hangs, or something answers 408, 429, 502, 503 or 504 in its place | The files are still read, checked and acknowledged; the messages wait at `validated`, and are tried again after as long as the outage has lasted, 5 minutes at most: seconds after a restart, whatever the age of the backlog. After five failures in a row the worker leaves the translator alone for 5 s, then twice as long each time, a minute at most, and asks it once to see whether it is back: a translator that hangs does not hold the worker | `the translator keeps failing`, then `the translator works again`; `jobs wait for something`, `"errorName":"TranslatorUnavailable"`; `LibrediMessagesWaiting`, `LibrediDependencyUnavailable` | `services/worker/src/pipeline/failures.test.ts`, `packages/service-kit/src/circuit.test.ts` |
@@ -70,6 +72,7 @@ and the command line follow (their own pages say what they do today:
 | The archive | Its folder is not mounted: it holds nothing | The same: an archive without a single file has not lost one of them | `"errorCode":"ARCHIVE_EMPTY"` | `services/worker/src/runtime/archive.test.ts` |
 | The archive | A file of a message is missing, damaged, or cannot be read while others can (a bad sector, a file restored with another owner) | The message fails at the third attempt, about 15 s later, with `ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`; the others go on | The error of the message: restore the archive from a [backup](backup.md), then replay the message | `services/worker/src/pipeline/failures.test.ts` |
 | A job | Takes longer than 5 minutes | It is told to stop, rolled back, and tried again; the other jobs of the replica go on | `"errorName":"JobTooLongError"` | `packages/queue/src/unavailable.test.ts` |
+| The worker itself | Is told to stop with jobs in hand | They have 12 s to end. One that has not is told to stop, rolled back and handed back at once, with no attempt spent | `the jobs in hand take too long: handed back`, `"result":"released"` | `services/worker/src/runtime/runtime.test.ts`, `packages/queue/src/queue.test.ts` |
 | The worker itself | Is killed, or freezes | Its jobs are read by another replica once their lease ends; PostgreSQL ends a frozen session and its locks within 6 minutes | `LibrediServiceDown` when no replica is left | `packages/queue/src/leases.test.ts` |
 | Its configuration files | `alerts.json` or `retention.json` cannot be used | It does not start, and says which line is wrong | One `error` line with the reason | `services/worker/src/runtime/start-failure.test.ts` |
 | The clock of the machine | Jumps | Leases and delays follow the clock of PostgreSQL alone, and the circuit a clock that never jumps | Nothing | `packages/queue/src/postgres.test.ts` |
@@ -99,12 +102,24 @@ the deliveries (`deliver.perEndpoint`), so that one that hangs holds none of the
 | A partner's server | Cuts a file in the middle | Nothing is stored or delivered; an upload leaves no file under its final name | The same | `services/connectors/internal/remote/resilience_test.go` |
 | A partner's server, a file | Leads to a bug of the connectors: an answer or a file that the code or a library did not expect | That poll, file, mail, delivery or request fails, and everything else goes on. A file that meets it at every poll is set aside after `maxFailures`, like any other that keeps failing; a mail stays unread, and is tried again after the others; a delivery fails after its five attempts with `WORKER_STOPPED` | `"errorCode":"PANIC"`, with the function and the line in `errorAt`: report it with the debug log, once you have read what it quotes | `services/connectors/internal/obs/caught_test.go`, `services/connectors/internal/remote/quarantine_test.go`, `services/connectors/internal/jobs/claim_test.go` |
 | The AS2 gateway | Is down, or stops in the middle of a message | A delivery is handed over again under the same Message-ID, so that a partner who has it says so; what was received stays in the shared folder until it is recorded | `job will be tried again`, then `AS2_GATEWAY_STOPPED` after a day; `LibrediAs2FilesWaiting` | `services/connectors/internal/as2/outbound_test.go`, `services/connectors/internal/as2/inbound_test.go` |
-| The api | Is down, busy or slow when a file is handed over | The file stays at its source, and the poll stops there; the next one waits for as long as `Retry-After` asks. It does not count against the file | `poll failed` | `services/connectors/internal/remote/quarantine_test.go` |
+| The api | Is down, busy or slow when a file is handed over | The call is made again when that can help ([below](#what-calls-the-api)); then the file stays at its source, and the poll stops there; the next one waits for as long as `Retry-After` asks. It does not count against the file | `poll failed` | `services/connectors/internal/remote/quarantine_test.go` |
 | The archive | Full disk, read only | The same: no file is set aside for it | `poll failed`, with the system's code; `LibrediStorageFilling` | `services/connectors/internal/remote/quarantine_test.go`, `services/connectors/internal/dropfolder/quarantine_test.go` |
 | PostgreSQL | Hangs, or the network drops what is sent | Each statement and each wait for a connection ends; a poll that cannot take its lease waits for the next one | `could not claim jobs`, `poll failed` | `services/connectors/internal/database/database_test.go`, `services/connectors/internal/jobs/claim_test.go` |
 | PostgreSQL | Refuses, restarts | The queue is asked again less and less often, every 10 to 15 s in the end, and the deliveries go on once it answers. A file delivered while it was down is recorded as soon as it is back. It is sent again only if the service stops before that, or if another replica takes its job first, once the lease has run out | `could not claim jobs`, with the number of `failures` in a row | `services/connectors/internal/jobs/claim_test.go`, `services/connectors/internal/jobs/complete_test.go` |
-| PostgreSQL | Is down when the service stops | The claim under way is waited for a second, then left. The jobs that are not finished after 8 s are given back in 5 s at most; those that cannot be come back when their lease ends, one attempt spent | `jobs stopped`, with how many were `left` | `services/connectors/internal/jobs/stall_test.go` |
+| PostgreSQL | Is down when the service stops | The claim under way is waited for a second, then left. The jobs that are not finished after 10 s, or 4 s later when their file has left, are given back within a second, all at once; those that cannot be come back when their lease ends, one attempt spent | `jobs stopped`, with how many were `left` | `services/connectors/internal/jobs/stall_test.go` |
 | PostgreSQL | Ends the session of the leases, which a replica has one of | Its polls under way stop before they remove a file, and another replica may take their endpoints | `lease: lost` | `services/connectors/internal/lease/postgres_test.go` |
+
+## What calls the api
+
+The console, the MCP server, the command line and the connectors make a call again when that can
+help, and never when it could do something twice
+([the rules](operations.md#when-a-call-to-the-api-fails)).
+
+| What fails | How | What its callers do | What you see | Test |
+| --- | --- | --- | --- | --- |
+| The api | Restarts, cuts a connection, is full for a moment (503, 429) | The call is made again, twice at most, no sooner than the api asks: for a read, a call with its `Idempotency-Key`, or a refusal that says that nothing was done | Nothing | `packages/api-client/src/retrying.test.ts`, `services/connectors/internal/intake/calls_test.go` |
+| The api | Does not answer in time | The call ends at its limit (10 s, 35 s for a tool of the MCP server, 60 s in the connectors) and is not made again: what it asked for may still be running | The error, where the call was made | The same |
+| The api | Stays down, or its database does | The MCP server and the connectors leave it alone after 10 failures in a row, as the worker does with the translator. The files stay with their source, or in the gateway's folder; an assistant is told when to call again | `the api keeps failing`, then `the api answers again`; `libredi_circuit_open{dependency="api"}`, `LibrediDependencyUnavailable` | `services/mcp/src/api-down.test.ts`, `services/connectors/internal/circuit/circuit_test.go` |
 
 ## For a long time
 

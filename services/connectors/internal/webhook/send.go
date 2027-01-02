@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/commit"
 	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -190,6 +191,13 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		req.Header.Set(HeaderTimestamp, fmt.Sprint(ts))
 		req.Header.Set(HeaderSignature, signature)
 		req.Header.Set(HeaderIdempotency, idempotencyKey)
+		// From here the receiver may have the file, whatever we learn of it.
+		end, err := commit.Begin(ctx)
+		if err != nil {
+			_ = body.Close()
+			return err
+		}
+		defer end()
 		resp, err := s.client.Do(req)
 		if err != nil {
 			return withoutURL(err)
