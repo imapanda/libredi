@@ -201,6 +201,9 @@ describe("contracts/overrides/overrides.schema.json", () => {
       "UNSUPPORTED_CHARSET",
       "MESSAGE_TOO_LARGE",
       "TOO_MANY_ELEMENT_REPETITIONS",
+      "SEGMENT_TOO_LONG",
+      "TOO_MANY_RECORDS",
+      "TOO_MANY_ISSUES",
     ]) {
       expect(messages(edit((o) => (o["severity"][code] = "off"))).join(), code).toContain(
         `"${code}"`,
