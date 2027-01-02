@@ -70,7 +70,9 @@ function check(args: string[], env: Record<string, string> = {}) {
   return { status: result.status, out: result.stdout, err: result.stderr };
 }
 
-describe("scripts/check-stack.sh", () => {
+// A test here runs the script up to four times, a second or more each on a GitHub runner: the
+// default limit of 5 s is under what the longest ones take.
+describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
   it("says that nothing needs a person on a healthy stack, and prints nothing with --quiet", () => {
     const run = check([]);
     expect(run.err).toBe("");

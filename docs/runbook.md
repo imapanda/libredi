@@ -40,8 +40,9 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediJobsFailing
 
 - **Means**: more than 10 % of the jobs of a queue are retried or dead-lettered over 15 minutes.
-- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'` (or `connectors`): the
-  error code of each failure, with its message id.
+- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'`, or
+  `docker compose logs --since 30m connectors | grep '"jobId"'`: the error code of each failure,
+  with its message id.
 - **Do**: a partner server or the ERP down (the retries will pass once it is back: check it); a
   configuration error (an endpoint, a flow); a bug (the same error on every job: report it with
   the code and the message id).
@@ -97,6 +98,41 @@ needs someone now, even at night; `warning` the same day.
 - **Resolved when**: the connectors start the endpoint
   (`libredi_connector_endpoint_disabled` back at 0).
 
+### LibrediIntakeRefused
+
+- **Means**: the api refuses what the connectors send for an endpoint, for a reason that is not the
+  file's. Nothing is lost: the files wait at their source (the partner's server, `in/`, the mailbox,
+  the ERP's folder), and are taken once it is fixed.
+- **Confirm**: the code in the connectors' log, `docker compose logs connectors | grep INTAKE_`:
+  - `INTAKE_TOKEN_REFUSED`: the token of `intake.token` expired, was revoked, or does not have the
+    role or the environment of the endpoint (console, *API tokens*);
+  - `INTAKE_REFUSED`: the api does not have the endpoint or the partner that `connectors.json`
+    names, or the two services do not share one archive. The api's log says which.
+- **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
+  `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
+  correct `connectors.json`.
+- **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes.
+  The files themselves are taken at the next poll.
+
+### LibrediSftpGatewayUsersNotSwept
+
+- **Means**: for an hour, the connectors' sweeper has not been able to look at the files of one or
+  more users of `sftpGateway`. Uploads still go through the hook; one whose hook call fails waits in
+  the user's `in/`.
+- **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
+  - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
+    folder is elsewhere;
+  - `SFTPGO_ACCOUNT_REFUSED`, `SFTPGO_KEY_REFUSED`: the sweeper's account or its API key, so every user;
+  - `SFTPGO_USER_REFUSED`: without an account, SFTPGo does not let the sweeper act as this user;
+  - `SFTPGO_ADDRESS_BANNED`: the defender has banned the connectors; `SFTPGO_FULL`: the gateway is at
+    its cap of connections, so every user.
+- **Do**: create the user (`scripts/sftp-gateway.sh user <name> --key <file>`), or remove it from
+  `connectors.json`; make [the account](sftp-gateway.md#the-sweepers-account) and its key again
+  (`scripts/sftp-gateway.sh sweeper`), then restart the connectors. After a ban,
+  `docker compose restart sftp-gateway connectors` lifts it.
+- **Resolved when**: the sweeper looks at every user
+  (`libredi_sftp_gateway_unswept_users` back at 0).
+
 ## Messages
 
 ### LibrediMessagesFailed
@@ -144,8 +180,8 @@ needs someone now, even at night; `warning` the same day.
   translator, connectors, delivery) for 30 minutes, while the probe runs: messages are received
   but not processed or not delivered, even if every service answers.
 - **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
-  where the message stopped (its state, the code of its error) and its id; the console shows its
-  history.
+  where the message stopped (its state) and its id; the console shows its history, with the code
+  of its error.
 - **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
   [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
   code of mapping or delivery, when the configuration of the probe's flow or endpoint changed
