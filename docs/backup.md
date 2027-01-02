@@ -180,13 +180,15 @@ The jobs that waited in the queues when the backup was made are back too, and ru
 start: a message that was delivered since is delivered again, under a new reference. Tell the
 partners and the ERP of the period, or look at the messages in flight before you start the worker.
 
-1. **Everything is checked first**: the signature (`--signer`; `--unsigned` restores an unsigned
-   backup, such as one older than signatures, knowingly), the checksums, and that the folder holds
-   no file they do not list (the signature covers that list: a file added beside it is refused,
-   not restored), then every file is decrypted once, and every object of the archive is unpacked
-   beside the archive, by the `tar` of a container that sees nothing else, and checked: only
-   folders and objects at their place, each with the hash it is named by. The wrong key or a
-   damaged or forged backup is refused before anything changes.
+1. **Everything is checked first**, on a copy of the files that only you can write, which is what
+   is restored then (in `$TMPDIR`, `/var/tmp` by default: it needs their size): the signature
+   (`--signer`; `--unsigned` restores an unsigned backup, such as one older than signatures,
+   knowingly), the checksums, and that the folder holds no file they do not list (the signature
+   covers that list: a file added beside it is refused, not restored), then every file is
+   decrypted once, and every object of the archive is unpacked beside the archive, by the `tar` of
+   a container that sees nothing else, and checked: only folders and objects at their place, each
+   with the hash it is named by. The wrong key or a damaged or forged backup is refused before
+   anything changes.
 2. **Without `--yes`**, the script stops there and says what it would do.
 3. **The roles** that are missing are created; a role that exists is not changed.
 4. **The database is replaced** by the one of the backup. It is restored into an empty database
@@ -223,6 +225,18 @@ partners and the ERP of the period, or look at the messages in flight before you
    a link cannot cross, each is copied under a temporary name and renamed. The others are left
    alone: an object never changes. If one cannot be written, the script says so and fails: run it
    again once the cause is fixed.
+
+**What the backup brings back that you had taken away.** A token revoked since the backup, an SFTP user
+you disabled or whose key you changed, a secret of an endpoint stored again: the restored databases
+hold them as they were that day, and they give access again. At its end, the script compares with the
+databases it set aside and names each of them, with what to do. On a new machine there is nothing to
+compare with: it lists all that gives access, and you look for what you had revoked since the date of
+the backup. Do it before the services start; for a token:
+
+```bash
+docker compose exec postgres psql --username=libredi --dbname=libredi \
+  --command="UPDATE api.tokens SET revoked_at = now() WHERE id = '<id>'"
+```
 
 After a restore, once the stack has started, run `scripts/diagnose.sh`
 ([diagnose an installation](operations.md#diagnose-an-installation)): among others, it checks that the

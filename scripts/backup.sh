@@ -126,7 +126,7 @@ else
 fi
 # A backup inside what it backs up would hold a part of itself, and each one all those before it.
 here=$(cd "$parent" && pwd)/
-for folder in "$archive" "$config"; do
+for folder in "${archive:+$archive/objects}" "$config"; do
   [ -n "$folder" ] || continue
   case "$here" in "$(cd "$folder" && pwd)"/*) fail "$out is inside $folder, which is backed up: give another --out" ;; esac
 done
@@ -152,6 +152,11 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Not a reason to go without a backup, but the one who reads cron's mail must know.
+rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+[ -z "$rotation" ] ||
+  echo "backup: a rotation of the secrets did not end: run scripts/rotate.sh $rotation again (docs/security-operations.md#rotations)" >&2
 
 image=$(compose config --images postgres)
 # age, from the image of PostgreSQL, as the caller, with no network, no capability and a read-only

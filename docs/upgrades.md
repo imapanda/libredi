@@ -366,6 +366,14 @@ http stops with a message that says so: put https in front of that api, or, on a
 yours from end to end, add `--allow-http`. In the scripts, `scripts/new-admin-token.sh` refuses an
 argument, and a shell where `LIBREDI_ADMIN_TOKEN` is set, which would win over the one it writes.
 
+`scripts/backup.sh` refuses two things that it took before, each of which made backups that were not
+worth their name. Look at its line in cron before the upgrade, or the backups stop there, and cron
+mails why:
+
+- an `--out` inside what it backs up (`objects/` of the archive, or the configuration folder): each
+  backup held all those before it;
+- a `--sign-key` with a passphrase, which nobody is there to give at night.
+
 ### The check of a backup (#746)
 
 `scripts/verify-backup.sh` now fails on a backup that does not have the objects its database refers

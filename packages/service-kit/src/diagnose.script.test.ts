@@ -544,6 +544,11 @@ describe("scripts/diagnose.sh", () => {
   it("names the rotation that did not end, and the command that goes on with it", () => {
     mkdirSync(join(install, ".rotation/work.left"), { recursive: true });
     writeFileSync(join(install, ".rotation/lock"), "");
+    writeFileSync(join(install, ".rotation/replicas"), "worker=5\n");
+    expect(of(diagnose().out, "rotation")[0]).toMatch(
+      /^warn rotation: files of a run that was killed, which can hold secrets: \.rotation\/work\.left -> /,
+    );
+    rmSync(join(install, ".rotation/work.left"), { recursive: true });
     expect(of(diagnose().out, "rotation")).toEqual([]);
     writeFileSync(join(install, ".rotation/service-secret"), "CONNECTORS_API_SECRET=x\n# whole\n");
     expect(of(diagnose().out, "rotation")[0]).toMatch(

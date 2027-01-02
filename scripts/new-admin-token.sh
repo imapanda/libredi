@@ -26,6 +26,7 @@ esac
 cd "$(dirname "$0")/.."
 
 [ -e .env ] || fail ".env does not exist: run scripts/init-env.sh first"
+[ ! -L .env ] || fail ".env is a link: the file it leads to would keep the old token. Put the file itself here"
 [ -f .env ] && [ -r .env ] && [ -w .env ] && [ -w . ] ||
   fail "you cannot write .env: run this as its owner, $(stat -c %U .env)"
 # It would win over .env in Compose, and the api would never see the new one.

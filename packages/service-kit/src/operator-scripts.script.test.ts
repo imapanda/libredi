@@ -197,9 +197,9 @@ describe("scripts/backup.sh refuses before it starts", () => {
         "--archive",
         archive,
         "--out",
-        join(archive, "b1"),
+        join(archive, "objects/b1"),
       ],
-      /is inside .*archive-folder/,
+      /is inside .*archive-folder\/objects/,
     );
   });
 

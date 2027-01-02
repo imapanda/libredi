@@ -73,10 +73,15 @@ be stopped anywhere, a lost connection or a reboot included: what is under way i
 `scripts/diagnose.sh` warns when one did not end. It prints no secret, and puts none on a command
 line. Run it as the owner of `.env`.
 
-One moment cannot be stopped without harm. PostgreSQL has one password for each role, so between its
-new passwords and the restart of the services, some seconds later, these open no new connection.
-Neither Ctrl-C nor a closed terminal stops `database-passwords` there; if the machine itself does, run
-it again at once.
+One moment cannot be stopped without harm. PostgreSQL has one password for each role, so between
+its new passwords and the restart of the services, some seconds later, these open no new
+connection. Neither Ctrl-C nor a closed terminal stops `database-passwords` there; if the machine
+itself does, run it again at once. `docker compose up` does not take its place: until the rotation
+has ended, `.env` and PostgreSQL can each have another password. So an upgrade and a restore
+refuse to start before, and the backup of the night, which is made all the same, says it in its
+mail.
+
+Each rotation ends by trying the old secret once, and fails if it is still taken.
 
 | Command | What it does | Meanwhile |
 | --- | --- | --- |
@@ -88,6 +93,7 @@ it again at once.
 | `backup-key --recipients <file> --add <file>` | One more public key for the next backups, tried before it is written | Nothing stops |
 | `backup-key --recipients <file> --remove <key> --backups <folder>` | Stops encrypting to the old one, once the newest backup is encrypted to a key that stays | Nothing stops |
 | `sftp-host-keys --prepare`, then `--switch` | New host keys, prepared days before they are used | The gateway restarts at the switch, and partners must take the new keys |
+| `sftp-host-keys --forget-previous` | Removes the host keys before the last switch, which `--back` needs: once every partner has taken the new ones, or at once when the old ones leaked | Nothing stops |
 
 After each, copy `.env` to your password manager again: the copy you have no longer opens the
 installation.

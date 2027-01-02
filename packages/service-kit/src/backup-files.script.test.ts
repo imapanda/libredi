@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -359,6 +360,25 @@ exit 0
     writeFileSync(join(whole, "archive-objects", path), bytes);
     expect(restore(given, {}, whole).status).toBe(0);
     expect(readFileSync(join(archive, "objects", path), "utf8")).toBe(bytes);
+  });
+
+  it("does not start while a rotation of the secrets is under way", () => {
+    const stacked = join(folder, "stacked");
+    mkdirSync(join(stacked, "scripts"), { recursive: true });
+    mkdirSync(join(stacked, ".rotation"));
+    writeFileSync(join(stacked, "compose.yaml"), "name: libredi\n");
+    cpSync(join(root, "scripts/restore.sh"), join(stacked, "scripts/restore.sh"));
+    for (const name of ["lock", "replicas", "database-passwords"]) {
+      writeFileSync(join(stacked, ".rotation", name), "");
+    }
+    const from = backup();
+    const args = [from, "--signer", `${key}.pub`, "--no-advance", "--yes"];
+    const result = spawnSync("sh", [join(stacked, "scripts/restore.sh"), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}`, DOCKER_LOG: "/dev/null" },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("run scripts/rotate.sh database-passwords again first");
   });
 
   it("names what gives access again and was revoked or changed since the backup", () => {

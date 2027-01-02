@@ -155,6 +155,12 @@ if command -v flock >/dev/null 2>&1; then
   flock -n 9 || fail "another restore of this stack is running"
 fi
 
+# A rotation that stopped can have left .env with passwords that PostgreSQL does not have yet, or the
+# other way round: the services would not start.
+rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+[ -z "$rotation" ] ||
+  fail "a rotation of the secrets did not end: run scripts/rotate.sh $rotation again first (docs/security-operations.md#rotations)"
+
 # 1. Check the backup: where it comes from, then the checksums of its files, without the key. All on a
 # copy that only the caller can write, so that what is restored, as the superuser, is what was checked,
 # whoever can write where the backup is kept. Not the archive, whose objects are checked once they are

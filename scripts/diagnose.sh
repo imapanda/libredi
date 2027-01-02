@@ -216,7 +216,13 @@ fi
 
 # A rotation of scripts/rotate.sh that did not end: the next run of the same command finishes it.
 if [ -d .rotation ]; then
-  unfinished=$(find .rotation -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | tr '\n' ' ')
+  unfinished=$(find .rotation -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | tr '\n' ' ')
+  # What a run that was killed left, when none runs: each can hold a secret.
+  if [ -f .rotation/lock ] && flock -n .rotation/lock true 2>/dev/null; then
+    left=$(find .env.new .rotation -maxdepth 1 \( -name .env.new -o -name 'work.*' -o -name '*.new' \) 2>/dev/null | sort | tr '\n' ' ')
+    [ -z "$left" ] || report warn rotation "files of a run that was killed, which can hold secrets: ${left% }" \
+      "the next scripts/rotate.sh removes them; or: rm -r ${left% }"
+  fi
   # The one that has options says which it ran with.
   command=$(sed -n 's/^COMMAND=//p' ".rotation/${unfinished%% *}" 2>/dev/null | head -n 1)
   [ -z "$unfinished" ] || report warn rotation "stopped before its end: ${unfinished% }" \

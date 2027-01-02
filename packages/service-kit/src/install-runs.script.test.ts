@@ -314,6 +314,19 @@ describe("an upgrade", () => {
     expect(install(upgrade).status).toBe(0);
   });
 
+  it("waits for a rotation of the secrets that did not end, which would leave services that cannot log in", () => {
+    installed();
+    mkdirSync(join(dir, ".rotation"), { recursive: true });
+    write(join(dir, ".rotation/lock"), "");
+    write(join(dir, ".rotation/service-secret"), "CONNECTORS_API_SECRET=x\n");
+    const stopped = install(upgrade);
+    expect(stopped.status).toBe(1);
+    expect(stopped.err).toContain("run scripts/rotate.sh service-secret there again first");
+    expect(steps(stopped.calls)).toEqual([]);
+    rmSync(join(dir, ".rotation/service-secret"));
+    expect(install(upgrade).status).toBe(0);
+  });
+
   // #820, #821: migrate refused once the services were stopped and the backup taken.
   it("learns that the migrations would hold the tables too long while the old version runs", () => {
     installed();

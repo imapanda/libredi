@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,7 +45,8 @@ function stub(name: string, body: string) {
 // Counts a step, and kills the script with all it started when the test says so.
 const TICK = `tick() {
   n=$(($(cat "$WORLD/ticks") + 1)); echo "$n" >"$WORLD/ticks"
-  [ "$n" != "\${STOP_AT:-0}" ] || kill -KILL 0
+  # The script, and what runs in a session of its own.
+  [ "$n" != "\${STOP_AT:-0}" ] || { kill -KILL -"$(cat "$WORLD/pid")" 2>/dev/null; kill -KILL 0; }
 }
 `;
 stub(
@@ -59,11 +61,11 @@ set_role() { grep -v "^$1 " "$WORLD/roles" >"$WORLD/roles.new"; echo "$1 $2" >>"
 id_of() { first=\${1%%,*}; echo "\${first%%:*}"; }
 case "$*" in
   "compose config --services") printf '%s\\n' postgres migrate api worker connectors proxy $STUB_GATEWAY ;;
-  "compose config") echo "name: libredi" ;;
+  "compose config") echo "name: libredi"; echo "        source: \${STUB_MOUNTED:-/nothing}" ;;
   "compose ps --all --quiet sftp-gateway") echo id-sftp-gateway ;;
   "inspect --format {{.Image}} id-sftp-gateway") echo sha256:gateway ;;
   "compose config --images postgres") echo ghcr.io/imapanda/libredi-postgres:1 ;;
-  "compose ps --quiet worker") printf 'id-worker-1\\nid-worker-2\\n' ;;
+  "compose ps --quiet worker") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; seq "$(cat "$WORLD/workers")" | sed '/^0$/d;s/^/id-worker-/' ;;
   "compose ps --quiet "*) echo "id-\${*##* }" ;;
   "compose port proxy 80") echo "\${STUB_API_PORT-127.0.0.1:18080}" ;;
   "compose port sftp-gateway 2022") echo "\${STUB_SFTP_PORT-0.0.0.0:2022}" ;;
@@ -72,6 +74,13 @@ case "$*" in
   *" pg_isready "*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose up --detach --wait "*)
     [ -z "\${STUB_UP_FAILS:-}" ] || { echo "no space left on device" >&2; exit 1; }
+    # The terminal is closed, and Ctrl-C was pressed: to the group of the script.
+    [ -z "\${STUB_SIGNALS:-}" ] || { kill -HUP -"$(cat "$WORLD/pid")"; kill -INT -"$(cat "$WORLD/pid")"; sleep 0.3; }
+    # Compose stops what it replaces, then starts the new ones: as many as it is told, or one.
+    echo 0 >"$WORLD/workers"
+    tick
+    workers=\${*#*--scale worker=}; [ "$workers" != "$*" ] || workers=1
+    echo "\${workers%% *}" >"$WORLD/workers"
     # migrate logs in as the owner, then gives each service the password of .env.
     [ "$(role libredi)" = "$(env_of POSTGRES_PASSWORD)" ] || { echo "service migrate didn't complete successfully" >&2; exit 1; }
     for service in api worker connectors; do
@@ -106,7 +115,9 @@ case "$*" in
       *) echo "unexpected query" >&2; exit 9 ;;
     esac ;;
   "compose exec -T api node "*)
-    if [ "$(running api CONNECTORS_API_SECRET)" = "$(running connectors CONNECTORS_API_SECRET)" ]; then echo 400; else echo 401; fi ;;
+    old=$(cat)
+    answer() { if [ "$1" = "$(running connectors CONNECTORS_API_SECRET)" ]; then echo 400; else echo 401; fi; }
+    echo "$(answer "$(running api CONNECTORS_API_SECRET)") \${STUB_OLD_ANSWER:-$(answer "$old")}" ;;
   "compose run --rm --no-deps -T connectors seal-public-key") echo "LIBREDI_SEAL_PUBLIC_KEY=$(id_of "$LIBREDI_SEAL_PRIVATE_KEYS"):public" ;;
   "compose run --rm -T connectors rewrap-secrets")
     [ -z "\${STUB_REWRAP_FAILS:-}" ] || { echo '{"level":"error","msg":"some secrets could not be rewrapped"}'; exit 1; }
@@ -249,6 +260,7 @@ beforeEach(() => {
   );
   writeFileSync(join(world, "sealed"), "2026-01\n2026-01\n2026-01\n");
   writeFileSync(join(world, "ticks"), "0\n");
+  writeFileSync(join(world, "workers"), "5\n");
   // Each step of a program run in the gateway's volume can be the last one too.
   writeFileSync(
     join(world, "steps.sh"),
@@ -290,7 +302,15 @@ function rotate(args: string[], env: Record<string, string> = {}) {
   // In a session of its own, so that killing the script with what it started spares the tests.
   const result = spawnSync(
     "setsid",
-    ["--wait", "sh", join(install, "scripts/rotate.sh"), ...args],
+    [
+      "--wait",
+      "sh",
+      "-c",
+      'echo $$ >"$WORLD/pid"; exec sh "$@"',
+      "sh",
+      join(install, "scripts/rotate.sh"),
+      ...args,
+    ],
     {
       cwd: folder,
       encoding: "utf8",
@@ -383,7 +403,7 @@ describe("scripts/rotate.sh database-passwords", () => {
     expect(setting("LIBREDI_PORT")).toBe("8080");
     expect(statSync(join(install, ".env")).mode & 0o777).toBe(0o600);
     // `up` without them would bring the workers back to one.
-    expect(read(world, "argv")).toMatch(/compose up --detach --wait .*--scale worker=2/);
+    expect(read(world, "argv")).toMatch(/compose up --detach --wait .*--scale worker=5/);
     // In one transaction, and never in PostgreSQL's log.
     const sql = read(world, "alter.sql");
     expect(sql.indexOf("log_min_error_statement = 'panic'")).toBeLessThan(sql.indexOf("BEGIN;"));
@@ -394,6 +414,31 @@ describe("scripts/rotate.sh database-passwords", () => {
     const run = rotate(["database-passwords"]);
     const said = run.out + run.err + read(world, "argv");
     for (const password of Object.values(roles())) expect(said).not.toContain(password);
+  });
+
+  it("does not stop half-way when the terminal is closed, or on Ctrl-C", () => {
+    const run = rotate(["database-passwords"], { STUB_SIGNALS: "1" });
+    expect(run.status, run.err).toBe(0);
+    changed();
+  });
+
+  it("keeps the number of containers of each service, whatever Compose had stopped", () => {
+    const counts = () => Number(read(world, "workers"));
+    for (const args of [["database-passwords"], ["service-secret"], ["sealing-keys"]]) {
+      const fresh = snapshot();
+      const { steps } = rotate(args);
+      for (let step = 1; step <= steps; step++) {
+        fresh();
+        rotate(args, { STOP_AT: String(step) });
+        if (counts() === 5) continue;
+        expect(rotate(args).status).toBe(0);
+        expect(counts(), `${args} stopped at step ${step}`).toBe(5);
+      }
+      fresh();
+    }
+    const blind = rotate(["database-passwords"], { STUB_PS_FAILS: "1" });
+    expect(blind.status).toBe(1);
+    expect(blind.err).toContain("cannot count the containers of worker");
   });
 
   it("finishes the work after being killed at any step", () => {
@@ -495,6 +540,16 @@ describe("scripts/rotate.sh service-secret", () => {
         nothingLeft();
       },
     );
+  });
+});
+
+describe("scripts/rotate.sh service-secret, at the end", () => {
+  it("does not end well while the old secret is still taken", () => {
+    const run = rotate(["service-secret"], { STUB_OLD_ANSWER: "400" });
+    expect(run.status).toBe(1);
+    expect(run.err).toContain("the connectors answered 400 to the old secret, and not 401");
+    expect(rotate(["service-secret"]).status).toBe(0);
+    nothingLeft();
   });
 });
 
@@ -681,7 +736,10 @@ describe("scripts/rotate.sh backup-key", () => {
       "--backups",
       backups,
     ];
-    expect(rotate(add).status).toBe(0);
+    // The point-in-time recovery mounts this file: PostgreSQL has the one of before until it restarts.
+    expect(rotate(add, { STUB_MOUNTED: recipients }).out).toContain(
+      "PostgreSQL reads this file too (point-in-time recovery)",
+    );
     expect(read(recipients)).toBe("# The keys of the backups\nage1old\nage1pq1new\n");
     expect(rotate(add).out).toContain("has this key already");
 
@@ -830,6 +888,20 @@ describe("scripts/rotate.sh sftp-host-keys", () => {
     expect(keysIn(join(world, "presented"))).toEqual(fresh);
   });
 
+  it("removes the keys before the last switch when told to, once it has ended", () => {
+    rotate(["sftp-host-keys", "--prepare"]);
+    expect(rotate(["sftp-host-keys", "--forget-previous"]).err).toContain("no keys before these");
+    expect(rotate(["sftp-host-keys", "--switch"], { STUB_SFTP_PORT: "" }).status).toBe(1);
+    expect(rotate(["sftp-host-keys", "--forget-previous"]).err).toContain("did not end");
+    expect(rotate(["sftp-host-keys", "--switch"]).status).toBe(0);
+    const fresh = keysIn(join(world, "presented"));
+    const forgotten = rotate(["sftp-host-keys", "--forget-previous"]);
+    expect(forgotten.status, forgotten.err).toBe(0);
+    expect(existsSync(join(world, "keys/previous"))).toBe(false);
+    expect(keysIn(join(world, "keys"))).toEqual(fresh);
+    expect(rotate(["sftp-host-keys", "--back"]).err).toContain("there are no keys before these");
+  });
+
   it("never does the opposite of what it is asked", () => {
     rotate(["sftp-host-keys", "--prepare"]);
     rotate(["sftp-host-keys", "--switch"]);
@@ -883,6 +955,24 @@ describe("scripts/rotate.sh", () => {
     expect(help.status).toBe(0);
     expect(help.out).toContain("scripts/rotate.sh sealing-keys --finish --old-keys-kept");
     expect(help.out).not.toContain("shellcheck");
+  });
+
+  it("refuses a .env that is a link, whose file would keep the old secrets", () => {
+    const real = join(folder, "env-elsewhere");
+    copyFileSync(join(install, ".env"), real);
+    rmSync(join(install, ".env"));
+    symlinkSync(real, join(install, ".env"));
+    const run = rotate(["service-secret"]);
+    expect(run.status).toBe(1);
+    expect(run.err).toContain(".env is a link");
+    expect(read(real)).toContain("CONNECTORS_API_SECRET=old-service-secret");
+  });
+
+  it("removes the secrets that a run that was killed left in files", () => {
+    mkdirSync(join(install, ".rotation/work.old"), { recursive: true });
+    writeFileSync(join(install, ".env.new"), "A=secret\n");
+    expect(rotate(["service-secret"]).status).toBe(0);
+    nothingLeft();
   });
 
   it("runs one rotation at a time", () => {
