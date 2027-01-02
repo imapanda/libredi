@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
@@ -13,8 +14,10 @@ import (
 const mailSetAside = "MAIL"
 
 // quarantineCodes are the codes a file is set aside under (remote.Poller, dropfolder.Watcher), and
-// that of a mail.
+// that of a mail. Those of a file received over AS2 are as2QuarantineCodes.
 var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
+
+var as2QuarantineCodes = []string{as2.CodeRefused, as2.CodeDamaged}
 
 // notAllowed is the reason of a mail whose sender is not in allowedSenders.
 const notAllowed = "sender_not_allowed"
@@ -68,7 +71,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		interval:        byEndpoint(r.Gauge("libredi_connector_poll_interval_seconds", "How often an endpoint is polled, as configured.", "endpoint", "environment")),
 		tooLarge:        byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source.", "endpoint", "environment")),
 		filesChanging:   byEndpoint(r.Gauge("libredi_connector_files_changing", "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken.", "endpoint", "environment")),
-		quarantined:     byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL).", "endpoint", "environment", "code")),
+		quarantined:     byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED).", "endpoint", "environment", "code")),
 		refused:         r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it.", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
 		disabled:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour.", "endpoint", "environment")),
 		intakeRefusals:  byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says.", "endpoint", "environment")),
@@ -139,6 +142,21 @@ func (e endpointMetrics) destination() {
 		m.delivered.Add(0, e.name, e.environment)
 		m.deliveryErrors.Add(0, e.name, e.environment)
 	}
+}
+
+// as2 starts the series of an AS2 endpoint, which both sends and receives.
+func (e endpointMetrics) as2() {
+	m := e.s.metrics
+	if m == nil {
+		return
+	}
+	for _, c := range []*obs.Metric{m.received, m.pollErrors, m.intakeRefusals, m.intakeTurnedOff} {
+		c.Add(0, e.name, e.environment)
+	}
+	for _, code := range as2QuarantineCodes {
+		m.quarantined.Add(0, e.name, e.environment, code)
+	}
+	e.destination()
 }
 
 // polled says that a poll went through its listing (Poller.Polled): the endpoint answers, and is read.

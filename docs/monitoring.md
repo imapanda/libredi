@@ -163,6 +163,8 @@ at night; the others the same day. The delay is the time from the failure to the
 | A partner at its quota | `LibrediEndpointNotPolled`: its files wait at their source | 1 hour |
 | A login, a host key or a certificate refused | `LibrediEndpointDisabled` (critical), `LibrediEndpointUntrusted` (critical) | 1 minute |
 | A certificate about to expire | `LibrediCertificateExpiring` | 10 days before |
+| An AS2 certificate about to end, ours or a partner's ([AS2](as2-gateway.md)) | `LibrediAs2CertificateExpiring`, `LibrediAs2CertificateEnding` (critical) | 30 days, 7 days before |
+| An AS2 partner with whom nothing can be exchanged, or files that stay between the connectors and the AS2 gateway | `LibrediAs2EndpointNotReady` (critical), `LibrediAs2FilesWaiting` (critical) | 5 minutes, 20 minutes |
 | Our SFTP gateway down, or some of its users out of the connectors' reach | `LibrediSftpGatewayFailing` (critical), `LibrediSftpGatewayUsersNotSwept` | 35 minutes, 1 hour |
 | A file that came in and did not become a message | `LibrediFilesSetAside`, `LibrediMailsRefused`; `LibrediEndpointFilesFailing`, `LibrediSftpGatewayFilesLeft` when it stays at its source | 1 minute; 3 hours, 1 day |
 | The api refuses the connectors (their token, or what `connectors.json` names), or a token is about to expire | `LibrediIntakeRefused` (critical), `LibrediApiTokenExpiring` | 10 minutes, 14 days before |

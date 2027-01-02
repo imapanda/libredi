@@ -308,6 +308,20 @@ export class PgMessageStore {
     return row?.marked ?? "unknown";
   }
 
+  /** Keeps what the partner answered to a file of the current output: the first one stays. */
+  async recordReceipt(
+    client: SqlClient,
+    id: string,
+    sha256: string,
+    receipt: object,
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_receipt($1, $2, $3::jsonb)", [
+      id,
+      sha256,
+      JSON.stringify(receipt),
+    ]);
+  }
+
   /**
    * Claims the interchanges of an inbound message, all or none (api.worker_claim_interchanges,
    * 0031): empty when it claimed them, else those an original claimed already, and it claimed none.

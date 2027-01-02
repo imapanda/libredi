@@ -66,6 +66,7 @@ import {
   type AcknowledgementSent,
   type Archive,
   ArchiveNotShared,
+  type DeliveryReceipt,
   type DocumentRecord,
   type Flow,
   FlowNotConfigured,
@@ -2001,6 +2002,7 @@ export function createEventHandler(
       outcome: "delivered" | "failed";
       at: string;
       error?: { code: string; message: string };
+      receipt?: DeliveryReceipt;
     };
     const at = new Date(result.at);
     const error = result.error ?? {
@@ -2022,6 +2024,10 @@ export function createEventHandler(
       return;
     }
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
+    // In the transaction of the mark: a message never says delivered without the proof it has.
+    if (result.receipt !== undefined && marked !== "unknown") {
+      await store.recordReceipt(client, message.id, result.archiveSha256, result.receipt);
+    }
     if (marked === "all" && message.state === "mapped") {
       await store.record(client, message.id, move("mapped", "delivered", { component, at }));
     } else if (marked === "all" && message.state === "failed") {

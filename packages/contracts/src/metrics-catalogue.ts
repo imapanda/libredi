@@ -44,6 +44,7 @@ const SECTIONS: readonly (readonly [string, (metric: CataloguedMetric) => boolea
   ["Jobs and queues", ({ name }) => /^libredi_(jobs?|queue)_/.test(name)],
   ["Endpoints", ({ name }) => name.startsWith("libredi_connector_")],
   ["The SFTP gateway", ({ name }) => name.startsWith("libredi_sftp_gateway_")],
+  ["The AS2 gateway", ({ name }) => name.startsWith("libredi_as2_")],
   ["In-app alerts", ({ name }) => name.startsWith("libredi_alert")],
   ["The synthetic probe", ({ name }) => name.startsWith("libredi_probe_")],
   ["The translator", ({ name }) => name.startsWith("libredi_translator_")],

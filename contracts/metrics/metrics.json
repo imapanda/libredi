@@ -96,6 +96,7 @@
         "REFUSED",
         "TOO_LARGE",
         "MAIL",
+        "DAMAGED",
         "FILE_TOO_LARGE",
         "PARTNER_RATE_REACHED",
         "PARTNER_DAILY_FILES_REACHED",
@@ -178,6 +179,14 @@
     "dependency": {
       "values": ["translator", "api"],
       "means": "What a service calls, and leaves alone while it keeps failing."
+    },
+    "as2_id": {
+      "configured": true,
+      "means": "An AS2 identifier, ours or a partner's, as the configuration has it; always with its environment."
+    },
+    "direction": {
+      "values": ["to_send", "received"],
+      "means": "A folder shared with the AS2 gateway: what it has to send, or what it received."
     }
   },
   "metrics": [
@@ -239,6 +248,34 @@
       "help": "When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does.",
       "labels": [],
       "from": ["api"]
+    },
+    {
+      "name": "libredi_as2_certificate_days_left",
+      "type": "gauge",
+      "help": "Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after",
+      "labels": ["as2_id", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_configuration_errors_total",
+      "type": "counter",
+      "help": "Times the configuration of the AS2 gateway could not be read or written",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_endpoint_ready",
+      "type": "gauge",
+      "help": "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_oldest_file_age_seconds",
+      "type": "gauge",
+      "help": "Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet)",
+      "labels": ["direction"],
+      "from": ["connectors"]
     },
     {
       "name": "libredi_backup_last_size_bytes",
@@ -320,10 +357,10 @@
     {
       "name": "libredi_connector_files_quarantined_total",
       "type": "counter",
-      "help": "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL).",
+      "help": "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED).",
       "labels": ["endpoint", "environment", "code"],
       "values": {
-        "code": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL"]
+        "code": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL", "DAMAGED"]
       },
       "from": ["connectors"]
     },

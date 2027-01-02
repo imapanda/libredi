@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/server"
@@ -40,6 +41,7 @@ func TestTheMetricsAreThoseOfTheCatalogue(t *testing.T) {
 	}
 	registry := obs.NewRegistry()
 	newServiceMetrics(registry, 0)
+	as2.NewMetrics(registry)
 	apiCircuit(slog.New(slog.DiscardHandler), registry)
 	server.NewLimiter(registry)
 	if _, err := jobs.NewConsumer(jobs.Options{Queue: &jobs.Memory{}, Queues: []string{DefaultQueue},

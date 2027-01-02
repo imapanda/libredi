@@ -127,7 +127,7 @@ describe("contracts/metrics/metrics.json", () => {
     ]);
     const states = /enum: \[(received, .+)\]/.exec(read("contracts/openapi/api.yaml"))?.[1];
     expect(valuesOf("state")).toEqual(expect.arrayContaining(states?.split(", ") ?? ["none"]));
-    const connectors = ["service/metrics.go", "email/auth.go", "email/imap.go"]
+    const connectors = ["service/metrics.go", "email/auth.go", "email/imap.go", "as2/inbound.go"]
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
     const own = (metric: string, label: string) =>
@@ -192,6 +192,9 @@ describe("contracts/metrics/metrics.json", () => {
     );
     // Each partner with an endpoint in and one out, in both environments.
     const ENDPOINTS = 500 * 2 * 2;
+    /** The polls, what comes in and what is set aside: of the endpoints in only (metrics.go, source). */
+    const IN =
+      /^libredi_connector_(.*poll|files_(received|too_large|quarantined|changing)|.*intake)(_|$)/;
     /** One endpoint in of two: the reasons a mail is refused are those of a mailbox only. */
     const MAILBOXES = 500;
     const most = (metric: CataloguedMetric, label: string) => {
@@ -217,11 +220,12 @@ describe("contracts/metrics/metrics.json", () => {
       const lines = type === "histogram" ? 14 : 1;
       // Most routes are the api's: the other services have one or two.
       const services = of.includes("route") ? 2 : replicas;
-      const endpoints = of.includes("reason") ? MAILBOXES : ENDPOINTS;
+      const all = IN.test(name) ? ENDPOINTS / 2 : ENDPOINTS;
+      const endpoints = of.includes("reason") ? MAILBOXES : all;
       total += (byEndpoint ? sets * endpoints : Math.min(sets, kept)) * lines * services;
     }
     // The Prometheus of compose.monitoring.yaml, which has 1 GB, holds as many with room to spare.
-    expect(total).toBeGreaterThan(50_000);
+    expect(total, `${total} series`).toBeGreaterThan(50_000);
     expect(total).toBeLessThan(150_000);
   });
 

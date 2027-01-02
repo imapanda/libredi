@@ -48,7 +48,7 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` | 1 while the host key or the certificate of an endpoint is refused. | connectors |
 | `libredi_connector_files_changing` | gauge | `endpoint`, `environment` | Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken. | connectors |
 | `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` | Files delivered to an endpoint. | connectors |
-| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` | Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL). | connectors |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` | Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED). | connectors |
 | `libredi_connector_files_received_total` | counter | `endpoint`, `environment` | Files received from an endpoint and recorded by the intake. | connectors |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` | Files over the maxFileBytes of their endpoint, left at their source. | connectors |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment` | Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says. | connectors |
@@ -75,6 +75,15 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_sftp_gateway_unswept_users` | gauge | none | Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there. | connectors |
 | `libredi_sftp_gateway_uploads_total` | counter | `outcome` | Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record). | connectors |
 | `libredi_sftp_gateway_waiting_files` | gauge | none | Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep. | connectors |
+
+## The AS2 gateway
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_as2_certificate_days_left` | gauge | `as2_id`, `environment` | Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after | connectors |
+| `libredi_as2_configuration_errors_total` | counter | none | Times the configuration of the AS2 gateway could not be read or written | connectors |
+| `libredi_as2_endpoint_ready` | gauge | `endpoint`, `environment` | 1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why) | connectors |
+| `libredi_as2_oldest_file_age_seconds` | gauge | `direction` | Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet) | connectors |
 
 ## In-app alerts
 
@@ -188,7 +197,7 @@ is in one (they are in the logs, with the message's id). Each has few values:
 | `route` | 100 at most | The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends. |
 | `status` | 20 at most | The HTTP status answered, or `aborted` when the client left. |
 | `endpoint` | As many as configured | The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both. |
-| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` | Why the connectors set a file aside, or the api refused it for what its partner may send. |
+| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, `DAMAGED`, `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` | Why the connectors set a file aside, or the api refused it for what its partner may send. |
 | `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
 | `database` | 3 at most | A database of the PostgreSQL of the stack. |
 | `metric` | 60 at most | A metric of this list that had too many label sets. |
@@ -196,6 +205,8 @@ is in one (they are in the logs, with the message's id). Each has few values:
 | `reason` | `sender_not_allowed`, `no_verdict`, `other_server`, `unreadable`, `not_checked`, `ambiguous`, `other_domain`, `no_signature`, `odd_signature`, `several_senders`, `result_none`, `result_fail`, `result_policy`, `result_neutral`, `result_temperror`, `result_permerror`, `result_other`, `idle`, `time`, `memory`, `failed`, `closed`, `no_sender`, `late`, `slow`, `reading`, `pipelined`, `full`, `waited`, `closing` | Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended; why a request had no place, or a connection was cut. |
 | `class` | `intake`, `files`, `console`, `tools`, `tests` | The requests that share the places of a service: of the api, the files that come in (`intake`), those that are read (`files`) and everything else (`console`); the tools of mcp; the tests of an endpoint by the connectors. |
 | `dependency` | `translator`, `api` | What a service calls, and leaves alone while it keeps failing. |
+| `as2_id` | As many as configured | An AS2 identifier, ours or a partner's, as the configuration has it; always with its environment. |
+| `direction` | `to_send`, `received` | A folder shared with the AS2 gateway: what it has to send, or what it received. |
 
 ## From elsewhere
 

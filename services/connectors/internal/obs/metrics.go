@@ -198,6 +198,13 @@ func (m *Metric) Set(v float64, labelValues ...string) {
 	}
 }
 
+// Delete forgets a series: what it measured is gone, and a figure that stays would be taken for its.
+func (m *Metric) Delete(labelValues ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.series, strings.Join(labelValues, "\xff"))
+}
+
 // Observe records a value in a histogram.
 func (m *Metric) Observe(v float64, labelValues ...string) {
 	if math.IsNaN(v) {
