@@ -245,7 +245,9 @@ connection to the Internet: the connectors, and the proxy of the `tls` profile.
 | `translate` | `worker`, `translator` | Internal |
 
 [`compose.monitoring.yaml`](monitoring.md) adds `monitoring` and `metrics-mcp`, internal, and
-`alerting`, from which Alertmanager alone goes out.
+`alerting`, from which Alertmanager alone goes out. [`compose.as2.yaml`](as2-gateway.md) adds `as2`,
+internal: the AS2 gateway, the proxies and the connectors. With `compose.shadow.yaml`
+([pilot](pilot.md)), `egress` is internal too.
 
 - **Internal** networks have no route out, resolve no outside name, and the machine has no address on
   them (Docker's `isolated` gateway mode): their containers reach no service of the machine, and a
