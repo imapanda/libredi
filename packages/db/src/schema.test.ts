@@ -75,6 +75,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       }
     });
 
+  /** As `as`, and what it changed stays. */
+  const keptAs = (role: string, sql: string, values: unknown[] = []) =>
+    sqlState(async () => {
+      await client.query(`SET ROLE ${role}`);
+      try {
+        await client.query(sql, values);
+      } finally {
+        await client.query("RESET ROLE");
+      }
+    });
+
   /** Inserts a message and returns its id; `extra` gives its state and duplicate_of. */
   const message = async (content: string, extra = ""): Promise<string> => {
     await client.query(
@@ -528,6 +539,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         "put_endpoint_secret",
         "queue_state",
         "replay_message",
+        "set_interchange_numbering",
         "set_legal_hold",
       ]);
     });
@@ -717,6 +729,52 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         client.query("UPDATE api.mapping_versions SET status = 'retired' WHERE id = $1", [version]),
       ),
     ).toBeNull();
+  });
+
+  it("takes the status of a mapping version forward only, and its promotion once (#804)", async () => {
+    const mapping = (
+      await client.query("INSERT INTO api.mappings (name) VALUES ('in order') RETURNING id")
+    ).rows[0]?.id;
+    const version = (
+      await client.query(
+        "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 1, '{}', $2) RETURNING id",
+        [mapping, sha("{}")],
+      )
+    ).rows[0]?.id;
+    // As the role whose code held these rules alone.
+    const set = (columns: string) =>
+      keptAs("libredi_api", `UPDATE api.mapping_versions SET ${columns} WHERE id = $1`, [version]);
+    const promoted = "status = 'promoted', promoted_at = '2030-01-01T00:00:00Z'";
+    expect(await set("status = 'retired', promoted_at = now()")).toBe("23000");
+    expect(await set(promoted)).toBeNull();
+    // The same again changes nothing: an upsert of the version as it is.
+    expect(await set(promoted)).toBeNull();
+    expect(await set("promoted_at = now()")).toBe("23000");
+    expect(await set("status = 'draft', promoted_at = NULL")).toBe("23000");
+    expect(await set("status = 'retired'")).toBeNull();
+    expect(await set("status = 'promoted'")).toBe("23000");
+    expect(await set("promoted_at = now()")).toBe("23000");
+    const { rows } = await client.query(
+      "SELECT status, promoted_at FROM api.mapping_versions WHERE id = $1",
+      [version],
+    );
+    expect(rows[0]).toEqual({ status: "retired", promoted_at: new Date("2030-01-01T00:00:00Z") });
+  });
+
+  it("neither undoes the revocation of a token nor puts it off (#804)", async () => {
+    await client.query(
+      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('revoked', 'Revoked', 'viewer', repeat('0', 64), '2030-01-01T00:00:00Z')",
+    );
+    const set = (date: string | null) =>
+      keptAs("libredi_api", "UPDATE api.tokens SET revoked_at = $1 WHERE id = 'revoked'", [date]);
+    expect(await set("2030-01-05T00:00:00Z")).toBeNull();
+    expect(await set(null)).toBe("23000");
+    expect(await set("2030-01-06T00:00:00Z")).toBe("23000");
+    expect(await set("2030-01-05T00:00:00Z")).toBeNull();
+    // An earlier one, of a revocation that had begun before.
+    expect(await set("2030-01-04T00:00:00Z")).toBeNull();
+    const { rows } = await client.query("SELECT revoked_at FROM api.tokens WHERE id = 'revoked'");
+    expect(rows[0]?.revoked_at).toEqual(new Date("2030-01-04T00:00:00Z"));
   });
 
   describe("each role does what its service does, and nothing more (#558)", () => {

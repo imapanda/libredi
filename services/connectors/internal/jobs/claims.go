@@ -59,7 +59,8 @@ func claimStatement(table string) string {
 				last_read_at = clock_timestamp()
 			from picked where job.msg_id = picked.msg_id
 			returning job.msg_id, job.read_ct, job.enqueued_at, job.vt, job.message,
-				coalesce(job.headers->>'` + groupHeader + `', ''), picked.again`
+				coalesce(job.headers->>'` + groupHeader + `', ''),
+				coalesce(job.headers ? '` + committed + `', false), picked.again`
 }
 
 // beyondAll comes after every group: more of the last character there is than a name can hold.
@@ -241,7 +242,7 @@ func takeOne(ctx context.Context, conn *pgxpool.Conn, queue string, at *cursor, 
 	freshFrom, freshTo := stretches(at.freshAfter, leaveOut)
 	err := conn.QueryRow(ctx, at.statement, seconds(lease), readFrom, readTo, freshFrom, freshTo,
 		readAbove, freshAbove, readFirst).
-		Scan(&id, &job.Attempt, &job.EnqueuedAt, &job.LeaseEndsAt, &msg, &job.Group, &again)
+		Scan(&id, &job.Attempt, &job.EnqueuedAt, &job.LeaseEndsAt, &msg, &job.Group, &job.Committed, &again)
 	took := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return ClaimedJob{}, false, err

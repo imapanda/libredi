@@ -242,6 +242,11 @@ environment, in a transaction, with no gap on retries (#78).
   `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
   number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
   14 characters in all (an..14).
+- An administrator sets the prefix, the width and the next number of the interchanges to a partner,
+  to go on from the numbers of another EDI provider (#784), with `api.set_interchange_numbering`
+  (the api's role has no right to write the counters). `starts_at` remembers the number set: while
+  it is the next one, none was given, and any other number may still be set; after, a number before
+  the next one is refused (55000). It waits for the transaction that numbers, if there is one.
 - `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
   increments it, **in the caller's transaction**. The row stays locked until that transaction
   ends: transactions that number for one partner take turns, and one that rolls back gives its
@@ -318,6 +323,14 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
   An outbound replay numbers its interchanges anew and stays under that key.
 
+### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
+
+Two rules that only the code of the api held (#804). Triggers refuse, whoever asks:
+
+- to undo the revocation of a token, or to put it off (`api.tokens.revoked_at` only moves earlier);
+- to take the status of a mapping version backwards, or from draft to retired at once, and to change
+  the date of its promotion.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
@@ -349,6 +362,12 @@ Every call takes the connection it is given: the one of the job's or the request
   another message is refused (`unique_violation`). The key is kept as the new message's
   `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
 
+- Since [`0045`](migrations/0045_replay_what_is_stuck.sql), it also replays two kinds of message that
+  nothing could (#680): one that had no flow, with the flow given (`p_flow_id`, one of its partner,
+  environment and direction), or none for an acknowledgement that could not be read; and a duplicate
+  whose bytes are not those of its original, as when a partner's control references start again,
+  once the caller says that its orders are new (`p_new_orders`).
+
 ### Documents of a message ([`0015`](migrations/0015_message_documents.sql))
 
 The console shows each document of a message with its EDIFACT tree and its canonical document side
@@ -374,7 +393,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
 - `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age. Setting
   or lifting it writes an audit entry (a trigger on that column only).
 - `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
-  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
+  retention now (a dry run); `api.worker_retention_sweep(...)` (0041, before it
+  `worker_retention_apply`) removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
   message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
@@ -427,7 +447,7 @@ From the production review of `0021`:
   owner sets, each change written in the audit log (`retention.floor-set`,
   `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
   `is_production`, a day elsewhere.
-  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  `api.worker_retention_sweep` refuses a policy under it, whatever the worker passes: each
   duration must have the form of `contracts/retention` (a whole number of years, months or days)
   and keep to the floor from any day of reception (a month from the 31st is shorter than from the
   1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
@@ -456,6 +476,18 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
+
+### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
+
+- `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
+  reads the messages past their retention in the order of reception and stops at the limit, and
+  with `p_continue` goes on from where the job before stopped (`worker.retention_progress`). The
+  former stays for a worker of the version before.
+- `api.messages.replay` says that a message is a replay, for good (#683): its original may go
+  before it, and `replay_of` with it. The rule on equal contents and the one on the mapping
+  versions of a replay read this column; they read `replay_of` before, and stopped retention at
+  the first message that a younger one replays.
+- `messages_held`, a partial index, has the messages on legal hold.
 
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
@@ -575,8 +607,14 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    and errors, more rows and transitions per file.
 2. **Partitioning.** `messages`, `transitions` and `audit_log` grow without end. Partitioning by
    month makes retention a `DROP` instead of mass deletes, but a partitioned table cannot have a
-   unique index without the partition key, which the duplicate indexes would need. Decide before
-   the first production data: changing later means rewriting the tables.
+   unique index without the partition key, which the duplicate indexes would need. Measured on a
+   year of 2 million messages, **retention does not call for it**: a job removes 1,000 messages in
+   about a second, while the lists read the same pages, and autovacuum follows
+   ([performance](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+   What is left to decide is `audit_log`: an entry for each file received, 2.5 million in the
+   year, 1.8 GB with its indexes, kept for ever by design. It has no unique index but its key, so
+   it can be partitioned by month on its own, if a retention of the entries of files received and
+   of MCP calls is wanted.
 3. **Multi-tenancy.** There is no tenant column: an instance is one customer, as the hosted offer
    (M10) was planned with row-level security later. Adding a tenant to every table later is a
    large migration; adding it now costs a column on each row.
@@ -584,8 +622,9 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    `migrate` service in Compose that the others wait for (clearer rights: the services' login
    roles would then not need to create roles).
 5. **Measure before tuning**: re-run the load test on this schema (with `record_transition` and the
-   duplicate indexes) on the target PostgreSQL, then decide fillfactor, autovacuum per table, and
-   whether the content-hash index stays unique.
+   duplicate indexes) on the target PostgreSQL, then decide fillfactor and whether the content-hash
+   index stays unique. Autovacuum per table is measured: its defaults keep up with a sweep, and old
+   statistics change no plan (same page).
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
 
