@@ -63,7 +63,8 @@ as the console's *API tokens* page says too (it does not rotate a token itself).
 
 The token in `config/secrets/intake-token`, with which the connectors record every file they
 receive. **When it expires, nothing comes in any more**: put its date in your calendar
-(`get tokens` above shows it).
+(`get tokens` above shows it). With the [monitoring](monitoring.md), the alert
+`LibrediApiTokenExpiring` says it 14 days before, for this token and for any other.
 
 ```bash
 id=$(get tokens | jq -er '[.items[] | select(.name == "connectors intake" and .revokedAt == null
