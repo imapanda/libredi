@@ -78,6 +78,7 @@ export const BROKEN: readonly BrokenInvoice[] = [
     rule: "BR-CO-16",
   },
   {
+    // The rule is on the gross total, and the artefacts then find two taxes to add to the net one.
     what: "a tax given twice in the currency of the invoice",
     change: (i) => {
       i.accountingTax = { currency: "EUR", taxTotal: "20.36" };

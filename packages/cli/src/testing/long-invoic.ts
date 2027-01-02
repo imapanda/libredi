@@ -13,7 +13,7 @@ const euros = (cents: number) =>
 export function longInvoicTotals(lines: number) {
   const reduced = Math.floor(lines / 2) * LINE;
   const standard = lines * LINE - reduced;
-  const tax = { standard: standard * 0.2, reduced: Math.round(reduced * 0.055) };
+  const tax = { standard: standard / 5, reduced: Math.round((reduced * 55) / 1000) };
   return {
     net: euros(standard + reduced),
     tax: euros(tax.standard + tax.reduced),

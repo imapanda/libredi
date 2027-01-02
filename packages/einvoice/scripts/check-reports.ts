@@ -11,6 +11,8 @@ import { join } from "node:path";
 
 const folder = process.argv[2];
 if (folder === undefined) throw new Error("usage: check-reports.ts <folder>");
+/** The random invoices that write-random.ts wrote, by syntax. */
+const expected = JSON.parse(readFileSync(join(folder, "random.json"), "utf8"));
 let fatal = 0;
 let checked = 0;
 const lines: string[] = [];
@@ -23,6 +25,13 @@ for (const syntax of ["ubl", "cii"]) {
   if (!names.some((name) => name.endsWith(".xml"))) missing.push("any invoice");
   fatal += missing.length;
   let random = 0;
+  const found = names.filter((name) => /^random-.*\.svrl$/.test(name)).length;
+  if (found === 0 || found !== expected[syntax]) {
+    fatal++;
+    lines.push(
+      `| ${syntax.toUpperCase()} | random invoices |  | fatal: ${found} reports for ${expected[syntax]} |  |`,
+    );
+  }
   for (const name of readdirSync(join(folder, syntax))
     .filter((file) => file.endsWith(".svrl"))
     .sort()) {

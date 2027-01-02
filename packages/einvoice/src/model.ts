@@ -154,11 +154,19 @@ export function readCents(value: string): bigint | string {
   return match[1] === "-" ? -whole : whole;
 }
 
-/** A canonical decimal as digits and the number of them after the point: 2.50 is 250 and 2. */
-export function digits(value: string): { digits: bigint; scale: number } {
-  const [whole = "0", fraction = ""] = value.replace("-", "").split(".");
-  const all = BigInt(whole + fraction);
-  return { digits: value.startsWith("-") ? -all : all, scale: fraction.length };
+/** An exact number: `units` divided by ten to the power `scale`. 2.50 is 250 and 2. */
+export interface Exact {
+  readonly units: bigint;
+  readonly scale: number;
+}
+
+/** A canonical decimal as an exact number, or undefined when it is not one. */
+export function readExact(value: string): Exact | undefined {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
+  if (match === null) return undefined;
+  const [, sign, whole = "", fraction = ""] = match;
+  const units = BigInt(whole + fraction);
+  return { units: sign === "-" ? -units : units, scale: fraction.length };
 }
 
 /** An amount in cents, of an invoice that was checked. */

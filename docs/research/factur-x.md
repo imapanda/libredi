@@ -26,16 +26,16 @@
 
 | Part | What it asks | Have we got it? |
 | --- | --- | --- |
-| The XML | CII in one of five profiles: MINIMUM, BASIC WL, BASIC, EN 16931, EXTENDED. Only the EN 16931 and EXTENDED profiles are permitted for the reforms of France and Germany, with BASIC WL in France until 1 September 2027 ([FNFE][fnfe]) | The CII, in the plain EN 16931 profile, in D16B |
+| The XML | CII in one of five profiles: MINIMUM, BASIC WL, BASIC, EN 16931, EXTENDED. The publisher's page says that only EN 16931 and EXTENDED "are permitted for retrofits in France and Germany" (read: for their reforms), and BASIC WL in France until 1 September 2027 ([FNFE][fnfe]) | The CII, in the plain EN 16931 profile, in D16B |
 | The page | Everything a reader needs of the invoice | No. Nothing in Libredi writes a PDF |
-| The container | PDF/A-3: fonts embedded, no encryption, a colour profile, the attachment declared with its relationship to the page | No |
-| The metadata | An XMP extension that names the format, its version and the profile | No: its schema comes with the specification |
+| The container | PDF/A-3, the PDF made for archives that may hold other files: among others, its fonts are embedded and it is not encrypted ([PDFKit][pdfkit]). What Factur-X adds to it was not read | No |
+| The metadata | An extension of the XMP metadata, of which the release gives an example ([FNFE][fnfe]), not read | No |
 
 ## Libraries
 
 | Library | Licence | For Libredi |
 | --- | --- | --- |
-| [PDFKit][pdfkit] 0.22.0 (JavaScript) | MIT, active (last change on 1 January 2027) | Documents PDF/A-3b, attached files with a relationship, and has a method to add XMP. Fonts must be given: the standard ones are not embeddable. Six dependencies |
+| [PDFKit][pdfkit] 0.22.0 (JavaScript) | MIT, active (last change on 1 January 2027) | Documents PDF/A-3b, attached files with a relationship, and its code has a method to add XMP metadata (`appendXML`). Fonts must be given: the standard ones are not embeddable. Six dependencies |
 | [pdf-lib][pdflib] 1.17.1 (JavaScript) | MIT, last release in November 2021 | Not maintained. The two Factur-X packages of npm found, `@stafyniaksacha/facturx` and `node-zugferd`, rest on it |
 | [Mustangproject][mustang] (Java) | Apache-2.0, active | The reference in Java. It would add a JVM to a stack of Node.js and Go |
 | [factur-x][akretion] (Python) | BSD, active | Attaches an XML to a PDF that exists already |

@@ -3,11 +3,12 @@ import {
   amount,
   CATEGORY,
   cents,
-  digits,
+  type Exact,
   legalIdOf,
   number,
   Problems,
   readCents,
+  readExact,
   sameParty,
   type Totals,
   vatOf,
@@ -63,26 +64,26 @@ function taxOf(base: bigint, rate: string): bigint {
 
 const abs = (value: bigint) => (value < 0n ? -value : value);
 
+/** The decimals a price shows at least: 12 and 12.0 are 12.00. */
+const PRICE_DECIMALS = 2;
+
 /**
  * Whether an amount, in cents and before the discounts and charges of the line, is the quantity
  * times the price. Partners send a price with the decimals their system shows, and an amount
- * computed with more: the two agree when a price that is written so could give the amount, to the
- * cent. A price written without cents is taken as exact to the cent.
+ * computed with more: a price is taken as rounded to the decimals it has, two at least, and the
+ * amount may be a cent away from what such a price gives. So the room grows with the quantity, half
+ * a cent per unit for a price of two decimals: what this finds is a price that is for something
+ * else, such as a hundred units, or a discount counted twice, not a cent lost on a line.
  */
-function explains(
-  amountGiven: bigint,
-  quantity: string,
-  { amount: price, basisQuantity = "1" }: Invoice["lines"][0]["unitPrice"],
-): boolean {
-  const q = digits(quantity);
-  const p = digits(price.includes(".") ? price : `${price}.00`);
-  const b = digits(basisQuantity);
-  const scale = (n: number) => 10n ** BigInt(n);
+function explains(given: bigint, quantity: Exact, price: Exact, basis: Exact): boolean {
+  const power = (n: number) => 10n ** BigInt(n);
+  const scale = Math.max(price.scale, PRICE_DECIMALS);
+  const units = price.units * power(scale - price.scale);
   // Everything times twice the denominator of quantity * price / basis, so that nothing is divided.
-  const denominator = 2n * scale(q.scale + p.scale) * b.digits;
-  const exact = 2n * 100n * q.digits * p.digits * scale(b.scale);
-  const halfDigitOfPrice = 100n * abs(q.digits) * scale(b.scale);
-  return abs(amountGiven * denominator - exact) <= halfDigitOfPrice + denominator;
+  const denominator = 2n * power(quantity.scale + scale) * basis.units;
+  const exact = 2n * 100n * quantity.units * units * power(basis.scale);
+  const halfUnitOfPrice = 100n * abs(quantity.units) * power(basis.scale);
+  return abs(given * denominator - exact) <= halfUnitOfPrice + denominator;
 }
 
 /**
@@ -99,6 +100,16 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     unreadable = true;
     add("AMOUNT_PRECISION", path, found, "BR-DEC");
     return undefined;
+  };
+
+  /** A quantity or a price, which has as many decimals as its sender wants. */
+  const readNumber = (value: string, path: string): Exact | undefined => {
+    const found = readExact(value);
+    if (found === undefined) {
+      unreadable = true;
+      add("AMOUNT_PRECISION", path, `${value.slice(0, 32)} is not a decimal`);
+    }
+    return found;
   };
 
   const { supplier, buyer, shipTo } = invoice.parties;
@@ -249,7 +260,13 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     needsRate(line.tax, `lines[${i}].tax.rate`, "BR-S-05");
     const value = read(line.lineAmount, `lines[${i}].lineAmount`);
     count(line.tax, value);
-    if (digits(line.unitPrice.basisQuantity ?? "1").digits === 0n) {
+    const { amount: price, basisQuantity: basis } = line.unitPrice;
+    const exact = {
+      quantity: readNumber(line.quantity.value, `lines[${i}].quantity.value`),
+      price: readNumber(price, `lines[${i}].unitPrice.amount`),
+      basis: readNumber(basis ?? "1", `lines[${i}].unitPrice.basisQuantity`),
+    };
+    if (exact.basis?.units === 0n) {
       add(
         "LINE_AMOUNT_MISMATCH",
         `lines[${i}].unitPrice.basisQuantity`,
@@ -257,8 +274,11 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
       );
     } else if (
       value !== undefined &&
+      exact.quantity !== undefined &&
+      exact.price !== undefined &&
+      exact.basis !== undefined &&
       all(own) &&
-      !explains(value - sum(own), line.quantity.value, line.unitPrice)
+      !explains(value - sum(own), exact.quantity, exact.price, exact.basis)
     ) {
       add(
         "LINE_AMOUNT_MISMATCH",
@@ -380,6 +400,7 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
   if (invoice.accountingTax !== undefined) {
     read(invoice.accountingTax.taxTotal, "accountingTax.taxTotal");
     if (invoice.accountingTax.currency === invoice.currency) {
+      // BR-CO-15 is about the gross total: the artefacts take the two taxes of the one currency for it.
       add(
         "ACCOUNTING_CURRENCY",
         "accountingTax.currency",

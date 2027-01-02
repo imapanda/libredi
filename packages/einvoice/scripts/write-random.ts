@@ -3,7 +3,7 @@
  * and <folder>/cii, for scripts/en16931-validate.sh: the official rules must accept them too. An
  * invoice that passes here and breaks a rule there is a rule to write in check.ts.
  *
- * Half of them are made wrong somewhere (a datum removed, an amount changed), so that the checks are
+ * Most of them are made wrong somewhere (a datum removed, an amount changed), so that the checks are
  * tried where they decide. The seed is fixed: the same files every time, unless another is given.
  *
  *   node scripts/write-random.ts <folder> [count] [seed]
@@ -13,10 +13,15 @@ import { join } from "node:path";
 import type { Adjustment, Invoice, Party, Tax } from "@libredi/contracts/canonical/v1";
 import fc from "fast-check";
 import { checkCii, checkEn16931, toCii, toUbl } from "../src/index.ts";
-import { amount, cents, digits, number, Problems } from "../src/model.ts";
+import { amount, cents, type Exact, number, Problems, readExact } from "../src/model.ts";
 
 const [folder, count = "150", seed = "16931"] = process.argv.slice(2);
 if (folder === undefined) throw new Error("usage: write-random.ts <folder> [count] [seed]");
+
+const wanted = Number(count);
+if (!Number.isInteger(wanted) || wanted < 1 || !Number.isInteger(Number(seed))) {
+  throw new Error(`a count above zero and a seed are whole numbers: ${count} and ${seed} are not`);
+}
 
 const text = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9 &<>"'.,éÉß%-]{0,30}$/);
 const money = (max: number) => fc.bigInt({ min: 1n, max: BigInt(max) }).map(amount);
@@ -86,9 +91,10 @@ const rounded = (numerator: bigint, denominator: bigint) => {
   return numerator < 0n ? -half : half;
 };
 const scale = (n: number) => 10n ** BigInt(n);
+const exact = (value: string) => readExact(value) as Exact;
 const taxOn = (base: bigint, rate = "0") => {
-  const r = digits(rate);
-  return rounded(base * r.digits, scale(r.scale) * 100n);
+  const r = exact(rate);
+  return rounded(base * r.units, scale(r.scale) * 100n);
 };
 
 const invoice: fc.Arbitrary<Invoice> = regime.chain((tax) =>
@@ -145,14 +151,10 @@ const invoice: fc.Arbitrary<Invoice> = regime.chain((tax) =>
         bases.set(key(own), group);
       };
       const lines = of.lines.map((line, i) => {
-        const [q, p, b] = [line.quantity, line.price, line.basis ?? "1"].map(digits) as [
-          ReturnType<typeof digits>,
-          ReturnType<typeof digits>,
-          ReturnType<typeof digits>,
-        ];
+        const [q, p, b] = [exact(line.quantity), exact(line.price), exact(line.basis ?? "1")];
         const gross = rounded(
-          100n * q.digits * p.digits * scale(b.scale),
-          scale(q.scale + p.scale) * b.digits,
+          100n * q.units * p.units * scale(b.scale),
+          scale(q.scale + p.scale) * b.units,
         );
         const net = gross + line.adjustments.reduce((sum, a) => sum + signed(a), 0n);
         count(line.tax, net);
@@ -259,18 +261,30 @@ const mistake = fc.constantFrom<(i: Invoice) => void>(
   (i) => {
     i.totals.payableAmount = i.totals.grossTotal;
   },
+  (i) => {
+    i.totals.roundingAmount = "0.01";
+  },
+  (i) => {
+    if (i.accountingTax !== undefined) i.accountingTax.currency = i.currency;
+  },
+  (i) => {
+    const line = i.lines[0];
+    line.lineAmount = amount(cents(line.lineAmount, "") + 1n);
+  },
+  (i) => {
+    i.lines[0].unitPrice.basisQuantity = "100";
+  },
 );
 
 for (const syntax of ["ubl", "cii"]) mkdirSync(join(folder, syntax), { recursive: true });
-const wanted = Number(count);
-let written = 0;
+const written = { ubl: 0, cii: 0 };
 let refused = 0;
 // Most are accepted: a run that refuses nearly all of them would try nothing.
 for (const [made, change] of fc.sample(fc.tuple(invoice, mistake), {
   seed: Number(seed),
   numRuns: wanted * 6,
 })) {
-  if (written === wanted) break;
+  if (written.ubl === wanted) break;
   change(made);
   const problems = new Problems();
   checkEn16931(made, problems);
@@ -278,11 +292,17 @@ for (const [made, change] of fc.sample(fc.tuple(invoice, mistake), {
     refused++;
     continue;
   }
-  written++;
-  const name = `random-${String(written).padStart(4, "0")}.xml`;
+  const name = `random-${String(++written.ubl).padStart(4, "0")}.xml`;
   writeFileSync(join(folder, "ubl", name), toUbl(made));
+  // A credit note that corrects two invoices has no place in CII.
   checkCii(made, problems);
-  if (problems.count === 0) writeFileSync(join(folder, "cii", name), toCii(made));
+  if (problems.count > 0) continue;
+  written.cii++;
+  writeFileSync(join(folder, "cii", name), toCii(made));
 }
-if (written < wanted) throw new Error(`only ${written} random invoices were accepted`);
-process.stdout.write(`${written} random invoices written (${refused} refused by the checks)\n`);
+if (written.ubl < wanted) throw new Error(`only ${written.ubl} random invoices were accepted`);
+// How many reports check-reports.ts must find.
+writeFileSync(join(folder, "random.json"), JSON.stringify(written));
+process.stdout.write(
+  `${written.ubl} random invoices written in UBL and ${written.cii} in CII (${refused} refused by the checks)\n`,
+);

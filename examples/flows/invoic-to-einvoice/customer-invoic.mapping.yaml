@@ -47,20 +47,32 @@ fields:
   documentType:
     expression: >-
       ($others := SG2.NAD[$not(e1 in ["SU", "BY", "IV", "DP"])].e1;
+      $taxes := [SG15.SG21.TAX, SG25.SG33.TAX, SG50.TAX];
       $exists($others)
         ? $error("the invoice names parties this mapping does not read: " & $join($others, ", "))
+        : $exists($taxes[$not(e1 = "7" and e2.c1 = "VAT")])
+        ? $error("the invoice has a tax that is not VAT, which this mapping does not read")
+        : $exists(SG25[$count(SG33) > 1]) or $exists(SG15[$count(SG21) > 1])
+        ? $error("a line, a discount or a charge has several taxes, and an electronic invoice has one for each")
+        : $exists(FTX[e3])
+        ? $error("the invoice has a text given by a code (FTX C107), which this mapping does not read")
         : "invoice")
     note: >-
-      The mapping reads the supplier, the buyer, the invoicee and the delivery party. Another one,
-      such as a payee, changes what the invoice says: it is refused, not left out.
+      What this mapping does not read and would change what the invoice says is refused, not left out:
+      a party that is not the supplier, the buyer, the invoicee or the delivery party, such as a
+      payee; a tax that is not VAT; a second tax; a coded text.
   schemaVersion:
     expression: "1"
   invoiceKind:
     expression: >-
-      $lookup($lookups.invoiceKinds, BGM.e1.c1) ?? $error("unknown document type " & BGM.e1.c1)
+      $exists(BGM.e3) and BGM.e3 != "9"
+        ? $error("the message is not an original (BGM function " & BGM.e3 & "): a cancellation or a copy is not a new invoice")
+        : $lookup($lookups.invoiceKinds, BGM.e1.c1) ?? $error("unknown document type " & BGM.e1.c1)
     specRef:
       source: UN/EDIFACT D.96A
-      location: Data element 1001, document name code (380 commercial invoice, 381 credit note)
+      location: >-
+        Data elements 1001, document name code (380 commercial invoice, 381 credit note), and 1225,
+        message function (9 original)
   documentNumber:
     expression: BGM.e2
   issueDate:
@@ -72,7 +84,14 @@ fields:
       ($d := DTM[e1.c1 = "35"].e1.c2;
       $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
   currency:
-    expression: 'SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency")'
+    expression: >-
+      ($currency := SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency");
+      $amounts := [SG15.SG19.MOA, SG25.SG26.MOA, SG25.SG38.SG41.MOA, SG48.MOA[e1.c1 != "176"], SG50.MOA].e1;
+      $others := $distinct($amounts[c3 and c3 != $currency].c3);
+      $exists($others)
+        ? $error("the invoice is in " & $currency & " and has amounts in " & $join($others, ", "))
+        : $currency)
+    note: Only the total VAT (MOA 176) may be given in a second currency, below.
   accountingTax:
     expression: >-
       ($currency := SG7.CUX.e1[c1 = "2"].c2;
@@ -83,9 +102,12 @@ fields:
       the invoice: the second time with that currency.
   notes:
     expression: >-
-      ($notes := [FTX[e1 != "TXD"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")];
+      ($exempt := $exists(SG50[TAX and $not(TAX.e6 in ["S", "Z"])]);
+      $notes := [FTX[e1 and $not($exempt and e1 = "TXD")].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")];
       $count($notes) > 0 ? $notes)
-    note: Every text of the message but the reason of an exemption (TXD), which goes with its tax.
+    note: >-
+      Every text of the message. That of the tax (TXD) is the reason of the exemption when there is
+      one, and goes with its tax.
   parties:
     fields:
       supplier:
@@ -185,7 +207,7 @@ fields:
           basisQuantity:
             expression: >-
               ($price := SG28.PRI.e1[c1 = "AAB"] ?? SG28.PRI.e1[c1 = "AAA"];
-              $price.c6 and $price.c6 != QTY.e1[c1 = "47"].c3
+              $exists($price.c6) and $not($price.c6 = QTY.e1[c1 = "47"].c3)
                 ? $error("line " & LIN.e1 & " has its price per " & $price.c6 & ", which is not the unit of its quantity")
                 : $price.c5)
       adjustments:
@@ -195,7 +217,7 @@ fields:
             expression: >-
               $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
           amount: { expression: 'SG41.MOA.e1[c1 = "8"].c2 ?? $error("a discount or charge has no amount (MOA 8)")' }
-          reason: { expression: ALC.e5.c4 }
+          reason: { expression: ALC.e5.c4 ?? ALC.e5.c1 }
       lineAmount:
         expression: >-
           SG26.MOA.e1[c1 = "203"].c2 ?? $error("line " & LIN.e1 & " has no amount (MOA 203)")
@@ -214,7 +236,9 @@ fields:
         expression: >-
           $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
       amount: { expression: 'SG19.MOA.e1[c1 = "8"].c2 ?? $error("a discount or charge has no amount (MOA 8)")' }
-      reason: { expression: ALC.e5.c4 }
+      reason:
+        expression: ALC.e5.c4 ?? ALC.e5.c1
+        note: In words, or else the code of the service (7161), so that it is not lost.
       tax:
         fields:
           category:

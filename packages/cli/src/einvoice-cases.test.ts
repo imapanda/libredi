@@ -129,7 +129,11 @@ function factsOfUbl(xml: string): Facts {
       prepaid: one(total, "cbc:PrepaidAmount"),
       due: one(total, "cbc:PayableAmount"),
     })}`,
-    notes: all(header, "cbc:Note") as string[],
+    // Before the currency: the payment terms, which are a note too, come after it.
+    notes: all(
+      header.slice(0, header.indexOf("<cbc:DocumentCurrencyCode")),
+      "cbc:Note",
+    ) as string[],
     corrects: blocks(header, "cac:BillingReference").map(
       (reference) => `${one(reference, "cbc:ID")} of ${one(reference, "cbc:IssueDate")}`,
     ),
@@ -354,6 +358,74 @@ describe("the cases of invoic-to-einvoice", () => {
     await expect(
       convert(changed("prices-with-a-basis", [":::1000:PCE", ":::1000:KGM"])),
     ).rejects.toThrow(/line 1 has its price per KGM, which is not the unit of its quantity/);
+  });
+
+  it("refuses a price per a unit when the quantity has none", async () => {
+    await expect(
+      convert(changed("prices-with-a-basis", ["QTY+47:2500:PCE'", "QTY+47:2500'"])),
+    ).rejects.toThrow(/line 1 has its price per PCE, which is not the unit of its quantity/);
+  });
+
+  // What the mapping would misread, or leave out, without a word.
+  it.each([
+    [
+      "a cancellation",
+      "INV-2030-0303+9'",
+      "INV-2030-0303+1'",
+      /not an original \(BGM function 1\)/,
+    ],
+    ["a copy", "INV-2030-0303+9'", "INV-2030-0303+7'", /not an original \(BGM function 7\)/],
+    [
+      "a total in another currency",
+      "MOA+9:70.38'",
+      "MOA+9:70.38:GBP'",
+      /is in EUR and has amounts in GBP/,
+    ],
+    ["a line in another currency", "MOA+203:25.00'", "MOA+203:25.00:GBP'", /has amounts in GBP/],
+    [
+      "a tax that is not VAT",
+      "TAX+7+VAT+++:::5.5+S'",
+      "TAX+7+ENV+++:::5.5+S'",
+      /a tax that is not VAT/,
+    ],
+    ["a duty", "TAX+7+VAT+++:::5.5+S'", "TAX+5+VAT+++:::5.5+S'", /a tax that is not VAT/],
+  ])("refuses %s", async (_what, from, to, message) => {
+    await expect(convert(changed("partly-prepaid", [from, to]))).rejects.toThrow(message);
+  });
+
+  /** A case with more segments after one of its own, and the count of its segments. */
+  const withMore = (name: string, after: string, ...segments: string[]) =>
+    changed(name, [after, [after, ...segments].join("\n")]).replace(
+      /UNT\+(\d+)\+/,
+      (_, count) => `UNT+${Number(count) + segments.length}+`,
+    );
+
+  it("refuses a line, and a discount, with two taxes", async () => {
+    const tax = "TAX+7+VAT+++:::10+S'";
+    for (const after of [
+      "PRI+AAB:1.15'\nTAX+7+VAT+++:::5.5+S'",
+      "ALC+A++++:::LOYALTY'\nMOA+8:12.50'\nTAX+7+VAT+++:::5.5+S'",
+    ]) {
+      await expect(convert(withMore("discounts-and-charges", after, tax))).rejects.toThrow(
+        /a line, a discount or a charge has several taxes/,
+      );
+    }
+  });
+
+  it("refuses a text given by a code, and writes that of the tax when nothing is exempt", async () => {
+    const date = "DTM+13:20301124:102'";
+    await expect(
+      convert(withMore("partly-prepaid", date, "FTX+AAI++001+SAMPLE TEXT'")),
+    ).rejects.toThrow(/a text given by a code \(FTX C107\)/);
+    const xml = await convert(withMore("partly-prepaid", date, "FTX+TXD+++SAMPLE TAX NOTE'"));
+    expect(factsOfUbl(xml).notes).toEqual(["SAMPLE TAX NOTE", ...ADDED_NOTES]);
+  });
+
+  it("gives the code of a charge that has no words", async () => {
+    const xml = await convert(
+      changed("discounts-and-charges", ["ALC+C++++:::TRANSPORT'", "ALC+C++++FC'"]),
+    );
+    expect(factsOfUbl(xml).adjustments).toContain("+18.00 FC, S 20");
   });
 
   it("refuses a line amount that its quantity and price do not give", async () => {

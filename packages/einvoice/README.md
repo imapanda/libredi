@@ -95,10 +95,10 @@ another one.
 | Code | When | Rule |
 | --- | --- | --- |
 | `NOT_AN_INVOICE` | The document is not a canonical invoice: the first place where it breaks the schema; or the message holds none | |
-| `AMOUNT_PRECISION` | An amount with more than two decimals | BR-DEC |
+| `AMOUNT_PRECISION` | An amount with more than two decimals, or a number that is not one | BR-DEC |
 | `TOTALS_MISMATCH` | The net total is not the lines minus the discounts plus the charges; the tax subtotals do not add up to the tax; the gross total is not net plus tax; the amount due is not gross minus prepaid, plus the rounding. A tax subtotal is not the sum of its lines, discounts and charges; its tax is a unit of the currency or more away from the base times the rate, or not zero in a category without tax; a category or a rate has no subtotal, or two | BR-CO-13 to 16, BR-S-08, BR-S-09 and those of the other categories |
-| `LINE_AMOUNT_MISMATCH` | The quantity times the price, with the discounts and charges of the line, does not give its amount. The standard says how the amount of a line is made, and no rule of the artefacts checks it: refusing it is a choice of this package, because such a line most often has a price for a hundred that does not say so, or a discount that its price already counts. A price may have been rounded to the decimals it shows (to the cent when it shows fewer), and the amount may be a cent away from what such a price gives | |
-| `ACCOUNTING_CURRENCY` | The VAT is given a second time, in the same currency as the invoice | BR-CO-15 |
+| `LINE_AMOUNT_MISMATCH` | The quantity times the price, with the discounts and charges of the line, does not give its amount. The standard says how the amount of a line is made, and no rule of the artefacts checks it: refusing it is a choice of this package, because such a line most often has a price for a hundred that does not say so, or a discount that its price already counts. A price is taken as rounded to the decimals it shows, two at least, and the amount may be a cent away from what such a price gives: the room grows with the quantity, and a cent lost on a line is not found. A price for a quantity of zero is refused too | |
+| `ACCOUNTING_CURRENCY` | The VAT is given a second time, in the same currency as the invoice: the official rules then find two taxes to add to the net total | BR-CO-15 |
 | `MISSING_NAME`, `MISSING_COUNTRY` | The seller or the buyer has no name or no country, or a delivery address no country | BR-06, 07, 09, 11, 57 |
 | `MISSING_SELLER_ID` | The seller has no GLN, SIREN, SIRET or VAT number | BR-CO-26 |
 | `MISSING_VAT_ID` | The seller has no VAT number on an invoice that is subject to VAT; the buyer has none for an intra-Community supply, nor any company number for a reverse charge | BR-S-02, BR-IC-02, BR-AE-02 and those of the other categories |
@@ -223,11 +223,12 @@ The jars, the zips of the artefacts and the XML Schemas are downloaded on the fi
 `${XDG_CACHE_HOME:-~/.cache}/libredi/en16931`, outside the repository, and checked against the
 SHA-256 pinned in the script; the invoices and the reports go to a temporary folder that the script
 removes. To start again from nothing, delete the cache folder, and `docker image rm` the JDK image
-(about 550 MB) when the disk is short. All 26 files are valid against their schemas, and pass the
-rules with no error and no warning (54 to 149 rules fire per file).
+(about 550 MB) when the disk is short. The 52 files and the random ones are valid against
+their schemas, and pass the rules with no error and no warning.
 
-The random invoices (`scripts/write-random.ts`) are there to find what the checks above miss: half of
-them have a mistake, those the checks refuse are left out, and the artefacts must accept the others.
+The random invoices (`scripts/write-random.ts`) are there to find what the checks above miss: most of
+them are given a mistake, those the checks refuse are left out, and the artefacts must accept the
+others.
 The seed is fixed, so a run always tries the same ones; for more:
 
 ```bash

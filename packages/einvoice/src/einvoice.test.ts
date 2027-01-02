@@ -301,6 +301,8 @@ describe("the amount of a line against its quantity and its price", () => {
     ["for a price of a thousand", "2500", "13.4275", "1000", "33.57"],
     ["for a price of a third of a unit", "1", "1.00", "3", "0.33"],
     ["with a price shown with fewer decimals than it has", "1000", "0.46", undefined, "456.70"],
+    ["as far as a price rounded to the cent lets it", "2500", "12", undefined, "29987.50"],
+    ["with a price without the zero at its end", "1000", "1.5", undefined, "1504.00"],
     ["for a return", "-3", "12.00", undefined, "-36.00"],
     ["for nothing", "0", "12.00", undefined, "0.00"],
     ["for a free item", "5", "0", undefined, "0.00"],
@@ -311,6 +313,8 @@ describe("the amount of a line against its quantity and its price", () => {
   it.each([
     ["of a price for a hundred that does not say so", "200", "15.00", undefined, "30.00"],
     ["of another price", "1000", "0.46", undefined, "470.00"],
+    ["beyond what a price rounded to the cent lets it", "2500", "12", undefined, "29987.48"],
+    ["a tenth of the price away", "1000", "1.5", undefined, "1540.00"],
     ["with the wrong sign", "-3", "12.00", undefined, "36.00"],
     ["for nothing", "0", "12.00", undefined, "12.00"],
   ])("is refused when it is %s", (_how, quantity, price, basis, lineAmount) => {
@@ -329,6 +333,19 @@ describe("the amount of a line against its quantity and its price", () => {
 
   it("is not looked for with a price for nothing", () => {
     expect(said("12", "1.15", "0.0", "13.80")).toEqual(["lines[0].unitPrice.basisQuantity"]);
+  });
+
+  it("is not looked for with a quantity or a price that is no number, which is said", () => {
+    const invoice = clone();
+    Object.assign(invoice.lines[0], {
+      quantity: { value: "1e3" },
+      unitPrice: { amount: "1.2.3", basisQuantity: "" },
+    });
+    expect(problemsOf(invoice).map(({ code, path }) => `${code} ${path}`)).toEqual([
+      "AMOUNT_PRECISION lines[0].quantity.value",
+      "AMOUNT_PRECISION lines[0].unitPrice.amount",
+      "AMOUNT_PRECISION lines[0].unitPrice.basisQuantity",
+    ]);
   });
 
   it("agrees for any quantity and price, whatever the price was rounded to (property)", () => {
