@@ -3,6 +3,7 @@ import { getEventListeners } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { canonicalSide } from "@libredi/contracts/canonical-check";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { loadCsvFormat } from "@libredi/erp-formats";
 import type { Mapping } from "@libredi/mapping";
@@ -118,7 +119,7 @@ it(
           input: { sha256: string };
         };
         maps.runMapping(asked, input.sha256).then(
-          (sha256) => json(response, 200, { output: { sha256 } }),
+          (sha256) => json(response, 200, { output: { sha256 }, canonical: canonicalSide(asked) }),
           () => json(response, 500, { detail: "the mapping failed" }),
         );
       });

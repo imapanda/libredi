@@ -85,6 +85,36 @@ describe("a call of the api that fails", () => {
     expect(textOf(apiFailure(answered(429), { acted: true }))).toContain("nothing was done");
   });
 
+  it("says when to call again, and that nothing was done, when the api says so", () => {
+    const refused = (status: number, code?: string, retryAfterSeconds?: number) =>
+      new ApiError(
+        "x",
+        status,
+        { type: "about:blank", title: "No", status, ...(code === undefined ? {} : { code }) },
+        undefined,
+        undefined,
+        { retryAfterSeconds },
+      );
+    const said = (error: ApiError, acted = false) => textOf(apiFailure(error, { acted }));
+    expect(said(refused(503, "OVERLOADED", 3), true)).toBe(
+      "Error UNAVAILABLE: The API is busy: nothing was done. Next: Try again in 3 seconds.",
+    );
+    expect(said(refused(429, "RATE_LIMITED", 42), true)).toContain("Next: Wait 42 seconds");
+    expect(said(refused(503, "DATABASE_UNAVAILABLE", 9))).toBe(
+      "Error UNAVAILABLE: The API answered 503: not now. Next: Try again in 9 seconds.",
+    );
+    expect(said(refused(501))).not.toContain("Try again");
+    // Not called at all: the circuit breaker is open.
+    const open = new ApiError("x", 0, undefined, undefined, undefined, {
+      noAnswer: "refused",
+      attempts: 0,
+      retryAfterSeconds: 5,
+    });
+    expect(said(open, true)).toBe(
+      "Error UNAVAILABLE: The API cannot be reached. Next: Try again in 5 seconds.",
+    );
+  });
+
   it("tells the log of a fault of this server, and the assistant that there was one", () => {
     const faults: unknown[] = [];
     const bug = new TypeError("a bug");

@@ -1,0 +1,3 @@
+#!/bin/sh
+# station-received: one JSON line per file received and stored in the inbox.
+exec java -Xmx64m -cp "${STATION_CLASSES:-/opt/station}:${MENDELSON_HOME:-/opt/mendelson}/jlib/db/hsqldb.jar" Station received

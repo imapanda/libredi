@@ -139,6 +139,24 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
+  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate, one
+  whose totals are not those of its lines
+  ([rules between fields](../contracts/canonical/README.md#rules-between-fields)), or a date the ERP
+  writes `25/10/2030`. A mapping that gives such documents today stops working on them
+  after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
+  runs the last messages of the instance through their mappings again and lists those this version
+  would refuse. Correct the mappings it names, promote them, and run it until it passes. There is
+  no setting to keep the former behaviour. A flow whose mappings do not meet on one canonical
+  document (each `flow.direction` and `flow.canonical` in its place, as `libredi flow import`
+  requires) now fails its messages with `FLOW_NOT_CONFIGURED`; the recheck finds those too.
+  In a rolling upgrade, upgrade the translator before the worker: the new worker takes no canonical
+  document from a translator that does not check it, and tries again until it meets one that does.
+- **Flows copied from `examples/flows`** (#692): the examples of 1.0.0-rc.1 dropped without a word what
+  they do not read: a cancelled order was booked as a new one, a price for a hundred as the price of
+  one, a discount on a supplier's invoice was lost. They now carry it or refuse the file. A copy of
+  yours keeps its former behaviour: compare its mappings with the new ones, and take the checks you
+  need.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
@@ -314,8 +332,11 @@ the folder of the stack:
    `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
    fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
    the new version, and run the check again. The versions that no flow runs any more are listed
-   apart, as warnings: only the replay of an old message runs them. A release that changes the
-   engine is best upgraded all at once, not one service at a time.
+   apart, as warnings: only the replay of an old message runs them. The command then runs the last
+   messages of each environment (50 in each state; `--messages` changes it) through what their flow
+   runs now, up to their canonical document, and lists those this version would refuse, and what it
+   could not check. A release that changes the engine is best upgraded all at once, not one service
+   at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
@@ -605,6 +626,23 @@ by a token made for it ([remote MCP server](mcp-remote.md#connect)), then revoke
 of an earlier version does not know the difference, and gives such a token all that its role allows:
 make the first once every replica of the api is upgraded, and revoke them before an earlier api is
 started on this database, which [rolling back](#rolling-back) never does.
+
+### AS2 endpoints (migration 0053)
+
+An endpoint of kind `as2` could be created before there was a gateway, and did nothing. Now:
+
+- **The migration stops when two of them in use have the same two identifiers** (`as2From`,
+  `as2To`), either way round, in one environment or in two: a message says nothing else of whom it
+  is for. `scripts/check-upgrade.sh` names them before you start: disable all but one of each, or
+  give them other identifiers. A migration that stopped has changed nothing, and is run again with
+  the upgrade. It also stops when it cannot have the lock of `api.endpoints` or `api.output_files`
+  within 5 seconds.
+- **The api checks their settings** when they are written. One from before with settings the gateway
+  cannot use stays as it is and stays out of the gateway's configuration, and the alert
+  `LibrediAs2EndpointNotReady` says so once [AS2 is on](as2-gateway.md).
+- **Switch AS2 on after the upgrade, not during it**: a worker of the earlier version refuses the
+  result of a delivery that holds a receipt. Without AS2, nothing changes and the order of the
+  services does not matter.
 
 ### PostgreSQL itself
 

@@ -1,3 +1,4 @@
+import { testCertificate } from "@libredi/api/testing";
 import { createApiClient } from "@libredi/api-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promote } from "../onboarding.ts";
@@ -158,6 +159,34 @@ describe("partners and endpoints", () => {
       // Its name changes, whatever its settings say.
       await ok(admin, "update_endpoint", { id, enabled: true });
     }
+  });
+
+  it("lists the certificates of AS2, to read and no more", async () => {
+    const api = createApiClient({
+      baseUrl: instance.api.base,
+      token: await instance.api.token("admin"),
+    });
+    const day = 86_400_000;
+    const { certificate } = testCertificate({
+      name: "ACME TEST ONLY",
+      from: new Date(Date.now() - day),
+      to: new Date(Date.now() + 10.5 * day),
+    });
+    for (const as2Id of ["ACME", "OTHER"]) {
+      await api.addAs2Certificate({
+        params: { environment: "test" },
+        body: { as2Id, certificate },
+      });
+    }
+    const all = await ok(operator, "list_as2_certificates", { environment: "test" });
+    expect(dataOf(all)).toHaveLength(2);
+    const wanted = { environment: "test", as2Id: "ACME" };
+    const listed = await ok(operator, "list_as2_certificates", wanted);
+    expect(dataOf(listed)).toMatchObject([
+      { as2Id: "ACME", ours: false, state: "current", daysLeft: 10 },
+    ]);
+    expect(listed).toContain("ACME TEST ONLY");
+    expect(listed).not.toContain("BEGIN CERTIFICATE");
   });
 
   it("creates, reads, changes and tests an endpoint, never a secret", async () => {
@@ -671,14 +700,14 @@ describe("alerts, usage and the audit log", () => {
     instance.api.incident(messageId(2));
     const first = await ok(operator, "list_incidents", { environment: "test", limit: 1 });
     expect(first).toMatch(
-      /^1 incidents in test, oldest first\. There are more: call again with start 1;/,
+      /^1 incidents in test, the oldest of each kind first\. There are more: call again with start 1;/,
     );
     const next = { environment: "test", limit: 1, start: 1 };
-    // As far as the api lists them: 500, from the oldest.
+    // As far as the api lists them: 500.
     const last = { environment: "test", start: 499, limit: 100 };
     expect(await ok(operator, "list_incidents", last)).toMatch(/^0 incidents in test/);
     expect(await ok(operator, "list_incidents", next)).toMatch(
-      /^1 incidents in test, oldest first\.\n/,
+      /^1 incidents in test, the oldest of each kind first\.\n/,
     );
     const note = "Checking the partner's guide.";
     expect(await ok(operator, "acknowledge_incident", { incident, note })).toMatch(
@@ -693,6 +722,28 @@ describe("alerts, usage and the audit log", () => {
     expect(
       await refused(operator, "acknowledge_incident", { incident: unknown, dry_run: true }),
     ).toContain("there is no such incident in test now");
+  });
+
+  it("gives every incident once over the pages, and the one that failed on the first (#698)", async () => {
+    const own = await startInstance();
+    try {
+      const reader = await own.connect(await own.api.token("viewer"));
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+      const stuck = Array.from({ length: 24 }, (_, n) =>
+        own.api.incident(messageId(n), { state: "parsed", since: ago(1_000 - n) }),
+      );
+      const failed = own.api.incident(messageId(90), { since: ago(1) });
+      const pages: string[][] = [];
+      for (let start = 0; start < 25; start += 10) {
+        const page = await ok(reader, "list_incidents", { environment: "test", start, limit: 10 });
+        pages.push((dataOf(page) as { incident: string }[]).map(({ incident }) => incident));
+      }
+      expect(pages.map((page) => page.length)).toEqual([10, 10, 5]);
+      expect(pages[0]?.slice(0, 3)).toEqual([stuck[0], failed, stuck[1]]);
+      expect(pages.flat().sort()).toEqual([...stuck, failed].sort());
+    } finally {
+      await own.close();
+    }
   });
 
   it("saves the alert settings whole, and sends a test alert once", async () => {

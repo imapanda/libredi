@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@libredi/archive": "workspace:*",
+    "@libredi/contracts": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "zod": "catalog:"

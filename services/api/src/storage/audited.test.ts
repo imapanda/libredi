@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { testCertificate } from "../configuration/test-certificate.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
 
 /*
@@ -45,7 +46,20 @@ const MAPPING = {
 
 describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () => {
   let api: TestApi;
-  const ids = { partner: "", endpoint: "", mapping: "", flow: "", token: "", specification: "" };
+  const ids = {
+    partner: "",
+    endpoint: "",
+    mapping: "",
+    flow: "",
+    token: "",
+    specification: "",
+    certificate: "",
+    nextCertificate: "",
+  };
+  const certificate = (serial: number) => ({
+    as2Id: "SAMPLE",
+    certificate: testCertificate({ serial }).certificate,
+  });
   const made = async (path: string, body: object): Promise<string> => {
     const answer = await api.call("POST", path, body);
     expect(answer.status, `${path}: ${JSON.stringify(answer.body)}`).toBe(201);
@@ -99,6 +113,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
       kind: "sample",
       content: "UNB",
     });
+    ids.certificate = await made(`${t}/as2-certificates`, certificate(1));
+    ids.nextCertificate = await made(`${t}/as2-certificates`, certificate(2));
     await api.call("PUT", `${t}/endpoints/${ids.endpoint}/secrets/password`, { value: "Fict1" });
     await api.call("PUT", `${t}/alert-settings`, alerts("first@example.com"));
   });
@@ -127,6 +143,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
             "alert_tests",
             "alert_acknowledgements",
             "specifications",
+            "as2_certificates",
           ].map(
             async (table) =>
               (await api.owner.query(`SELECT to_jsonb(x) AS row FROM api.${table} x ORDER BY 1`))
@@ -171,6 +188,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a change of the configuration", () =>
         ["DELETE", `/tokens/${ids.token}`],
         ["POST", `${t}/specifications`, { name: "unrecorded", kind: "sample", content: "UNB" }],
         ["DELETE", `${t}/specifications/${ids.specification}`],
+        ["POST", `${t}/as2-certificates`, { ...certificate(3), as2Id: "UNRECORDED" }],
+        ["POST", `${t}/as2-certificates/${ids.nextCertificate}/promotion`],
+        ["DELETE", `${t}/as2-certificates/${ids.nextCertificate}`],
       ];
       for (const [method, path, body] of changes) {
         const answer = await api.call(method, path, body);

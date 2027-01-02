@@ -494,7 +494,7 @@ export const en = {
   "alerts.waiting.error": "What waits for a person could not be loaded.",
   "alerts.waiting.empty": "Nothing waits for a person.",
   "alerts.waiting.truncated":
-    "Only the oldest are listed: there are more. Deal with these first, or look in Messages.",
+    "Only the oldest of each kind are listed: there are more. Deal with these first, or look in Messages.",
   "alerts.waiting.caption": "Incidents of the {environment} environment",
   "alerts.waiting.column.kind": "Kind",
   "alerts.waiting.column.message": "Message",
@@ -561,6 +561,9 @@ export const en = {
   "audit.action.endpoint.test": "Endpoint connection tested",
   "audit.action.endpoint-secret.set": "Endpoint secret stored",
   "audit.action.endpoint-secret.delete": "Endpoint secret removed",
+  "audit.action.certificate.add": "AS2 certificate added",
+  "audit.action.certificate.promote": "AS2 certificate made current",
+  "audit.action.certificate.delete": "AS2 certificate removed",
   "audit.action.mapping.create": "Mapping created",
   "audit.action.mapping.run": "Mapping run on an input (test)",
   "audit.action.sample.validate": "Sample file validated (test)",
