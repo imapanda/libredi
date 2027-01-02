@@ -14,6 +14,7 @@ export {
 } from "./logins.ts";
 export {
   MIGRATION_LOCK,
+  MIGRATION_LOCK_TIMEOUT_MS,
   MIGRATIONS,
   type MigrateOptions,
   type MigrateResult,

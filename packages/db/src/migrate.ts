@@ -18,6 +18,13 @@ export const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.ur
 /** The advisory lock of the runner. Advisory locks are per database: each database has its own. */
 export const MIGRATION_LOCK = 4_726_190_352_001n;
 
+/**
+ * How long a statement of a migration waits for a lock, in milliseconds, unless the migration sets
+ * its own limit. Every query of a table waits behind a migration that waits for its strong lock:
+ * it gives up instead, and changes nothing.
+ */
+export const MIGRATION_LOCK_TIMEOUT_MS = 5_000;
+
 const FILE = /^([0-9]{4})_([a-z0-9_]+)\.sql$/;
 
 export interface Migration {
@@ -144,6 +151,7 @@ async function applyMissing(
       // superuser may always; an owner with CREATEROLE only, as managed servers give, is granted
       // that on the roles it creates when it asks for it.
       await client.query("SET LOCAL createrole_self_grant = 'set, inherit'");
+      await client.query(`SET LOCAL lock_timeout = ${MIGRATION_LOCK_TIMEOUT_MS}`);
       await client.query(migration.sql);
       // A migration may act as another role (SET LOCAL ROLE libredi_owner) or change a setting:
       // record it as the runner, and start the next one from the defaults. (A migration must not
