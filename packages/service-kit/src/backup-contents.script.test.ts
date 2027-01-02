@@ -84,7 +84,8 @@ function backup(name: string, args: string[]): { files: string[]; bytes: string 
   return { files, bytes: files.map((file) => readFileSync(join(out, file), "latin1")).join("\n") };
 }
 
-describe("what a backup leaves out", () => {
+// Each backup starts some fifty processes.
+describe("what a backup leaves out", { timeout: 30_000 }, () => {
   it("has the configuration, and neither .env nor the passwords and keys", () => {
     const { files, bytes } = backup("plain", ["--plaintext"]);
     expect(files).toContain("config.tar");
