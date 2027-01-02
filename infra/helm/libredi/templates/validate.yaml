@@ -29,14 +29,22 @@ workers because jobs wait is how one gets there.
 {{- $perApi := int (default 10 (index .Values.api.env "LIBREDI_API_DATABASE_CONNECTIONS")) -}}
 {{- /* 4 for the deliveries and the files set aside, 2 for the stored secrets, 1 for the leases. */ -}}
 {{- $perConnectors := add (int (default 4 $deliver.concurrency)) 7 -}}
-{{- $needed := add
-      (mul (include "libredi.peakReplicas" $worker | int) $perWorker)
-      (mul (include "libredi.peakReplicas" .Values.api | int) $perApi)
-      (mul (include "libredi.peakReplicas" .Values.connectors | int) $perConnectors)
+{{- $taken := dict
+      "worker" (mul (include "libredi.peakReplicas" $worker | int) $perWorker)
+      "api" (mul (include "libredi.peakReplicas" .Values.api | int) $perApi)
+      "connectors" (mul (include "libredi.peakReplicas" .Values.connectors | int) $perConnectors) -}}
+{{- $needed := add $taken.worker $taken.api $taken.connectors
       (ternary 5 0 .Values.sftpGateway.enabled)
       (ternary 1 0 .Values.worker.autoscaling.enabled)
       (ternary 1 0 .Values.connectors.autoscaling.enabled) -}}
 {{- $free := sub (int .Values.database.maxConnections) (int .Values.database.reservedConnections) -}}
 {{- if gt (int $needed) (int $free) -}}
 {{- fail (printf "at their most replicas, the services take %d connections and PostgreSQL has %d for them (database.maxConnections, less database.reservedConnections): fewer replicas, or raise max_connections of the server and database.maxConnections, see docs/kubernetes.md" (int $needed) (int $free)) -}}
+{{- end -}}
+{{- /* The migration job gives the login of each service three quarters of them (packages/db/src/logins.ts). */ -}}
+{{- $share := max 10 (div (mul $free 75) 100) -}}
+{{- range $name, $connections := $taken -}}
+{{- if gt (int $connections) (int $share) -}}
+{{- fail (printf "at its most replicas, the %s takes %d connections and its login may open %d, three quarters of those of PostgreSQL (database.maxConnections, less database.reservedConnections): fewer replicas, or raise max_connections of the server and database.maxConnections, see docs/kubernetes.md" $name (int $connections) (int $share)) -}}
+{{- end -}}
 {{- end -}}

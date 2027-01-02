@@ -951,6 +951,25 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     expect(refusal({ api: on, worker: on, translator: on, connectors: on })).toBe("accepted");
   });
 
+  it("refuses more replicas of a service than its login may open connections for", () => {
+    // The share that the migration job gives each login (packages/db/src/logins.ts).
+    const logins = readFileSync(join(root, "packages/db/src/logins.ts"), "utf8");
+    expect(logins).toContain("export const LOGIN_SHARE = 75;");
+    expect(logins).toContain("const FEWEST = 10;");
+    const workers = (maxReplicas: number) =>
+      refusal({
+        database: { maxConnections: 500 },
+        worker: { autoscaling: { enabled: true, maxReplicas } },
+      });
+    // (29 + 2) workers of 12 are the 372 of their login, and one more would still fit the 497.
+    expect(workers(29)).toBe("accepted");
+    expect(workers(30)).toMatch(/the worker takes 384 connections and its login may open 372/);
+    const api = { replicas: 8, env: { LIBREDI_API_DATABASE_CONNECTIONS: 38 } };
+    expect(refusal({ database: { maxConnections: 500 }, api })).toMatch(
+      /the api takes 380 connections and its login may open 372/,
+    );
+  });
+
   /** The seconds of preStop, of the whole stop, and that a new pod waits before the next one. */
   const timing = (component: string) => {
     const spec = ofKind(objects("minimal"), "Deployment").find(

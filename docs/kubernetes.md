@@ -242,8 +242,10 @@ Each replica holds connections to PostgreSQL ([how many](operations.md#connectio
 are added because jobs wait, until the server refuses the next one, would turn a slow hour into an
 outage. So the chart counts: every service at its most replicas, and two more each for an update
 under way, the pod that starts and the one that stops. Over `database.maxConnections` less
-`database.reservedConnections`, `helm` refuses the values and says both figures. Keep
-both true: a provider often reserves more than the 3 of PostgreSQL.
+`database.reservedConnections`, `helm` refuses the values and says both figures. It does the same for
+one service over three quarters of them, which is all that the migration job lets a login open. Keep
+both values true: a provider often reserves more than the 3 of PostgreSQL. The job sets these shares
+when it runs: after a change of `max_connections`, run `helm upgrade` again.
 
 ## Autoscaling
 

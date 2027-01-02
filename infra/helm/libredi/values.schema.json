@@ -244,6 +244,11 @@
               "LIBREDI_API_REQUEST_TIMEOUT_MS",
               "LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS",
               "LIBREDI_API_ROUTE_TIMEOUT_MS",
+              "LIBREDI_API_DOWNLOAD_TIMEOUT_MS",
+              "LIBREDI_API_INTAKE_AT_ONCE",
+              "LIBREDI_API_FILES_AT_ONCE",
+              "LIBREDI_API_REQUESTS_AT_ONCE",
+              "LIBREDI_API_MAX_WAIT_MS",
               "LIBREDI_API_DATABASE_CONNECTIONS",
               "LIBREDI_PARTNER_MAX_FILE_BYTES",
               "LIBREDI_PARTNER_FILES_PER_MINUTE",
@@ -529,7 +534,12 @@
           "type": "object",
           "description": "Settings that are not secret. A name that is not listed here is refused.",
           "propertyNames": {
-            "enum": ["LOG_LEVEL", "MCP_ALLOWED_ORIGINS"]
+            "enum": [
+              "LOG_LEVEL",
+              "MCP_ALLOWED_ORIGINS",
+              "LIBREDI_MCP_REQUESTS_AT_ONCE",
+              "LIBREDI_MCP_MAX_WAIT_MS"
+            ]
           },
           "additionalProperties": {
             "type": ["string", "number", "boolean"]
