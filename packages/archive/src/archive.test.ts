@@ -74,13 +74,13 @@ describe("the S3 archive", () => {
     const answers: unknown[] = [new Blob([bytes]).stream(), bytes];
     for (const Body of answers) {
       const client = bucketWith({
-        headObject: async () => ({ ContentLength: bytes.length }),
+        headObject: async () => ({ ContentLength: bytes.length }) as never,
         getObject: async () => ({ Body }) as never,
       });
       expect(await new S3Archive(client, { bucket: "b" }).get(sha256)).toEqual(bytes);
     }
     const getObject = async () => ({}) as never;
-    const headObject = async () => ({ ContentLength: 0 });
+    const headObject = async () => ({ ContentLength: 0 }) as never;
     const none = new S3Archive(bucketWith({ getObject, headObject }), { bucket: "b" });
     await expect(none.get(sha256)).rejects.toThrow("is damaged");
     // A store that says nothing of the size: an answer without an end may be one that was cut.
@@ -373,6 +373,22 @@ describe("the filesystem archive", () => {
     }
   });
 
+  it("is claimed where it is, not in the place of a volume that is not there", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      const root = join(parent, "volume");
+      const archive = await FilesystemArchive.open(root);
+      await expect(archive.claim("../objects")).rejects.toThrow(RangeError);
+      expect((await readdir(root)).sort()).toEqual(["objects", "tmp"]);
+      await rm(root, { recursive: true });
+      const id = "00000000-0000-4000-8000-000000000000";
+      await expect(archive.claim(id)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      expect(await readdir(parent)).toEqual([]);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it("opens an archive that is there without making anything in it", async () => {
     const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
     try {
@@ -383,6 +399,31 @@ describe("the filesystem archive", () => {
       const archive = await FilesystemArchive.existing(root);
       expect(await archive.get(sha256)).toEqual(new Uint8Array([1]));
       expect(await readdir(root)).toEqual(["objects"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("dates an object from the last time it was stored", async () => {
+    const root = await mkdtemp(join(tmpdir(), "libredi-archive-"));
+    try {
+      const archive = await FilesystemArchive.open(root);
+      const bytes = new TextEncoder().encode("the text of an alert");
+      const { sha256 } = await archive.put(bytes);
+      const age = async () => {
+        for await (const { storedAt } of archive.list()) return Date.now() - storedAt.getTime();
+        throw new Error("nothing in the archive");
+      };
+      async function* stream() {
+        yield bytes;
+      }
+      const old = new Date(Date.now() - 40 * 86_400_000);
+      for (const content of [bytes, stream()]) {
+        await utimes(archive.pathOf(sha256), old, old);
+        expect(await age()).toBeGreaterThan(39 * 86_400_000);
+        expect((await archive.put(content)).created).toBe(false);
+        expect(await age()).toBeLessThan(60_000);
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -134,9 +134,17 @@ func (f *Filesystem) publish(temp string, ref Ref) error {
 		return fmt.Errorf("publish: %w", err)
 	}
 	if !created {
-		// Already there: the same bytes, unless the stored copy is damaged or cannot be read, in
-		// which case the good copy just written replaces it.
-		if stored, err := f.hashFile(target); err != nil || stored != string(ref) {
+		// Already there: the same bytes, dated from now since they were stored again (the clean-up of
+		// files that nothing refers to goes by it). A stored copy that is damaged, cannot be read or
+		// went meanwhile is replaced by the good one just written.
+		stored, err := f.hashFile(target)
+		if err == nil && stored == string(ref) {
+			err = f.fs().Touch(target)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("date: %w", err)
+			}
+		}
+		if err != nil || stored != string(ref) {
 			if err := f.fs().Rename(temp, target); err != nil {
 				return fmt.Errorf("repair: %w", err)
 			}

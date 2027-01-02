@@ -10,6 +10,7 @@ import {
   rename,
   stat,
   unlink,
+  utimes,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -17,11 +18,13 @@ import {
   answering,
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
   damaged,
   isAddress,
+  isClaim,
   type ListableArchive,
   type ListedObject,
   type ListOptions,
@@ -46,6 +49,23 @@ const READ_CHUNK = 1024 * 1024;
  */
 const readLength = (left: number): number =>
   left >= 0 ? Math.min(READ_CHUNK, left + 1) : READ_CHUNK;
+
+/**
+ * Dates an object from now, since it was stored again: the clean-up of files that nothing refers to
+ * goes by it. False when the object went meanwhile. A file system without dates, or a file that an
+ * operator put there as another user, keeps the date it has: nothing that is referred to depends on
+ * it.
+ */
+async function renew(path: string): Promise<boolean> {
+  const now = new Date();
+  try {
+    await utimes(path, now, now);
+  } catch (error) {
+    if (isCode(error, "ENOENT")) return false;
+    if (!isCode(error, "EPERM", "EACCES", "EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS")) throw error;
+  }
+  return true;
+}
 
 /** The files whose size a listing asks for at the same time. */
 const STATS_AT_ONCE = 64;
@@ -138,6 +158,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
   readonly root: string;
   readonly #objects: string;
   readonly #tmp: string;
+  readonly #databases: string;
   /**
    * The folders of objects whose names this process has flushed to disk, by the 2 or 4 hexadecimal
    * characters they stand for (65,792 at most): each costs its flush once.
@@ -148,6 +169,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     this.root = root;
     this.#objects = join(root, "objects");
     this.#tmp = join(root, "tmp");
+    this.#databases = join(root, "databases");
   }
 
   /**
@@ -232,6 +254,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
     const path = this.pathOf(sha256);
     if ((await hashFile(path).catch(() => undefined)) !== sha256) return false;
     if (!this.#flushed.has(sha256.slice(0, 4))) await this.#prepareFolder(dirname(path), sha256);
+    if (!(await renew(path))) return false;
     await flushFolder(dirname(path)); // whoever wrote it may have stopped before this
     return true;
   }
@@ -250,7 +273,7 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
       // Already there: the bytes are the same unless the stored copy is damaged, or cannot be
       // read, in which case the good copy just written replaces it.
       const stored = await hashFile(target).catch(() => undefined);
-      if (stored !== sha256) await rename(temporary, target);
+      if (stored !== sha256 || !(await renew(target))) await rename(temporary, target);
     }
     // For an object that was there too: whoever wrote it may have stopped before this.
     await flushFolder(dirname(target));
@@ -351,6 +374,33 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
         if (answer instanceof ArchiveError && answer.code === "NOT_FOUND") return undefined;
         throw answer;
       }
+    });
+  }
+
+  async claim(database: string): Promise<string[]> {
+    const path = join(this.#databases, checkClaim(database));
+    return answering("leave the id of the database", null, async () => {
+      await stat(this.#objects); // not in the place of a volume that is not there
+      await mkdir(this.#databases, { recursive: true, mode: 0o750 });
+      const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+      // Its name says it all: nothing is written in it.
+      const file = await open(path, flags, 0o440).catch((error: unknown) => {
+        if (!isCode(error, "EEXIST")) throw error;
+      });
+      await file?.close();
+      await flushFolder(this.#databases);
+      await flushFolder(this.root);
+      return (await readdir(this.#databases)).filter(isClaim).sort();
+    });
+  }
+
+  async storedAt(sha256: Sha256): Promise<Date | undefined> {
+    const path = this.pathOf(sha256);
+    return answering("look for the object", sha256, async () => {
+      const found = await this.#listed(sha256);
+      if (found === "stray") throw damaged(sha256, "it is not a file");
+      if (found === undefined && !(await this.#isThere())) await lstat(path);
+      return found?.storedAt;
     });
   }
 

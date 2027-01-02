@@ -177,6 +177,13 @@ export class CrashDisk {
     if (!this.#folder(path).names.delete(this.#name(path))) throw errno("ENOENT", path);
   }
 
+  async utimes(path: string, _accessed: Date, modified: Date): Promise<void> {
+    this.#step(`utimes ${path}`, path);
+    const node = this.#find(path);
+    if (!(node instanceof FileNode)) throw errno("ENOENT", path);
+    node.mtimeMs = modified.getTime();
+  }
+
   /** There are no links here: `stat` and `lstat` are the same. */
   stat(path: string) {
     return this.lstat(path);

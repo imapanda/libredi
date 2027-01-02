@@ -68,7 +68,7 @@ export type Content = Uint8Array | AsyncIterable<Uint8Array>;
 export interface ListedObject {
   sha256: Sha256;
   size: number;
-  /** When its bytes were written. */
+  /** When its bytes were last given to the archive; in S3, when they first were. */
   storedAt: Date;
 }
 
@@ -113,13 +113,21 @@ export interface Archive {
   has(sha256: Sha256): Promise<boolean>;
 }
 
-/** An archive whose objects can be listed: for what goes through all of them, never for a job. */
+/** An archive whose objects can be listed: for what looks after all of them, never for a job. */
 export interface ListableArchive extends Archive {
   /**
    * Every object, by address, a few thousand at most in memory whatever their number. What is
    * stored or removed while the listing goes on may be in it or not.
    */
   list(options?: ListOptions): AsyncIterable<ListedObject>;
+  /** When an object was stored, as a listing says it; undefined when there is none. */
+  storedAt(sha256: Sha256): Promise<Date | undefined>;
+  /**
+   * Leaves the id of a database (a UUID) in the archive that holds its files, for good, and gives the
+   * ids there, in order. Who removes files has to be alone: two databases on one archive do not
+   * know each other's.
+   */
+  claim(database: string): Promise<string[]>;
 }
 
 /**
@@ -129,6 +137,16 @@ export interface ListableArchive extends Archive {
 export interface RemovableArchive extends Archive {
   /** Removes an object; false when there was none. */
   remove(sha256: Sha256): Promise<boolean>;
+}
+
+/** Whether a name is the id of a database that claims an archive. */
+export const isClaim = (name: string): boolean =>
+  /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name);
+
+/** Throws a RangeError unless `database` is the id of one, before it is part of a path. */
+export function checkClaim(database: string): string {
+  if (!isClaim(database)) throw new RangeError("the id of a database is a UUID, in lower case");
+  return database;
 }
 
 /** Whether a text is an address: 64 lowercase hexadecimal characters. */

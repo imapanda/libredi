@@ -4,11 +4,13 @@ import {
   answering,
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
   damaged,
   isAddress,
+  isClaim,
   type ListableArchive,
   type ListedObject,
   type ListOptions,
@@ -63,7 +65,7 @@ export interface S3Client {
   headObject(
     input: Target,
     options?: S3CallOptions,
-  ): Promise<{ ContentLength?: number | undefined }>;
+  ): Promise<{ ContentLength?: number | undefined; LastModified?: Date | undefined }>;
   /** For retention (`remove`), and for the temporary key of a large write. */
   deleteObject(input: Target, options?: S3CallOptions): Promise<unknown>;
   listObjectsV2(
@@ -621,6 +623,45 @@ export class S3Archive implements RemovableArchive, ListableArchive {
         );
         if (ContentLength === undefined) throw new Error("the store does not say its size");
         return { size: ContentLength };
+      } catch (error) {
+        if (isMissing(error)) return undefined;
+        throw error;
+      }
+    });
+  }
+
+  async claim(database: string): Promise<string[]> {
+    const target = {
+      Bucket: this.#bucket,
+      Key: `${this.#prefix}databases/${checkClaim(database)}`,
+    };
+    const request = { ...target, ...bodyFor(new TextEncoder().encode(database)) };
+    return answering("leave the id of the database", null, async () => {
+      try {
+        await this.#call((options) =>
+          this.#client.putObject({ ...request, IfNoneMatch: "*" }, options),
+        );
+      } catch (error) {
+        if (!isTaken(error)) throw error;
+      }
+      // One page, of a thousand: two are too many already.
+      const Prefix = `${this.#prefix}databases/`;
+      const { Contents } = await this.#call((options) =>
+        this.#client.listObjectsV2({ Bucket: this.#bucket, Prefix }, options),
+      );
+      const names = (Contents ?? []).map(({ Key }) => Key?.slice(Prefix.length) ?? "");
+      return names.filter(isClaim).sort();
+    });
+  }
+
+  async storedAt(sha256: Sha256): Promise<Date | undefined> {
+    return answering("look for the object", sha256, async () => {
+      try {
+        const { LastModified } = await this.#call((options) =>
+          this.#client.headObject(this.#target(sha256), options),
+        );
+        if (LastModified === undefined) throw new Error("the store does not say its date");
+        return LastModified;
       } catch (error) {
         if (isMissing(error)) return undefined;
         throw error;
