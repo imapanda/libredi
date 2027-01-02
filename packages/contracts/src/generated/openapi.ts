@@ -4633,7 +4633,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "receipt": {
             "description": "What the partner answered when its transport has receipts; null otherwise.",
-            "oneOf": [
+            "anyOf": [
               {
                 "$ref": "#/components/schemas/MessageReceipt"
               },

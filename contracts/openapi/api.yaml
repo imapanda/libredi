@@ -3029,7 +3029,7 @@ components:
           description: When the connectors said it was delivered.
         receipt:
           description: What the partner answered when its transport has receipts; null otherwise.
-          oneOf:
+          anyOf:
             - $ref: "#/components/schemas/MessageReceipt"
             - type: "null"
     MessageReceipt:

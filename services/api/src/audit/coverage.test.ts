@@ -5,8 +5,10 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { As2CertificateService, InMemoryAs2CertificateRepository } from "../configuration/as2.ts";
 import { EndpointSecretService } from "../configuration/secrets.ts";
 import { ConfigurationService } from "../configuration/service.ts";
+import { testCertificate } from "../configuration/test-certificate.ts";
 import { SpecificationService } from "../specifications/service.ts";
 import { AUDIT_ACTIONS, MemoryAuditLog } from "./log.ts";
 
@@ -118,6 +120,11 @@ describe("the audit log covers every write (#149)", () => {
       audit: log,
       configuration,
       endpointSecrets: new EndpointSecretService({ configuration, sealKey }),
+      as2Certificates: new As2CertificateService({
+        configuration,
+        repository: new InMemoryAs2CertificateRepository(),
+        sealKey,
+      }),
       specifications: new SpecificationService({ configuration }),
     });
     const recorded = new Set<string>();
@@ -169,6 +176,15 @@ describe("the audit log covers every write (#149)", () => {
     const secret = `/environments/test/endpoints/${remote.id}/secrets/password`;
     await call("setEndpointSecret", "PUT", secret, { value: "Fict1tious-p4ssword" });
     await call("deleteEndpointSecret", "DELETE", secret);
+    const certificates = "/environments/test/as2-certificates";
+    const input = (serial: number) => ({
+      as2Id: "ACME",
+      certificate: testCertificate({ serial }).certificate,
+    });
+    await call("addAs2Certificate", "POST", certificates, input(1));
+    const next = await call("addAs2Certificate", "POST", certificates, input(2));
+    await call("promoteAs2Certificate", "POST", `${certificates}/${next.id}/promotion`);
+    await call("deleteAs2Certificate", "DELETE", `${certificates}/${next.id}`);
     const mapping = await call("createMapping", "POST", "/mappings", { name: "orders" });
     await call("createMappingVersion", "POST", `/mappings/${mapping.id}/versions`, {
       document: MAPPING,
