@@ -110,10 +110,11 @@ type Tester struct {
 	// destination.
 	Opener    Opener
 	Endpoints map[string]Destination
-	// trusted is for settings that come from the configuration file, never from a request
-	// (CheckConfigured, which alone sets it): the files and variables they name are read as the
-	// transfers read them.
-	trusted bool
+	// configured are the files and folders that the endpoints of the configuration name, for a check of
+	// the configuration itself (CheckConfigured, which alone sets it). Such a check opens these,
+	// wherever they are, and no other; it reads the variables as the transfers do. Nil for the tests
+	// asked of the service, which the lists above hold.
+	configured []string
 	// Shadow is the shadow mode of the service (docs/pilot.md): a test reaches no server, and writes
 	// no file into a folder.
 	Shadow bool

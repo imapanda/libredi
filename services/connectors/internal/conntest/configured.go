@@ -102,7 +102,7 @@ func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(strin
 	ctx, cancel := context.WithTimeout(ctx, c.total)
 	defer cancel()
 	end, _ := ctx.Deadline()
-	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), Timeout: c.timeout, Shadow: c.shadow, trusted: true}
+	tester := &Tester{Getenv: getenv, Opener: opener, Endpoints: DestinationsFrom(cfg), Timeout: c.timeout, Shadow: c.shadow, configured: filesOf(cfg)}
 	var one sync.Mutex
 	report := func(name string, check Check) {
 		one.Lock()
@@ -135,6 +135,30 @@ func (c checker) run(ctx context.Context, cfg *service.Config, getenv func(strin
 		})
 	}
 	wg.Wait()
+}
+
+// filesOf are the files and folders of this machine that the endpoints of cfg name, as they name them.
+func filesOf(cfg *service.Config) []string {
+	files := []string{} // never nil, which would be a test asked of the service
+	for _, e := range cfg.Endpoints {
+		files = append(files, secret.FileNames(e)...)
+		if e.SFTP != nil {
+			files = append(files, e.SFTP.KnownHostsFile)
+		}
+		if e.FTP != nil {
+			files = append(files, e.FTP.CAFile)
+		}
+		if e.IMAP != nil {
+			files = append(files, e.IMAP.CAFile)
+		}
+		if e.SMTP != nil {
+			files = append(files, e.SMTP.CAFile)
+		}
+		if e.Folder != nil {
+			files = append(files, e.Folder.Dir)
+		}
+	}
+	return slices.DeleteFunc(files, func(file string) bool { return file == "" })
 }
 
 // endpoint tests one endpoint of the configuration, within the time of a test.

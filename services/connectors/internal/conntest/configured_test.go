@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,6 +170,34 @@ func TestTheConfiguredEndpointsAreCheckedWithTheirOwnSecrets(t *testing.T) {
 		if strings.Contains(c.Message+c.Next, password) || strings.Contains(c.Message, "127.0.0.1") {
 			t.Errorf("%s quotes a secret or an address: %q", name, c.Message)
 		}
+	}
+}
+
+// A check of the configuration opens the files that the configuration names, wherever they are, and no
+// other: the list stands where the allowed folders do for a test that is asked of the service.
+func TestACheckOfTheConfigurationReadsOnlyTheFilesItNames(t *testing.T) {
+	ref := func(name string) secret.Ref { return secret.Ref{File: "/srv/" + name} }
+	cfg := &service.Config{Endpoints: []service.Endpoint{
+		{SFTP: &remote.SFTPConfig{Password: ref("sftp"), PrivateKey: ref("key"), KnownHostsFile: "/srv/known-hosts"}},
+		{FTP: &remote.FTPConfig{Password: ref("ftp"), CAFile: "/srv/ftp-ca"}},
+		{IMAP: &email.IMAPConfig{Server: email.Server{Password: ref("imap"), CAFile: "/srv/imap-ca"}}},
+		{SMTP: &service.SMTPEndpoint{SMTPConfig: email.SMTPConfig{Server: email.Server{Password: ref("smtp"), CAFile: "/srv/smtp-ca"}}}},
+		{Folder: &dropfolder.Config{Dir: "/srv/in"}},
+	}}
+	tester := &Tester{configured: filesOf(cfg)}
+	for _, name := range []string{"sftp", "key", "known-hosts", "ftp", "ftp-ca", "imap", "imap-ca", "smtp", "smtp-ca", "in"} {
+		if got, err := tester.allowedPath("/srv/" + name); err != nil || got != "/srv/"+name {
+			t.Errorf("%s, which the configuration names: %q, %v", name, got, err)
+		}
+	}
+	for _, other := range []string{"/srv/other", "/srv/in/file", "/srv/in/../key", "/etc/passwd", ""} {
+		if got, err := tester.allowedPath(other); !errors.Is(err, errPath) {
+			t.Errorf("%q, which it does not name: %q, %v", other, got, err)
+		}
+	}
+	// A configuration that names none allows none.
+	if got, err := (&Tester{configured: filesOf(&service.Config{})}).allowedPath("/srv/in"); !errors.Is(err, errPath) {
+		t.Errorf("without a file in the configuration: %q, %v", got, err)
 	}
 }
 
