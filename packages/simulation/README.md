@@ -32,10 +32,12 @@ minutes: one is some tens of milliseconds for hours of simulated time.
   drawn from the seed and the name of the call (`worker-1 database COMMIT #14`), not from one
   stream of numbers. So a failing run can lose a fault or a file and stay close to what it was,
   which is how `src/shrink.ts` makes it small enough to read.
-- **The globals** `Date`, `setTimeout`, `Math.random`, `node:crypto`'s random bytes, and the sleeps
-  and compressions of Node.js are the run's (`src/core/globals.ts`), so the code under test needs no
-  change. Code that waits for something else of the machine (a file, a thread) makes two runs of one
-  seed differ, and the test that compares them fails: wrap it there.
+- **The globals** `Date`, `setTimeout`, `performance.now`, `AbortSignal.timeout`, `Math.random`,
+  `node:crypto`'s random bytes, and the sleeps and compressions of Node.js are the run's
+  (`src/core/globals.ts`), so the code under test needs no change. Code that waits for something
+  else of the machine (a file, a thread) makes two runs of one seed differ, and the test that
+  compares them fails: wrap it there. That module is loaded before the code under test, which takes
+  some functions of Node.js as it loads.
 
 ### What is real, and what is a model
 

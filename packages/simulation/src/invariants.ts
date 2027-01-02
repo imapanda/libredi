@@ -50,6 +50,8 @@ const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transactio
 const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
 const OF_LEASES = /^(JobTimeoutError|LeaseLostError)\b/;
+/** What the worker says of a translator that was too long with the documents of a job. */
+const OF_THE_TRANSLATOR = /^TimeoutError\b/;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
@@ -77,7 +79,8 @@ export class Invariants {
    */
   #atError(process: string, error: string): void {
     if (this.#simulation.injected(error)) return;
-    if ([OF_CONCURRENCY, OF_CONNECTIONS, OF_LEASES].some((known) => known.test(error))) return;
+    const known = [OF_CONCURRENCY, OF_CONNECTIONS, OF_LEASES, OF_THE_TRANSLATOR];
+    if (known.some((one) => one.test(error))) return;
     this.#violate("no-unexpected-error", `${process}: ${error}`);
   }
 
@@ -351,7 +354,10 @@ export class Invariants {
     ).length;
     const accepted = business.kind === "orders" ? 1 : 0;
     const due = business.acknowledge
-      ? [...Array(accepted).fill("accepted"), ...Array(read - accepted).fill("rejected")]
+      ? [
+          ...Array(accepted).fill("accepted"),
+          ...Array(Math.max(0, read - accepted)).fill("rejected"),
+        ]
       : [];
     if (answers.join() !== due.join()) {
       this.#violate(

@@ -13,6 +13,8 @@ import zlib from "node:zlib";
 export interface VirtualGlobals {
   /** The time of the clock of the process that asks, in milliseconds since 1970. */
   readonly now: () => number;
+  /** The milliseconds since the run began, which no clock that jumps changes. */
+  readonly elapsed: () => number;
   readonly random: () => number;
   readonly setTimer: (callback: () => void, delayMs: number, repeat: boolean) => object;
   /** False for a timer that is not of the run. */
@@ -26,6 +28,8 @@ const real = {
   setInterval: globalThis.setInterval,
   clearInterval: globalThis.clearInterval,
   random: Math.random,
+  performanceNow: performance.now,
+  abortAfter: AbortSignal.timeout,
   randomBytes: crypto.randomBytes,
   randomUUID: crypto.randomUUID,
 };
@@ -38,7 +42,9 @@ export const realNow = (): number => real.Date.now();
 /*
  * What the code under test takes from a module as it loads (`promisify(deflateRaw)`) cannot be
  * replaced later. These functions are wrapped once, here, before that code is loaded: in a run they
- * are the simulation's, and out of one Node.js's own.
+ * are the simulation's, and out of one Node.js's own. So this module is the first that a program
+ * loads (`setupFiles` of vitest.config.ts, for the tests): loaded after the worker, it would leave
+ * it the compressions of Node.js, which end when other threads do, and no run would be the same.
  */
 let running: VirtualGlobals | undefined;
 
@@ -143,6 +149,14 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
   globalThis.clearTimeout = clear as typeof clearTimeout;
   globalThis.clearInterval = clear as typeof clearInterval;
   Math.random = virtual.random;
+  performance.now = virtual.elapsed;
+  AbortSignal.timeout = (delay) => {
+    const controller = new AbortController();
+    const expired = () =>
+      new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    virtual.setTimer(() => controller.abort(expired()), delay, false);
+    return controller.signal;
+  };
   // The named imports of a built-in module (`import { randomBytes } from "node:crypto"`) follow
   // its default export once it is synchronised.
   Object.assign(crypto, { randomBytes: bytes, randomUUID: uuid });
@@ -156,6 +170,8 @@ export function installGlobals(virtual: VirtualGlobals): () => void {
     globalThis.clearTimeout = real.clearTimeout;
     globalThis.clearInterval = real.clearInterval;
     Math.random = real.random;
+    performance.now = real.performanceNow;
+    AbortSignal.timeout = real.abortAfter;
     Object.assign(crypto, { randomBytes: real.randomBytes, randomUUID: real.randomUUID });
     syncBuiltinESMExports();
   };

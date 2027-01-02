@@ -41,8 +41,9 @@ export class SimTranslator implements Translator {
     this.#archive = archive;
   }
 
-  runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
-    return this.#simulation.call({
+  runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted === true) return Promise.reject(signal.reason);
+    const answer = this.#simulation.call({
       to: "translator",
       what: "run",
       faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause"],
@@ -61,6 +62,13 @@ export class SimTranslator implements Translator {
           throw new MappingFailed(error.code, error.field, error.message);
         }
       },
+    });
+    if (signal === undefined) return answer;
+    // The worker stops waiting; the translator, which does not know, goes on.
+    return new Promise((resolve, reject) => {
+      const stop = () => reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
     });
   }
 }
