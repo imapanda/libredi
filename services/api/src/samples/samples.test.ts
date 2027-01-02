@@ -314,7 +314,11 @@ describe("running a mapping version in test", () => {
           input: { documentNumber: `${"a".repeat(40)}!` },
         })
       ).json();
-      expect(stopped).toMatchObject({ ok: false, output: null, error: { code: "TIMEOUT" } });
+      expect(stopped).toMatchObject({
+        ok: false,
+        output: null,
+        error: { code: "TIMEOUT", limit: "timeoutMs" },
+      });
 
       const entries = (await audit.list({ limit: 10 })).items;
       expect(entries.map((entry) => `${entry.action} ${entry.outcome}`)).toEqual([

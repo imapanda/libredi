@@ -64,15 +64,16 @@ a time per environment (an advisory lock), each job one short transaction:
 - **Applied**: first, up to 1,000 files that left the database at least an hour ago go from the
   archive with `applyRetention` of [`@libredi/archive`](../../packages/archive/README.md), by
   batches of 100 that `api.worker_archive_removals_due` locks and checks first (a file that
-  something refers to again stays). Then `api.worker_retention_apply` removes up to 1,000 messages
+  something refers to again stays). Then `api.worker_retention_sweep` removes up to 1,000 messages
   past their retention and done with (none in progress; a failed or delivered one 30 days later),
   oldest first, with what hangs on them, keeps an original while a duplicate of it stays, removes
   the rows of `api.archive_objects` that nothing refers to any more and plans their files in
   `worker.archive_removals`, and writes one entry in the audit log. While more is due, the job
-  sends a follow-up (up to 100 an hour). The database counts on its own clock and refuses a
-  retention under the floor of the environment (`api.retention_floors`, which only its owner sets:
-  6 years in production without one), whatever the worker passes; the sweep checks it first and
-  says so, removing nothing.
+  sends a follow-up (up to 100 an hour), which goes on from where it stopped
+  (`worker.retention_progress`); the next scheduled sweep starts again from the oldest. The
+  database counts on its own clock and refuses a retention under the floor of the environment
+  (`api.retention_floors`, which only its owner sets: 6 years in production without one), whatever
+  the worker passes; the sweep checks it first and says so, removing nothing.
 
 A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
 while the worker removes it, so the writer's retry stores the bytes again. Each job of the
