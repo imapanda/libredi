@@ -28,7 +28,8 @@ of Libredi ([install](install.md)). Then:
    ```
 
    Keep the overlays and the profiles you have already; `compose.as2.yaml` comes after
-   `compose.images.yaml`.
+   `compose.images.yaml`. Behind a proxy of yours, the name in the address is also one of
+   `LIBREDI_HOSTS`: Libredi refuses (HTTP 421) a request for a name it does not know.
 
 2. Run `scripts/init-env.sh`: it creates the folder of the messages on their way (`./data/as2`).
 
@@ -45,8 +46,10 @@ of Libredi ([install](install.md)). Then:
    The image is built on your machine, from the sources of OpenAS2: none is published.
 
 The gateway needs 1.5 GiB of memory. With the overlay, the proxy gives every request 15 minutes to
-arrive instead of 30 seconds, as a large file over a slow line takes minutes:
-`LIBREDI_PROXY_BODY_TIMEOUT` sets another limit.
+arrive instead of 30 seconds, as a large file over a slow line takes minutes. Clients that are slow
+on purpose can then keep connections open for longer, on the whole address:
+`LIBREDI_PROXY_BODY_TIMEOUT` sets another limit, and the limit of requests per client address still
+holds ([threat model](threat-model.md)).
 
 Partners reach two paths of your address, and nothing else of AS2: `/as2` for messages, and
 `/as2/receipts` for the receipts that come later.
@@ -58,9 +61,11 @@ your own) or a partner's. Yours have a private key, which the api seals for the 
 never shows again. You can have one identifier for all your partners, or several.
 
 Partners accept a certificate because you gave it to them, not because an authority signed it: one
-you make yourself is usual. RSA, 2,048 bits at least. For example, for two years:
+you make yourself is usual. RSA, 2,048 bits at least. For example, for two years, with a key that
+nobody else of the machine can read (`umask`):
 
 ```sh
+umask 077
 openssl req -x509 -newkey rsa:3072 -nodes -days 730 -subj '/CN=LIBREDI AS2' \
   -keyout as2.key -out as2.pem
 ```
@@ -109,7 +114,8 @@ than the one that carried them:
    ```
 
 3. Within half a minute the gateway knows the partner. Ask it to send a test file, then send one
-   with a flow whose destination is the endpoint.
+   with a flow whose destination is the endpoint. The connection test of the console does not cover
+   AS2: these two files are the test.
 
 The files the partner sends are recorded as messages of the endpoint, like those of any other
 transport, and go through its inbound flows. An endpoint both sends and receives.
@@ -117,7 +123,7 @@ transport, and go through its inbound flows. An endpoint both sends and receives
 | Setting | Default | |
 | --- | --- | --- |
 | `url` | | Where the partner receives. HTTPS; HTTP needs `"allowHttp": true` |
-| `as2From`, `as2To` | | Your identifier and the partner's. Two endpoints in use never have the same pair, in one environment or in two |
+| `as2From`, `as2To` | | Your identifier and the partner's. Two endpoints in use never have the same pair, in one environment or in two: a message names nothing else. For tests with the same partner, take another identifier of yours, such as `LIBREDI-TEST` |
 | `receipt` | `sync` | `async` when the partner sends its receipts later |
 | `receiptUrl` | | Where the partner takes our receipts that come later, when it is another host than `url`. A message never decides that alone |
 | `compress` | `false` | Compress before signing |
@@ -147,11 +153,20 @@ once, so messages go on while each side changes at its own pace.
      "$LIBREDI_API/environments/production/as2-certificates/$ID/promotion"
    ```
 
-4. Delete the previous one once it has ended.
+4. Delete the previous one once every partner uses the new one. An identifier has two at most, so
+   the next change waits for it, and until then a message signed or encrypted with the old key is
+   taken:
 
-**A partner's:** add the new one to its identifier. What the partner signs with either is accepted.
-Once the partner says that it can read messages encrypted to the new one, make it current, and
-delete the previous one later.
+   ```sh
+   curl --fail-with-body -X DELETE -H "Authorization: Bearer $TOKEN" \
+     "$LIBREDI_API/environments/production/as2-certificates/$ID"
+   ```
+
+**A partner's:** first check its fingerprint by another channel than the mail that carried it, such
+as a telephone number you had before: who has a certificate of the partner here can send in its
+name, and read what you send to it. Then add it to the partner's identifier. What the partner signs
+with either is accepted. Once the partner says that it can read messages encrypted to the new one,
+make it current, and delete the previous one later.
 
 If a partner was not ready, make the previous one current again: the same call, with its `id`.
 `GET …/as2-certificates` lists them, with their `id`, their state and their end.
