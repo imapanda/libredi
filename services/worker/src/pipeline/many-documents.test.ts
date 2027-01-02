@@ -318,9 +318,8 @@ describe("a file of many orders", () => {
       { files: 2, code: null },
     ]);
     expect(silent.parts).toBeGreaterThan(5000);
-    // And no more for the CONTRL than a part for each message: a second validation takes as many as
-    // the first.
-    expect(asks.parts).toBeLessThan(silent.parts * 1.05);
+    // And for the CONTRL, one or two for each of the 120 messages: a validation takes a thousand.
+    expect(asks.parts - silent.parts).toBeLessThan(240);
     // A file of too many messages is read until there are too many, and not validated.
     const refused = await readOf("++++1", 20);
     expect(refused).toMatchObject({ files: 0, code: "TOO_MANY_MESSAGES" });
