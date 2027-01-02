@@ -117,7 +117,8 @@ What the reference mappings of [`examples/flows`](../examples/README.md) read an
 message, to start a mapping of your own from. They follow the message structure of D.96A, with
 the segments and the codes that two fictitious partners use, no more: your partner's guide decides
 for yours. The group numbers of another directory differ (`SG26` is the line of an ORDCHG in
-D.96A, `SG27` in D.01B), so a mapping is written for one directory.
+D.96A, `SG27` in D.01B), so a mapping is written for one directory
+([both, for every message](directories.md#the-same-message-in-two-directories)).
 
 **What a mapping does not name, it does not read, and nothing says so.** Before you use one, list
 the segments and the qualifiers of your partner's samples with `libredi inspect`, and compare them
