@@ -128,6 +128,36 @@ describe("the incidents of an environment", () => {
     ]);
   });
 
+  it("lists a message whose acknowledgement did not reach the partner, beside its own incident", async () => {
+    const order = message("failed", 10, { error: { code: "MAPPING_FAILED", message: "No date." } });
+    const { call, source } = await setup([order]);
+    const unanswered = {
+      ...order,
+      snapshot: {
+        ...order.snapshot,
+        since: minutesAgo(60),
+        error: { code: "REFUSED", message: "The server refused the password." },
+      },
+    };
+    source.unanswered.push(unanswered);
+    const { items } = (await call("GET", "/environments/test/alerts", "viewer")).json();
+    expect(items).toMatchObject([
+      {
+        incident: incidentId("acknowledgement-not-delivered", unanswered.snapshot),
+        kind: "acknowledgement-not-delivered",
+        messageId: order.snapshot.id,
+        fileName: order.fileName,
+        since: minutesAgo(60).toISOString(),
+        error: { code: "REFUSED" },
+      },
+      { kind: "failed", messageId: order.snapshot.id },
+    ]);
+    // Someone says they are on it, as for any other.
+    const url = `/environments/test/alerts/${items[0].incident}/acknowledge`;
+    const taken = await call("POST", url, "operator", {});
+    expect(taken.statusCode).toBe(201);
+  });
+
   it("applies the thresholds of the alert settings of the environment", async () => {
     const messages = [message("parsed", 40), message("delivered", 40), message("failed", 5)];
     const strict = await setup(messages, { failed: true, stuck: 30, ack: 30 });

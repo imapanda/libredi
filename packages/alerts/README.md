@@ -10,8 +10,9 @@ senders. It does no I/O of its own: email and webhooks are sent by the connector
 | Kind | When | Setting |
 | --- | --- | --- |
 | `failed` | The message is in `failed` | `failed: true` |
+| `acknowledgement-not-delivered` | The CONTRL of a message received could not be delivered to the partner, whatever the message's own state (`undeliveredAcknowledgements`) | `failed: true` |
 | `stuck` | The message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` | `stuckAfterMinutes`, or `null` for never |
-| `missing-acknowledgement` | The message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN moved it to `acknowledged`; the worker gives this rule outbound messages only (an inbound one goes to the ERP, which sends none), and leaves out a message whose interchange asked its partner for no CONTRL (UNB 0031 not `1`: `acknowledgementRequest` of the flow's envelope), read from the file it sent (#572) | `acknowledgementWithinMinutes`, or `null` for never |
+| `missing-acknowledgement` | The message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN moved it to `acknowledged`; the worker gives this rule outbound messages only (an inbound one goes to the ERP, which sends none), and leaves out a message whose interchange asked its partner for no CONTRL (UNB 0031 not `1`: `acknowledgementRequest` of the flow's envelope), as the database recorded it when it was sent (#653), or else as the file it sent says (#572) | `acknowledgementWithinMinutes`, or `null` for never |
 
 The connectors also report problems of an **endpoint**, which has no message and no state (#329):
 they build the incident with `endpointIncident(kind, endpoint)` and hand it to `sendAlerts`.
@@ -36,7 +37,8 @@ credentials in the URL, and with a secret of at least 32 characters.
 
 ## Once per incident
 
-An **incident** is one message entering a state that alerts, at one moment: its id is the SHA-256
+An **incident** is one message entering a state that alerts (or whose acknowledgement could not be
+delivered), at one moment: its id is the SHA-256
 of the kind, the message id and the time the message entered its state. Finding it again on the
 next run is the same incident; the same message failing again after a replay is a new one.
 
