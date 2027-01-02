@@ -315,9 +315,9 @@ version. Everyone sees them; an administrator creates them, **in test only**.
   are recorded without a flow and fail, and cannot be replayed afterwards (#680). The list shows
   which flows are disabled.
 - **In production, flows are never edited**: they arrive by promotion from test. To stop what a
-  partner sends there, disable its endpoint (*Change*, on the Endpoints page): the files received
-  through it are refused and set aside, and have to be released once it is enabled again
-  ([files that keep failing](connectors.md#files-that-keep-failing)).
+  partner sends there, disable its endpoint (*Change*, on the Endpoints page): the files that come
+  through it wait where they are, and come in once it is enabled again
+  ([what is turned off takes no file](operations.md#what-is-turned-off-takes-no-file)).
 
 ### Promotion to production
 

@@ -76,49 +76,128 @@ describe("what a form saves", () => {
     });
     expect(changesOf({ to: null }, { to: "3" })).toEqual({ to: "3" });
   });
+});
 
-  it("leaves what another person changed in an endpoint meanwhile", async () => {
+describe("a record that someone else changes while its form is open (#687)", () => {
+  /** What another person saves meanwhile. */
+  const theyChange = (record: object | undefined, changes: object) =>
+    Object.assign(record ?? {}, changes, { updatedAt: "2026-11-02T08:00:00.000Z" });
+  const save = () => screen.getByRole("button", { name: "Save" });
+  const shownIn = (label: string | RegExp) =>
+    (screen.getByLabelText(label) as HTMLInputElement).value;
+
+  it("keeps what was typed in an endpoint, and shows what the other person changed", async () => {
     const { api, user } = await open("/endpoints");
     await user.click(
       await screen.findByRole("button", { name: "Change the endpoint “retailer-sftp”" }),
     );
-    // Turned off and moved by someone else, while the form is open.
-    Object.assign(api.config.endpoints[0] as object, {
+    theyChange(api.config.endpoints[0], {
       enabled: false,
-      settings: { ...ENDPOINT.settings, host: "b.test" },
+      settings: { host: "b.test", port: 2222, user: "edi", poll: 60 },
     });
     await user.clear(screen.getByLabelText("Name"));
     await user.type(screen.getByLabelText("Name"), "retailer");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.clear(screen.getByLabelText(/^Port/));
+    await user.type(screen.getByLabelText(/^Port/), "2200");
+    await user.click(save());
+
+    const notice = await screen.findByRole("alert");
+    expect(notice.textContent).toMatch(/^Not saved yet: someone else changed this/);
+    expect(notice.textContent).toContain("(Status, Other settings, host, and port)");
+    expect(
+      within(notice)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["port, now: port: 2222"]);
+    expect(api.config.endpoints[0]?.name).toBe("retailer-sftp");
+    // The form: theirs where nothing was typed, and what was typed.
+    expect(shownIn("Name")).toBe("retailer");
+    expect(shownIn(/^Port/)).toBe("2200");
+    expect(shownIn(/^Name or address of the server/)).toBe("b.test");
+    expect((screen.getByLabelText(/^Enabled/) as HTMLInputElement).checked).toBe(false);
+
+    await user.click(save());
     expect(await screen.findByText("The endpoint “retailer” is saved.")).toBeTruthy();
     expect(api.config.endpoints[0]).toMatchObject({
       name: "retailer",
       enabled: false,
-      settings: { host: "b.test", port: 22 },
+      settings: { host: "b.test", port: 2200, user: "edi", poll: 60 },
     });
-  });
+  }, 20_000);
 
-  it("leaves what another person changed in a partner or a flow meanwhile", async () => {
+  it("does the same for a partner and a flow", async () => {
     const { api, user } = await open("/partners");
     await user.click(await screen.findByRole("button", { name: "Change the partner “Retailer”" }));
-    Object.assign(api.config.partners[0] as object, { active: false });
+    theyChange(api.config.partners[0], { name: "Retailer West", active: false });
     await user.type(screen.getByLabelText("Name"), " East");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(save());
+    const both = await screen.findByText(/^You both changed these/);
+    expect(both.nextElementSibling?.textContent).toBe("Name, now: Retailer West");
+    expect(shownIn("Name")).toBe("Retailer East");
+    await user.click(save());
     expect(await screen.findByText("“Retailer East” is saved.")).toBeTruthy();
     expect(api.config.partners[0]).toMatchObject({ name: "Retailer East", active: false });
 
     await user.click(screen.getByRole("link", { name: "Flows" }));
     await user.click(await screen.findByRole("button", { name: "Change the flow “orders”" }));
-    Object.assign(api.config.flows[0] as object, { validation: "lenient", sourceEndpointId: "12" });
-    await user.type(screen.getByLabelText("Name"), " D96A");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("“orders D96A” is saved.")).toBeTruthy();
+    // Something the form does not show, and which a save of its settings must not lose.
+    const settings = { ...FLOW.settings, parties: { test: [] } };
+    theyChange(api.config.flows[0], { validation: "lenient", settings });
+    await user.selectOptions(screen.getByLabelText("Source endpoint"), "retailer-sftp");
+    await user.click(save());
+    expect(await screen.findByText(/^Not saved yet.*\(Validation\)/)).toBeTruthy();
+    expect(shownIn("Validation")).toBe("lenient");
+    await user.click(save());
+    expect(await screen.findByText("“orders” is saved.")).toBeTruthy();
     expect(api.config.flows[0]).toMatchObject({
-      name: "orders D96A",
       validation: "lenient",
       sourceEndpointId: "12",
+      settings,
     });
   }, 20_000);
+
+  it("does the same for the alert settings, which stay on the page once saved", async () => {
+    const { api, user } = await open("/alerts");
+    const stuck = (await screen.findByLabelText(/^A message stays in a step/)) as HTMLInputElement;
+    await user.type(stuck, "5");
+    await user.click(save());
+    await screen.findByText(/^The alert settings are saved/);
+    // The next save is made from this one.
+    await user.type(stuck, "0");
+    await user.click(save());
+    await waitFor(() => expect(api.config.alertUpdates).toHaveLength(2));
+    await screen.findByText(/^The alert settings are saved/);
+
+    const now = api.config.alertSettings.get("production");
+    if (now === undefined) throw new Error("nothing was saved");
+    api.config.alertSettings.set("production", {
+      ...now,
+      failed: false,
+      savedAt: "2030-10-16T09:00:00.000Z",
+    });
+    await user.clear(stuck);
+    await user.type(stuck, "30");
+    await user.click(save());
+    expect(await screen.findByText(/^Not saved yet.*\(A message failed\)/)).toBeTruthy();
+    expect(stuck.value).toBe("30");
+    await user.click(save());
+    await waitFor(() =>
+      expect(api.config.alertSettings.get("production")).toMatchObject({
+        failed: false,
+        stuckAfterMinutes: 30,
+      }),
+    );
+  }, 20_000);
+
+  it("leaves another refusal as it is", async () => {
+    const { api, user } = await open("/partners");
+    await user.click(await screen.findByRole("button", { name: "Change the partner “Retailer”" }));
+    await user.type(screen.getByLabelText("Name"), " East");
+    api.config.partners.length = 0;
+    await user.click(save());
+    expect((await screen.findByRole("alert")).textContent).toMatch(/could not be saved/);
+    expect(screen.queryByText(/^Not saved yet/)).toBeNull();
+  });
 });
 
 describe("a form half filled", () => {

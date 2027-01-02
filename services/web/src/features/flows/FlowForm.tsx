@@ -1,7 +1,8 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { changesOf } from "../../changes.ts";
+import { ChangedSinceNotice, useRecord } from "../../changed-since.tsx";
+import { canonical, changesOf } from "../../changes.ts";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
@@ -167,6 +168,17 @@ export function FlowForm({
   });
   const [draft, setDraft] = useState<FlowDraft>(() => flowDraft(flow));
   const keep = useFormGuard(draft);
+  const { record, changed, onRefused } = useRecord(flow, {
+    heldOf: flowDraft,
+    read: async () => {
+      const { items } = await queryClient.fetchQuery({
+        queryKey: ["flows", environment],
+        queryFn: () => api.listFlows({ params: { environment } }),
+      });
+      return items.find(({ id: of }) => of === flow?.id);
+    },
+    take: setDraft,
+  });
   /** Whether the recipient was typed: until then, it is the identifier of the partner chosen. */
   const [addressed, setAddressed] = useState(flow !== undefined);
   const [problem, setProblem] = useState<{ readonly reason: FormatProblem } | undefined>();
@@ -182,7 +194,7 @@ export function FlowForm({
 
   const save = useMutation({
     mutationFn: async (settings: Flow["settings"]) => {
-      if (flow === undefined) {
+      if (record === undefined) {
         return api.createFlow({
           params: { environment },
           body: {
@@ -196,16 +208,20 @@ export function FlowForm({
           },
         });
       }
-      const body = changesOf(flow, { ...flowFields(draft), settings });
-      if (body === undefined) return flow;
-      return api.updateFlow({ params: { environment, id: flow.id }, body });
+      const changes = changesOf(record, { ...flowFields(draft), settings });
+      if (changes === undefined) return record;
+      return api.updateFlow({
+        params: { environment, id: record.id },
+        body: { ...changes, expectedUpdatedAt: record.updatedAt },
+      });
     },
+    onError: (error) => onRefused(error, draft),
     onSuccess: () => {
       keep(draft);
       return queryClient.invalidateQueries({ queryKey: ["flows", environment] });
     },
   });
-  const read = flowSettings(draft, flow?.settings ?? {});
+  const read = flowSettings(draft, record?.settings ?? {});
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setProblem("problem" in read ? { reason: read.problem } : undefined);
@@ -228,6 +244,51 @@ export function FlowForm({
           },
           nameOfEndpoint,
         );
+  // The partner, the direction and the message never change: those fields are not named here.
+  const labelOf = (field: keyof FlowDraft): string => {
+    switch (field) {
+      case "name":
+        return t("flows.column.name");
+      case "validation":
+        return t("flows.field.validation");
+      case "acknowledgement":
+        return t("flows.field.acknowledgement");
+      case "acknowledgementEndpoint":
+        return ft("flowForm.acknowledgements");
+      case "sourceEndpointId":
+        return t("flows.field.source");
+      case "destinationEndpointId":
+        return t("flows.field.destination");
+      case "mappings":
+        return ft("flowForm.chain");
+      case "format":
+        return ft("flowForm.format");
+      default:
+        return ft("flowForm.envelope");
+    }
+  };
+  const textOf = (field: keyof FlowDraft, now: FlowDraft): string => {
+    switch (field) {
+      case "validation":
+        return t(`flows.validation.${now.validation}`);
+      case "acknowledgement":
+        return t(`flows.acknowledgement.${now.acknowledgement}`);
+      case "sourceEndpointId":
+      case "destinationEndpointId":
+        return now[field] === ""
+          ? t("flows.noEndpoint")
+          : (nameOfEndpoint(now[field]) ?? now[field]);
+      case "mappings":
+        return now.mappings
+          .map(({ mappingId, version }) => {
+            const mapping = mappings.data?.items.find(({ id: of }) => of === mappingId);
+            return `${mapping?.name ?? mappingId} v${version}`;
+          })
+          .join(", ");
+      default:
+        return canonical(now[field]);
+    }
+  };
   const endpointOptions = (
     <>
       <option value="">{t("flows.noEndpoint")}</option>
@@ -442,7 +503,12 @@ export function FlowForm({
           {ft(`flowForm.problem.${problem.reason}`)}
         </p>
       )}
-      {save.isError && <ProblemMessage error={save.error} message="flows.saveError" />}
+      {save.isError &&
+        (changed === undefined ? (
+          <ProblemMessage error={save.error} message="flows.saveError" />
+        ) : (
+          <ChangedSinceNotice changed={changed} labelOf={labelOf} textOf={textOf} />
+        ))}
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
           {t(save.isPending ? "form.saving" : "form.save")}

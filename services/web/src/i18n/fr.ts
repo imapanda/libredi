@@ -119,6 +119,14 @@ export const fr: Messages = {
   "form.save": "Enregistrer",
   "form.saving": "Enregistrement…",
   "form.cancel": "Annuler",
+  "changed.since":
+    "Pas encore enregistré\u00A0: quelqu’un d’autre a fait des changements pendant que le formulaire était ouvert ({fields}). Ce que vous avez saisi est toujours là, et le reste est maintenant comme cette personne l’a laissé. Vérifiez, puis enregistrez à nouveau.",
+  "changed.elsewhere":
+    "Pas encore enregistré\u00A0: quelqu’un d’autre a fait un changement pendant que le formulaire était ouvert, dans ce qu’il ne montre pas, et qui reste. Ce que vous avez saisi est toujours là\u00A0: enregistrez à nouveau.",
+  "changed.both":
+    "Vous avez tous deux changé ce qui suit\u00A0: enregistrer met ce que vous avez saisi à la place de ce qu’il y a maintenant.",
+  "changed.now": "{field}, maintenant\u00A0:",
+  "changed.none": "rien",
   "form.discard":
     "Ce que vous avez saisi dans le formulaire n’est pas enregistré. Le perdre\u00A0?",
   "form.saved": "«\u00A0{name}\u00A0» est enregistré.",
