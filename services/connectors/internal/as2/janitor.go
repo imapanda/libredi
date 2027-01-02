@@ -14,8 +14,8 @@ import (
 const (
 	// OutcomeAge is for the outcome of a delivery that is over: as long as its job may come back.
 	OutcomeAge = 30 * 24 * time.Hour
-	// LeftoverAge is for what nobody will read: the messages the gateway refused or gave up on, whose
-	// content is in the archive or was never ours; a content without its description.
+	// LeftoverAge is for what nobody will read: the word of the relay on a delivery that is over, a
+	// content without its description, what a replica of the gateway left that is gone.
 	LeftoverAge = 7 * 24 * time.Hour
 	// hiddenAge is for a file whose writer stopped before it gave it its name.
 	hiddenAge = 24 * time.Hour
@@ -31,17 +31,20 @@ func Clean(ctx context.Context, folders Folders, now time.Time) (removed int, er
 	}{
 		{folders.outcomes(), OutcomeAge, nil},
 		{folders.relayed(), LeftoverAge, nil},
-		{filepath.Join(folders.state(), "failed"), LeftoverAge, nil},
-		{filepath.Join(folders.state(), "refused"), LeftoverAge, nil},
-		{filepath.Join(folders.state(), "resend-failed"), LeftoverAge, nil},
-		// A message waits for its receipt an hour; a week later nothing will come for it.
-		{filepath.Join(folders.state(), "pending"), LeftoverAge, nil},
-		{filepath.Join(folders.state(), "pending-info"), LeftoverAge, nil},
 		{folders.inbox(), LeftoverAge, orphan},
 	}
 	var errs []error
 	for _, rule := range rules {
 		n, err := clean(ctx, rule.folder, now, rule.age, rule.only)
+		removed += n
+		errs = append(errs, err)
+	}
+	// The gateway looks after its own state. A replica that only receives has a folder of its own, which
+	// nobody looks after once the replica is gone.
+	left, err := filepath.Glob(folders.state() + "-*")
+	errs = append(errs, err)
+	for _, folder := range left {
+		n, err := clean(ctx, folder, now, LeftoverAge, nil)
 		removed += n
 		errs = append(errs, err)
 	}

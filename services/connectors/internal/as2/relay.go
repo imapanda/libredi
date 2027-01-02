@@ -54,6 +54,8 @@ type Relay struct {
 const (
 	connectTimeout = 30 * time.Second
 	answerTimeout  = 5 * time.Minute
+	// A whole exchange: a large message over a slow line, then the answer.
+	exchangeTimeout = 20 * time.Minute
 )
 
 // NewClient is the client of the relay. It follows no redirect: a partner does not choose where its
@@ -133,7 +135,9 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 // forward sends the request on and copies the answer back. An error means that nothing was
 // answered yet.
 func (r *Relay) forward(w http.ResponseWriter, q *http.Request, target string) (int, error) {
-	out, err := http.NewRequestWithContext(q.Context(), http.MethodPost, target, q.Body)
+	ctx, cancel := context.WithTimeout(q.Context(), exchangeTimeout)
+	defer cancel()
+	out, err := http.NewRequestWithContext(ctx, http.MethodPost, target, q.Body)
 	if err != nil {
 		return 0, errors.New("the address is not a URL")
 	}

@@ -229,3 +229,28 @@ func TestAnArchiveThatDoesNotAnswerLeavesNothing(t *testing.T) {
 type failing struct{ err error }
 
 func (f *failing) Read([]byte) (int, error) { return 0, f.err }
+
+// The gateway writes the file of a delivery before it does anything with it: no step, no time.
+func TestADeliveryTheGatewayHasJustTakenIsNotAnInterruptedOne(t *testing.T) {
+	x := newOutbox(t)
+	x.busy("handed over")
+	x.take()
+	writeJSON(t, x.o.Folders.outcome(testKey[:32]), map[string]any{"outcome": nil, "endpoint": "7"})
+	x.busy("taken")
+	x.now = x.now.Add(DefaultReceiptWait + time.Minute)
+	if _, err := x.deliver(); !errors.Is(err, ErrInterrupted) {
+		t.Errorf("a gateway that says nothing more: %v, want ErrInterrupted", err)
+	}
+}
+
+// What the gateway could not even begin is ours to put right, not the partner's.
+func TestAFailureBeforeTheFirstStepIsTheConfigurations(t *testing.T) {
+	x := newOutbox(t)
+	x.busy("handed over")
+	x.take()
+	x.says(map[string]any{"outcome": "failed", "detail": "no partner of the configuration is sent the files of endpoint 7"})
+	_, err := x.deliver()
+	if !errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), "no partner of the configuration") {
+		t.Errorf("got %v, want ErrNotReady with the gateway's words", err)
+	}
+}

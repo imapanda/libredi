@@ -75,12 +75,14 @@ const (
 // outcome is the file the gateway writes for each delivery (OutcomeModule).
 type outcome struct {
 	Outcome     string    `json:"outcome"` // delivered, failed, interrupted, or empty while it lasts
-	Step        string    `json:"step"`
+	Step        string    `json:"step"`    // empty until the gateway began to send
 	MessageID   string    `json:"messageId"`
 	At          time.Time `json:"at"`
 	Disposition string    `json:"disposition"`
 	MIC         string    `json:"mic"`
 	Problem     string    `json:"receiptProblem"`
+	// Detail is the cause in the gateway's words, which may quote the partner's.
+	Detail string `json:"detail"`
 }
 
 // Outbox hands deliveries to the gateway.
@@ -123,6 +125,11 @@ func (o *Outbox) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt,
 		var got outcome
 		if err := json.Unmarshal(text, &got); err != nil {
 			return nil, fmt.Errorf("as2: the outcome of the delivery cannot be read: %w", err)
+		}
+		if got.At.IsZero() { // just taken: no step has given it a time yet
+			if info, err := os.Stat(file); err == nil {
+				got.At = info.ModTime()
+			}
 		}
 		return o.settle(id, file, got)
 	case !errors.Is(err, fs.ErrNotExist):
@@ -261,6 +268,9 @@ func (o *Outbox) reason(id string, got outcome) error {
 		case word == relayUnreachable:
 			return ErrUnreachable
 		}
+	}
+	if got.Step == "" { // it never began: no partner for the endpoint, or no address
+		return fmt.Errorf("%w: %s", ErrNotReady, got.Detail)
 	}
 	if got.Step == "msg_sent_mdn_processing_error" {
 		return fmt.Errorf("%w: it cannot be read, or its signature is not the partner's", ErrReceipt)

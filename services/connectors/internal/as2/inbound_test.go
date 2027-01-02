@@ -202,11 +202,11 @@ func TestCleanRemovesOnlyWhatIsLeftBehind(t *testing.T) {
 	}
 	gone := []string{
 		put(OutcomeAge+time.Hour, "outcomes", "a.json"), put(LeftoverAge+time.Hour, "relayed", "a"),
-		put(LeftoverAge+time.Hour, "state", "failed", "a"), put(LeftoverAge+time.Hour, "state", "pending", "a"),
+		put(LeftoverAge+time.Hour, "state-gone", "resend", "a"),
 		put(LeftoverAge+time.Hour, "inbox", "12", "orphan.data"), put(hiddenAge+time.Hour, "outbox", "12", ".half"),
 	}
 	kept := []string{
-		put(LeftoverAge+time.Hour, "outcomes", "b.json"), put(time.Hour, "state", "pending", "b"),
+		put(LeftoverAge+time.Hour, "outcomes", "b.json"), put(OutcomeAge*2, "state", "pending", "b"),
 		// What waits is never old enough: the gateway or the api may have been down for weeks.
 		put(OutcomeAge*2, "inbox", "12", "c.data"), put(OutcomeAge*2, "inbox", "12", "c.json"),
 		put(OutcomeAge*2, "outbox", "12", "key|a.edi"), put(OutcomeAge*2, "set-aside", "12", "d.data"),
