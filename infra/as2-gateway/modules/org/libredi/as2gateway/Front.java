@@ -128,7 +128,7 @@ final class Front {
             BCCryptoHelper.LOOK_AT.set(Shape::entity);
             try {
                 next.handle(owner, new Replay(socket,
-                        new SequenceInputStream(new ByteArrayInputStream(head.bytes(size)), Channels.newInputStream(file))));
+                        new SequenceInputStream(new ByteArrayInputStream(head.bytes(size)), Exchange.inPieces(Channels.newInputStream(file)))));
             } finally {
                 BCCryptoHelper.EXPANDS_TO.remove();
                 BCCryptoHelper.LOOK_AT.remove();

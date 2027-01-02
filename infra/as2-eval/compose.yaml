@@ -45,11 +45,12 @@ x-gateway: &gateway
   tmpfs: ["/tmp:nosuid,nodev,mode=1777"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  mem_limit: 1280m
-  memswap_limit: 1280m
+  mem_limit: 1536m
+  memswap_limit: 1536m
   environment: &settings
-    # Short here: the partner that never sends its receipt, a message sent again.
-    AS2_RECEIPT_WAIT_SECONDS: "40"
+    # Short here: the partner that never sends its receipt, a message sent again. Longer than any
+    # station takes for 50 MB on a busy machine.
+    AS2_RECEIPT_WAIT_SECONDS: "100"
     AS2_RESEND_SECONDS: "5"
   volumes:
     - ./run/config:/run/as2:ro
@@ -155,6 +156,7 @@ services:
       PEER_URL: http://as2-gateway:10080
       # The 50 MB files: it asks for 1 GB at least, and fails on them with its default of 512 MB here.
       JAVA_XMX: 1536m
+      TIMEOUT: "300"
   mendelsona:
     <<: *mendelson
     environment:

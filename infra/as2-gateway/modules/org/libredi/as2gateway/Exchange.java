@@ -2,6 +2,8 @@
 package org.libredi.as2gateway;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,6 +22,7 @@ import java.util.UUID;
  */
 final class Exchange {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int PIECE = 16 << 10;
 
     private Exchange() {
     }
@@ -31,7 +34,7 @@ final class Exchange {
         Path temporary = folder.resolve("." + UUID.randomUUID());
         try {
             try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                OutputStream out = Channels.newOutputStream(channel);
+                OutputStream out = inPieces(Channels.newOutputStream(channel));
                 writer.writeTo(out);
                 out.flush();
                 if (lasting) {
@@ -60,6 +63,31 @@ final class Exchange {
         try (InputStream in = Files.newInputStream(file)) {
             return JSON.readValue(in, Map.class);
         }
+    }
+
+    /**
+     * Reads and writes files in pieces. Java copies each read or write of a channel through a buffer
+     * outside the heap, as large as what is asked for: a message of 70 MB asked for at once takes 70 MB
+     * more, for each thread, which {@link Room} does not count.
+     */
+    static InputStream inPieces(InputStream in) {
+        return new FilterInputStream(in) {
+            @Override
+            public int read(byte[] bytes, int from, int length) throws IOException {
+                return in.read(bytes, from, Math.min(length, PIECE));
+            }
+        };
+    }
+
+    private static OutputStream inPieces(OutputStream out) {
+        return new FilterOutputStream(out) {
+            @Override
+            public void write(byte[] bytes, int from, int length) throws IOException {
+                for (int done = 0; done < length; done += PIECE) {
+                    out.write(bytes, from + done, Math.min(length - done, PIECE));
+                }
+            }
+        };
     }
 
     interface Writer {

@@ -180,7 +180,7 @@ def inbound(bench, group, station, service, variant, name, asynchronous=False, c
 def outbound(bench, group, station, service, variant, name, size=0):
     digest = new_file(name, size)
     began = time.time()
-    outcome = bench.wait_outcome(bench.hand_over(service, name), 120)
+    outcome = bench.wait_outcome(bench.hand_over(service, name), 300)
     ms = round((time.time() - began) * 1000)
     got = received_by(bench, station, service).count(digest)
     ok = outcome.get("outcome") == "delivered" and got == 1
@@ -323,7 +323,7 @@ def receipts(bench):
     new_file("receipt.edi")
     deliveries = [bench.hand_over(partner, "receipt.edi") for partner, *_ in cases]
     with concurrent.futures.ThreadPoolExecutor(len(cases)) as pool:
-        outcomes = list(pool.map(lambda d: bench.wait_outcome(d, 150), deliveries))
+        outcomes = list(pool.map(lambda d: bench.wait_outcome(d, 260), deliveries))
     answered = [json.loads(line) for line in bench.compose("exec", "-T", "tools", "cat", "/capture/receipts.log").splitlines()]
     reached = {(a["mode"], a.get("messageId")) for a in answered}
     for (partner, case, expected, word), delivery, outcome in zip(cases, deliveries, outcomes):
