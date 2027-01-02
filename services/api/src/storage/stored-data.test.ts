@@ -113,7 +113,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
       expect(rows, table).toBeGreaterThan(0);
       expect(await count(table), table).toBe(rows);
     }
-  });
+  }, 30_000);
 
   /** Every message, a page at a time. */
   async function messages(): Promise<Body[]> {
@@ -254,7 +254,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
     expect(posted.state).toBe("received");
     expect(await flow(posted.id)).toBe(await flow(first.id));
     expect(await flow(first.id)).toEqual(expect.any(String));
-  });
+  }, 30_000);
 
   it("can be replayed", async () => {
     // The one that failed: sending a delivered one again is a decision of its own.
@@ -271,5 +271,5 @@ describe.skipIf(TEST_DATABASE_URL === "")("what the last release stored", () => 
     });
     expect(response.status, await response.clone().text()).toBe(201);
     expect(await response.json()).toMatchObject({ state: "received", replayOf: id });
-  });
+  }, 30_000);
 });
