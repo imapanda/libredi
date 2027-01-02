@@ -411,10 +411,11 @@ exit 0
   it("names what gives access again and was revoked or changed since the backup", () => {
     const from = backup({}, { "sftpgo.dump": "the users\n" });
     const now = {
+      // dd was being retired when the backup was made, and has been cut since; ee still is, as before.
       STUB_TOKENS:
-        "aa|active|ERP of before (operator, aa)\\nbb|active|connectors intake (operator, bb)\\n",
+        "aa|active|ERP of before (operator, aa)\\nbb|active|connectors intake (operator, bb)\\ndd|2999-01-02|probe (operator, dd, retired, and works until 2999-01-02 00:00 UTC)\\nee|2999-01-03|old probe (operator, ee)\\n",
       STUB_TOKENS_BEFORE:
-        "bb|active|connectors intake (operator, bb)\\ncc|active|new (viewer, cc)\\n",
+        "bb|active|connectors intake (operator, bb)\\ncc|active|new (viewer, cc)\\nee|2999-01-03|old probe (operator, ee)\\n",
       STUB_SECRETS:
         "7/password|2030-01-01|production/acme password\\n8/password|2030-01-01|test/erp password\\n",
       STUB_SECRETS_BEFORE:
@@ -425,7 +426,9 @@ exit 0
     const result = restore(["--no-advance", "--yes"], now, from);
     expect([result.status, result.err]).toEqual([0, ""]);
     expect(result.out).toContain("These give access again, as when the backup was made");
-    expect(result.out).toContain("  API tokens (1): ERP of before (operator, aa). Revoke again");
+    expect(result.out).toContain(
+      "  API tokens (2): ERP of before (operator, aa), probe (operator, dd, retired, and works until 2999-01-02 00:00 UTC). Revoke again",
+    );
     expect(result.out).toContain(
       "  secrets of endpoints (1): production/acme password (changed). Store",
     );
@@ -463,7 +466,7 @@ exit 0
       "These give access, as when the backup was made. Look for those you",
     );
     expect(fresh.out).toContain(
-      "  API tokens (2, all of them: there is nothing to compare with): ERP of before (operator, aa), connectors",
+      "  API tokens (4, all of them: there is nothing to compare with): ERP of before (operator, aa), connectors",
     );
     const unread = restore(["--no-advance", "--yes"], { ...now, STUB_LIST_FAILS: "1" }, from);
     expect(unread.out).toContain("  users of the SFTP gateway: could not be read.");

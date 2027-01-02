@@ -798,8 +798,11 @@ visible() {
 : >"$work/back"
 # A name is shown as one field: without what separates them, or ends the line.
 name_of() { printf '%s' "translate($1, E'|,\\n\\r', '    ')"; }
-came_back "API tokens" libredi "SELECT id, 'active', $(name_of name) || ' (' || role || ', ' || $(name_of id) || ')' FROM api.tokens
-  WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at" \
+# One that is being retired works until the end it was given: it is listed with it, as another end set
+# since is a change too.
+came_back "API tokens" libredi "SELECT id, coalesce(revoked_at::text, 'active'), $(name_of name) || ' (' || role || ', ' || $(name_of id)
+    || coalesce(', retired, and works until ' || to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC', '') || ')' FROM api.tokens
+  WHERE (revoked_at IS NULL OR revoked_at > now()) AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at" \
   "Revoke again those you had revoked (console, API tokens), or before the api starts: docker compose exec postgres psql --username=libredi --dbname=libredi --command=\"UPDATE api.tokens SET revoked_at = now() WHERE id = '<id>'\""
 came_back "secrets of endpoints" libredi "SELECT s.endpoint_id || '/' || s.field, s.updated_at, e.key || '/' || $(name_of p.name) || ' ' || s.field
   FROM api.endpoint_secrets s JOIN api.endpoints p ON p.id = s.endpoint_id JOIN api.environments e ON e.id = p.environment_id ORDER BY 1" \
