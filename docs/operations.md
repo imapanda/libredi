@@ -473,8 +473,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessagesStuck` | A message has been in a step of processing for an hour: the alert names the step (received, parsed, validated, mapped) | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
-| `LibrediMessagesWaiting` | Messages wait for the translator or the archive, which cannot be used | [Failure modes](failure-modes.md#the-worker): nothing is lost; end the outage |
-| `LibrediDependencyUnavailable` | A service keeps failing its calls to another one, and leaves it alone for a while | The logs of both, by the name of the dependency |
+| `LibrediMessagesWaiting` (critical) | Messages wait for the translator or the archive, which cannot be used | [Failure modes](failure-modes.md#the-worker): nothing is lost; end the outage |
+| `LibrediDependencyUnavailable` (critical) | A service keeps failing its calls to another one, and leaves it alone for a while | The logs of both, by the name of the dependency |
 | `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |

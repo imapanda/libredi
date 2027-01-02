@@ -10,6 +10,7 @@ export {
   type ClientOptions,
   isTemporary,
   judgeApi,
+  nothingWasDone,
   type Problem,
 } from "./transport.ts";
 

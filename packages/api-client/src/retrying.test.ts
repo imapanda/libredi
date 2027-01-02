@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Breaker, type ClientOptions, createApiClient, judgeApi } from "./index.ts";
+import {
+  ApiError,
+  type Breaker,
+  type ClientOptions,
+  createApiClient,
+  judgeApi,
+  nothingWasDone,
+} from "./index.ts";
 
 /*
  * The client when the api does not answer as it should: what it makes again, when, and what its
@@ -174,6 +181,31 @@ describe("a change that fails", () => {
       "orders-1",
       "orders-1",
     ]);
+  });
+});
+
+describe("whether anything was done", () => {
+  const create = {
+    params: { environment: "test" },
+    body: { name: "Retail Example", identifiers: [] },
+  };
+  const ended = async (answers: Answer[], call: "change" | "file") => {
+    const { api } = against(answers);
+    const failure = failureOf(
+      call === "change" ? api.createPartner(create) : api.receiveMessage(file),
+    );
+    await vi.runAllTimersAsync();
+    return nothingWasDone(await failure);
+  };
+  const full = () => problem(503, "OVERLOADED", 1);
+
+  it("is no when every time was refused before any work, and perhaps otherwise", async () => {
+    expect(await ended([full(), full(), full()], "change")).toBe(true);
+    expect(await ended([problem(429, "RATE_LIMITED", 60)], "change")).toBe(true);
+    expect(await ended([reset()], "change")).toBe(false);
+    expect(await ended([problem(503, "INTERRUPTED", 1)], "change")).toBe(false);
+    // Its first time may have been the one that counted, whatever the last one says.
+    expect(await ended([reset(), full(), full()], "file")).toBe(false);
   });
 });
 

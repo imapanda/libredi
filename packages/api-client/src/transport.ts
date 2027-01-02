@@ -7,6 +7,7 @@ import {
   type NoAnswer,
   type RetryOptions,
   type RetryPolicy,
+  refusedBeforeWork,
   verdictOf,
   waitBefore,
 } from "./retry.ts";
@@ -89,6 +90,8 @@ export interface ApiErrorDetails {
   readonly retryAfterSeconds?: number | undefined;
   readonly noAnswer?: NoAnswer | undefined;
   readonly attempts?: number | undefined;
+  /** An earlier time of the call may have done what it asked for. */
+  readonly doubt?: boolean | undefined;
 }
 
 /** A call that failed: an error status, or no answer. */
@@ -105,6 +108,8 @@ export class ApiError extends Error implements Failure {
   readonly noAnswer: NoAnswer | undefined;
   /** Times the call was made: 0 when the breaker did not let it go. */
   readonly attempts: number;
+  /** An earlier time of the call may have done what it asked for, its answer lost. */
+  readonly doubt: boolean;
 
   constructor(
     message: string,
@@ -121,6 +126,7 @@ export class ApiError extends Error implements Failure {
     this.retryAfterSeconds = details.retryAfterSeconds;
     this.noAnswer = details.noAnswer ?? (status === 0 ? "network" : undefined);
     this.attempts = details.attempts ?? 1;
+    this.doubt = details.doubt ?? false;
   }
 
   /**
@@ -131,6 +137,15 @@ export class ApiError extends Error implements Failure {
     return this.problem?.code;
   }
 }
+
+/**
+ * Whether the api surely did nothing of a call that failed: it refused it before any work, or the
+ * call was not made. For a change, whose caller must otherwise look at what is there.
+ */
+export const nothingWasDone = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  !error.doubt &&
+  (error.noAnswer === "refused" || refusedBeforeWork(error));
 
 /** What an error of a call says of the api: the `judge` of a circuit breaker (retry.ts). */
 export const judgeApi = (error: unknown): "failure" | "answer" | "unknown" =>
@@ -245,10 +260,13 @@ export function createTransport(options: ClientOptions): Transport {
       const timeout = AbortSignal.timeout(timeoutMs);
       const signal = call.signal === undefined ? timeout : AbortSignal.any([call.signal, timeout]);
 
+      let doubt = false;
+
       const unanswered = (error: unknown, noAnswer: NoAnswer, attempts: number) =>
         new ApiError(`${where} failed: ${String(error)}`, 0, undefined, call.requestId, error, {
           noAnswer,
           attempts,
+          doubt,
           retryAfterSeconds: noAnswer === "refused" ? secondsLeft(error) : undefined,
         });
 
@@ -275,7 +293,11 @@ export function createTransport(options: ClientOptions): Transport {
             call.signal?.aborted === true ? "cancelled" : timeout.aborted ? "timeout" : "network";
           throw unanswered(error, why, attempts);
         }
-        return resultOf<Result>(route, where, response, bytes, call.requestId, attempts);
+        return resultOf<Result>(route, where, response, bytes, {
+          requestId: call.requestId,
+          attempts,
+          doubt,
+        });
       };
 
       const repeatable = route.method === "GET" || route.idempotent === true;
@@ -296,6 +318,7 @@ export function createTransport(options: ClientOptions): Transport {
           if (!(error instanceof ApiError) || attempt >= policy.attempts) throw error;
           if (!canRetry(error, repeatable)) throw error;
           failure = error;
+          doubt ||= !refusedBeforeWork(error);
           const wait = waitBefore(attempt, error, policy, random);
           // The time that is left must allow for the wait: the failure is worth more than a timeout.
           if (wait === undefined || performance.now() + wait >= deadline) throw error;
@@ -350,10 +373,14 @@ function resultOf<Result>(
   where: string,
   response: Response,
   bytes: Uint8Array<ArrayBuffer>,
-  sentId: string | undefined,
-  attempts: number,
+  call: {
+    readonly requestId: string | undefined;
+    readonly attempts: number;
+    readonly doubt: boolean;
+  },
 ): Result {
-  const requestId = response.headers.get("x-request-id") ?? sentId ?? undefined;
+  const { attempts, doubt } = call;
+  const requestId = response.headers.get("x-request-id") ?? call.requestId;
   const documented = route.statuses.includes(response.status);
   if (route.result === "binary" && documented) return bytes as Result;
   const body = parseJson(new TextDecoder().decode(bytes));
@@ -368,7 +395,7 @@ function resultOf<Result>(
       undefined,
       requestId,
       undefined,
-      { attempts },
+      { attempts, doubt },
     );
   }
 
@@ -380,6 +407,6 @@ function resultOf<Result>(
     problem,
     requestId,
     undefined,
-    { retryAfterSeconds: retryAfter(response.headers), attempts },
+    { retryAfterSeconds: retryAfter(response.headers), attempts, doubt },
   );
 }

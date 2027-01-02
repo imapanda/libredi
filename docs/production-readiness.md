@@ -16,7 +16,7 @@ first production is then **one Linux machine** running Docker Compose, behind Ca
 | Configuration | Partners, endpoints, mappings and flows in a test environment, promoted to production once their fixtures pass; the console and the API ([console](console.md)) |
 | Security | API tokens with roles and environments; an audit log of every write; endpoint secrets sealed under master keys; rate limits and HTTPS at the proxy; the [threat model](threat-model.md) |
 | Operations | An install from the published, signed images ([install](install.md)); encrypted and signed backups with a restore drill ([backup](backup.md)); health, metrics, alerts and dashboards ([observability](observability.md), [health dashboards](health-dashboards.md)); alerts by email or signed webhook; capped logs; retention swept every hour, a dry run until you turn it on ([retention](operations.md#retention)); upgrades and migrations by a written policy ([upgrades](upgrades.md)); a daily routine ([operations](operations.md)) |
-| AI assistants | A local MCP server on your machine, and a remote one on the instance: read tools, and tools that try things in a test environment only ([local](mcp-local.md), [remote](mcp-remote.md)) |
+| AI assistants | A local MCP server on your machine, and a remote one on the instance: read tools, and tools that act in a test environment only, from a partner's specification to a flow that a person promotes ([local](mcp-local.md), [remote](mcp-remote.md)) |
 
 How much one machine carries, and what limits it, is measured in [performance](performance.md).
 
@@ -31,7 +31,7 @@ How much one machine carries, and what limits it, is measured in [performance](p
   offer wait for milestone 10. v1.0 runs on one machine; replicas of a service on it are
   supported.
 - **Receiving webhooks**: Libredi sends them, partners cannot post files to it yet.
-- **Other syntaxes** (X12, AS4 and Peppol) and more messages (RECADV, ORDCHG, PRICAT, INVRPT...)
+- **Other syntaxes** (X12, AS4 and Peppol) and more messages (PRICAT, INVRPT, SLSRPT, REMADV...)
   come later ([roadmap](roadmap.md)).
 
 ## Before relying on it

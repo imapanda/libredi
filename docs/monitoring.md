@@ -157,9 +157,8 @@ at night; the others the same day. The delay is the time from the failure to the
 | Messages received but not processed or delivered, every service up | `LibrediProbeFailing` (critical), with the [synthetic probe](#the-synthetic-probe) | 35 minutes |
 | A message stuck in a step, which the alert names | `LibrediMessagesStuck` | 1 hour |
 | A message that failed, a job given up on | `LibrediMessagesFailed`, `LibrediJobsDeadLettered`, `LibrediDeadLetters`, and the in-app alert of the message | 5 minutes |
+| The translator or the archive that cannot be used (stopped, hung, a full disk, a folder that is not mounted): the messages wait for it | `LibrediMessagesWaiting` (critical), `LibrediDependencyUnavailable` (critical) | 15 minutes, 6 minutes |
 | A queue that nobody drains, jobs that fail | `LibrediQueueStuck` (critical), `LibrediJobsFailing` | 15 minutes |
-| The translator or the archive out of reach: messages wait for it, and none is lost | `LibrediMessagesWaiting` (critical) | 12 minutes |
-| A service that keeps failing in its calls to another one | `LibrediDependencyUnavailable` (critical) | 5 minutes |
 | A partner unreachable: its files do not come in, or ours do not leave | `LibrediEndpointNotPolled`, `LibrediDeliveriesFailing` | 1 hour |
 | A partner at its quota | `LibrediEndpointNotPolled`: its files wait at their source | 1 hour |
 | A login, a host key or a certificate refused | `LibrediEndpointDisabled` (critical), `LibrediEndpointUntrusted` (critical) | 1 minute |

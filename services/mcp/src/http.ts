@@ -7,7 +7,8 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, type Breaker, createApiClient } from "@libredi/api-client";
 import { holdPlace, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
-import { createReadTools } from "./tools.ts";
+import { API_TIMEOUT_MS } from "./tool.ts";
+import { createTools } from "./tools.ts";
 
 export interface McpHttpOptions {
   readonly service: string;
@@ -317,13 +318,6 @@ async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
 }
 
 /**
- * How long a call of a tool may take: more than a route of the api (30 s), which then says itself that
- * this call took too long. Given up before that, the slow calls of one assistant could not be told
- * from an api that answers nobody, and would stop the calls of the others (the breaker).
- */
-const TOOL_CALL_TIMEOUT_MS = 35_000;
-
-/**
  * The remote MCP server: Streamable HTTP, stateless (one MCP server per request, so any replica
  * answers any request), behind an API token.
  *
@@ -353,13 +347,14 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     createApiClient({
       baseUrl: options.apiUrl,
       token,
+      timeoutMs: API_TIMEOUT_MS,
       fetch: fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool }),
-      timeoutMs: TOOL_CALL_TIMEOUT_MS,
       ...(options.breaker === undefined ? {} : { breaker: options.breaker }),
     });
   const handler = createMcpHandler(({ authInfo }) =>
-    createReadTools(
+    createTools(
       toolClient(authInfo?.token ?? "", String(authInfo?.extra?.["clientAddress"] ?? "")),
+      options.onError,
     ),
   );
   const health = { status: "ok", service: options.service };

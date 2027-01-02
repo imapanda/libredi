@@ -44,10 +44,9 @@ export interface Failure {
 /** Refusals made before any work: the same request can be sent again, whatever it is. */
 const NOTHING_DONE: ReadonlySet<string> = new Set(["OVERLOADED", "SHUTTING_DOWN", "PARTNER_BUSY"]);
 
-/** A 429 is such a refusal too, whoever answers it; without `Retry-After`, nobody knows when to try. */
-const nothingDone = ({ status, code, retryAfterSeconds }: Failure): boolean =>
-  (status === 429 && retryAfterSeconds !== undefined) ||
-  (status === 503 && NOTHING_DONE.has(code ?? ""));
+/** Whether the api refused before any work: a 429 too, whoever answers it. */
+export const refusedBeforeWork = ({ status, code }: Failure): boolean =>
+  status === 429 || (status === 503 && NOTHING_DONE.has(code ?? ""));
 
 /**
  * Whether a call that failed so is worth making again. `repeatable`: making it twice does no more
@@ -59,7 +58,9 @@ const nothingDone = ({ status, code, retryAfterSeconds }: Failure): boolean =>
  * it asked for may still be running, and asking once more is how a slow api becomes one that is down.
  */
 export function canRetry(failure: Failure, repeatable: boolean): boolean {
-  if (nothingDone(failure)) return true;
+  // A 429 without `Retry-After` does not say when: soon would be too soon.
+  if (failure.status === 429) return failure.retryAfterSeconds !== undefined;
+  if (refusedBeforeWork(failure)) return true;
   if (!repeatable || failure.code === "ROUTE_TIMEOUT") return false;
   return failure.noAnswer === "network" || failure.status === 502 || failure.status === 503;
 }

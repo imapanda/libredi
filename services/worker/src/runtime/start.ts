@@ -271,7 +271,14 @@ export async function startWorker(
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
     tellDeferral(queue, outcome);
   };
-  const pipeline = createPipeline({ store, archive, translator, flows, references });
+  const pipeline = createPipeline({
+    store,
+    archive,
+    translator,
+    flows,
+    references,
+    mappingsAtOnce: config.concurrency,
+  });
   const configuration = new ConfigurationListener(
     connect,
     (cause) => {
