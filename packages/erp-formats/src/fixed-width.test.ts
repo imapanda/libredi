@@ -112,6 +112,11 @@ ${"D1".padEnd(35)}
     expect(fail(render({ code: "AB " }))).toContain(
       '"AB " ends with the padding character, which a reader would drop',
     );
+    for (const lineBreak of ["\n", "\r", "\r\n"]) {
+      expect(fail(render({ code: `A${lineBreak}B` }))).toBe(
+        "file f.txt, document 1, record line, column CODE, lines[0].code: holds a line break, and a fixed-width record is one line",
+      );
+    }
     expect(fail(render({ ref: "012" }))).toContain('"012" starts with the padding character');
     expect(fail(render({ code: " " }))).toContain("which a reader would drop");
     expect(fail(render({ price: "1.234" }))).toContain(
