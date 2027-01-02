@@ -30,6 +30,10 @@ TypeScript-first choice of [ADR 4](0004-language-per-service.md). Its main findi
 - **One CI job per service**, path-filtered and aggregated in the required `CI result` check.
 - A service never imports another service's code. Shared code lives in `packages/*`
   (per language) and language-neutral contracts in `contracts/`; CI enforces the boundary.
+  *Proposed exception, for the founder to accept or refuse (2027-01-02, #736)*: the api imports
+  one function of the worker, `@libredi/worker/flows`, so that a promotion asks the very code that
+  will run the flow. It ends when that function is in a package of its own, the first thing to do
+  once the pull requests that change it are merged (#727, #816, #861, #870, #898).
 
 ### 2. Synchronous calls: REST/JSON with OpenAPI
 
