@@ -152,6 +152,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `NOT_A_CONTRL`, `EMPTY_INTERCHANGE` | Nothing in the file can be read as what it says it is | Ask the partner for the file again |
 | `TOO_MANY_INTERCHANGES` | More than 500 interchanges of one file ask for a CONTRL, and the flow sends them: the file is not processed, and gets none | Ask for several files ([details](validation-errors.md#too_many_interchanges)) |
 | `TOO_MANY_MESSAGES` | More than 10,000 interchanges, groups and messages in one file | Ask for several files ([details](validation-errors.md#too_many_messages)) |
+| `ARCHIVE_FILE_MISSING` | A file of this message is not in the archive, or is damaged, at three attempts; the others go on | [Get it out of a backup](day-2.md#one-file-out-of-a-backup), replay, and find out why: the disk, or a folder restored by hand |
 | `PROCESSING_STOPPED` | A step failed for about 50 minutes (the translator, the archive's disk or the database away), or at once on what no retry changes; the sentence ends with the reason | Repair it, then replay. Many at once: *Messages*, state `failed`, select, *Replay* ([details](operations.md#a-letter-of-the-workers-pipeline-messages_dlq)) |
 
 The code `UNKNOWN` says that the message failed and that no reason was kept with it: look at the
@@ -168,12 +169,18 @@ was, its file name included: after a change of the flow or of its ERP format, re
 | Code | What happened | What to do |
 | --- | --- | --- |
 | `UNREACHABLE` | The server did not answer, at any attempt | *Endpoints*, *Test the connection*: it says at which step. Then the partner, the firewall, the DNS |
-| `REJECTED` | The server answered and refused: a wrong password, a changed host key, a missing folder, a mail or a webhook refused, an ERP that keeps answering an error | The connectors' log has the cause (`docker compose logs connectors \| grep '"level":"error"'`), and the connection test |
+| `UNAVAILABLE` | A webhook's server answered that it could not take the file now (HTTP 5xx, 408, 429), at every attempt | Whoever runs it; then send the delivery again |
+| `HOST_KEY_MISMATCH`, `TLS_UNTRUSTED` | The server shows another key than the pinned one, or a certificate that is not trusted or has expired: nothing was sent | Ask the partner, by another channel, before you trust a new one ([a certificate or a host key](operations.md#a-certificate-or-a-host-key)) |
+| `FOLDER_MISSING`, `PERMISSION_DENIED`, `DISK_FULL` | The folder of the endpoint is not there, not open to its account, or full | `push.dir` of the endpoint, or whoever runs the server |
+| `AUTHENTICATION_FAILED` | The server refused the user, the password or the key of the endpoint | Correct them ([a password or a key](day-2.md#change-a-password-or-a-key-of-a-partners-server)), then send the delivery again |
+| `REJECTED` | The server answered and refused this file: a mail or a webhook refused for good; the HTTP status of a webhook is in the sentence | The connectors' log has the cause (`docker compose logs connectors \| grep '"level":"error"'`), and the connection test |
+| `UNCONFIRMED` | A mail was sent, and the mail server never said whether it took it: it is not sent again, as it may have arrived | Ask the recipient. If it did not come, send the delivery again |
 | `CONFLICT` | Another file has that name at the destination, with other content | Look at both: the connectors never overwrite. Move the one that is there and send the delivery again; or change the file name in the ERP format, and replay |
 | `UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT` | `connectors.json` has no endpoint of that name, or only one of the other environment | Add the endpoint, with the `environment` of the message, and restart the connectors |
 | `DESTINATION_FORBIDDEN` | The address is inside your network | `egress.allow`, if it is meant ([connectors](connectors.md)) |
 | `FILE_UNAVAILABLE` | The file is missing from the archive, or damaged | [Get it out of a backup](day-2.md#one-file-out-of-a-backup), and find out why: the disk, or a folder restored by hand |
 | `ARCHIVE_UNAVAILABLE` | The archive did not answer, at any attempt: the file is not known to be lost | The disk or the store of the archive; then send the delivery again |
+| `TOO_LARGE` | The mail is larger than the mail server takes | Another way to send it: an SFTP folder, or a larger limit at the server |
 | `NOT_TEXT` | A mail endpoint that sends the file as its text got a file that is no UTF-8 text, or too large | Send it as an attachment |
 | `WORKER_STOPPED` | The delivery stopped its service at every attempt | The connectors' log and memory, then an issue: this is a bug |
 | `INVALID_JOB` | The job breaks its contract: services of two versions, or a file name that partners' systems do not keep (`: * ? " < > \|`, a space at the end, more than 200 bytes) | One version for every service; or another file name in the ERP format, and replay |
@@ -187,6 +194,7 @@ The partner says it sent it, and *Messages* does not show it.
 | --- | --- | --- |
 | In the partner's `in/.waiting/` on the SFTP gateway | The call to the connectors failed: their sweeper sends it again within minutes | If it stays: the `error` lines of the connectors, and the next row |
 | The codes `INTAKE_TOKEN_REFUSED`, `INTAKE_REFUSED` in the connectors' log | The api refuses the connectors, not the file: their token expired or was revoked, or it does not have the endpoint or the partner that `connectors.json` names. Every file waits where it is | [A new token](day-2.md#rotate-the-connectors-intake-token), or the right name. The files are then taken by themselves |
+| The code `INTAKE_TURNED_OFF` in the connectors' log | An administrator turned the endpoint or the partner off: its files wait where they are | Turn it on again: they are then taken by themselves ([what is turned off](operations.md#what-is-turned-off-takes-no-file)) |
 | In the partner's `in/` on the gateway | A name that ends in `.tmp`, `.part` or `.filepart` waits for its rename. Another was left there by rules of an earlier version, and the sweeper takes it after 10 minutes | [Load the rules](sftp-gateway.md#files-left-in-in) of this version |
 | In `in/.rejected/` on the gateway | It is empty, over what the partner may send, or over 50 MiB | The audit log (`message.refused`), [what a partner may send](operations.md#what-a-partner-may-send); then [move it back](sftp-gateway.md#files-left-in-in) to `in/`, or ask for it in parts |
 | `a file set aside`, code `REFUSED` | Over what the partner may send, on a server the connectors poll or in a drop folder | Raise the limit or have it sent in parts, then [release the file](connectors.md#files-that-keep-failing) |
