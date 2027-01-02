@@ -3,13 +3,15 @@
 -- identifier and per environment, and the connectors write both for the gateway. The receipt (MDN) a
 -- partner answers with is kept with the file it is for.
 --
--- - The api writes a certificate through api.add_as2_certificate, moves it through
---   api.promote_as2_certificate, and may delete one. It reads everything of it but the sealed key:
+-- - The api adds a certificate, makes it the current one and removes it through three functions. It reads everything of it but the sealed key:
 --   a flaw of the api that reads its tables does not reach our private keys, even sealed.
 -- - The connectors read what the gateway needs through the functions of their own schema, and seal
 --   our keys again after a rotation of the sealing keys, as they do the secrets of the endpoints.
 
 SET LOCAL ROLE libredi_owner;
+-- api.output_files and api.endpoints are in use: the migration gives up, and is run again, rather than
+-- wait behind a long read with everybody else behind it.
+SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE api.as2_certificates (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -47,15 +49,31 @@ CREATE TABLE api.as2_certificates (
     EXCLUDE USING btree (environment_id WITH =, as2_id WITH =) WHERE (state <> 'current')
     DEFERRABLE INITIALLY IMMEDIATE
 );
-CREATE INDEX ON api.as2_certificates (not_after);
-CREATE INDEX ON api.as2_certificates (key_id) WHERE key_id IS NOT NULL;
 
 GRANT SELECT (id, environment_id, as2_id, state, certificate, fingerprint, subject, issuer,
-    serial_number, not_before, not_after, ours, key_id, created_at, updated_at),
-  DELETE ON api.as2_certificates TO libredi_api;
+    serial_number, not_before, not_after, ours, key_id, created_at, updated_at)
+  ON api.as2_certificates TO libredi_api;
 
 -- A message names its sender and its receiver, and nothing else: two endpoints with the same pair,
 -- in one environment or in two, would take each other's messages.
+-- An endpoint of this kind could be written before, and did nothing: two that are in the way are named.
+DO $$
+DECLARE
+  pairs text;
+BEGIN
+  SELECT string_agg(twice.names, '; ') INTO pairs FROM (
+    SELECT format('%s and %s: %s', e.settings ->> 'as2From', e.settings ->> 'as2To',
+        string_agg(format('%s (%s, id %s)', e.name, v.key, e.id), ', ' ORDER BY e.id)) AS names
+    FROM api.endpoints e JOIN api.environments v ON v.id = e.environment_id
+    WHERE e.kind = 'as2' AND e.enabled AND e.settings ->> 'as2From' IS NOT NULL
+      AND e.settings ->> 'as2To' IS NOT NULL
+    GROUP BY e.settings ->> 'as2From', e.settings ->> 'as2To' HAVING count(*) > 1) twice;
+  IF pairs IS NOT NULL THEN
+    RAISE EXCEPTION 'AS2 endpoints in use have the same two identifiers: %', pairs
+      USING HINT = 'Disable all but one of each, or give them other identifiers, then run the migration again.';
+  END IF;
+END
+$$;
 CREATE UNIQUE INDEX as2_endpoints_one_pair ON api.endpoints
   ((settings ->> 'as2From'), (settings ->> 'as2To')) WHERE kind = 'as2' AND enabled;
 
@@ -84,6 +102,11 @@ BEGIN
       AND c.ours <> (p_sealed_key IS NOT NULL)) THEN
     RAISE EXCEPTION 'the identifier has a certificate of another owner'
       USING ERRCODE = 'check_violation', CONSTRAINT = 'as2_certificates_one_owner';
+  END IF;
+  -- Two added at the same moment may pass it by one: it bounds what the connectors read, no more.
+  IF (SELECT count(*) FROM api.as2_certificates c WHERE c.environment_id = env) >= 2000 THEN
+    RAISE EXCEPTION 'the environment has too many certificates'
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'as2_certificates_room';
   END IF;
   INSERT INTO api.as2_certificates (environment_id, as2_id, state, certificate, fingerprint, subject,
     issuer, serial_number, not_before, not_after, sealed_key)
@@ -126,29 +149,61 @@ BEGIN
 END
 $$;
 
+-- Removes a certificate: 'removed', 'missing', or 'current' when another one of the identifier would stay
+-- without a current one. One at a time with the two above, or an identifier could end without any.
+CREATE FUNCTION api.delete_as2_certificate(p_environment text, p_id bigint) RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  chosen record;
+BEGIN
+  SELECT c.environment_id, c.as2_id INTO chosen
+    FROM api.as2_certificates c JOIN api.environments e ON e.id = c.environment_id
+    WHERE c.id = p_id AND e.key = p_environment;
+  IF NOT FOUND THEN
+    RETURN 'missing';
+  END IF;
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('as2-certificate/' || chosen.environment_id || '/' || chosen.as2_id, 0));
+  IF EXISTS (SELECT FROM api.as2_certificates c WHERE c.id = p_id AND c.state = 'current')
+    AND EXISTS (SELECT FROM api.as2_certificates c WHERE c.environment_id = chosen.environment_id
+      AND c.as2_id = chosen.as2_id AND c.id <> p_id) THEN
+    RETURN 'current';
+  END IF;
+  DELETE FROM api.as2_certificates c WHERE c.id = p_id;
+  RETURN CASE WHEN FOUND THEN 'removed' ELSE 'missing' END;
+END
+$$;
+
 REVOKE ALL ON FUNCTION
   api.add_as2_certificate(text, text, text, text, text, text, text, timestamptz, timestamptz, text),
-  api.promote_as2_certificate(text, bigint)
+  api.promote_as2_certificate(text, bigint),
+  api.delete_as2_certificate(text, bigint)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
   api.add_as2_certificate(text, text, text, text, text, text, text, timestamptz, timestamptz, text),
-  api.promote_as2_certificate(text, bigint)
+  api.promote_as2_certificate(text, bigint),
+  api.delete_as2_certificate(text, bigint)
   TO libredi_api;
 
 -- What the connectors give the gateway.
 
--- Changes with anything the two functions below return: the connectors ask for it every few seconds,
--- and read the rest only when it changed.
+-- Changes with anything the gateway is given: the connectors ask for it every few seconds, and read the
+-- rest only when it changed. A digest of the content, not of the dates of the rows: those come from the
+-- clocks of the replicas of the api, which need not agree.
 CREATE FUNCTION connectors.as2_revision() RETURNS text
 LANGUAGE sql STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT concat_ws('/',
-    (SELECT concat_ws(',', count(*), max(e.id), max(e.updated_at), max(p.updated_at),
-        count(*) FILTER (WHERE e.enabled AND p.active))
+  SELECT encode(sha256(convert_to(concat(
+    (SELECT json_agg(json_build_array(e.id, e.environment_id, e.name, e.partner_id, e.enabled, p.active, e.settings)
+        ORDER BY e.id)
       FROM api.endpoints e LEFT JOIN api.partners p ON p.id = e.partner_id WHERE e.kind = 'as2'),
-    (SELECT concat_ws(',', count(*), max(c.id), max(c.updated_at)) FROM api.as2_certificates c))
+    (SELECT json_agg(json_build_array(c.id, c.environment_id, c.as2_id, c.state, c.fingerprint, c.ours) ORDER BY c.id)
+      FROM api.as2_certificates c)), 'UTF8')), 'hex')
 $$;
 
 -- The AS2 endpoints. One that is disabled, or whose partner is, exchanges nothing more; it is listed

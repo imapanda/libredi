@@ -6,16 +6,27 @@ import { z } from "zod";
  * them, and leave out an endpoint whose settings are wrong (services/connectors/internal/as2).
  */
 
-/** An AS2 identifier (RFC 4130, section 6.2): printable ASCII, without quotes or backslashes. */
-export const As2Id = z.string().regex(/^[!#-[\]-~]([ !#-[\]-~]{0,126}[!#-[\]-~])?$/, {
+/**
+ * An AS2 identifier (RFC 4130, section 6.2): printable ASCII, without quotes or backslashes, nor `$` and
+ * `%`, which the format of the gateway's configuration gives a meaning.
+ */
+export const As2Id = z.string().regex(/^[!#&-[\]-~]([ !#&-[\]-~]{0,126}[!#&-[\]-~])?$/, {
   message:
-    "An AS2 identifier is 1 to 128 printable characters, without quotes, backslashes or a space at either end.",
+    "An AS2 identifier is 1 to 128 printable characters, without quotes, backslashes, $, % or a space at either end.",
 });
 
 const Address = z
   .string()
   .max(2048)
   .refine((value) => {
+    // Written out in full, as the connectors read it (net/url of Go): a URL a browser would repair, such
+    // as https:host or one with a stray %, would be taken here and refused there.
+    if (
+      !/^https?:\/\/[^\s/?#@\\]+([/?][^\s#]*)?$/i.test(value) ||
+      /%(?![0-9a-f]{2})/i.test(value)
+    ) {
+      return false;
+    }
     if (!URL.canParse(value)) return false;
     const url = new URL(value);
     return (

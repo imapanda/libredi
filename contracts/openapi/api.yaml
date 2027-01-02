@@ -588,8 +588,8 @@ paths:
         With its private key, the identifier is one of ours; without, a partner's. The first
         certificate of an identifier is its current one, a second one its next one, which the
         gateway understands at once: make it the current one when the partner has it
-        (`promoteAs2Certificate`). Refused when it has expired (400), when the identifier has two
-        already, or the same one (409).
+        (`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two
+        already, or the same one, or the environment has 2,000 (409).
 
         The private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept
         nowhere else: no answer, log or audit entry ever contains it, and only the connectors can
@@ -651,8 +651,9 @@ paths:
       tags: [configuration]
       summary: Remove a certificate, and its private key
       description: |
-        The gateway no longer understands it. The current certificate of an identifier that an
-        enabled endpoint uses is refused (409): make another one current first.
+        The gateway no longer understands it. Refused (409) for the current certificate of an
+        identifier that has another one, or that an enabled endpoint uses: make another one current
+        first.
       x-libredi-role: admin
       x-libredi-audit: as2-certificate.delete
       parameters:
@@ -2455,10 +2456,10 @@ components:
       properties:
         as2Id:
           type: string
-          pattern: "^[!#-[\\]-~]([ !#-[\\]-~]{0,126}[!#-[\\]-~])?$"
+          pattern: "^[!#&-[\\]-~]([ !#&-[\\]-~]{0,126}[!#&-[\\]-~])?$"
           description: |
             The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,
-            backslashes or a space at either end.
+            backslashes, `$`, `%` or a space at either end.
         certificate:
           type: string
           minLength: 1

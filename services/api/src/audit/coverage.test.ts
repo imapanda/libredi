@@ -181,10 +181,10 @@ describe("the audit log covers every write (#149)", () => {
       as2Id: "ACME",
       certificate: testCertificate({ serial }).certificate,
     });
-    await call("addAs2Certificate", "POST", certificates, input(1));
+    const first = await call("addAs2Certificate", "POST", certificates, input(1));
     const next = await call("addAs2Certificate", "POST", certificates, input(2));
     await call("promoteAs2Certificate", "POST", `${certificates}/${next.id}/promotion`);
-    await call("deleteAs2Certificate", "DELETE", `${certificates}/${next.id}`);
+    await call("deleteAs2Certificate", "DELETE", `${certificates}/${first.id}`);
     const mapping = await call("createMapping", "POST", "/mappings", { name: "orders" });
     await call("createMappingVersion", "POST", `/mappings/${mapping.id}/versions`, {
       document: MAPPING,

@@ -285,7 +285,7 @@ export class PgMessageStore {
     return row?.marked ?? "unknown";
   }
 
-  /** Keeps what the partner answered to a file of the current output (0035): the first one stays. */
+  /** Keeps what the partner answered to a file of the current output: the first one stays. */
   async recordReceipt(
     client: SqlClient,
     id: string,

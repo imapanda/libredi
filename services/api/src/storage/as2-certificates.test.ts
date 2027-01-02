@@ -3,7 +3,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeAs2Certificates } from "../configuration/as2.test.ts";
-import { As2CertificateService } from "../configuration/as2.ts";
+import { As2CertificateService, MAX_AS2_CERTIFICATES } from "../configuration/as2.ts";
 import { ConfigurationService } from "../configuration/service.ts";
 import { testCertificate } from "../configuration/test-certificate.ts";
 import { PgAs2CertificateRepository } from "./as2-certificates.ts";
@@ -63,8 +63,29 @@ describe.skipIf(TEST_DATABASE_URL === "")("the AS2 certificates on PostgreSQL", 
     expect(await state("SELECT sealed_key FROM api.as2_certificates")).toBe("42501");
     expect(await state("SELECT * FROM api.as2_certificates")).toBe("42501");
     expect(await state("UPDATE api.as2_certificates SET state = 'current'")).toBe("42501");
+    expect(await state("DELETE FROM api.as2_certificates")).toBe("42501");
     expect(await state("SELECT * FROM connectors.as2_certificates()")).toBe("42501");
     expect(await state("SELECT connectors.as2_revision()")).toBe("42501");
+  });
+
+  it("has the same room as in memory", async () => {
+    const { configuration, repository } = await fixture();
+    const service = new As2CertificateService({ configuration, repository });
+    const one = testCertificate({ serial: 1 }).certificate;
+    await service.add("test", { as2Id: "ACME", certificate: one });
+    await owner.query(
+      `INSERT INTO api.as2_certificates (environment_id, as2_id, state, certificate, fingerprint,
+          subject, issuer, serial_number, not_before, not_after)
+        SELECT c.environment_id, 'PARTNER-' || n, c.state, c.certificate, c.fingerprint, c.subject,
+          c.issuer, c.serial_number, c.not_before, c.not_after
+        FROM api.as2_certificates c, generate_series(3, $1::int) n`,
+      [MAX_AS2_CERTIFICATES],
+    );
+    await service.add("test", { as2Id: "THE-LAST", certificate: one });
+    await expect(service.add("test", { as2Id: "ONE-MORE", certificate: one })).rejects.toThrow(
+      "the most there can be",
+    );
+    await service.add("production", { as2Id: "ACME", certificate: one });
   });
 
   it("keeps one current certificate when requests come at the same moment", async () => {
@@ -86,6 +107,32 @@ describe.skipIf(TEST_DATABASE_URL === "")("the AS2 certificates on PostgreSQL", 
       Array.from({ length: 8 }, (_, i) => service.promote("test", (i % 2 === 0 ? a : b)?.id ?? "")),
     );
     expect(await states()).toEqual(["current", "previous"]);
+  });
+
+  it("never leaves an identifier with a certificate and no current one", async () => {
+    const { configuration, repository } = await fixture();
+    const service = new As2CertificateService({ configuration, repository });
+    for (let round = 0; round < 10; round++) {
+      const as2Id = `ACME-${round}`;
+      const [a, b] = await Promise.all(
+        [1, 2].map((n) =>
+          service.add("test", {
+            as2Id,
+            certificate: testCertificate({ serial: round * 2 + n }).certificate,
+          }),
+        ),
+      );
+      await Promise.allSettled([
+        service.promote("test", a?.id ?? ""),
+        service.promote("test", b?.id ?? ""),
+        service.remove("test", a?.id ?? ""),
+        service.remove("test", b?.id ?? ""),
+      ]);
+      const left = (await service.list("test")).filter((c) => c.as2Id === as2Id);
+      expect(left.filter((c) => c.state === "current").length, as2Id).toBe(
+        left.length === 0 ? 0 : 1,
+      );
+    }
   });
 
   it("refuses a pair of identifiers that two requests take at the same moment", async () => {

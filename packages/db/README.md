@@ -422,9 +422,11 @@ an identifier: the current one, and the one that comes or goes during a rotation
 constraints, checked at the end of each statement, say so whatever the code does.
 
 - The api adds a certificate through `api.add_as2_certificate`, exchanges the two through
-  `api.promote_as2_certificate`, and deletes one; it cannot read a sealed key.
+  `api.promote_as2_certificate`, and removes one through `api.delete_as2_certificate`, one at a
+  time for an identifier; it cannot read a sealed key.
 - The connectors read what the gateway needs through the functions of schema `connectors`.
-  `as2_revision()` tells them whether anything changed, so that they read the rest only then.
+  `as2_revision()`, a digest of what they are given, tells them whether anything changed, so that
+  they read the rest only then.
 - `as2_endpoints_one_pair`: two endpoints in use never have the same pair of identifiers, in one
   environment or in two, as a message names nothing else.
 - `api.output_files.receipt` keeps what a partner answered to a file, written by the worker through

@@ -52,7 +52,13 @@ export type NewAs2Certificate = Omit<
 };
 
 /** Why a certificate could not be added: each is a 409. */
-export type As2Conflict = "same-certificate" | "two-already" | "other-owner";
+export type As2Conflict = "same-certificate" | "two-already" | "other-owner" | "too-many";
+
+/**
+ * The most certificates an environment has: a thousand partners with two each. The connectors read them
+ * all together, and hand them to the gateway through a folder in memory.
+ */
+export const MAX_AS2_CERTIFICATES = 2000;
 
 /** Where the certificates are kept; a repository never gives a private key back, sealed or not. */
 export interface As2CertificateRepository {
@@ -62,9 +68,10 @@ export interface As2CertificateRepository {
   add(input: NewAs2Certificate): Promise<As2Certificate | As2Conflict>;
   /** Makes it the current one, and the one that was the previous one. False when it is already, or is gone. */
   promote(environment: string, id: string): Promise<boolean>;
-  /** False when there was none. */
-  delete(environment: string, id: string): Promise<boolean>;
+  /** `missing`: there was none. `current`: not removed, as another certificate of the identifier would stay without a current one. */
+  delete(environment: string, id: string): Promise<As2Removal>;
 }
+export type As2Removal = "removed" | "missing" | "current";
 
 /** In memory, for tests and a run without a database, with the same contract as PostgreSQL's. */
 export class InMemoryAs2CertificateRepository implements As2CertificateRepository {
@@ -90,10 +97,12 @@ export class InMemoryAs2CertificateRepository implements As2CertificateRepositor
 
   async add(input: NewAs2Certificate): Promise<As2Certificate | As2Conflict> {
     const { sealedKey, ...known } = input;
-    const same = (await this.list(input.environment)).filter((c) => c.as2Id === input.as2Id);
+    const all = [...this.#rows.values()].filter((r) => r.info.environment === input.environment);
+    const same = all.map((row) => row.info).filter((info) => info.as2Id === input.as2Id);
     if (same.some((c) => c.ours !== (sealedKey !== null))) return "other-owner";
     if (same.some((c) => c.fingerprint === input.fingerprint)) return "same-certificate";
     if (same.length > 1) return "two-already";
+    if (all.length >= MAX_AS2_CERTIFICATES) return "too-many";
     this.#lastId += 1;
     const at = this.#now();
     const info: As2Certificate = {
@@ -121,8 +130,13 @@ export class InMemoryAs2CertificateRepository implements As2CertificateRepositor
     return true;
   }
 
-  async delete(environment: string, id: string): Promise<boolean> {
-    return (await this.get(environment, id)) !== undefined && this.#rows.delete(id);
+  async delete(environment: string, id: string): Promise<As2Removal> {
+    const chosen = await this.get(environment, id);
+    if (chosen === undefined) return "missing";
+    const same = (await this.list(environment)).filter((c) => c.as2Id === chosen.as2Id);
+    if (chosen.state === "current" && same.length > 1) return "current";
+    this.#rows.delete(id);
+    return "removed";
   }
 
   /** What the connectors would read: for tests, which check what was sealed and for where. */
@@ -195,6 +209,7 @@ const CONFLICTS: Record<As2Conflict, string> = {
     "The identifier has two certificates already: remove the one that is not in use, then add this one.",
   "other-owner":
     "An identifier is ours or a partner's: it has certificates with a private key, or without, not both.",
+  "too-many": `The environment has ${MAX_AS2_CERTIFICATES} AS2 certificates, the most there can be: remove those of partners that are gone.`,
 };
 
 /** A name on one line: node writes a subject with a line for each of its parts. */
@@ -247,7 +262,9 @@ export class As2CertificateService {
   ): Promise<As2Certificate> {
     const key = this.#configuration.environment(environment).key;
     const certificate = readCertificate(input.certificate);
+    const notBefore = new Date(certificate.validFrom);
     const notAfter = new Date(certificate.validTo);
+    if (notAfter <= notBefore) throw refused("The certificate ends before it begins.");
     if (notAfter <= this.#now()) {
       throw refused(
         `The certificate expired on ${notAfter.toISOString().slice(0, 10)}: ask for the one in use.`,
@@ -272,7 +289,7 @@ export class As2CertificateService {
       subject: oneLine(certificate.subject),
       issuer: oneLine(certificate.issuer),
       serialNumber: certificate.serialNumber,
-      notBefore: new Date(certificate.validFrom),
+      notBefore,
       notAfter,
       sealedKey,
     });
@@ -293,6 +310,7 @@ export class As2CertificateService {
       );
     }
     if (!(await this.#repository.promote(chosen.environment, id))) {
+      await this.get(environment, id); // 404 when it was removed meanwhile
       throw new ConfigurationError(409, "The certificate is the current one already.");
     }
     return this.get(environment, id);
@@ -318,7 +336,14 @@ export class As2CertificateService {
         );
       }
     }
-    if (!(await this.#repository.delete(chosen.environment, id))) {
+    const done = await this.#repository.delete(chosen.environment, id);
+    if (done === "current") {
+      throw new ConfigurationError(
+        409,
+        "It is the current certificate of the identifier, which has another one: make that one the current one first.",
+      );
+    }
+    if (done === "missing") {
       throw new ConfigurationError(404, "There is no AS2 certificate with this id.");
     }
     return chosen;

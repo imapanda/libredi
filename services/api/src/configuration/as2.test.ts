@@ -11,6 +11,7 @@ import {
   As2CertificateService,
   as2KeyContext,
   InMemoryAs2CertificateRepository,
+  MAX_AS2_CERTIFICATES,
 } from "./as2.ts";
 import { ConfigurationService } from "./service.ts";
 import { type TestCertificate, testCertificate } from "./test-certificate.ts";
@@ -161,6 +162,12 @@ export function describeAs2Certificates(name: string, fixture: () => Promise<As2
       });
       expect(waits.statusCode).toBe(409);
       expect(waits.json().detail).toContain("two certificates already");
+      // The current one does not go from under the other.
+      const current = await call("DELETE", `test/as2-certificates/${first.id}`);
+      expect([current.statusCode, current.json().detail]).toEqual([
+        409,
+        expect.stringContaining("make that one the current one first"),
+      ]);
       expect((await call("DELETE", `test/as2-certificates/${next.id}`)).statusCode).toBe(204);
       expect(await states()).toEqual(["ACME:03:current"]);
       expect((await call("DELETE", `test/as2-certificates/${next.id}`)).statusCode).toBe(404);
@@ -195,6 +202,10 @@ export function describeAs2Certificates(name: string, fixture: () => Promise<As2
         from: new Date(Date.now() - 20 * DAY),
         to: new Date(Date.now() - DAY),
       });
+      const backwards = testCertificate({
+        from: new Date(Date.now() + 9 * DAY),
+        to: new Date(Date.now() + DAY),
+      });
       const encrypted = ours.key
         .export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "open sesame" })
         .toString();
@@ -205,6 +216,7 @@ export function describeAs2Certificates(name: string, fixture: () => Promise<As2
         [{ certificate: "aGVsbG8=" }, "not an X.509 certificate"],
         [{ certificate: small.certificate }, "2048 bits"],
         [{ certificate: expired.certificate }, "expired on"],
+        [{ certificate: backwards.certificate }, "ends before it begins"],
         [{ certificate: ours.certificate, privateKey: partner.privateKey }, "not the one of the"],
         [{ certificate: ours.certificate, privateKey: "no key" }, "cannot be read"],
         [{ certificate: ours.certificate, privateKey: encrypted }, "passphrase"],
@@ -227,7 +239,18 @@ export function describeAs2Certificates(name: string, fixture: () => Promise<As2
         passphrase: "open sesame",
       });
       expect(opened.statusCode).toBe(201);
-      for (const as2Id of ["", " X", "X ", 'X"Y', "X\\Y", "X\nY", "é", "x".repeat(129)]) {
+      for (const as2Id of [
+        "",
+        " X",
+        "X ",
+        'X"Y',
+        "X\\Y",
+        "X\nY",
+        "$X$",
+        "%X%",
+        "é",
+        "x".repeat(129),
+      ]) {
         expect(
           (
             await call("POST", "test/as2-certificates", {
@@ -317,6 +340,26 @@ export function describeAs2Certificates(name: string, fixture: () => Promise<As2
       }
     });
 
+    it("says that a certificate is gone when it was removed while it was made current", async () => {
+      const { configuration, repository } = await fixture();
+      const service = new As2CertificateService({
+        configuration,
+        repository: {
+          list: (environment) => repository.list(environment),
+          get: (environment, id) => repository.get(environment, id),
+          add: (input) => repository.add(input),
+          delete: (environment, id) => repository.delete(environment, id),
+          async promote(environment, id) {
+            await repository.delete(environment, id);
+            return repository.promote(environment, id);
+          },
+        },
+      });
+      await service.add("test", { as2Id: "ACME", certificate: partner.certificate });
+      const next = await service.add("test", { as2Id: "ACME", certificate: third.certificate });
+      await expect(service.promote("test", next.id)).rejects.toMatchObject({ statusCode: 404 });
+    });
+
     it("stores no private key without a sealing key, and takes a partner's certificate", async () => {
       const { call, add } = await setup(null);
       const response = await call("POST", "test/as2-certificates", {
@@ -340,6 +383,24 @@ describeAs2Certificates("in memory", async () => {
   };
 });
 
+it("has room for so many certificates in an environment, and says so", async () => {
+  const repository = new InMemoryAs2CertificateRepository();
+  const service = new As2CertificateService({
+    configuration: new ConfigurationService(),
+    repository,
+  });
+  const first = await service.add("test", { as2Id: "ACME", certificate: partner.certificate });
+  for (let n = 1; n < MAX_AS2_CERTIFICATES; n++) {
+    await repository.add({ ...first, as2Id: `PARTNER-${n}`, sealedKey: null });
+  }
+  const more = { as2Id: "ONE-MORE", certificate: partner.certificate };
+  await expect(service.add("test", more)).rejects.toMatchObject({
+    statusCode: 409,
+    message: expect.stringContaining("the most there can be"),
+  });
+  await service.add("production", more); // each environment has its own room
+});
+
 describe("the as2 endpoints", () => {
   const settings = { url: "https://as2.acme.example/in", as2From: "LIBREDI", as2To: "ACME" };
   const setup = async () => {
@@ -361,6 +422,11 @@ describe("the as2 endpoints", () => {
       [{ url: undefined }, "settings.url"],
       [{ url: "http://as2.acme.example/" }, "allowHttp"],
       [{ url: "https://user:word@as2.acme.example/" }, "without credentials"],
+      [{ url: "https:as2.acme.example" }, "settings.url"],
+      [{ url: "https://@as2.acme.example/" }, "settings.url"],
+      [{ url: "https://as2.acme.example/%zz" }, "settings.url"],
+      [{ url: "https://as2.acme.example/#in" }, "settings.url"],
+      [{ as2From: "$properties.x$" }, "settings.as2From"],
       [{ receiptUrl: "http://receipts.acme.example/" }, "allowHttp"],
       [{ as2To: "LIBREDI" }, "must differ"],
       [{ as2From: 'A"B' }, "settings.as2From"],

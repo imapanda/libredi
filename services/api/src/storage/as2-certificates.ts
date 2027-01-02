@@ -4,13 +4,14 @@ import type {
   As2CertificateRepository,
   As2CertificateState,
   As2Conflict,
+  As2Removal,
   NewAs2Certificate,
 } from "../configuration/as2.ts";
 import { EnvironmentMissing, isRowId } from "./configuration.ts";
 
 /*
  * The certificates of the AS2 gateway on api.as2_certificates (migration as2). The api's role writes
- * through api.add_as2_certificate and api.promote_as2_certificate, and reads every column but the sealed
+ * through the three functions of that migration (add, promote, delete), and reads every column but the sealed
  * private key: no query here can read one, and the database refuses one that tries.
  */
 
@@ -19,6 +20,7 @@ const CONFLICTS: Readonly<Record<string, As2Conflict>> = {
   as2_certificates_once: "same-certificate",
   as2_certificates_one_other: "two-already",
   as2_certificates_one_owner: "other-owner",
+  as2_certificates_room: "too-many",
 };
 const FOREIGN_KEY_VIOLATION = "23503";
 
@@ -127,13 +129,12 @@ export class PgAs2CertificateRepository implements As2CertificateRepository {
     return rows[0]?.done === true;
   }
 
-  async delete(environment: string, id: string): Promise<boolean> {
-    if (!isRowId(id)) return false;
-    const { rowCount } = await this.#pool.query(
-      `DELETE FROM api.as2_certificates c USING api.environments e
-        WHERE e.id = c.environment_id AND e.key = $1 AND c.id = $2::bigint`,
+  async delete(environment: string, id: string): Promise<As2Removal> {
+    if (!isRowId(id)) return "missing";
+    const { rows } = await this.#pool.query<{ done: As2Removal }>(
+      "SELECT api.delete_as2_certificate($1, $2::bigint) AS done",
       [environment, id],
     );
-    return (rowCount ?? 0) > 0;
+    return rows[0]?.done ?? "missing";
   }
 }

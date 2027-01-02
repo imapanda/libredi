@@ -83,6 +83,13 @@ func TestTheGatewaysCertificatesFollowTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision("an endpoint", true)
+	// By a replica of the api whose clock is late: the dates do not say it.
+	if _, err := admin.Exec(ctx, `UPDATE api.endpoints SET updated_at = now() - interval '1 hour',
+		settings = settings || '{"compress": true}' WHERE id = 12`); err != nil {
+		t.Fatal(err)
+	}
+	revision("a setting, by a clock that is late", true)
+	revision("nothing", false)
 	certificate, key, fingerprint := testKey(t, "LIBREDI")
 	sealed, err := ring.Seal(as2.KeyContext("test", fingerprint), []byte(key))
 	if err != nil {
@@ -146,8 +153,9 @@ func TestTheGatewaysCertificatesFollowTheDatabase(t *testing.T) {
 	if c, err = source.Load(ctx); err != nil || len(c.Endpoints) != 1 || c.Endpoints[0].Active {
 		t.Errorf("a partner switched off: %+v, %v", c.Endpoints, err)
 	}
-	if _, err := api.Exec(ctx, `DELETE FROM api.as2_certificates WHERE id = $1`, ours); err != nil {
-		t.Fatal(err)
+	var done string
+	if err := api.QueryRow(ctx, `SELECT api.delete_as2_certificate('test', $1)`, ours).Scan(&done); err != nil || done != "removed" {
+		t.Fatalf("%q, %v", done, err)
 	}
 	revision("a certificate removed", true)
 }

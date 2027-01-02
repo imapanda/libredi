@@ -830,7 +830,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Add a certificate to an AS2 identifier",
-        "description": "With its private key, the identifier is one of ours; without, a partner's. The first\ncertificate of an identifier is its current one, a second one its next one, which the\ngateway understands at once: make it the current one when the partner has it\n(`promoteAs2Certificate`). Refused when it has expired (400), when the identifier has two\nalready, or the same one (409).\n\nThe private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept\nnowhere else: no answer, log or audit entry ever contains it, and only the connectors can\nopen it. 503 when the api has no public sealing key.\n",
+        "description": "With its private key, the identifier is one of ours; without, a partner's. The first\ncertificate of an identifier is its current one, a second one its next one, which the\ngateway understands at once: make it the current one when the partner has it\n(`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two\nalready, or the same one, or the environment has 2,000 (409).\n\nThe private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept\nnowhere else: no answer, log or audit entry ever contains it, and only the connectors can\nopen it. 503 when the api has no public sealing key.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "as2-certificate.add",
         "parameters": [
@@ -921,7 +921,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Remove a certificate, and its private key",
-        "description": "The gateway no longer understands it. The current certificate of an identifier that an\nenabled endpoint uses is refused (409): make another one current first.\n",
+        "description": "The gateway no longer understands it. Refused (409) for the current certificate of an\nidentifier that has another one, or that an enabled endpoint uses: make another one current\nfirst.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "as2-certificate.delete",
         "parameters": [
@@ -3557,8 +3557,8 @@ export const openapi: { readonly [key: string]: unknown } = {
         "properties": {
           "as2Id": {
             "type": "string",
-            "pattern": "^[!#-[\\]-~]([ !#-[\\]-~]{0,126}[!#-[\\]-~])?$",
-            "description": "The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,\nbackslashes or a space at either end.\n"
+            "pattern": "^[!#&-[\\]-~]([ !#&-[\\]-~]{0,126}[!#&-[\\]-~])?$",
+            "description": "The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without quotes,\nbackslashes, `$`, `%` or a space at either end.\n"
           },
           "certificate": {
             "type": "string",
