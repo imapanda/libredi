@@ -55,20 +55,26 @@ type leftover struct {
 
 const (
 	maxLeft       = 1000 // bounds the temporary files remembered
-	maxLeftTries  = 3    // the sessions that try to remove one
+	maxLeftTries  = 3    // the times a server may answer that it does not remove one
 	maxLeftAtOnce = 50   // how many one session tries, before its own delivery
 )
 
 // leave removes a temporary file, or remembers it for the next sessions.
 func (p *Pusher) leave(s Session, temp string, tries int) {
 	err := s.Remove(temp)
-	if err == nil || errors.Is(err, fs.ErrNotExist) || retry.IsPermanent(classify(err)) || tries+1 >= maxLeftTries {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || retry.IsPermanent(classify(err)) {
 		return // gone, or this account may not remove it: the partner does
+	}
+	if answered(err) {
+		tries++
+	}
+	if tries >= maxLeftTries {
+		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.left) < maxLeft {
-		p.left = append(p.left, leftover{temp, tries + 1})
+		p.left = append(p.left, leftover{temp, tries})
 	}
 }
 

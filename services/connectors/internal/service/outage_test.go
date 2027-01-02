@@ -339,7 +339,7 @@ func TestEndpointsThatHangLeaveWorkersForTheOthers(t *testing.T) {
 }
 
 // The bound holds however long the outage of ten such servers lasts: one that waits for its turn is not
-// forgotten, and then taken as up, with two deliveries at once.
+// forgotten, and then taken as up, with two deliveries at once. Each has its turn.
 func TestTheBoundOnTheTriesOutlastsALongOutage(t *testing.T) {
 	const most, lasts = 2, 10 * time.Minute
 	clock := time.Now()
@@ -377,8 +377,10 @@ func TestTheBoundOnTheTriesOutlastsALongOutage(t *testing.T) {
 		}
 		o.forget(clock)
 	}
-	if len(tried) != 10 {
-		t.Errorf("only %d of the 10 endpoints were tried: %v", len(tried), tried)
+	for i := range 10 { // 168 tries of ten minutes fit, so 16 or 17 each
+		if n := tried[fmt.Sprint("hangs/", i)]; n < 14 {
+			t.Errorf("endpoint %d was tried %d times: %v", i, n, tried)
+		}
 	}
 }
 

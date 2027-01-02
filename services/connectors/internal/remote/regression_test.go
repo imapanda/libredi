@@ -445,7 +445,7 @@ func TestUploadsThatWereCutLeaveNothing(t *testing.T) {
 
 // An account that may not remove files does not make every delivery ask for it again.
 func TestWhatAServerRefusesToRemoveIsForgotten(t *testing.T) {
-	for name, refusal := range map[string]error{"not allowed": fs.ErrPermission, "another failure": errors.New("sftp: failure")} {
+	for name, refusal := range map[string]error{"not allowed": fs.ErrPermission, "another failure": &sftp.StatusError{Code: uint32(sftp.ErrSSHFxFailure)}} {
 		t.Run(name, func(t *testing.T) {
 			s := &refusingServer{fake: newFake(nil), refusal: refusal}
 			p := &Pusher{}

@@ -26,8 +26,8 @@ const DefaultRetryFor = 24 * time.Hour
 // the connectors stopped for a day, and the server down for a minute when they come back.
 const endAfter = 30 * time.Minute
 
-// quietOutage is how long after its next try was due an endpoint that is down is forgotten. The
-// deliveries that wait for it come back within some minutes of that time.
+// quietOutage is how long after its next try was due, and after a delivery last asked for it, an
+// endpoint that is down is forgotten. The deliveries that wait for it come back within some minutes.
 const quietOutage = 30 * time.Minute
 
 // minWait is the least a delivery waits for an endpoint that is down without trying it: thousands of
@@ -38,8 +38,9 @@ const minWait = 30 * time.Second
 // outages remembers the endpoints whose last delivery failed for what may pass, in this replica.
 // One delivery at a time tries such an endpoint again; the others wait, without a connection each.
 type outages struct {
-	// most is how many tries of endpoints that are down may run at once, when set. A server that hangs
-	// holds a worker for minutes at each try: enough of them would leave none for the others.
+	// most is how many endpoints that are down may be tried at once, when set. A server that hangs
+	// holds a worker for minutes at each try: enough of them would leave none for the others. The own
+	// tries of deliveries have as many places of theirs.
 	most int
 	mu   sync.Mutex
 	down map[string]*outage // by senderKey, so as many as the destinations at most
@@ -53,6 +54,8 @@ type outage struct {
 	since  time.Time
 	next   time.Time // no try before
 	trying *probe    // the delivery that tries it, if any
+	queued time.Time // since when it waits for one of the places (most), zero when it does not
+	asked  time.Time // the last time one of its deliveries asked for it
 	last   error     // what its last delivery failed with
 	// answered says that the server did answer the last one, with an error that may pass. It may be for
 	// that file only, such as an ERP that fails on every invoice and takes the orders: so each delivery
@@ -74,12 +77,13 @@ func (o *outages) turn(endpoint, job string, now time.Time) (wait time.Duration,
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e := o.down[endpoint]
-	if e == nil {
-		return 0, nil
-	}
-	full := o.most > 0 && o.tries(now) >= o.most
 	switch {
-	case e.answered && !e.own[job] && len(e.own) < mostRemembered && !full:
+	case e == nil:
+		return 0, nil
+	case e.answered && !e.own[job] && len(e.own) < mostRemembered:
+		if o.most > 0 && o.owns(now) >= o.most {
+			return minWait, nil
+		}
 		e.own[job] = true
 		try := &probe{since: now}
 		if o.own == nil {
@@ -91,15 +95,32 @@ func (o *outages) turn(endpoint, job string, now time.Time) (wait time.Duration,
 		return minWait, nil
 	case now.Before(e.next):
 		return e.next.Sub(now), nil
-	case full:
-		e.next = now // due still: an endpoint that waits for its turn is not to forget
+	}
+	if e.queued.IsZero() {
+		e.queued = now
+	}
+	e.asked = now
+	if o.most > 0 && o.tries(now)+o.before(e, now) >= o.most {
 		return minWait, nil
 	}
-	e.trying = &probe{e, now}
+	e.trying, e.queued = &probe{e, now}, time.Time{}
 	return 0, e.trying
 }
 
-// tries counts the tries of endpoints that are down at now. The caller holds o.mu.
+// before counts the endpoints that wait for a place for longer than e, and whose deliveries still come
+// back for it: without it, those asked for most often would be tried again and again, and others never.
+// The caller holds o.mu.
+func (o *outages) before(e *outage, now time.Time) int {
+	n := 0
+	for _, other := range o.down {
+		if !other.queued.IsZero() && other.queued.Before(e.queued) && now.Sub(other.asked) < 4*minWait {
+			n++
+		}
+	}
+	return n
+}
+
+// tries counts the endpoints that are tried at now. The caller holds o.mu.
 func (o *outages) tries(now time.Time) int {
 	n := 0
 	for _, e := range o.down {
@@ -107,6 +128,12 @@ func (o *outages) tries(now time.Time) int {
 			n++
 		}
 	}
+	return n
+}
+
+// owns counts the own tries at now. The caller holds o.mu.
+func (o *outages) owns(now time.Time) int {
+	n := 0
 	for try := range o.own {
 		if now.Sub(try.since) < deliveryTimeout {
 			n++
@@ -161,13 +188,12 @@ func (o *outages) lasted(endpoint string, now time.Time) error {
 	return nil
 }
 
-// forget removes the endpoints no delivery tried for a while: a delivery that waits for an endpoint
-// tries it within minutes of its next try, so none waits for these.
+// forget removes the endpoints no delivery asked for in a while: none waits for these.
 func (o *outages) forget(now time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for endpoint, e := range o.down {
-		if e.trying == nil && now.Sub(e.next) > quietOutage {
+		if e.trying == nil && now.Sub(e.next) > quietOutage && now.Sub(e.asked) > quietOutage {
 			delete(o.down, endpoint)
 		}
 	}
