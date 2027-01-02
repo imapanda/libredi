@@ -1302,7 +1302,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Add a version to a mapping",
-        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,\nonly values that JSON holds), which is read into the same document and checked the same\nway; a YAML body that cannot be read is refused (400) with its line and column only. A\nmapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too\nlong or too much memory to check is refused (422).\n",
+        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases\nand 5 MiB once they are written out, which is the limit of the JSON, only values that JSON\nholds), which is read into the same document and checked the same way; a YAML body that cannot be read is refused (400) with its line and column only. A\nmapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too\nlong or too much memory to check is refused (422).\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-scope": "None: a new version is a draft; it reaches production by promotion.",
         "x-libredi-audit": "mapping-version.create",
@@ -5138,6 +5138,10 @@ export const openapi: { readonly [key: string]: unknown } = {
               },
               "message": {
                 "type": "string"
+              },
+              "limit": {
+                "type": "string",
+                "description": "The limit that the run reached, when that is why it stopped: `timeoutMs`,\n`maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.\n"
               }
             }
           },
