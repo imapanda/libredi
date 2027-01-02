@@ -54,7 +54,8 @@ function run(block: string, lines: readonly string[], id: string): string[] {
 type Line = Record<string, unknown>;
 const parsed = (lines: readonly string[]) => lines.map((line) => JSON.parse(line) as Line);
 
-describe("following a message in the logs", () => {
+// Each test starts a shell, and jq.
+describe("following a message in the logs", { timeout: 30_000 }, () => {
   const lines: string[] = [];
   const spans: SpanData[] = [];
   const queue = new MemoryProcessingQueue();
