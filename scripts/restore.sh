@@ -80,7 +80,7 @@ while [ $# -gt 0 ]; do
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
     --yes) yes=1; shift ;;
-    -h | --help) usage ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     -*) echo "restore: unknown option $1" >&2; usage ;;
     *) [ -z "$backup" ] || usage; backup=$1; shift ;;
   esac

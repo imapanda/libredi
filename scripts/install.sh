@@ -144,7 +144,12 @@ while [ $# -gt 0 ]; do
     --skip-signatures) skip_signatures=1; shift ;;
     --check) check_only=1; shift ;;
     --dry-run) dry=1; shift ;;
-    -h | --help) usage ;;
+    -h | --help)
+      # Read from a pipe (curl | sh -s -- --help), it has no file to quote.
+      if ! [ -f "$0" ] || ! grep -q '^# *sh install\.sh ' "$0"; then usage; fi
+      sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"
+      exit 0
+      ;;
     *) echo "install: unknown argument $1" >&2; usage ;;
   esac
 done

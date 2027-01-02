@@ -55,9 +55,12 @@ const SCRIPTS = [
   "check-storage.sh",
   "check-upgrade.sh",
   "diagnose.sh",
+  "init-env.sh",
+  "install.sh",
   "new-admin-token.sh",
   "probe.sh",
   "prune-backups.sh",
+  "restore.sh",
   "rotate.sh",
   "support-bundle.sh",
   "verify-backup.sh",
@@ -67,7 +70,7 @@ describe.each(SCRIPTS)("scripts/%s", (name) => {
   it("explains itself with --help, and does nothing else", () => {
     const help = run(name, ["--help"]);
     expect(help).toMatchObject({ status: 0, err: "" });
-    expect(help.out).toContain(`scripts/${name}`);
+    expect(help.out).toContain(name === "install.sh" ? "sh install.sh" : `scripts/${name}`);
     expect(help.out).not.toMatch(/^#|set -eu|shellcheck/m);
     expect(help.out.trim().split("\n").length).toBeGreaterThan(5);
     expect(existsSync(called)).toBe(false);
@@ -78,7 +81,7 @@ describe.each(SCRIPTS)("scripts/%s", (name) => {
     const wrong = run(name, ["--no-such-option"]);
     expect(wrong.status).toBe(2);
     expect(wrong.err).toContain("--no-such-option");
-    expect(wrong.err).toMatch(/Usage: scripts\//);
+    expect(wrong.err).toMatch(/Usage: scripts\/|usage: sh install\.sh/);
     expect(wrong.out).toBe("");
     expect(existsSync(called)).toBe(false);
     expect(readFileSync(join(install, ".env"), "utf8")).toBe("LIBREDI_ADMIN_TOKEN=before\n");

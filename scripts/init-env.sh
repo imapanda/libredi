@@ -14,8 +14,14 @@
 #   infra/observability/alertmanager/alertmanager.example.yml, its data folder, and the folder that
 #   node_exporter reads the scripts' figures from.
 #
-# Run it again after an upgrade: it only adds what is missing.
+# It takes no argument: scripts/init-env.sh. Run it again after an upgrade: it only adds what is missing.
 set -eu
+
+case "${1:-}" in
+  "") ;;
+  -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+  *) echo "init-env: it takes no argument, not $1" >&2; echo "Usage: scripts/init-env.sh" >&2; exit 2 ;;
+esac
 
 cd "$(dirname "$0")/.."
 
