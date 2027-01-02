@@ -283,19 +283,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     // Enough messages that are done with for PostgreSQL to choose as it does on a real installation,
     // where a few rows would be read whole whatever the index.
     await owner.query("INSERT INTO api.environments (key, name) VALUES ('bulk', 'Bulk')");
+    // Without the triggers, which take a message through its steps one by one.
     await owner.query(
-      `WITH made AS (
-          INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, received_at)
-          SELECT gen_random_uuid(), e.id, 'outbound', o.sha256, 'acknowledged',
-            now() - n * interval '30 seconds'
-          FROM api.environments e, generate_series(1, 20000) n,
-            (SELECT sha256 FROM api.archive_objects LIMIT 1) o
-          WHERE e.key = 'bulk'
-          RETURNING id, environment_id
-        )
-        INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
-          recipient_id, control_reference, acknowledgement_requested)
-        SELECT id, 1, environment_id, 'outbound', 'SENDER', 'RECIPIENT', id::text, true FROM made`,
+      `BEGIN;
+      SET LOCAL session_replication_role = replica;
+      WITH made AS (
+        INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, received_at)
+        SELECT gen_random_uuid(), e.id, 'outbound', sha256(convert_to(n::text, 'UTF8')),
+          'acknowledged', now() - n * interval '30 seconds'
+        FROM api.environments e, generate_series(1, 20000) n
+        WHERE e.key = 'bulk'
+        RETURNING id, environment_id
+      )
+      INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
+        recipient_id, control_reference, acknowledgement_requested)
+      SELECT id, 1, environment_id, 'outbound', 'SENDER', 'RECIPIENT', right(id::text, 12), true
+      FROM made;
+      COMMIT`,
     );
     await owner.query("ANALYZE api.messages, api.interchanges, api.messages_in_progress");
     const client = await api.connect();
@@ -333,7 +337,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(failed?.indexes).toEqual(["messages_failed"]);
     expect(unhandled?.indexes).toContain("messages_failed");
     expect(acknowledgements?.indexes).toContain("interchanges_acknowledgement_awaited");
-    for (const plan of [steps, failed, unhandled, acknowledgements]) expect(whole(plan)).toEqual([]);
+    for (const plan of [steps, failed, unhandled, acknowledgements])
+      expect(whole(plan)).toEqual([]);
     expect([...(whole(wrong) ?? []), ...(wrong?.indexes ?? [])]).not.toContain("messages_failed");
   });
 
