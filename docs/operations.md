@@ -13,8 +13,8 @@ and what to do when a token, a credential or a key leaks:
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade from the
+> previous release is drilled every week ([upgrades](upgrades.md#the-upgrade-drill)).
 
 ## Every day
 
@@ -302,8 +302,10 @@ is yours to add. Without the overlay:
    the internal network.
 2. Run Prometheus on the same network with `infra/observability/prometheus/prometheus.yml` and
    `alerts.yml`; it finds every replica through the DNS of Compose.
-3. In Grafana, add that Prometheus, then import the three dashboards of
-   `infra/observability/grafana` (services, messages, and storage, backups and PostgreSQL).
+3. In Grafana, add that Prometheus, then import the dashboards of
+   `infra/observability/grafana`: is traffic flowing, what is stuck and where, how is each partner
+   doing, the services, and storage, backups and PostgreSQL
+   ([health dashboards](health-dashboards.md)).
 4. For the last one, and the alerts on storage, backups and PostgreSQL: run node_exporter on the
    machine with its textfile collector, and the scripts from cron with `--metrics`
    ([backup alerts](backup.md#alerts), [PostgreSQL](#postgresql)).
@@ -324,7 +326,6 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
-| `LibrediIntakeTokenRefused` (critical) | The api refuses the token of the connectors: no file that comes in is recorded | [A new token](#api-tokens) for the connectors, then restart them |
 | `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its polling stopped on a refused login or host key | The line `endpoint disabled` or `polling stopped` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
 | `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
 | `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
@@ -335,6 +336,8 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMailsRefused` | Mails in the name of an allowed sender had no valid DMARC or DKIM | The error mailbox; ask the partner, by another channel, whether it sent them |
 | `LibrediCertificateExpiring` | The certificate of an endpoint expires within 10 days | Tell the partner ([a certificate or a host key](#a-certificate-or-a-host-key)) |
 | `LibrediEndpointUntrusted` (critical) | The host key or the certificate of an endpoint is refused | [A certificate or a host key](#a-certificate-or-a-host-key) |
+| `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
+| `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
 | `LibrediRulesFailing` | Prometheus cannot evaluate some rules: their alerts may be blind | `docker compose logs prometheus`; `scripts/check-observability.sh` for a rule you changed |
@@ -405,7 +408,10 @@ The file:
   the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
   the connectors reach the Internet.
 - `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
-  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). `"failed": false`, saved in the
+  console or through the API, also silences the Prometheus alert
+  [LibrediMessagesFailed](runbook.md#libredimessagesfailed) in that environment: nobody is told of
+  a failed message any more. The worker refuses to start on
   a file it cannot use, and says every problem at once. The API refuses settings the same way
   (400, every problem); a saved row the worker cannot use (edited by hand) is logged at each sweep
   (`the alert settings saved through the api cannot be used`), and the file's entry is used.
@@ -451,9 +457,9 @@ once, and sends an alert of kind `test` through the connectors, like any alert.
   is going to take it: a new request replaces it, and the worker drops it rather than send a test
   nobody is waiting for.
 
-The certificate and host key alerts of the connectors (#329) are in their logs and their
-gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
-these emails yet.
+The certificate and host key alerts of the connectors (#329) are in their logs and in the gauge
+`libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not
+in these emails yet.
 
 ## A queue that does not drain
 
@@ -884,12 +890,12 @@ each new session (`53300`, #557).
 | --- | --- | --- |
 | A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
-| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and 1 for the leases of the endpoints it polls, however many: 11 by default | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
 | `migrate` | 1, at each start, then it exits | |
 
-So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 10 + the polls + 5, under
-100 of the 197. The worker says at start how many it takes, and warns when fewer are free
+So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5, under 100 of the
+197. The worker says at start how many it takes, and warns when fewer are free
 (`PostgreSQL has fewer connections free than this replica takes`). Who holds them now:
 
 ```bash
@@ -924,7 +930,8 @@ earlier version again ([rolling back](upgrades.md#rolling-back)).
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
+the gauge `libredi_connector_certificate_expiry_timestamp_seconds{endpoint,environment}` gives the time
+of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days before.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.

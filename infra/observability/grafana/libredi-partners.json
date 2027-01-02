@@ -152,6 +152,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
@@ -164,6 +168,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
@@ -176,6 +184,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               },
               {
                 "id": "thresholds",
@@ -210,6 +222,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               },
               {
                 "id": "thresholds",
@@ -364,6 +380,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
@@ -376,6 +396,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -431,7 +455,7 @@
     {
       "type": "table",
       "title": "Certificates and host keys",
-      "description": "Days before the certificate of each endpoint expires, and whether the connectors refuse its server. An SFTP server has a host key, and no date.",
+      "description": "How long before the certificate of each endpoint expires, and whether the connectors refuse its server. An SFTP server has a host key, and no date.",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -453,12 +477,12 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Days left"
+              "options": "Expires in"
             },
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "s"
               },
               {
                 "id": "thresholds",
@@ -471,11 +495,11 @@
                     },
                     {
                       "color": "orange",
-                      "value": 10
+                      "value": 864000
                     },
                     {
                       "color": "green",
-                      "value": 30
+                      "value": 2592000
                     }
                   ]
                 }
@@ -497,6 +521,10 @@
               {
                 "id": "unit",
                 "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               },
               {
                 "id": "thresholds",
@@ -530,7 +558,7 @@
       },
       "targets": [
         {
-          "expr": "max by (endpoint, environment) (libredi_connector_certificate_days_left{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "expr": "max by (endpoint, environment) (libredi_connector_certificate_expiry_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}) - time()",
           "format": "table",
           "instant": true,
           "range": false,
@@ -564,7 +592,7 @@
               "Time": true
             },
             "renameByName": {
-              "Value #A": "Days left",
+              "Value #A": "Expires in",
               "Value #B": "Refused"
             }
           }
@@ -601,7 +629,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -641,7 +678,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -681,7 +727,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -721,7 +776,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },

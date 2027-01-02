@@ -80,7 +80,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -106,7 +115,7 @@
     {
       "type": "timeseries",
       "title": "Files set aside, last day",
-      "description": "By endpoint and reason: nothing takes them again unless a person does.",
+      "description": "By endpoint and reason, the ten worst: nothing takes them again unless a person does.",
       "id": 3,
       "datasource": {
         "type": "prometheus",
@@ -120,7 +129,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -133,7 +151,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (endpoint, environment, code) (increase(libredi_connector_files_quarantined_total{environment=~\"$environment\"}[1d])) > 0",
+          "expr": "topk(10, sum by (endpoint, environment, code) (increase(libredi_connector_files_quarantined_total{environment=~\"$environment\"}[1d])) > 0)",
           "legendFormat": "{{endpoint}} ({{environment}}) {{code}}",
           "datasource": {
             "type": "prometheus",
@@ -145,8 +163,8 @@
     },
     {
       "type": "stat",
-      "title": "The api refuses the connectors' token",
-      "description": "1: no file of that environment is recorded.",
+      "title": "Files the api refuses for the connectors",
+      "description": "In the last half hour: for their token, or for what connectors.json says, not for the file. They wait at their source, and each poll counts them again.",
       "id": 4,
       "datasource": {
         "type": "prometheus",
@@ -173,7 +191,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -188,7 +207,7 @@
       },
       "targets": [
         {
-          "expr": "max by (environment) (libredi_connector_intake_token_refused{environment=~\"$environment\"})",
+          "expr": "sum by (environment) (increase(libredi_connector_intake_refusals_total{environment=~\"$environment\"}[30m]))",
           "legendFormat": "{{environment}}",
           "datasource": {
             "type": "prometheus",
@@ -287,7 +306,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -342,7 +362,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -397,7 +418,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -437,7 +467,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -490,7 +529,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -532,7 +572,17 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -646,7 +696,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -686,7 +745,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -726,7 +794,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -766,7 +843,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -806,7 +892,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -859,7 +954,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -958,7 +1062,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },

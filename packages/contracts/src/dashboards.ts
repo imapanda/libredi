@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
  * The Grafana dashboards, as code: `pnpm --filter @libredi/contracts generate:dashboards` writes the
  * JSON files of infra/observability/grafana from this one. Three of them answer the questions of who
  * operates Libredi (is traffic flowing, what is stuck and where, how is each partner doing), two more
- * the machines behind (the services, the storage and PostgreSQL). Every query reads a metric of
- * contracts/metrics/metrics.json by labels it has, or a test fails (metrics-catalogue.test.ts), and
+ * show what is behind (the services, the storage and PostgreSQL). Every query reads a metric of
+ * contracts/metrics/metrics.json by labels it has, or a test fails (dashboards.test.ts), and
  * promtool checks its PromQL (scripts/check-observability.sh), one query on one line.
  */
 
@@ -144,14 +144,14 @@ export const FLOW: Dashboard = dashboard({
       { w: 4, h: 5, unit: "short" },
     ),
     stat(
-      "Failed messages that wait for a person",
-      "Of the last 9 days: not those replayed, nor those whose alert was acknowledged.",
+      "Failed messages",
+      "Waiting for a person. Of the last 9 days: not those replayed, nor those whose alert was acknowledged.",
       [[`sum(max by (environment) (libredi_messages_failed_unhandled{${IN}}))`, ""]],
       { w: 4, h: 5, unit: "short", steps: NONE },
     ),
     stat(
-      "Longest wait of a job that is ready",
-      "In any queue: nobody takes it. Alert past 10 minutes.",
+      "Longest wait of a job",
+      "Of a job that is ready, in any queue, and that nobody takes. Alert past 10 minutes.",
       [
         [
           'max(libredi_queue_oldest_message_age_seconds or libredi_postgres_queue_oldest_message_age_seconds{queue!~".+_dlq"})',
@@ -161,8 +161,8 @@ export const FLOW: Dashboard = dashboard({
       { w: 4, h: 5, unit: "s", steps: late(120, 600) },
     ),
     stat(
-      "Since a probe last went through",
-      "Every 15 minutes, scripts/probe.sh sends an order through the whole chain: no data when it is not set up. Alert past 30 minutes.",
+      "Since the last probe",
+      "Since one last went through. Every 15 minutes, scripts/probe.sh sends an order through the whole chain: no data when it is not set up. Alert past 30 minutes.",
       [["time() - max(libredi_probe_last_success_timestamp_seconds)", ""]],
       { w: 4, h: 5, unit: "s", steps: late(20 * 60, 30 * 60) },
     ),
@@ -290,19 +290,24 @@ export const STUCK: Dashboard = dashboard({
     ),
     graph(
       "Files set aside, last day",
-      "By endpoint and reason: nothing takes them again unless a person does.",
+      "By endpoint and reason, the ten worst: nothing takes them again unless a person does.",
       [
         [
-          `sum by (endpoint, environment, code) (increase(libredi_connector_files_quarantined_total{${IN}}[1d])) > 0`,
+          `topk(10, sum by (endpoint, environment, code) (increase(libredi_connector_files_quarantined_total{${IN}}[1d])) > 0)`,
           "{{endpoint}} ({{environment}}) {{code}}",
         ],
       ],
       { w: 12, unit: "short" },
     ),
     stat(
-      "The api refuses the connectors' token",
-      "1: no file of that environment is recorded.",
-      [[`max by (environment) (libredi_connector_intake_token_refused{${IN}})`, "{{environment}}"]],
+      "Files the api refuses for the connectors",
+      "In the last half hour: for their token, or for what connectors.json says, not for the file. They wait at their source, and each poll counts them again.",
+      [
+        [
+          `sum by (environment) (increase(libredi_connector_intake_refusals_total{${IN}}[30m]))`,
+          "{{environment}}",
+        ],
+      ],
       { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     stat(
@@ -519,17 +524,17 @@ export const PARTNERS: Dashboard = dashboard({
     ),
     table(
       "Certificates and host keys",
-      "Days before the certificate of each endpoint expires, and whether the connectors refuse its server. An SFTP server has a host key, and no date.",
+      "How long before the certificate of each endpoint expires, and whether the connectors refuse its server. An SFTP server has a host key, and no date.",
       BY,
       [
         {
-          name: "Days left",
-          expression: byEndpoint(`libredi_connector_certificate_days_left{${ENDPOINT}}`),
-          unit: "short",
+          name: "Expires in",
+          expression: `${byEndpoint(`libredi_connector_certificate_expiry_timestamp_seconds{${ENDPOINT}}`)} - time()`,
+          unit: "s",
           steps: [
             ["red", null],
-            ["orange", 10],
-            ["green", 30],
+            ["orange", 10 * DAY],
+            ["green", 30 * DAY],
           ],
         },
         {
@@ -920,10 +925,14 @@ export const DASHBOARDS: readonly Dashboard[] = [FLOW, STUCK, PARTNERS, SERVICES
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the variable of the dashboard, which Grafana reads
 const SOURCE = { type: "prometheus", uid: "${datasource}" };
 const ref = (index: number) => String.fromCharCode("A".charCodeAt(0) + index);
-const thresholds = (steps: Steps) => ({
+/** Without steps, one colour: Grafana's own default turns red at 80, which is no limit of ours. */
+const thresholds = (steps: Steps = [["green", null]]) => ({
   mode: "absolute",
   steps: steps.map(([color, value]) => ({ color, value })),
 });
+
+/** A count is whole: `increase` is not, since it fills in the edges of its range. */
+const decimals = (unit: string) => (unit === "short" ? { decimals: 0 } : {});
 
 /** Where the panels go: from left to right, a new line when one does not fit. */
 function places(panels: readonly Panel[]) {
@@ -960,6 +969,7 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
           matcher: { id: "byName", options: column.name },
           properties: [
             { id: "unit", value: column.unit },
+            ...Object.entries(decimals(column.unit)).map(([id, value]) => ({ id, value })),
             ...(column.steps === undefined
               ? []
               : [
@@ -1000,7 +1010,8 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
     fieldConfig: {
       defaults: {
         unit: options.unit,
-        ...(options.steps === undefined ? {} : { thresholds: thresholds(options.steps) }),
+        thresholds: thresholds(options.steps),
+        ...(panel.kind === "stat" ? decimals(options.unit) : {}),
         ...(options.share === true ? { min: 0, max: 1 } : {}),
       },
       overrides: [],

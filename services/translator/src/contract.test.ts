@@ -61,7 +61,7 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
   let replica: Replica;
   beforeAll(async () => {
     replica = await startReplica(archive);
-    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
   afterAll(async () => {
     vi.restoreAllMocks();

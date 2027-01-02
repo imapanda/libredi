@@ -22,6 +22,7 @@
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
+| [Metrics](metrics.md) | Every metric of the services and the scripts, its labels and what it means |
 | [Monitoring and alerts](monitoring.md) | Prometheus, Alertmanager and node_exporter on the machine (`compose.monitoring.yaml`): the receivers, the dead man's switch, what tells you what |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
@@ -30,6 +31,7 @@
 | [CI/CD](ci-cd.md) | What the CI checks on every pull request, the required checks, how images and releases are published, and the protection of `main` |
 | [Partner overrides](partner-overrides.md) | The rules a partner changes in a directory (segments, elements, codes), and how the validator applies them |
 | [Performance](performance.md) | The objectives of ADR 10, how they are measured, and what one machine carries |
+| [Scaling](scaling.md) | Several replicas of a service: what they share, what each keeps for itself, when a change reaches them all, what happens when one dies |
 | [Starting flows](starting-flows.md) | The messages a first production needs (orders in, order responses, despatch advices and invoices out, the supplier's side, CONTRL both ways) and the reference flow to start from for each |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |

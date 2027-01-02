@@ -28,14 +28,12 @@ export {
   jobMetrics,
 } from "./jobs.ts";
 export {
-  contextFields,
   createLogger,
   errorDetails,
   errorFields,
   type Logger,
   type LoggerOptions,
   type LogLevel,
-  pinoOptions,
   readLogLevel,
 } from "./log.ts";
 export {

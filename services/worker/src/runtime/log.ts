@@ -1,17 +1,24 @@
 import type { Outcome } from "@libredi/queue";
-import type { Logger } from "@libredi/service-kit";
+import { type LogLevel, readLogLevel } from "@libredi/service-kit";
 
 export type LogEntry = Record<string, unknown>;
 
+const RANK: Readonly<Record<LogLevel, number>> = { debug: 10, info: 20, warn: 30, error: 40 };
+
 /**
- * Writes entries (`{ level, msg, ...fields }`) with a logger of service-kit: an entry without a level
- * is info. Debug entries, which may quote a partner's document, are written only when an operator
- * asks for them (#400, ADR 14).
+ * `write`, for the entries at or above the level of LOG_LEVEL (info by default); an entry without
+ * a level is info. Debug lines, which may quote a partner's document, are written only when an
+ * operator asks for them (#400, ADR 14).
  */
-export function entriesTo(logger: Logger): (entry: LogEntry) => void {
-  return ({ level, msg, ...fields }) => {
-    const write = level === "debug" || level === "warn" || level === "error" ? level : "info";
-    logger[write](typeof msg === "string" ? msg : "", fields);
+export function leveled(
+  write: (entry: LogEntry) => void,
+  env: NodeJS.ProcessEnv = process.env,
+): (entry: LogEntry) => void {
+  const threshold = RANK[readLogLevel(env)];
+  return (entry) => {
+    const level = entry["level"];
+    const rank = typeof level === "string" && level in RANK ? RANK[level as LogLevel] : RANK.info;
+    if (rank >= threshold) write(entry);
   };
 }
 

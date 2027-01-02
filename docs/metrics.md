@@ -39,7 +39,8 @@ checked against it. Durations are in seconds, sizes in bytes, times in Unix seco
 
 | Metric | Type | Labels | Meaning | From |
 | --- | --- | --- | --- | --- |
-| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` | Days before the TLS certificate of an endpoint expires. | connectors |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` | Days that were left, at the last check, before the TLS certificate of an endpoint expires. | connectors |
+| `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment` | When the TLS certificate of an endpoint expires, as the last check that reached it read. | connectors |
 | `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment` | Attempts to deliver a file to an endpoint that failed. | connectors |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment` | 1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix. | connectors |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` | 1 while the host key or the certificate of an endpoint is refused. | connectors |
@@ -47,7 +48,7 @@ checked against it. Durations are in seconds, sizes in bytes, times in Unix seco
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` | Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL). | connectors |
 | `libredi_connector_files_received_total` | counter | `endpoint`, `environment` | Files received from an endpoint and recorded by the intake. | connectors |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` | Files over the maxFileBytes of their endpoint, left at their source. | connectors |
-| `libredi_connector_intake_token_refused` | gauge | `environment` | 1 while the api refuses the token of the connectors for an environment: no file of it is recorded. | connectors |
+| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment` | Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says. | connectors |
 | `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one. | connectors |
 | `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one. | connectors |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` | Mails of a mailbox refused for their sender, by the code of the refusal. | connectors |
@@ -64,6 +65,7 @@ checked against it. Durations are in seconds, sizes in bytes, times in Unix seco
 | `libredi_sftp_gateway_sweep_errors_total` | counter |  | Sweeps of the SFTP gateway in which a file or the folder of a user failed. | connectors |
 | `libredi_sftp_gateway_sweep_interval_seconds` | gauge |  | How often the SFTP gateway is swept, as configured. | connectors |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` | Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again). | connectors |
+| `libredi_sftp_gateway_unswept_users` | gauge |  | Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there. | connectors |
 
 ## In-app alerts
 

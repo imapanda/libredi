@@ -161,6 +161,13 @@ func (m *Metric) Add(v float64, labelValues ...string) {
 	}
 }
 
+// Forget removes every series of the metric: another replica has the figures now.
+func (m *Metric) Forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.series)
+}
+
 // Inc adds 1.
 func (m *Metric) Inc(labelValues ...string) { m.Add(1, labelValues...) }
 

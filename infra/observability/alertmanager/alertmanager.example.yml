@@ -119,12 +119,15 @@ inhibit_rules:
   # Whichever partner it is: the jobs that fail are its deliveries, which the first alert names.
   - source_matchers: [alertname="LibrediDeliveriesFailing"]
     target_matchers: [alertname="LibrediJobsFailing", queue="connectors_deliver"]
-  # The token of the connectors: nothing they receive is recorded.
-  - source_matchers: [alertname="LibrediIntakeTokenRefused"]
-    target_matchers: [alertname=~"LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediFilesSetAside"]
-    equal: [environment]
-  - source_matchers: [alertname="LibrediIntakeTokenRefused"]
+  # The api refuses the connectors, such as their token: the files of the endpoint wait at their source.
+  - source_matchers: [alertname="LibrediIntakeRefused"]
+    target_matchers: [alertname=~"LibrediEndpointNotPolled|LibrediEndpointFilesFailing"]
+    equal: [endpoint, environment]
+  - source_matchers: [alertname="LibrediIntakeRefused"]
     target_matchers: [alertname="LibrediSftpGatewayFilesLeft"]
+  # The SFTP gateway down: nobody can be looked at.
+  - source_matchers: [alertname="LibrediSftpGatewayFailing"]
+    target_matchers: [alertname=~"LibrediSftpGatewayUsersNotSwept|LibrediSftpGatewayFilesLeft"]
   # A job given up on is a dead letter: one of the two, which lasts until someone deals with it.
   - source_matchers: [alertname="LibrediDeadLetters"]
     target_matchers: [alertname="LibrediJobsDeadLettered"]

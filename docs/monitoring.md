@@ -162,9 +162,9 @@ at night; the others the same day. The delay is the time from the failure to the
 | A partner at its quota | `LibrediEndpointNotPolled`: its files wait at their source | 1 hour |
 | A login, a host key or a certificate refused | `LibrediEndpointDisabled` (critical), `LibrediEndpointUntrusted` (critical) | 1 minute |
 | A certificate about to expire | `LibrediCertificateExpiring` | 10 days before |
-| Our SFTP gateway down | `LibrediSftpGatewayFailing` (critical) | 35 minutes |
+| Our SFTP gateway down, or some of its users out of the connectors' reach | `LibrediSftpGatewayFailing` (critical), `LibrediSftpGatewayUsersNotSwept` | 35 minutes, 1 hour |
 | A file that came in and did not become a message | `LibrediFilesSetAside`, `LibrediMailsRefused`; `LibrediEndpointFilesFailing`, `LibrediSftpGatewayFilesLeft` when it stays at its source | 1 minute; 3 hours, 1 day |
-| The api refuses the connectors' token, or a token is about to expire | `LibrediIntakeTokenRefused` (critical), `LibrediApiTokenExpiring` | 5 minutes, 14 days before |
+| The api refuses the connectors (their token, or what `connectors.json` names), or a token is about to expire | `LibrediIntakeRefused` (critical), `LibrediApiTokenExpiring` | 10 minutes, 14 days before |
 | An interchange received twice, or a control reference used again | `LibrediInterchangesReceivedAgain` | 1 minute |
 | A CONTRL that does not come | `LibrediAcknowledgementsOverdue`, and the in-app alert of the message | 1 day |
 | PostgreSQL down, near its connection limit, or held by a transaction | `LibrediPostgresDown` (critical), `LibrediPostgresConnectionsHigh`, `LibrediPostgresConnectionsNearLimit` (critical), `LibrediPostgresLongTransaction`, `LibrediPostgresIdleInTransaction`, `LibrediPostgresDeadlocks` | 3 to 20 minutes |

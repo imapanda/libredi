@@ -1,6 +1,5 @@
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError } from "@libredi/queue";
-import { propagationHeaders } from "@libredi/service-kit";
 import { MappingFailed, type Translator } from "../pipeline/ports.ts";
 
 /**
@@ -29,8 +28,7 @@ export class HttpTranslator implements Translator {
     }
     const answer = await fetch(this.#url, {
       method: "POST",
-      // The trace and the message of the job: the translator's lines and spans carry them.
-      headers: { "content-type": "application/json", ...propagationHeaders() },
+      headers: { "content-type": "application/json" },
       body: `{"mapping":${json},"input":${JSON.stringify({ sha256: inputSha256 })}}`,
       signal: AbortSignal.timeout(this.#timeoutMs),
     });

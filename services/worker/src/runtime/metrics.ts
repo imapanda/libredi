@@ -8,17 +8,7 @@ import {
   type Outcome,
   type SqlClient,
 } from "@libredi/queue";
-import {
-  currentContext,
-  errorFields,
-  getTracer,
-  isSafeId,
-  jobMetrics,
-  parseTraceparent,
-  type Registry,
-  runWithContext,
-  type TraceContext,
-} from "@libredi/service-kit";
+import { errorFields, jobMetrics, type Registry } from "@libredi/service-kit";
 
 /*
  * The metrics of the jobs the worker takes (#453): `libredi_jobs_total`,
@@ -27,9 +17,6 @@ import {
  * LibrediJobsDeadLettered read. The outcome is the queue's (`consume` decides it once the
  * transaction of the job has ended), not the handler's: a handler that returns can still lose its
  * lease, and one that throws a PermanentError is dead-lettered at its first attempt.
- *
- * Each job runs in a span that continues the trace of its envelope, with the ids of its message: the
- * lines it logs, the calls and the jobs it sends carry them (docs/observability.md).
  */
 
 type Handler = (job: Job, client: SqlClient, delivery: Delivery) => Promise<void>;
@@ -45,23 +32,22 @@ const COUNTED: Partial<Record<Outcome["result"], string>> = {
 const UNKNOWN = "unknown";
 
 export interface JobCounter {
-  /** The handler, timed and traced, and its job's type and context remembered for its outcome. */
+  /** The handler, timed, and its job's type remembered for its outcome. */
   handler(handle: Handler): Handler;
-  /** Counts what became of a job, and runs `told` with the trace and the ids of that job. */
-  outcome(outcome: Outcome, told?: () => void): void;
+  /** Counts what became of a job. */
+  outcome(outcome: Outcome): void;
 }
 
 export function countJobs(queue: string, registry?: Registry): JobCounter {
   const metrics = jobMetrics(registry);
-  // The type and the context of each job whose handler ran, until its outcome is told: a few entries
-  // at most, the jobs of one batch of one consumer.
-  const ran = new Map<string, { type: string; context: TraceContext | undefined }>();
-  const timed =
-    (handle: Handler): Handler =>
-    async (job, client, delivery) => {
+  // The type of each job whose handler ran, until its outcome is told: a few entries at most, the
+  // jobs of one batch of one consumer.
+  const types = new Map<string, string>();
+  return {
+    handler: (handle) => async (job, client, delivery) => {
       // The type is one that the queue's JobTypes registered: a bounded label.
       const labels = { queue, type: job.type };
-      ran.set(delivery.msgId, { type: job.type, context: currentContext() });
+      types.set(delivery.msgId, job.type);
       const enqueued = Date.parse(job.enqueuedAt);
       if (!Number.isNaN(enqueued)) {
         metrics.wait.observe(labels, Math.max(0, (Date.now() - enqueued) / 1000));
@@ -72,38 +58,12 @@ export function countJobs(queue: string, registry?: Registry): JobCounter {
       } finally {
         stop();
       }
-    };
-  return {
-    handler: (handle) => {
-      const run = timed(handle);
-      return (job, client, delivery) => {
-        const parent = parseTraceparent(job.traceparent);
-        return getTracer().withSpan(
-          `process ${job.type}`,
-          {
-            kind: "consumer",
-            attributes: {
-              "messaging.destination.name": queue,
-              "messaging.operation.type": "process",
-              "libredi.job.type": job.type,
-              ...(isSafeId(job.messageId) ? { "libredi.message_id": job.messageId } : {}),
-            },
-            ...(parent === undefined ? {} : { parent }),
-            ...(isSafeId(job.messageId) ? { messageId: job.messageId } : {}),
-            ...(isSafeId(job.correlationId) ? { correlationId: job.correlationId } : {}),
-          },
-          () => run(job, client, delivery),
-        );
-      };
     },
-    outcome: (outcome, told) => {
-      const { type, context } = ran.get(outcome.msgId) ?? { type: UNKNOWN, context: undefined };
-      ran.delete(outcome.msgId);
+    outcome: (outcome) => {
+      const type = types.get(outcome.msgId) ?? UNKNOWN;
+      types.delete(outcome.msgId);
       const counted = COUNTED[outcome.result];
       if (counted !== undefined) metrics.jobs.inc({ queue, type, outcome: counted });
-      if (told === undefined) return;
-      if (context === undefined) told();
-      else runWithContext(context, told);
     },
   };
 }
@@ -121,7 +81,10 @@ export function consumeCounted(
   const told = options.onOutcome;
   return consume(client, types, queue, counter.handler(handler), {
     ...options,
-    onOutcome: (outcome) => counter.outcome(outcome, () => told?.(outcome)),
+    onOutcome: (outcome) => {
+      counter.outcome(outcome);
+      told?.(outcome);
+    },
   });
 }
 

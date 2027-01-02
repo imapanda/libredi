@@ -1,4 +1,4 @@
-import { currentContext, isSafeId } from "./context.ts";
+import { currentContext } from "./context.ts";
 import { describeError } from "./error-info.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -63,44 +63,33 @@ export function errorDetails(error: unknown): Record<string, unknown> {
   return { error: String(error) };
 }
 
-/** The ids of the work that is running, as a log line carries them: none outside of any work. */
-export function contextFields(): Record<string, string> {
-  const context = currentContext();
-  if (context === undefined) return {};
-  return {
-    traceId: context.traceId,
-    spanId: context.spanId,
-    ...(context.messageId === undefined ? {} : { messageId: context.messageId }),
-    ...(context.correlationId === undefined ? {} : { correlationId: context.correlationId }),
-  };
-}
-
-/** The ids a call may give when its work has none of its own: a sweep that names a message. */
-const GIVEN_IDS = ["messageId", "correlationId"] as const;
-
 /**
  * Structured logs: one JSON object per line on the standard output, which a container runtime
  * collects. The fields of a call come after the standard ones and cannot replace them; when the
  * work has a trace context, the line carries its `traceId`, `spanId`, `messageId` and
- * `correlationId`, which is what lets a message be followed across services. Work about no message,
- * such as a sweep, may name one: its `messageId` is kept when it is an id.
+ * `correlationId`, which is what lets a message be followed across services.
  */
 export function createLogger(options: LoggerOptions): Logger {
   const threshold = RANK[options.level ?? readLogLevel()];
   const write = (level: LogLevel, msg: string, fields: Record<string, unknown> = {}): void => {
     if (RANK[level] < threshold) return;
-    const ids = contextFields();
-    for (const name of GIVEN_IDS) {
-      const given = fields[name];
-      if (ids[name] === undefined && isSafeId(given)) ids[name] = given;
-    }
+    const context = currentContext();
     console.info(
       JSON.stringify({
         time: new Date().toISOString(),
         level,
         msg,
         service: options.service,
-        ...ids,
+        ...(context === undefined
+          ? {}
+          : {
+              traceId: context.traceId,
+              spanId: context.spanId,
+              ...(context.messageId === undefined ? {} : { messageId: context.messageId }),
+              ...(context.correlationId === undefined
+                ? {}
+                : { correlationId: context.correlationId }),
+            }),
         ...Object.fromEntries(Object.entries(fields).filter(([key]) => !RESERVED.has(key))),
       }),
     );
@@ -110,22 +99,5 @@ export function createLogger(options: LoggerOptions): Logger {
     info: (msg, fields) => write("info", msg, fields),
     warn: (msg, fields) => write("warn", msg, fields),
     error: (msg, fields) => write("error", msg, fields),
-  };
-}
-
-/**
- * The options that make pino, the logger of Fastify, write the lines of {@link createLogger}: `time`
- * as an ISO date, `level` by its name, `msg`, `service`, and the ids of the work. Plain data and
- * functions: service-kit does not depend on pino.
- */
-export function pinoOptions(service: string, env: NodeJS.ProcessEnv = process.env) {
-  return {
-    level: readLogLevel(env),
-    base: { service },
-    messageKey: "msg",
-    timestamp: () => `,"time":"${new Date().toISOString()}"`,
-    formatters: { level: (label: string) => ({ level: label === "fatal" ? "error" : label }) },
-    // Merged under the fields of the call, which name the message that a request has just created.
-    mixin: contextFields,
   };
 }

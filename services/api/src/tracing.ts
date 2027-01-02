@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import { currentContext, nameRoute } from "@libredi/service-kit";
 import type { FastifyInstance } from "fastify";
 
 /** Accepted values of an incoming X-Request-Id; anything else is replaced by a new id. */
@@ -24,8 +23,7 @@ const ZEROS = /^0+$/;
 
 /**
  * Trace context of a request (W3C Trace Context, version 00): the trace of a valid incoming
- * `traceparent`, or a new trace. The request always gets a span id of its own. For an api that
- * service-kit does not run (a test): one that it runs has the context that service-kit gave it.
+ * `traceparent`, or a new trace. The request always gets a span id of its own.
  */
 export function traceContextOf(header: string | string[] | undefined): TraceContext {
   const match = typeof header === "string" ? TRACEPARENT.exec(header.trim()) : null;
@@ -50,32 +48,12 @@ declare module "fastify" {
   }
 }
 
-/** The context service-kit runs the request in: its span, its logs and its jobs then say one trace. */
-function running(): TraceContext | undefined {
-  const context = currentContext();
-  return context === undefined
-    ? undefined
-    : {
-        traceId: context.traceId,
-        spanId: context.spanId,
-        flags: context.sampled ? "01" : "00",
-      };
-}
-
-/**
- * Echoes the request id, attaches the trace context to the request and its logs, and names the route
- * for the metrics: its pattern, as declared, never the path a client sends.
- */
+/** Echoes the request id, and attaches the trace context to the request and its logs. */
 export function registerTracing(app: FastifyInstance): void {
   app.decorateRequest("traceContext", null as unknown as TraceContext);
   app.addHook("onRequest", async (request, reply) => {
-    const context = running();
-    request.traceContext = context ?? traceContextOf(request.headers["traceparent"]);
-    // The lines of a request that service-kit runs have the trace already (pinoOptions).
-    if (context === undefined) {
-      request.log = request.log.child({ traceId: request.traceContext.traceId });
-    }
-    if (request.routeOptions.url !== undefined) nameRoute(request.raw, request.routeOptions.url);
+    request.traceContext = traceContextOf(request.headers["traceparent"]);
+    request.log = request.log.child({ traceId: request.traceContext.traceId });
     reply.header("x-request-id", request.id);
   });
 }

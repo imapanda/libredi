@@ -1,8 +1,7 @@
-import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError } from "@libredi/queue";
-import { runWithContext } from "@libredi/service-kit";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MappingFailed } from "../pipeline/ports.ts";
 import { HttpTranslator } from "./translator.ts";
@@ -14,12 +13,9 @@ let server: Server;
 let base = "";
 /** The status the next request gets. */
 let status = 200;
-/** The headers of the last request. */
-let headers: IncomingHttpHeaders = {};
 
 beforeAll(async () => {
-  server = createServer((request, response) => {
-    headers = request.headers;
+  server = createServer((_request, response) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(
       JSON.stringify(
@@ -40,21 +36,6 @@ describe("the translator client", () => {
   it("gives the reference of the output", async () => {
     status = 200;
     await expect(run()).resolves.toBe("b".repeat(64));
-  });
-
-  it("sends the trace and the message of the job, and nothing when it runs in none", async () => {
-    status = 200;
-    const context = {
-      traceId: "a".repeat(32),
-      spanId: "b".repeat(16),
-      sampled: true,
-      messageId: "0190f4a0-0000-7000-8000-000000000001",
-    };
-    await runWithContext(context, run);
-    expect(headers["traceparent"]).toBe(`00-${context.traceId}-${context.spanId}-01`);
-    expect(headers["baggage"]).toBe(`libredi.message_id=${context.messageId}`);
-    await run();
-    expect(headers["traceparent"]).toBeUndefined();
   });
 
   it("fails the message on a 422: the mapping fails on this document", async () => {

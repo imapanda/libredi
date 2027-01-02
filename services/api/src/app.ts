@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import rateLimit from "@fastify/rate-limit";
 import { openapi } from "@libredi/contracts/openapi";
-import { errorDetails, errorFields } from "@libredi/service-kit";
+import { errorDetails, errorFields, nameRoute } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
@@ -165,6 +165,10 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
+  // The route of a request in the metrics is its pattern, as declared: never the path a client sends.
+  app.addHook("onRequest", async (request) => {
+    if (request.routeOptions.url !== undefined) nameRoute(request.raw, request.routeOptions.url);
+  });
   registerProblemHandlers(app);
   // Every answer of the api is data, a partner's file included: nothing in it may run, be read
   // as another type, be framed or be read by another site, whatever proxy is in front.
@@ -199,7 +203,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => samples.close());
   void app.register(
     v1Routes(shutdown, tokens, audit, limits, (scope) => {
-      registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
+      registerMessageRoutes(
+        scope,
+        intake,
+        replayPolicy(configuration),
+        audit,
+        limits.downloadTimeoutMs,
+      );
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);

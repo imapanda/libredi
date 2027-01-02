@@ -80,7 +80,17 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -122,7 +132,17 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -149,8 +169,8 @@
     },
     {
       "type": "stat",
-      "title": "Failed messages that wait for a person",
-      "description": "Of the last 9 days: not those replayed, nor those whose alert was acknowledged.",
+      "title": "Failed messages",
+      "description": "Waiting for a person. Of the last 9 days: not those replayed, nor those whose alert was acknowledged.",
       "id": 4,
       "datasource": {
         "type": "prometheus",
@@ -177,7 +197,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -204,8 +225,8 @@
     },
     {
       "type": "stat",
-      "title": "Longest wait of a job that is ready",
-      "description": "In any queue: nobody takes it. Alert past 10 minutes.",
+      "title": "Longest wait of a job",
+      "description": "Of a job that is ready, in any queue, and that nobody takes. Alert past 10 minutes.",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -263,8 +284,8 @@
     },
     {
       "type": "stat",
-      "title": "Since a probe last went through",
-      "description": "Every 15 minutes, scripts/probe.sh sends an order through the whole chain: no data when it is not set up. Alert past 30 minutes.",
+      "title": "Since the last probe",
+      "description": "Since one last went through. Every 15 minutes, scripts/probe.sh sends an order through the whole chain: no data when it is not set up. Alert past 30 minutes.",
       "id": 6,
       "datasource": {
         "type": "prometheus",
@@ -350,7 +371,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -405,7 +427,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -454,7 +485,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -503,7 +543,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -543,7 +592,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -614,7 +672,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -654,7 +721,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -694,7 +770,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -734,7 +819,16 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
