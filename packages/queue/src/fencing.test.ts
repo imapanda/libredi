@@ -172,7 +172,7 @@ describe("fencing, poison jobs and time limits", () => {
           signal = delivery.signal;
           await new Promise(() => {}); // never answers
         },
-        { timeoutMs: 200, visibilitySeconds: 1 },
+        { timeoutMs: 200, graceMs: 100, visibilitySeconds: 1 },
       ),
     ).rejects.toThrow(JobTimeoutError);
     expect(Date.now() - started).toBeLessThan(2000);

@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Document } from "yaml";
+import { useFocusNext } from "../../focus.tsx";
 import { PageHeading } from "../../PageHeading.tsx";
+import { mayDiscard, useUnsavedGuard } from "../../unsaved.ts";
 import { contextValues, forEachChain, type PathTree, pathTree, suggest } from "./completion.ts";
 import {
   changeField,
@@ -16,9 +18,9 @@ import {
 } from "./document.ts";
 // A copy of contracts/mapping/examples/order-to-csv.mapping.yaml: the image is built without contracts/.
 import example from "./example.mapping.yaml?raw";
-import { FieldPanel, FieldTable } from "./FieldTable.tsx";
+import { FILTER_ID, FieldPanel, FieldTable, fieldButtonId } from "./FieldTable.tsx";
 import { useMappingsText } from "./messages.ts";
-import { PreviewPanel } from "./PreviewPanel.tsx";
+import { PreviewPanel, type Unfinished } from "./PreviewPanel.tsx";
 import { createPreviewRunner, type PreviewRunner } from "./preview.ts";
 import { localFileStore, type MappingStore } from "./store.ts";
 import "./mappings.css";
@@ -50,6 +52,12 @@ export function MappingEditorPage({
   const [open, setOpen] = useState<Open | undefined>();
   const [fileError, setFileError] = useState<string | undefined>();
   const [selected, setSelected] = useState<string | undefined>();
+  const focusNext = useFocusNext();
+  /** What was typed in the fixtures and is not JSON yet: a change too, which no download has. */
+  const [unfinished, setUnfinished] = useState<Unfinished>(new Map());
+  // The only copy of the changes is in this page until they are downloaded (#591).
+  const unsaved = open !== undefined && (open.changed || unfinished.size > 0);
+  useUnsavedGuard(unsaved ? mt("mappings.file.discard") : undefined);
 
   const data = useMemo(() => (open ? mappingData(open.document) : undefined), [open]);
   const problems = useMemo(() => (data ? validateMapping(data) : []), [data]);
@@ -92,7 +100,9 @@ export function MappingEditorPage({
       return;
     }
     setFileError(undefined);
+    if (!mayDiscard()) return;
     setSelected(undefined);
+    setUnfinished(new Map());
     setOpen({ name, document: parsed.document, changed: false });
   };
   const change = (next: (document: Document) => Document) =>
@@ -126,9 +136,15 @@ export function MappingEditorPage({
           <button
             type="button"
             onClick={() => {
+              const { name, document } = open;
+              // A change made while it was being saved is not in the file.
               void store
-                .save({ name: open.name, text: serializeMapping(open.document) })
-                .then(() => setOpen((current) => current && { ...current, changed: false }));
+                .save({ name, text: serializeMapping(document) })
+                .then(() =>
+                  setOpen((current) =>
+                    current?.document === document ? { ...current, changed: false } : current,
+                  ),
+                );
             }}
           >
             {mt("mappings.file.download")}
@@ -146,7 +162,7 @@ export function MappingEditorPage({
         <>
           <p>
             {mt("mappings.file.name", { name: open.name })}
-            {open.changed && (
+            {unsaved && (
               <>
                 {" "}
                 <span className="badge">{mt("mappings.file.unsaved")}</span>
@@ -157,8 +173,8 @@ export function MappingEditorPage({
             {mt("mappings.summary", {
               name: typeof data["name"] === "string" ? data["name"] : open.name,
               version: String(data["version"] ?? "?"),
-              fields: String(rows.length),
-              low: String(low.size),
+              fields: rows.length,
+              low: low.size,
             })}
           </p>
           <div role="status" aria-labelledby={`${id}-contract`}>
@@ -195,7 +211,11 @@ export function MappingEditorPage({
                   onChange={(fieldChange: FieldChange) =>
                     change((document) => changeField(document, row.path, fieldChange))
                   }
-                  onClose={() => setSelected(undefined)}
+                  onClose={() => {
+                    setSelected(undefined);
+                    // A field the filter no longer shows has no button: then the filter itself.
+                    focusNext(fieldButtonId(row.key), FILTER_ID);
+                  }}
                   {...(complete === undefined ? {} : { complete })}
                 />
               )}
@@ -205,6 +225,8 @@ export function MappingEditorPage({
               fixtures={cases}
               lowConfidence={low}
               runner={runner}
+              unfinished={unfinished}
+              onUnfinished={setUnfinished}
               onChangeFixture={(index, part, value) =>
                 change((document) => changeFixture(document, index, part, value))
               }

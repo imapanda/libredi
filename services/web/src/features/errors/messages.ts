@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { format, type Language, useI18n, type Values } from "../../i18n/i18n.tsx";
 import { errorsFr } from "./messages.fr.ts";
 
 /*
@@ -46,10 +46,13 @@ export type ErrorsMessages = Record<ErrorsKey, string>;
 
 export const ERRORS_MESSAGES: Record<Language, ErrorsMessages> = { en: errorsEn, fr: errorsFr };
 
-export type ErrorsTranslate = (key: ErrorsKey, values?: Record<string, string>) => string;
+export type ErrorsTranslate = (key: ErrorsKey, values?: Values) => string;
 
 /** The texts of the panel, in the language of the console. */
 export function useErrorsText(): ErrorsTranslate {
   const { language } = useI18n();
-  return useCallback((key, values) => format(ERRORS_MESSAGES[language][key], values), [language]);
+  return useCallback(
+    (key, values) => format(ERRORS_MESSAGES[language][key], values, language),
+    [language],
+  );
 }
