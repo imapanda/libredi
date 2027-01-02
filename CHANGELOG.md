@@ -143,18 +143,25 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
    key and a copy of the database, they can still be read. Then remove `LIBREDI_MASTER_KEYS` from `.env`,
    and destroy its copies.
 2. **Bring the SFTP gateway up to date**: its rules, users and keys live in its own database, which no
-   upgrade touches. Open its administration ([install](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/install.md#first-partner-over-sftp), step 2), then, in
-   this order:
+   upgrade touches. Open its administration ([install](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/install.md#first-partner-over-sftp), step 2), then, **in
+   this order**:
 
    ```bash
    scripts/sftp-gateway.sh rules          # the new rules, with the password of the hook
    scripts/sftp-gateway.sh sweeper        # the account that sends again the files whose call failed
-   scripts/sftp-gateway.sh user <name>    # for each partner and the ERP: its rights and folders; its keys stay
    ```
 
-   In `connectors.json`, add to `sftpGateway`, or complete, `"sweep": { "url":
+   Name that account in `connectors.json`: add to `sftpGateway`, or complete, `"sweep": { "url":
    "http://sftp-gateway:8080", "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }, "account":
-   "libredi-sweeper" }`; restart the connectors, and close the administration. Until then, files come in as
+   "libredi-sweeper" }`, and restart the connectors. Only then, for each partner and the ERP:
+
+   ```bash
+   scripts/sftp-gateway.sh user <name>    # its rights and folders; its keys stay
+   ```
+
+   Before the account is named, this last command stops the sweeper for the files of that user (#854). And
+   it ends the logins with a password: give `--key` with it to a partner that has no key yet, or leave that
+   user for later. Then close the administration. Until all this is done, files come in as
    before, except one that a client uploads under a temporary name and renames, as WinSCP does: it waits
    in `in/` (#512). And a partner's next file of the same name still replaces one that waits (#805).
    The gateway also bans an address for 30 minutes after repeated refusals, and takes 20 connections from
