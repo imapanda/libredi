@@ -20,6 +20,7 @@ const EVERY_ACTION: Readonly<Record<Action, true>> = {
   "token.rotate": true,
   "partner.create": true,
   "partner.update": true,
+  "partner.numbering": true,
   "endpoint.create": true,
   "endpoint.update": true,
   "endpoint.test": true,

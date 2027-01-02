@@ -1,0 +1,26 @@
+# A reference flow: the customer invoices a fictitious supplier already sends in EDIFACT, written as
+# electronic invoices (UBL 2.1, EN 16931). Run it with
+#   libredi convert examples/flows/invoic-to-einvoice/fixtures/inv-2030-0201.edi \
+#     --flow examples/flows/invoic-to-einvoice/flow.yaml --registry <registry of D.96A>
+# Libredi writes the file after the checks that packages/einvoice/README.md lists, and hands it to the
+# endpoint of the flow: it is not a French "plateforme agréée", and sends nothing to the tax
+# administration.
+formatVersion: 1
+name: Customer invoices to UBL files
+description: >-
+  Reads the INVOIC D.96A messages of a fictitious supplier, which name the parties by their GLN only,
+  turns each into a canonical invoice or credit note, completes it with what the company knows and
+  gives in the format (the names, addresses and SIREN of the parties, what is invoiced), checks it,
+  and writes one UBL file per message.
+mappings:
+  - customer-invoic.mapping.yaml
+format: einvoice.yaml
+fixtures:
+  - name: an invoice of three lines at two VAT rates, its parties named by GLN only
+    input: fixtures/inv-2030-0201.edi
+    expected:
+      invoice.xml: fixtures/inv-2030-0201.xml
+  - name: a credit note for two items of the third line of that invoice
+    input: fixtures/cn-2030-0201.edi
+    expected:
+      invoice.xml: fixtures/cn-2030-0201.xml

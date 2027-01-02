@@ -113,10 +113,20 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
   After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
   counts the refused ones by reason, and the same page says what each reason asks for.
+- **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
+  take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
+  one folder: such a configuration started before, and each file went to whichever looked first.
+  Give each endpoint its own `allowedSenders`, or its own `pattern` or `dir`, before you upgrade. Look
+  too for the pairs that the connectors cannot see, such as two patterns that fit one file
+  ([connectors](connectors.md#files-in)).
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Two deployments of the connectors on one database** (#872), one per environment: each tells the
+  others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
+  nothing: upgrade both together, or the jobs of the other environment go on failing after
+  `deliver.foreignWait`.
 - **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
   while the services are stopped, about a minute for two million messages, and then `migrate` asks
   you to accept that time ([what the start does](#what-the-start-does)). It needs the
@@ -253,6 +263,7 @@ stopped and the database unchanged. Set the variable in `.env`, then run the sam
 | 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
 | 0039 | `api.messages`, for five indexes and a check | 38 s on 2,081,612 rows |
 | 0039 | `api.audit_log`, for four indexes | 26 s on 2,494,853 rows |
+| 0041 | `api.messages`, for a column, a check and two indexes | 1.2 s on 473,210 rows |
 
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
 it). Their own durations, which add to the time a table stays locked, are in the output of
