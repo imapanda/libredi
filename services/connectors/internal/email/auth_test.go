@@ -754,3 +754,37 @@ func TestIMAPTakesTheOtherMailsWhenOneMeetsABug(t *testing.T) {
 		t.Errorf("%d mails unread, want the one that met the bug", n)
 	}
 }
+
+// buggyArchive meets a bug in the middle of a file.
+type buggyArchive struct{ archive.Memory }
+
+func (*buggyArchive) Put(_ context.Context, r io.Reader) (archive.Ref, int64, error) {
+	_, _ = io.ReadFull(r, make([]byte, 1000))
+	panic("a bug")
+}
+
+// A large mail is read as it comes: a bug in the middle of one leaves the client waiting for the rest,
+// which nobody reads. The poll ends all the same, and leaves nothing behind.
+func TestIMAPEndsAPollThatMeetsABugInTheMiddleOfAMail(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "5@partner.test",
+		[]string{dmarcPass("orders@partner.test")}, strings.Repeat("UNH+1+ORDERS'\r\n", 2*holdUpTo/15)))
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &buggyArchive{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	ended := make(chan error, 1)
+	go func() { _, err := p.PollOnce(t.Context()); ended <- err }()
+	select {
+	case err := <-ended:
+		if bug := (*obs.PanicError)(nil); !errors.As(err, &bug) {
+			t.Errorf("%v, want the bug as an error", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the poll does not end")
+	}
+	if n := unseen(t, user, "INBOX"); n != 1 {
+		t.Errorf("%d mails unread, want the one that met the bug", n)
+	}
+}

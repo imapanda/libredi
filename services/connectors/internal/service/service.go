@@ -66,17 +66,25 @@ type Service struct {
 	// (#275): in the database, for every replica; in memory without one.
 	failures quarantine.Store
 	archive  archive.Archive
-	closers  []func()
-	now      func() time.Time
-	metrics  *serviceMetrics
-	hook     http.Handler // SFTPGo's upload action, when configured
+	// otherSenders are, for a mailbox endpoint by senderKey, the allowed senders of the other endpoints
+	// on its mailbox.
+	otherSenders map[string][]string
+	closers      []func()
+	now          func() time.Time
+	metrics      *serviceMetrics
+	hook         http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+	elsewhere    elsewhere // the environments other deployments serve
+	// shadow is the folder every delivery goes to in shadow mode (shadow.go); empty when it is off.
+	shadow string
 
+	retryFor    time.Duration // how long a delivery that fails for what may pass is tried again
+	outages     outages
 	checker     *certcheck.Checker // nil without endpoints to check
 	perEndpoint int                // deliveries to one endpoint at once, per replica
 	slotsMu     sync.Mutex
@@ -112,6 +120,8 @@ type Options struct {
 	// ForeignDelay is the least a job of an environment served by another deployment waits
 	// before it is claimed again; jobs.DefaultBusyDelay when zero.
 	ForeignDelay time.Duration
+	// Shadow is the folder of the shadow mode (ShadowDir); empty, the mode is off.
+	Shadow string
 }
 
 // SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
@@ -201,7 +211,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		largest = max(largest, e.MaxFile())
 	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints())}
+		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints()), shadow: opt.Shadow}
+	if opt.Metrics != nil {
+		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
+			Set(map[bool]float64{true: 1}[s.shadow != ""])
+	}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -223,9 +237,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return nil, fmt.Errorf("database: %w", err)
 		}
 		database.Configure(pgcfg, database.Limits{})
-		leases := &lease.Postgres{Config: pgcfg}
-		leaser = leases
+		leases := &lease.Postgres{Config: pgcfg} // one connection, whatever the endpoints
 		s.closers = append(s.closers, leases.Close)
+		leaser = leases
 		// One pool for the files set aside (short statements) and, with deliveries, the deliver queue.
 		size := int32(quarantineConnections)
 		if cfg.Deliver != nil {
@@ -260,11 +274,20 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
 			Environment: cfg.GatewayEnvironment}
+		if s.metrics != nil { // at zero: Prometheus sees the first of each (startRefusals)
+			for _, o := range sftpgateway.Outcomes {
+				s.metrics.uploads.Add(0, string(o))
+			}
+		}
 		s.hook = &sftpgateway.Hook{
+			Log:      log.With("component", "sftp-gateway-hook"),
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+			Answered: func(o sftpgateway.Outcome) {
+				s.metrics.hooked(string(o))
+			},
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
 					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
@@ -282,7 +305,12 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	var errs []error
+	s.otherSenders = cfg.otherSenders()
 	for _, e := range cfg.Endpoints {
+		// In shadow mode, before anything of the endpoint is read, its secrets first.
+		if s.shadow != "" && s.addShadowEndpoint(e, cfg.EndpointEnvironment(e)) {
+			continue
+		}
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 			continue
@@ -307,7 +335,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		return nil, err
 	}
 
-	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+	if cc := cfg.CertificateCheck; s.shadow == "" && (cc == nil || !cc.Off) {
 		targets, err := certTargets(cfg)
 		if err != nil {
 			s.Close()
@@ -352,8 +380,21 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
-		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
+		s.elsewhere.from = time.Now()
+		if leases, ok := leaser.(*lease.Postgres); ok {
+			there := &lease.Presence{Leases: leases}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				started := time.Now()
+				s.lookElsewhere(ctx, there, func() bool {
+					return s.consumer.Taking(takingWithin) || time.Since(started) < takingWithin
+				})
+			})
+		}
+		s.outages.most = max(cmp.Or(cfg.Deliver.Concurrency, jobs.DefaultConcurrency)/2, 1)
+		s.retryFor = cmp.Or(time.Duration(cfg.Deliver.RetryFor), DefaultRetryFor)
+		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm}, RetryFor: s.retryFor, Timeout: deliveryTimeout,
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics,
+			Busy: s.busyGroups})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -362,6 +403,18 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 	return s, nil
 }
+
+// sessionKept is how long the session of a delivery waits for the next one. Short, as some partners
+// allow an account one session at a time, which another replica may need.
+const sessionKept = 2 * time.Second
+
+// deliveryRetry is the tries of one run of a delivery: one more for a connection cut, as the job is
+// tried again too.
+var deliveryRetry = retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}
+
+// deliveryTimeout bounds one run of a delivery, its tries included: a file of 50 MiB takes more than
+// 5 minutes to a server 200 ms away, which acknowledges each 32 KiB before the next.
+const deliveryTimeout = 15 * time.Minute
 
 // maxGiveBackDelay bounds the wait of a job given back before it is offered again.
 const maxGiveBackDelay = time.Minute
@@ -421,8 +474,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.log.Debug("a file set aside", "endpoint", e.Name, "remoteName", k.Name, "to", where)
 		},
 		StoreFailed: func(err error) {
-			s.log.Warn("could not read or record the failures of a file: it is handled as if it had none",
-				"endpoint", e.Name, "error", err.Error())
+			obs.LogWarn(context.Background(), s.log, "could not read or record the failures of a file: it is handled as if it had none", err,
+				"endpoint", e.Name)
 		}}
 	// A file over the endpoint's maximum stays at its source, reported once until it changes.
 	tooLarge := func(remotePath string, size int64) {
@@ -432,9 +485,28 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		s.log.Debug("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
 			"remoteName", remotePath)
 	}
+	// A file that never stays as it is does not come in, and its source cannot say so.
+	changing := func(name string, files int) {
+		counted.changing(files)
+		if name != "" {
+			s.log.Warn("a file changes at every poll of its endpoint, for an hour or more: it is not taken until it stays as it is; a person must look at what writes it, or at the times the server gives",
+				"endpoint", e.Name, "environment", env, "files", files)
+			s.log.Debug("a file changes at every poll of its endpoint", "endpoint", e.Name, "environment", env, "remoteName", name)
+		}
+	}
+	cut := func(entries int) {
+		s.log.Warn("the folder of an endpoint holds more than one listing may: its first files are taken, then the others",
+			"endpoint", e.Name, "environment", env, "listed", entries)
+	}
 	onError := func(err error) {
-		counted.failed()
-		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+		if retry.IsPermanent(err) {
+			counted.failed()
+			counted.off()
+			obs.LogError(context.Background(), s.log, "polling paused: the endpoint refuses the connectors; fix its configuration and restart, or wait for the next try",
+				err, "endpoint", e.Name, "environment", env, "pauseSeconds", int(refusedPause.Seconds()))
+		} else {
+			counted.stopped(context.Background(), "poll failed", err)
+		}
 		s.refused(env, e.Name, err)
 	}
 	switch e.Kind {
@@ -449,40 +521,45 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
-		if p := e.Poll; p != nil {
-			// The lease is the endpoint's in its environment: a name may be used in both.
-			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
-				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
-				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
-				Leases: leaser, Owner: owner, Polled: counted.polled,
-				Deliver: func(ctx context.Context, r remote.Received) error {
-					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
-				}}
-			s.pollers = append(s.pollers, func(ctx context.Context) {
-				if err := poller.Run(ctx, time.Duration(p.Interval), onError); err != nil {
-					counted.off()
-					obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
-				}
-			})
-		}
+		pollDial := dial
 		if e.Push != nil {
 			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
-				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
+				Retry: deliveryRetry, KeepOpen: sessionKept}
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
 				return err
 			}
+			// Some servers allow an account one session, and say of a second one that its login is refused.
+			pollDial = func(ctx context.Context) (remote.Session, error) {
+				pusher.Close()
+				return dial(ctx)
+			}
+		}
+		if p := e.Poll; p != nil {
+			// The lease is the endpoint's in its environment: a name may be used in both.
+			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: pollDial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
+				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
+				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
+				Leases: leaser, Owner: owner, Polled: counted.polled, Changing: changing, Cut: cut, RefusedPause: refusedPause,
+				Deliver: func(ctx context.Context, r remote.Received) error {
+					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
+				}}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				_ = poller.Run(ctx, time.Duration(p.Interval), onError) // ends with ctx only
+			})
 		}
 	case KindFolder:
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside, Polled: counted.polled, Changing: changing,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
-				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), e.Name, counted.failed, w.Scan)
+				s.every(ctx, leaser, w.LeaseKey(), owner, time.Duration(p.Interval), func(ctx context.Context, err error) {
+					counted.stopped(ctx, "scan failed", err)
+				}, w.Scan)
 			})
 		} else {
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
@@ -501,11 +578,12 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
-		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
+		p.Archive, p.MaxFile, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), e.MaxFile(), leaser, owner
+		p.Others = s.otherSenders[senderKey(env, e.Name)]
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
-		p.TooLarge, p.Polled = tooLarge, counted.polled
+		p.TooLarge, p.Polled, p.RefusedPause = tooLarge, counted.polled, refusedPause
 		p.SetAside = func() { counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, mailSetAside) }
 		counted.mailbox()
 		p.Rejected = func(r email.Refusal) { s.mailRefused(counted, r) }
@@ -515,10 +593,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 		interval := time.Duration(e.Poll.Interval)
 		s.pollers = append(s.pollers, func(ctx context.Context) {
-			if err := p.Run(ctx, interval, onError); err != nil {
-				counted.off()
-				obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
-			}
+			_ = p.Run(ctx, interval, onError) // ends with ctx only
 		})
 	case KindSMTP:
 		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, deliveries{s.archive})
@@ -540,6 +615,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
+		snd.Retry = deliveryRetry
 		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 			contentType := d.ContentType
 			if contentType == "" {
@@ -569,15 +645,21 @@ func (s *Service) mailRefused(at endpointMetrics, r email.Refusal) {
 
 // intakeAnswered counts the files of an endpoint the api did not take for a reason that is not the
 // files', such as the connectors' token expired: they wait at their source until a person fixes it,
-// offered at each poll, and the count has an alert (#648). A count, not a gauge: another replica may
-// be the one that records the file in the end, and the alert must end all the same.
+// offered at each poll, and the count has an alert (#648). A count and a time, not a state: another
+// replica may be the one that records the file in the end, and the alert must end all the same.
 func (s *Service) intakeAnswered(f intake.File, err error) {
 	if s.metrics == nil {
 		return
 	}
 	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.RefusesTheCaller() {
+	switch {
+	case !errors.As(err, &refused):
+	case refused.TurnedOff():
+		// As an administrator wants: counted apart, without an alert.
+		s.metrics.intakeTurnedOff.Inc(f.EndpointID, f.Environment)
+	case refused.RefusesTheCaller():
 		s.metrics.intakeRefusals.Inc(f.EndpointID, f.Environment)
+		s.metrics.lastRefusal.Set(float64(s.clock().Unix()), f.EndpointID, f.Environment)
 	}
 }
 
@@ -590,6 +672,7 @@ func (s *Service) startRefusals(cfg *Config) {
 	for _, e := range cfg.Endpoints {
 		if e.Poll != nil {
 			s.metrics.intakeRefusals.Add(0, e.Name, cfg.EndpointEnvironment(e))
+			s.metrics.intakeTurnedOff.Add(0, e.Name, cfg.EndpointEnvironment(e))
 		}
 	}
 	if g := cfg.SFTPGateway; g != nil {
@@ -602,16 +685,38 @@ func (s *Service) startRefusals(cfg *Config) {
 	}
 }
 
+// refusedPause is how long an endpoint that refused its poller for good, such as its login, is left
+// alone: often enough for what the partner fixes, or what passes by itself (the directory of its
+// accounts down), and too seldom to lock an account.
+const refusedPause = time.Hour
+
+// turnedOff reports whether all that err holds is the api's refusal of what an administrator turned
+// off: the poll that ends with it went as it should, for as long as they want.
+func turnedOff(err error) bool {
+	switch e := err.(type) { // each branch of a joined error is looked at: errors.As stops at the first
+	case *intake.StatusError:
+		return e.TurnedOff()
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(one error) bool { return !turnedOff(one) })
+	case interface{ Unwrap() error }:
+		return turnedOff(e.Unwrap())
+	}
+	return false
+}
+
 // every runs scan, which takes the lease key and rests, every interval until ctx is done: once an
 // interval for all the replicas (lease.Every). A turn that is another replica's is silent, and no
-// error stops it: it is logged under name and counted by failed.
-func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration, name string,
-	failed func(), scan func(context.Context) ([]dropfolder.Received, error)) {
+// error stops it, nor a panic: stopped logs and counts it.
+func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner string, interval time.Duration,
+	stopped func(context.Context, error), scan func(context.Context) ([]dropfolder.Received, error)) {
 	_ = lease.Every(ctx, leases, key, owner, interval, func(ctx context.Context) (time.Duration, error) {
-		_, err := scan(ctx)
+		err := func() (err error) {
+			defer obs.Recovered(&err)
+			_, err = scan(ctx)
+			return err
+		}()
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			failed()
-			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
+			stopped(ctx, err)
 		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		return retry.Wait(err, interval), retry.NotPermanent(err)
@@ -825,16 +930,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
-		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here once no deployment took it for foreignWait, or at once when the
-		// queue gives no time of sending.
+		// counted; it fails here once no deployment that takes them was there for foreignWait (#872),
+		// or at once when the queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
 			giveBackDelay(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
-		for _, other := range []string{"test", "production"} {
+		for _, other := range environments {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
@@ -845,8 +950,8 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	if !ok {
 		busy := fmt.Errorf("endpoint %s has all the deliveries it may take at once", d.Endpoint)
 		if fullFor > MaxBusyWait {
-			// No slot freed for that long: the endpoint is stuck. The job now fails as any other,
-			// its attempts counted, and is dead-lettered in the end: a person sees it.
+			// No slot freed for that long: the endpoint is stuck. The job now fails as any other for
+			// what may pass: tried again for retryFor, then dead-lettered.
 			return busy
 		}
 		// The job waits, its attempt not counted, and the worker goes to another endpoint's job:
@@ -854,12 +959,24 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
+	if s.shadow != "" {
+		// Every delivery passes here, whatever registered its destination: in shadow mode, nothing
+		// else is called, so that no endpoint is down.
+		send = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, string(env.Environment), d) }
+	} else if try, err := s.waitsFor(job, string(env.Environment), d.Endpoint); err != nil {
+		return err
+	} else if try != nil {
+		defer s.outages.tried(try)
+		ctx = retry.Once(ctx) // one connection, as the others wait for what it says
+	}
 	counted := s.endpoint(string(env.Environment), d.Endpoint)
 	if err := send(ctx, d); err != nil {
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
+		s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, err)
 		s.refused(string(env.Environment), d.Endpoint, err)
 		return err
 	}
+	s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, nil)
 	counted.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered })
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil
@@ -956,6 +1073,36 @@ func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, 
 	}, 0, true
 }
 
+// busyGroups are the endpoints whose deliveries stay in the queue for now: those with as many
+// running as they may have at once (the worker names the group of a delivery as senderKey does).
+// One that has freed no slot for MaxBusyWait is stuck: its deliveries are taken again, to fail as
+// any other, so that a person sees it. A job still counts as running for a moment after it freed
+// its slot: the time an endpoint has been full is counted by its slots only.
+func (s *Service) busyGroups(running map[string]int) []string {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	var busy []string
+	for group, n := range running {
+		most := cmp.Or(s.perEndpoint, DefaultPerEndpoint)
+		if _, endpoint := s.senders[group]; !endpoint || n < most {
+			continue
+		}
+		if s.busy[group] < most {
+			busy = append(busy, group)
+			continue
+		}
+		now := s.clock()
+		since, full := s.fullSince[group]
+		if !full {
+			s.fullSince[group], since = now, now
+		}
+		if now.Sub(since) <= MaxBusyWait {
+			busy = append(busy, group)
+		}
+	}
+	return busy
+}
+
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
 // stops taking jobs, gives the running ones up to grace to finish, gives the others back,
 // and waits for the pollers to return.
@@ -991,6 +1138,9 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
 	}
 	environments := slices.Sorted(maps.Keys(s.serves))
+	if s.shadow != "" {
+		s.log.Warn("shadow mode: every delivery goes to the shadow folder, and none to its endpoint", "folder", s.shadow)
+	}
 	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm,
 		"environments", environments)
 	<-ctx.Done()
@@ -1018,6 +1168,7 @@ func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
 		} else if ctx.Err() == nil {
 			obs.LogWarn(ctx, s.log, "could not read the queue", err, "queue", s.queueNm)
 		}
+		s.outages.forget(s.clock())
 		select {
 		case <-ctx.Done():
 			return
@@ -1047,14 +1198,9 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
 	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
-	client := &http.Client{
-		Timeout: 2 * time.Minute,
-		// The key is a header of every request: a redirect must not carry it elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
@@ -1070,17 +1216,39 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		interval = time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
 	s.metrics.gateway(interval, s.clock())
 	leaseKey := sweepLease(environment, sw)
+	told := func(report sftpgateway.SweepReport, err error) {
+		s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
+		s.metrics.wait(sweeper.Backlog())
+	}
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
-			h.Rest(interval) // whatever comes of it
-			report, err := sweeper.Sweep(ctx)
-			s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
-			return err
+			defer h.Rest(interval)
+			for {
+				began := time.Now()
+				report, err := sweeper.Sweep(ctx)
+				told(report, err)
+				// After an outage, the files that wait are more than one sweep takes: the next one starts at
+				// once, as long as each takes some. It is about the users that have them, until the interval
+				// is over and every user is looked at again.
+				for report.More && ctx.Err() == nil && time.Since(began) < interval {
+					var more error
+					report, more = sweeper.Continue(ctx)
+					err = errors.Join(err, more)
+					told(report, err)
+				}
+				if !report.More || ctx.Err() != nil {
+					return err
+				}
+				if err != nil {
+					s.metrics.sweepFailed()
+					obs.LogError(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+				}
+			}
 		})
 		if errors.Is(err, lease.ErrHeld) {
 			s.metrics.sweptElsewhere()
@@ -1088,7 +1256,14 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return nil, err
 	}
 	s.pollers = append(s.pollers, func(ctx context.Context) {
-		s.every(ctx, leaser, leaseKey, owner, interval, "sftp-gateway", s.metrics.sweepFailed, sweep)
+		s.every(ctx, leaser, leaseKey, owner, interval, func(ctx context.Context, err error) {
+			log := obs.LogWarn
+			if !turnedOff(err) {
+				s.metrics.sweepFailed()
+				log = obs.LogError
+			}
+			log(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+		}, sweep)
 	})
 	return nil
 }

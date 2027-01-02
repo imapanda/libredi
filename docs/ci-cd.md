@@ -80,10 +80,14 @@ flowchart LR
   (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
   typecheck and tests of the shared packages, including the checks of the files in
   `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
-  `samples/`. It also runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read
-  them, to check how the containers run and that pages such as the runbook, the
-  [permissions](permissions.md) and the limits of the [threat model](threat-model.md) say what the
-  code does.
+  `samples/`. Among them, 400 seeds of the
+  [simulation](../packages/simulation/README.md) of the message pipeline, always the same ones,
+  so that a pull request fails for its own change only. Other seeds are for a longer run, by hand
+  (`node packages/simulation/src/main.ts --from 1000000 --runs 1000000 --seconds 3600`); a nightly
+  one would start from the number of its run, file what it finds, and is not enabled. It also
+  runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read them, to check
+  how the containers run and that pages such as the runbook, the [permissions](permissions.md)
+  and the limits of the [threat model](threat-model.md) say what the code does.
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
@@ -138,6 +142,10 @@ request.
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
+
+- **An assistant** (its own job and stack, every night and by hand): `e2e/assistant.sh` puts a partner
+  in place through the tools of the MCP server alone, from its specification to orders in the ERP's
+  folder ([remote MCP server](mcp-remote.md)).
 
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
@@ -218,6 +226,13 @@ the registry again, six times over 45 seconds (each call at most 2 minutes), bef
 and waits for a tag it moved to point to the new index. Before it is signed, the index read back
 must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
 checks all of it with a stand-in for `docker`.
+
+**What runs in those builds is pinned by digest**, like the base images: BuildKit (with the
+Dockerfile frontend it contains, so no Dockerfile has a `# syntax=` line, which would pull another
+one by tag) and the scanner that writes the SBOM. Their versions, and that of the cosign image of
+`install.sh`, are in [`.github/build-tools/Dockerfile`](../.github/build-tools/Dockerfile), a file that
+is never built: Dependabot updates it with the base images. `scripts/check-pins.sh` fails when a
+Dockerfile, `images.yml` or `install.sh` uses anything else.
 
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
@@ -322,9 +337,10 @@ signature and the checksums as `install.sh` does. Nothing is published by the wo
 runs in the environment `release`: with required reviewers set there, a maintainer approves each
 run before it may sign, so that a write token alone cannot have a version signed.
 
-`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
-is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
-To check them by hand:
+`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and `SHA256SUMS`
+against its signature, pinned to the identity of `bundle.yml` on `main`. It then checks the signature
+of each image, pinned to the identity of `images.yml` at the tag of the version, and runs the digests
+it checked ([install](install.md#signatures)). To check the files by hand:
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \

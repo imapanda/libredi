@@ -159,7 +159,7 @@ expected files together.
 | `UNEXPECTED_END_OF_FILE` | tokenizer | The file ends inside a segment. |
 | `INVALID_CHARACTER` | tokenizer | A byte is not valid in the declared character set. |
 | `UNSUPPORTED_CHARSET` | tokenizer | The syntax identifier in UNB is not a supported character set. |
-| `UNSUPPORTED_SYNTAX_VERSION` | envelope | The syntax version in UNB is not 3 or 4. |
+| `UNSUPPORTED_SYNTAX_VERSION` | envelope | The syntax version in UNB is not 1, 2, 3 or 4. |
 | `UNT_COUNT_MISMATCH` | envelope | UNT declares a wrong number of segments. |
 | `UNT_REFERENCE_MISMATCH` | envelope | UNT repeats another message reference than UNH. |
 | `UNZ_COUNT_MISMATCH` | envelope | UNZ declares a wrong number of messages. |

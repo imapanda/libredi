@@ -9,8 +9,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"regexp"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -28,6 +28,9 @@ type JobContext struct {
 // marked with retry.Permanent for a job that will never work: it is dead-lettered at once.
 type Handler func(ctx context.Context, job ClaimedJob, jc JobContext) error
 
+// DefaultConcurrency is how many jobs a consumer runs at the same time.
+const DefaultConcurrency = 4
+
 // Options configure a Consumer. Zero values take the defaults of @libredi/jobs.
 type Options struct {
 	Queue       Queue
@@ -39,6 +42,11 @@ type Options struct {
 	Timeout     time.Duration // longest run of a job; 5 min; negative turns it off
 	Poll        time.Duration // wait when no job was ready; 500 ms
 	MaxAttempts int           // 5
+	// RetryFor, when set, is how long after it was sent a job that fails for what may pass is
+	// tried again, RetryDelay apart, its attempts not counted: an outage of some hours of what
+	// the job needs. MaxAttempts then counts the failures after that, the runs past Timeout, the
+	// panics, and the claims that never ended. A queue that does not say when a job was sent has none.
+	RetryFor time.Duration
 	// Backoff gives the delay before a failed job is tried again, from the number of the
 	// attempt that failed. Default: exponential with full jitter, up to 1 s, 2 s, ... 60 s.
 	Backoff func(attempt int) time.Duration
@@ -51,6 +59,10 @@ type Options struct {
 	// in the same transaction as its end. err is nil for a job done. A job given back
 	// for a retry, or whose lease was lost, has no result yet.
 	Result func(job ClaimedJob, err error) []Outgoing
+	// Busy, when set, gives the groups whose jobs are left in the queue for now, from the number of
+	// jobs of each group that run: a handler would answer ErrBusy. A backlog for one of them then
+	// costs nothing, rather than a claim and a deferral for each of its jobs, over and over.
+	Busy func(running map[string]int) []string
 	// Metrics, when set, receives libredi_jobs_total, libredi_job_duration_seconds and
 	// libredi_job_wait_seconds, as @libredi/service-kit counts them.
 	Metrics *obs.Registry
@@ -64,6 +76,26 @@ type jobMetrics struct {
 func ExponentialBackoff(attempt int) time.Duration {
 	ceiling := min(60*time.Second, time.Second<<min(attempt-1, 6))
 	return rand.N(ceiling + 1)
+}
+
+// maxRetryDelay is the longest a job waits for what it needs, before the random part.
+const maxRetryDelay = 5 * time.Minute
+
+// RetryDelay is how long to wait before trying again what has failed for a while: a fifth of that
+// time, 2 s at least and 5 minutes at most, and as much again at random.
+func RetryDelay(failing time.Duration) time.Duration {
+	d := min(max(failing/5, 2*time.Second), maxRetryDelay)
+	return d + rand.N(d)
+}
+
+// maxAskedDelay bounds the wait that what a job needs asks for.
+const maxAskedDelay = time.Hour
+
+// RetryDelayFor is RetryDelay, or the wait the error asks for (retry.After) when it is longer, an
+// hour at most: a receiver that answered 429 or 503 with Retry-After.
+func RetryDelayFor(err error, failing time.Duration) time.Duration {
+	asked, _ := retry.AfterOf(err)
+	return max(RetryDelay(failing), min(asked, maxAskedDelay))
 }
 
 // StopReport says how a Stop went.
@@ -93,6 +125,7 @@ type Consumer struct {
 	// claims is the context of the claims, which Stop ends when one does not answer.
 	claims    context.Context
 	endClaims context.CancelFunc
+	claimed   atomic.Int64 // when the queue last answered a claim, in Unix nanoseconds
 }
 
 type run struct {
@@ -183,6 +216,9 @@ var (
 	errTimeout  = errors.New("the job ran past its timeout")
 )
 
+// ErrTimeout is the cause of the end of a handler's context when the job ran past Options.Timeout.
+var ErrTimeout = errTimeout
+
 // NewConsumer validates the options and fills in the defaults.
 func NewConsumer(o Options) (*Consumer, error) {
 	if o.Queue == nil || o.Handler == nil || len(o.Queues) == 0 {
@@ -194,7 +230,7 @@ func NewConsumer(o Options) (*Consumer, error) {
 		}
 	}
 	if o.Concurrency == 0 {
-		o.Concurrency = 4
+		o.Concurrency = DefaultConcurrency
 	}
 	if o.Lease == 0 {
 		o.Lease = 30 * time.Second
@@ -257,6 +293,12 @@ func (c *Consumer) Running() int {
 	return len(c.running)
 }
 
+// Taking reports whether the consumer takes jobs: it is not stopping, and the queue answered a claim
+// within d, or every worker has a job.
+func (c *Consumer) Taking(d time.Duration) bool {
+	return !c.stopping() && (time.Since(time.Unix(0, c.claimed.Load())) < d || c.Running() >= c.o.Concurrency)
+}
+
 func (c *Consumer) stopping() bool {
 	select {
 	case <-c.stop:
@@ -306,22 +348,25 @@ func (c *Consumer) takeJobs() {
 			}
 			asked := time.Now()
 			claimCtx, cancel := c.statement(ctx)
-			jobs, err := c.o.Queue.Claim(claimCtx, q, free, c.o.Lease)
+			jobs, err := c.claim(claimCtx, q, free)
 			cancel()
 			if err != nil {
 				failed = true
 				if !c.stopping() {
-					obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "failures", failures+1)
+					// What was claimed before it failed is held, and runs.
+					obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs), "failures", failures+1)
 				}
-				continue
+			} else {
+				c.claimed.Store(time.Now().UnixNano())
 			}
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, unrun.
-					releaseCtx, cancel := c.statement(ctx)
-					if _, err := c.o.Queue.Release(releaseCtx, job.Claim, 0); err != nil {
-						obs.LogWarn(ctx, c.o.Logger, "could not give back a job claimed while stopping: it waits for the end of its lease", err, "queue", q)
+					// Handed over while stopping: straight back, unrun, its attempt not counted.
+					deferCtx, cancel := c.statement(ctx)
+					if _, err := c.o.Queue.Defer(deferCtx, job.Claim, 0); err != nil {
+						obs.LogWarn(ctx, c.o.Logger, "could not give a job back while stopping: it waits for its lease to end", err,
+							"queue", q, "jobId", job.ID)
 					}
 					cancel()
 					continue
@@ -348,6 +393,21 @@ func (c *Consumer) takeJobs() {
 		}
 		timer.Stop()
 	}
+}
+
+// claim takes up to free jobs, one at a time when some groups may become busy with the jobs taken:
+// what Busy says changes with each job that starts.
+func (c *Consumer) claim(ctx context.Context, queue string, free int) ([]ClaimedJob, error) {
+	if c.o.Busy == nil {
+		return c.o.Queue.Claim(ctx, queue, free, c.o.Lease)
+	}
+	c.mu.Lock()
+	running := map[string]int{}
+	for r := range c.running {
+		running[r.job.Group]++
+	}
+	c.mu.Unlock()
+	return c.o.Queue.ClaimExcept(ctx, queue, 1, c.o.Lease, c.o.Busy(running))
 }
 
 func (c *Consumer) launch(job ClaimedJob, claimed time.Time) {
@@ -468,20 +528,12 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	started := time.Now()
 	result := make(chan error, 1)
 	go func() {
-		jc := JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts}
-		// A handler that panics fails its job, as an error would; the other jobs go on.
-		result <- obs.Caught(func() error { return o.Handler(ctx, job, jc) })
+		result <- func() (err error) {
+			defer obs.Recovered(&err) // the failure of this job, not of every other one
+			return o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		}()
 	}()
 	err := c.await(r, result)
-	if bug := (*obs.PanicError)(nil); errors.As(err, &bug) {
-		c.mu.Lock()
-		if r.committed {
-			// Past the point of no return, a bug says nothing of the step, which may have been taken:
-			// the job ends as after a crash, and is not run again.
-			err = retry.Permanent(fmt.Errorf("%w: %w", ErrInterrupted, err))
-		}
-		c.mu.Unlock()
-	}
 	if c.m != nil {
 		c.m.duration.Observe(time.Since(started).Seconds(), job.Queue, kind)
 	}
@@ -492,6 +544,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	abandoned := r.abandoned && (err != nil || !r.expired)
 	if !abandoned && err == nil {
 		r.succeeded = true
+	}
+	if bug := (*obs.PanicError)(nil); r.committed && errors.As(err, &bug) {
+		// It says nothing of the step, which may have been taken: the job ends as after a crash.
+		err = retry.Permanent(fmt.Errorf("%w: %w", ErrInterrupted, err))
 	}
 	c.mu.Unlock()
 	if abandoned {
@@ -723,12 +779,26 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		}
 		return
 	}
+	var panicked *obs.PanicError
+	// A job sent by a database whose clock is ahead has just been sent.
+	if age := max(time.Since(job.EnqueuedAt), 0); o.RetryFor > 0 && !retry.IsPermanent(err) && !errors.Is(err, errTimeout) && !errors.As(err, &panicked) &&
+		!job.EnqueuedAt.IsZero() && age < o.RetryFor {
+		delay := RetryDelayFor(err, age)
+		switch ok, qerr := o.Queue.Defer(endCtx, job.Claim, delay); {
+		case qerr != nil:
+			obs.LogError(ctx, log, "could not give the failed job back", qerr)
+		case ok:
+			c.count(job, kind, "retried")
+			obs.LogWarn(ctx, log, "job will be tried again", err, "sentSeconds", int(age.Seconds()), "delayMs", delay.Milliseconds())
+		}
+		return
+	}
 	if retry.IsPermanent(err) || job.Attempt >= o.MaxAttempts {
 		reason := err.Error()
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
 		}
-		ok, qerr := o.Queue.DeadLetter(endCtx, job.Claim, storable(reason), c.result(job, err)...)
+		ok, qerr := o.Queue.DeadLetter(endCtx, job.Claim, reason, c.result(job, err)...)
 		switch {
 		case qerr != nil:
 			obs.LogError(ctx, log, "could not give the failed job back", qerr)
@@ -758,19 +828,6 @@ const (
 	stopRelease = 5 * time.Second
 	endingGrace = 3 * time.Second
 )
-
-// maxReason is the longest reason kept with a dead letter, in characters (ADR 14).
-const maxReason = 2000
-
-// storable is a reason as PostgreSQL can keep it: an error may quote what a server answered, of
-// any length and with any bytes, and a job whose reason is refused would never end.
-func storable(reason string) string {
-	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
-	if kept := []rune(reason); len(kept) > maxReason {
-		reason = string(kept[:maxReason-1]) + "…"
-	}
-	return reason
-}
 
 // Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), then
 // cancels the others and gives them back, ready at once, so that another replica takes

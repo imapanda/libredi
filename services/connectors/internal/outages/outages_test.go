@@ -41,8 +41,8 @@ const (
 )
 
 // byItsCaller are the calls that only the time of their poll or job ends, when a server is never
-// silent for as long as the timeout: 10 minutes for a mailbox, 5 for a mail sent.
-var byItsCaller = map[string]bool{"smtp": true, "smtp over implicit tls": true, "imap": true}
+// silent for as long as the timeout: 10 minutes for a mailbox, 5 for a mail sent, 15 for a webhook.
+var byItsCaller = map[string]bool{"smtp": true, "smtp over implicit tls": true, "imap": true, "webhook": true}
 
 // trouble is what a server does with a connection it accepted, until stop.
 type trouble func(c net.Conn, stop <-chan struct{})

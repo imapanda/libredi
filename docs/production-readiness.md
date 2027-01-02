@@ -31,7 +31,7 @@ How much one machine carries, and what limits it, is measured in [performance](p
   offer wait for milestone 10. v1.0 runs on one machine; replicas of a service on it are
   supported.
 - **Receiving webhooks**: Libredi sends them, partners cannot post files to it yet.
-- **Other syntaxes** (X12, AS4 and Peppol) and more messages (RECADV, ORDCHG, PRICAT, INVRPT...)
+- **Other syntaxes** (X12, AS4 and Peppol) and more messages (PRICAT, INVRPT, SLSRPT, REMADV...)
   come later ([roadmap](roadmap.md)).
 
 ## Before relying on it
@@ -41,7 +41,9 @@ How much one machine carries, and what limits it, is measured in [performance](p
 2. Configure the partners of the pilot in the test environment, from the
    [reference flows](../examples/README.md), with their real files anonymized as fixtures
    ([partner onboarding](partner-onboarding.md)).
-3. Run the pilot next to your provider, compare with `libredi compare`, and decide with the
+3. Run the pilot next to your provider with the [shadow pilot](pilot.md) kit, in
+   [shadow mode](pilot.md#shadow-mode), which v1.0.0-rc.1 does not have: take the release after
+   it. Compare with `libredi compare`, and decide with the
    [pilot exit criteria](pilot-exit-criteria.md).
 4. Read the daily routine and the alerts of [operations](operations.md) before the first day in
    production.

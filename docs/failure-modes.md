@@ -37,9 +37,9 @@ and the command line follow (their own pages say what they do today:
 | A mapping asked of the translator | 30 s | The message waits for the translator |
 | A job of the worker | 5 minutes, then 10 s to stop | The job alone is tried again; a job that does not stop ends the process |
 | A statement of the connectors | 30 s, and 5 s more for PostgreSQL to say that it cancelled it | The poll or the job fails, and the connection is closed |
-| A partner's or mail server that is silent | The endpoint's `timeout` (30 s) for the connection, the login (twice that for FTP), then each read and write | The poll or the delivery fails, and is tried again |
-| A poll of an endpoint; a delivery | 10 minutes; 5 minutes, whatever the server sends meanwhile | The same |
-| A webhook receiver | The endpoint's `timeout` (30 s) for the whole call | The delivery is tried again |
+| A partner's server, a mail server or a webhook receiver that is silent | The endpoint's `timeout` (30 s) for the connection, the login (twice that for FTP), then each read and write | The poll or the delivery fails, and is tried again |
+| A poll of an endpoint; a delivery | 10 minutes; 15 minutes, whatever the server sends meanwhile | The same |
+| A mail sent | 5 minutes, and a second more for each 100 KiB; then 10 minutes for the last answer of its server | The same; without that last answer, it is not sent again (`UNCONFIRMED`) |
 | The api, from the connectors | 60 s | The file stays at its source until the next poll |
 | Closing a service | 10 s | The process ends |
 
@@ -107,12 +107,20 @@ the deliveries (`deliver.perEndpoint`), so that one that hangs holds none of the
 
 ## For a long time
 
-A service that forgets a timer, a socket or a goroutine at each failure works for days, then stops.
-`services/connectors/internal/outages/longrun_test.go` and
-`services/connectors/internal/jobs/longrun_test.go` run the transports and the deliveries again and
-again while what they use fails at random, and compare what the process holds at the end with what it
-held after a while: goroutines, open files and sockets, memory. They take a few seconds; before a
-release, or after a change to one of these loops, make them last ([development](development.md)).
+A service that forgets a timer, a socket, a listener or a goroutine at each failure works for days,
+then stops. Four tests run a loop again and again while what it uses fails at random, and compare what
+the process holds at the end with what it held after a while: memory, open files and sockets, timers,
+listeners, goroutines.
+
+- `services/worker/src/pipeline/long-run.test.ts`: the worker's loop, while the archive, the
+  translator and the statements of its jobs fail. Every message arrives, and each file is recorded once.
+- `services/api/src/storage/long-run.test.ts`: the api, on a PostgreSQL whose network cuts, freezes and
+  refuses, with clients that leave in the middle. No caller is told that it is wrong.
+- `services/connectors/internal/outages/longrun_test.go`: the transports.
+- `services/connectors/internal/jobs/longrun_test.go`: the deliveries.
+
+They take a few seconds; before a release, or after a change to one of these loops, make them last
+([development](development.md)).
 
 ## With a pooler in front of PostgreSQL
 

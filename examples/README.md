@@ -2,7 +2,7 @@
 
 ## Reference flows
 
-Seven flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
+Flows, each complete in its folder, that show how a file goes from a partner to the ERP and back.
 [Starting flows](../docs/starting-flows.md) says which to start from for what a first production
 needs, CONTRL included.
 The partners, companies, products and numbers are fictitious, like the
@@ -17,6 +17,16 @@ The partners, companies, products and numbers are fictitious, like the
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
 | [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
 | [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate, the invoice a credit note refers to) |
+| [`invoic-to-einvoice`](flows/invoic-to-einvoice) | inbound | INVOIC D.96A the company sends its customers, the parties named by GLN only → partner mapping → canonical invoice or credit note → completed and checked ([e-invoice format](../contracts/erp-formats/README.md#e-invoice)) → UBL 2.1, one file per invoice |
+| [`recadv-to-csv`](flows/recadv-to-csv) | inbound | RECADV D.96A of a retailer → partner mapping → canonical receiving advice → ERP mapping → CSV of the customer receipts (per line what was received and accepted, and a row per discrepancy) |
+| [`csv-to-recadv`](flows/csv-to-recadv) | outbound | CSV of the goods received → ERP mapping → canonical receiving advice → partner mapping → RECADV D.96A, the message that `recadv-to-csv` reads |
+| [`ordchg-to-csv`](flows/ordchg-to-csv) | inbound | ORDCHG D.96A of a distributor → partner mapping → canonical order change → ERP mapping → CSV of the order changes (the lines added, changed or cancelled, or the whole order cancelled) |
+| [`csv-to-ordchg`](flows/csv-to-ordchg) | outbound | CSV of the order changes of a buyer's ERP → ERP mapping → canonical order change → partner mapping → ORDCHG D.96A, the message that `ordchg-to-csv` reads |
+
+RECADV and ORDCHG have both directions with one layout of the ERP file, so a file that goes out
+and comes back is the same, byte for byte: `packages/cli/src/reference-messages.test.ts` checks it,
+with what each message is refused for. The
+[mapping reference](../docs/mapping-reference.md#message-types) says what each mapping reads.
 
 Each folder holds:
 
@@ -43,7 +53,8 @@ pnpm --filter @libredi/cli libredi convert examples/flows/csv-to-ordrsp/fixtures
 The registry is the one `libredi registry build` writes from the UN/ECE directories, on your
 machine ([ADR 7](../docs/adr/0007-standards-licensing.md)). The CI runs every fixture against
 the hand-written registries of the sample corpus instead (`packages/cli/src/flows.test.ts`): the
-messages are valid against them, and have never been checked against the real D.96A directory.
+messages are valid against them. To check them against the real directories, give the tests your
+registries: `LIBREDI_REGISTRIES=<d96a.json>,<d01b.json> pnpm --filter @libredi/cli test`.
 For an inbound flow, the CI also checks that the canonical document its partner mapping gives
 for each fixture follows the [canonical schemas](../contracts/canonical/README.md). The
 INVOIC message, its money amounts (MOA) and its duties and taxes (TAX) were added to those

@@ -7,7 +7,7 @@ import {
   type SpecificationKind,
   type SpecificationRepository,
 } from "../specifications/service.ts";
-import { inTransaction } from "./transaction.ts";
+import { inTransaction, sharedPool } from "./transaction.ts";
 
 /** The first key of the advisory lock an ingest takes per environment (the issue, #143). */
 const SPECIFICATIONS_LOCK = 143;
@@ -52,7 +52,7 @@ export class PgSpecificationRepository implements SpecificationRepository {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async list(environment: string, partnerId?: string): Promise<SpecificationInfo[]> {
@@ -119,7 +119,7 @@ export class PgSpecificationRepository implements SpecificationRepository {
         const usage = (
           await client.query<{ n: string; bytes: string }>(
             `SELECT count(*) AS n, coalesce(sum(size), 0) AS bytes FROM api.specifications
-              WHERE environment_id = $1`,
+            WHERE environment_id = $1`,
             [environment.id],
           )
         ).rows[0];
@@ -130,8 +130,8 @@ export class PgSpecificationRepository implements SpecificationRepository {
         }
         await client.query(
           `INSERT INTO api.specifications
-              (id, environment_id, partner_id, kind, name, size, sha256, content, created_at)
-            VALUES ($1::uuid, $2, $3::bigint, $4, $5, $6, decode($7, 'hex'), $8, $9)`,
+            (id, environment_id, partner_id, kind, name, size, sha256, content, created_at)
+          VALUES ($1::uuid, $2, $3::bigint, $4, $5, $6, decode($7, 'hex'), $8, $9)`,
           [
             spec.id,
             environment.id,

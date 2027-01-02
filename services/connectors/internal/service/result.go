@@ -3,6 +3,9 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"syscall"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -51,17 +54,17 @@ type resultPayload struct {
 	Error         *resultError `json:"error,omitempty"`
 }
 
-// classify turns a delivery error into the code and generic text of the result.
+// classify turns a delivery error into the code and generic text of the result: the codes of the
+// connection test (internal/conntest) where the cause is the same, so that a person is told the same
+// thing by both (#707).
 func classify(err error) *resultError {
 	var status webhook.StatusError
-	var bug *obs.PanicError
+	var panicked *obs.PanicError
 	switch {
-	case errors.Is(err, jobs.ErrPoison):
-		return &resultError{"WORKER_STOPPED", "The delivery stopped its worker on every attempt."}
 	case errors.Is(err, email.ErrUnconfirmed), errors.Is(err, jobs.ErrInterrupted):
 		return &resultError{"UNCONFIRMED", "The mail server did not say whether it took the mail: it may have been sent. Ask the recipient before you send it again."}
-	case errors.As(err, &bug):
-		return &resultError{"WORKER_STOPPED", "The delivery met a bug of the connectors on every attempt: their log says where."}
+	case errors.Is(err, jobs.ErrPoison), errors.As(err, &panicked):
+		return &resultError{"WORKER_STOPPED", "The delivery stopped its worker on every attempt."}
 	case errors.Is(err, errUnknownEndpoint):
 		return &resultError{"UNKNOWN_ENDPOINT", "No destination endpoint has the name the job gives."}
 	case errors.Is(err, errWrongEnvironment):
@@ -82,8 +85,24 @@ func classify(err error) *resultError {
 		return &resultError{"AUTHENTICATION_FAILED", "The mail server refused the login."}
 	case errors.Is(err, remote.ErrConflict), errors.Is(err, dropfolder.ErrExists):
 		return &resultError{"CONFLICT", "A different file already exists under that name at the destination."}
+	case errors.Is(err, remote.ErrHostKey):
+		return &resultError{"HOST_KEY_MISMATCH", "The server's SSH host key is not the pinned one: nothing was sent."}
+	case untrusted(err):
+		return &resultError{"TLS_UNTRUSTED", "The server's certificate is not trusted, or has expired: nothing was sent."}
+	case errors.Is(err, remote.ErrAuthentication):
+		return &resultError{"AUTHENTICATION_FAILED", "The server refused the credentials of the endpoint."}
+	case errors.Is(err, fs.ErrNotExist):
+		return &resultError{"FOLDER_MISSING", "The folder of the endpoint does not exist at the destination."}
+	case errors.Is(err, fs.ErrPermission):
+		return &resultError{"PERMISSION_DENIED", "The account of the endpoint may not write in its folder."}
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+		return &resultError{"DISK_FULL", "The folder of the endpoint has no room left."}
+	case errors.As(err, &status) && status.Temporary():
+		return &resultError{"UNAVAILABLE", fmt.Sprintf("The destination answered HTTP %d on every attempt: it could not take the file.", status.Status)}
 	case errors.As(err, &status):
-		return &resultError{"REJECTED", "The destination refused the file."}
+		return &resultError{"REJECTED", fmt.Sprintf("The destination refused the file (HTTP %d).", status.Status)}
+	case errors.As(err, new(unansweredError)):
+		return &resultError{"UNREACHABLE", "The destination could not be reached after several attempts."}
 	case retry.IsPermanent(err):
 		return &resultError{"REJECTED", "The destination refused the delivery."}
 	default:
@@ -129,7 +148,8 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 	if marshalErr != nil {
 		return nil
 	}
-	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg)}}
+	// In the group of its delivery: the results of one endpoint do not hold back the others'.
+	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg), Group: job.Group}}
 }
 
 // omitNulls drops the null top-level properties (absent correlationId or traceparent),

@@ -38,7 +38,7 @@ func TestLogLinesStartWithTheStandardFieldsAndHideErrorTexts(t *testing.T) {
 	if m["errorName"] != "obs.codedError" || m["errorCode"] != "INVALID_PRICE" || m["messageId"] == nil || m["correlationId"] != nil {
 		t.Fatalf("fields %v", m)
 	}
-	if strings.Contains(line, "12.50") {
+	if strings.Contains(line, "is not a number") { // not the price: the time of the line may hold 12.50 too
 		t.Fatalf("the error's text reached an error line: %s", line)
 	}
 

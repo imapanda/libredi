@@ -3,6 +3,7 @@ export {
   CONNECT_TIMEOUT_MS,
   type ConnectionLimits,
   connectionConfig,
+  connectionStillWorks,
   type DatabaseFault,
   databaseFault,
   inTransaction,
@@ -37,13 +38,6 @@ export {
   readMigrations,
 } from "./migrate.ts";
 export type { SqlClient } from "./stores/client.ts";
-export {
-  type DuplicateKeyRecord,
-  type IntakeRecord,
-  type IntakeVerdict,
-  PgDuplicateStore,
-  recordIntake,
-} from "./stores/duplicates.ts";
 export {
   type DocumentRecord,
   type InterchangeKey,

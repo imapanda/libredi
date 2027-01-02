@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,12 @@ var ErrHeld = errors.New("lease: held by another owner, or not due")
 
 // ErrLost means the lease expired or was taken while its holder was working.
 var ErrLost = errors.New("lease: lost")
+
+// errAcquire is a lease nobody could say anything of, as its database does not answer.
+var errAcquire = errors.New("lease: acquire")
+
+// errNotRested is work done whose next turn could not be recorded for the other replicas.
+var errNotRested = errors.New("when it is due next")
 
 // Leaser grants leases. Every method is safe for concurrent use across replicas.
 type Leaser interface {
@@ -115,7 +122,7 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 	h := &Held{l: l, key: key, token: owner + "/" + hex.EncodeToString(nonce), ttl: ttl}
 	ok, err := l.Acquire(ctx, key, h.token, ttl)
 	if err != nil {
-		return fmt.Errorf("lease: acquire %s: %w", key, err)
+		return fmt.Errorf("%w %s: %w", errAcquire, key, err)
 	}
 	if !ok {
 		return ErrHeld
@@ -169,7 +176,7 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 		restCtx, cancelRest := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancelRest()
 		if restErr := l.Rest(restCtx, key, h.token, h.rest); restErr != nil {
-			return errors.Join(err, fmt.Errorf("lease %s: when it is due next: %w", key, restErr))
+			return errors.Join(err, fmt.Errorf("lease %s: %w: %w", key, errNotRested, restErr))
 		}
 	}
 	return err
@@ -184,7 +191,8 @@ const heldRetry = 30 * time.Second
 // ErrHeld, the turn was another replica's. All the replicas that run Every with one key share its
 // turns: one replica does the work, then nobody until the wait is over. A replica that does not
 // come for its next turn is replaced headStart later, and at once after that wait when it died in
-// the middle of the work.
+// the middle of the work. No replica sleeps longer than interval without looking again: another one
+// may have shortened the wait (Hasten) and be gone since.
 func Every(ctx context.Context, l Leaser, key, replica string, interval time.Duration,
 	turn func(ctx context.Context) (wait time.Duration, err error)) error {
 	hastened := false
@@ -196,16 +204,17 @@ func Every(ctx context.Context, l Leaser, key, replica string, interval time.Dur
 		if retry.IsPermanent(err) && ctx.Err() == nil {
 			return err
 		}
-		if !pause(ctx, l, key, replica, wait, err) {
+		if !pause(ctx, l, key, replica, interval, wait, err) {
 			return nil
 		}
 	}
 }
 
 // pause waits for the next turn of the work under key: wait after a turn of this replica, or else
-// (ErrHeld) the time the other replicas left. It reports false when ctx is done.
-func pause(ctx context.Context, l Leaser, key, replica string, wait time.Duration, err error) bool {
-	if errors.Is(err, ErrHeld) {
+// (ErrHeld) the time the other replicas left; interval at most. It reports false when ctx is done.
+func pause(ctx context.Context, l Leaser, key, replica string, interval, wait time.Duration, err error) bool {
+	switch {
+	case errors.Is(err, ErrHeld):
 		due, dueErr := l.DueIn(ctx, key, replica)
 		if dueErr != nil || due <= 0 {
 			// Held now, by a replica that works or by one that just died, whose lease ends with it;
@@ -213,6 +222,14 @@ func pause(ctx context.Context, l Leaser, key, replica string, wait time.Duratio
 			due = min(wait/10, heldRetry)
 		}
 		wait = due
+	case errors.Is(err, errAcquire):
+		// The database did not answer, and the work is not done: it does not wait a whole interval. At
+		// random a little, as every endpoint of the replica found the same.
+		again := max(wait/10, heldRetry)
+		wait = min(wait, again+mathrand.N(again/5))
+	}
+	if interval > 0 && !errors.Is(err, errNotRested) {
+		wait = min(wait, interval) // the turn is refused (ErrHeld) when it is not due yet
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

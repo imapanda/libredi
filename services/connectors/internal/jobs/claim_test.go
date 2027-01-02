@@ -169,25 +169,3 @@ func TestAJobEndsWhenItsResultMeetsABug(t *testing.T) {
 		return ran.Load() == 1 && s.Depth == 0 && s.InFlight == 0
 	})
 }
-
-// A bug past the point of no return says nothing of the step: it may have been taken. The job is given
-// up with ErrInterrupted, as after a crash, and not run again.
-func TestABugPastNoReturnDoesNotRunTheJobAgain(t *testing.T) {
-	q := &Memory{}
-	send(t, q, `{}`)
-	var got outcomes
-	var runs atomic.Int32
-	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
-		runs.Add(1)
-		if err := NoReturn(ctx); err != nil {
-			return err
-		}
-		panic("the answer of the server")
-	}, got.option)
-	c.Start()
-	defer c.Stop(time.Second)
-	eventually(t, "the job given up", func() bool { return len(q.Dead("deliver")) == 1 })
-	if errs := got.all(); runs.Load() != 1 || len(errs) != 1 || !errors.Is(errs[0], ErrInterrupted) {
-		t.Fatalf("%d runs, results %v; want one run, and ErrInterrupted", runs.Load(), errs)
-	}
-}

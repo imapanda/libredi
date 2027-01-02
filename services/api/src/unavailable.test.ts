@@ -3,8 +3,9 @@ import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ArchiveError } from "@libredi/archive";
-import { databaseFault } from "@libredi/db";
+import { connectionConfig, databaseFault } from "@libredi/db";
 import { FakePostgres } from "@libredi/db/testing/faults";
+import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
@@ -12,6 +13,7 @@ import { TokenService } from "./auth/service.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { type IntakeArchive, MemoryIntakeArchive } from "./messages/ports.ts";
 import { type ApiServer, createApiServer } from "./server.ts";
+import { inTransaction } from "./storage/transaction.ts";
 import { retryAfterSeconds, unavailable } from "./unavailable.ts";
 
 /*
@@ -141,6 +143,38 @@ describe("the api on a database that fails", () => {
   });
 });
 
+describe("a change inside another, on a database that stops answering", () => {
+  it("fails once, and its connection is not used again", async () => {
+    const database = await FakePostgres.start();
+    const pool = new pg.Pool({
+      ...connectionConfig(database.url, { statementMs: 1_000 }),
+      query_timeout: 300,
+      max: 1,
+    });
+    pool.on("error", () => undefined);
+    pool.on("connect", (client) => client.on("error", () => undefined));
+    try {
+      database.behaviour = (statement) => (statement === "INSERT stuck" ? "hang" : "answer");
+      const asked: string[] = [];
+      const change = inTransaction(pool, async (client) => {
+        const query = client.query.bind(client) as (text: string) => Promise<unknown>;
+        client.query = ((text: string) => {
+          asked.push(text);
+          return query(text);
+        }) as typeof client.query;
+        await inTransaction(pool, (inner) => inner.query("INSERT stuck"));
+      });
+      expect(databaseFault(await change.catch((error: unknown) => error))).toBe("timeout");
+      // No way back to the savepoint is asked for: it would wait behind the statement, as long again.
+      expect(asked).toEqual(["SAVEPOINT nested", "INSERT stuck"]);
+      expect(pool.totalCount).toBe(0);
+    } finally {
+      await database.stop();
+      await pool.end();
+    }
+  });
+});
+
 describe("the intake on an archive that fails", () => {
   const FILE = new TextEncoder().encode("UNB+UNOC:3+A:14+B:14+261201:0100+REF1'UNZ+0+REF1'");
 
@@ -155,7 +189,7 @@ describe("the intake on an archive that fails", () => {
     });
     const intake = new IntakeService({
       archive,
-      endpoints: { endpoint: async () => undefined, partner: async () => true },
+      endpoints: { endpoint: async () => undefined, partner: async () => ({ active: true }) },
     });
     const lines: string[] = [];
     const app = buildApp({

@@ -5,11 +5,13 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -66,6 +68,11 @@ type Config struct {
 	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
 	// unless a CIDR, an address or a host name of Allow covers them.
 	Egress *EgressConfig `json:"egress,omitempty"`
+	// Shadow says that this configuration runs in shadow mode only (shadow.go). The mode itself is
+	// turned on by ShadowVariable, and the service starts only when both say the same: an
+	// installation that loses one of them, at an upgrade or a change by hand, stops instead of
+	// sending what it holds.
+	Shadow bool `json:"shadow,omitempty"`
 	// ConnectionTest sets what POST /v1/endpoints/test may read on this host.
 	ConnectionTest *ConnectionTestConfig `json:"connectionTest,omitempty"`
 }
@@ -147,7 +154,7 @@ type SweepConfig struct {
 	// Users whose in folder is swept besides those of partners (an ERP's user, for example).
 	Users    []string `json:"users,omitempty"`
 	After    Duration `json:"after,omitempty"`    // a file in /in this old is sent again; 10m
-	Interval Duration `json:"interval,omitempty"` // how often; 5m
+	Interval Duration `json:"interval,omitempty"` // how often; 1m
 }
 
 // IntakeConfig points at the api's POST /messages.
@@ -165,11 +172,17 @@ type DeliverConfig struct {
 	// a slow or silent partner server holds that many workers at most, never all of them. A
 	// job beyond waits, without its attempts running out.
 	PerEndpoint int `json:"perEndpoint,omitempty"`
-	// ForeignWait is how long a job of an environment with no destination here is given back for
-	// the deployment that serves it, before it fails here; DefaultForeignWait when zero. Longer
-	// than that deployment may be stopped (an upgrade, an outage).
+	// ForeignWait is how long a job of an environment with no destination here is given back once
+	// no deployment that serves it is there, before it fails here; DefaultForeignWait when zero.
+	// Longer than that deployment may be stopped (an upgrade, an outage).
 	ForeignWait Duration `json:"foreignWait,omitempty"`
+	// RetryFor is how long a delivery that fails for what may pass, such as the partner's server
+	// down, is tried again, from when its job was sent; DefaultRetryFor when zero.
+	RetryFor Duration `json:"retryFor,omitempty"`
 }
+
+// maxRetryFor is the longest RetryFor: a file that leaves a week late is a person's decision.
+const maxRetryFor = Duration(7 * 24 * time.Hour)
 
 // DefaultPerEndpoint is how many deliveries go to one endpoint at once, per replica.
 const DefaultPerEndpoint = 2
@@ -230,6 +243,63 @@ type PollConfig struct {
 	QuarantineDir string `json:"quarantineDir,omitempty"`
 	// MaxFailures is how many polls in a row a file may fail before it is set aside; 5 when zero.
 	MaxFailures int `json:"maxFailures,omitempty"`
+}
+
+// source names the mailbox, or the folder of a server, that an endpoint polls; nothing for the others.
+func (e *Endpoint) source() string {
+	switch {
+	case e.Poll == nil:
+	case e.IMAP != nil:
+		return "imap " + e.IMAP.Source()
+	case e.SFTP != nil:
+		return fmt.Sprintf("sftp %s:%d %q %q", strings.ToLower(e.SFTP.Host), cmp.Or(e.SFTP.Port, 22), e.SFTP.User, path.Clean(e.Poll.Dir))
+	case e.FTP != nil:
+		usual := 21
+		if e.FTP.TLS == remote.FTPImplicitTLS {
+			usual = 990
+		}
+		return fmt.Sprintf("ftp %s:%d %q %q", strings.ToLower(e.FTP.Host), cmp.Or(e.FTP.Port, usual), e.FTP.User, path.Clean(e.Poll.Dir))
+	}
+	return ""
+}
+
+// takesFilesOf says what two endpoints of one source would both take, or nothing when each has its own:
+// the mail of other senders, or files of other names.
+func (e *Endpoint) takesFilesOf(other *Endpoint) string {
+	if e.IMAP != nil {
+		if sender, both := e.IMAP.SharesSenders(*other.IMAP); both {
+			return fmt.Sprintf("mailbox and take the mail of %s", sender)
+		}
+		return ""
+	}
+	all := func(pattern string) bool { return pattern == "" || pattern == "*" }
+	if a, b := e.Poll.Pattern, other.Poll.Pattern; a == b || all(a) || all(b) {
+		return "folder of the same server"
+	}
+	return ""
+}
+
+// otherSenders gives, for each endpoint that shares its mailbox, by senderKey, the allowed senders of the
+// others.
+func (c *Config) otherSenders() map[string][]string {
+	mailboxes := map[string][]*Endpoint{}
+	for i := range c.Endpoints {
+		if e := &c.Endpoints[i]; e.IMAP != nil && e.Poll != nil {
+			mailboxes[e.source()] = append(mailboxes[e.source()], e)
+		}
+	}
+	others := map[string][]string{}
+	for _, sharing := range mailboxes {
+		for _, e := range sharing {
+			for _, other := range sharing {
+				if other != e {
+					key := senderKey(c.EndpointEnvironment(*e), e.Name)
+					others[key] = append(others[key], other.IMAP.AllowedSenders...)
+				}
+			}
+		}
+	}
+	return others
 }
 
 // PushConfig makes an sftp or ftp endpoint a destination.
@@ -296,6 +366,9 @@ func (c *Config) Validate() error {
 		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
 			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
 		}
+	}
+	if c.Deliver != nil && (c.Deliver.RetryFor < 0 || c.Deliver.RetryFor > maxRetryFor) {
+		errs = append(errs, errors.New("deliver.retryFor must be between 0 and 168h"))
 	}
 	if c.Deliver != nil && c.Deliver.ForeignWait < 0 {
 		errs = append(errs, errors.New("deliver.foreignWait must not be negative"))
@@ -397,7 +470,8 @@ func (c *Config) Validate() error {
 	}
 	sources := 0
 	seen, ids := map[string]bool{}, map[string]bool{}
-	polled := map[string]string{} // drop folder -> the endpoint that polls it
+	polled := map[string]string{}      // drop folder -> the endpoint that polls it
+	shared := map[string][]*Endpoint{} // mailbox or remote folder -> the endpoints that poll it
 	for i := range c.Endpoints {
 		e := &c.Endpoints[i]
 		if err := e.validate(); err != nil {
@@ -423,6 +497,14 @@ func (c *Config) Validate() error {
 			}
 			polled[dir] = e.Name
 		}
+		if source := e.source(); source != "" {
+			for _, other := range shared[source] {
+				if why := e.takesFilesOf(other); why != "" {
+					errs = append(errs, fmt.Errorf("endpoints %q and %q poll the same %s: each file would go to whichever looks first", other.Name, e.Name, why))
+				}
+			}
+			shared[source] = append(shared[source], e)
+		}
 		if e.ID != "" {
 			if ids[e.ID] {
 				errs = append(errs, fmt.Errorf("endpoint %q: id %s is used by another endpoint", e.Name, e.ID))
@@ -443,7 +525,7 @@ func (c *Config) Validate() error {
 }
 
 // DefaultForeignWait is how long a delivery job of an environment no destination here serves is
-// given back, for the deployment that serves it, before it fails here (deliver.foreignWait).
+// given back once the deployment that serves it is gone, before it fails here (deliver.foreignWait).
 const DefaultForeignWait = 30 * time.Minute
 
 // maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,

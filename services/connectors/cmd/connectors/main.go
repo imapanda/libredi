@@ -32,6 +32,11 @@ import (
 // under the 20 s stop_grace_period of compose.yaml, with the HTTP drain after it.
 const jobsGrace = 8 * time.Second
 
+// testsAtOnce is how many connection tests a replica runs at once: each may take 9 seconds, and
+// opens connections to a partner's server beside those of the transfers. The api passes the
+// refusal of one more on to the operator who asked for it, with when to retry.
+const testsAtOnce = 4
+
 const name = "connectors"
 
 func main() {
@@ -93,6 +98,14 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		return 0
 	}
 
+	// The shadow mode (docs/pilot.md): a folder that cannot be used stops the start here, before
+	// anything could leave.
+	shadow, err := service.ShadowDir(getenv)
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		return 2
+	}
+
 	// Every interface: inside a container the port is only reachable through the proxy.
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
@@ -130,17 +143,24 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}
 	// Outbound connections, the connection test's included, go through the destination
 	// guard: a request cannot make the connectors reach the internal network.
-	egress.SetDefault(egress.Policy{})
+	// In shadow mode, it makes them reach nothing at all.
+	egress.SetDefault(egress.Policy{RefuseAll: shadow != ""})
 	mux := http.NewServeMux()
-	tester := &conntest.Tester{Getenv: getenv}
+	tester := &conntest.Tester{Getenv: getenv, Shadow: shadow != ""}
 	// The file of the service secret is never a secret of a test.
 	tester.RefuseFile(getenv("CONNECTORS_API_SECRET_FILE"))
-	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger})
+	mux.Handle("/v1/endpoints/test", server.NewLimiter(registry).AtOnce("tests", testsAtOnce,
+		&conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger}))
 
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
 		cfg, err := service.Load(path)
 		if err != nil {
+			_ = listener.Close()
+			logger.Error("invalid configuration", "error", err)
+			return 2
+		}
+		if err := cfg.CheckShadow(shadow); err != nil {
 			_ = listener.Close()
 			logger.Error("invalid configuration", "error", err)
 			return 2
@@ -157,7 +177,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			return 2
 		}
 		defer closeStore()
-		opts := service.Options{Metrics: registry}
+		opts := service.Options{Metrics: registry, Shadow: shadow}
 		if store != nil {
 			tester.Opener, tester.Endpoints = store, conntest.DestinationsFrom(cfg)
 			opts.Secrets = store
@@ -166,6 +186,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		// no loopback, private, link-local or metadata address unless the configuration
 		// allows it (validated by Load).
 		policy, _ := cfg.EgressPolicy()
+		policy.RefuseAll = shadow != ""
 		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, opts); err != nil {
 			_ = listener.Close()

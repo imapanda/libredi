@@ -22,6 +22,8 @@ import {
   type TestAlert,
 } from "../alerts/service.ts";
 
+import { sharedPool } from "./transaction.ts";
+
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
  * the worker's sweeps look at (the rules of api.worker_alert_messages, migration 0016, on the
@@ -48,12 +50,14 @@ export class PgAlertMessageSource implements AlertMessageSource {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async candidates(environment: Environment, query: AlertCandidates): Promise<AlertMessage[]> {
     // The same conditions as the worker's sweep: failed, in a step of processing since a while, or
-    // delivered and not acknowledged since a while, among the messages received lately.
+    // delivered to a partner, whose acknowledgement was asked for and has not come since a while
+    // (#499, #653), among the messages received lately. An interchange recorded before migration
+    // 0038 does not say whether it asked: it is listed.
     const { rows } = await this.#pool.query<MessageRow>(
       `SELECT m.id, m.state, entered.since, p.name AS partner, m.file_name, m.error
           FROM api.messages m
@@ -69,27 +73,51 @@ export class PgAlertMessageSource implements AlertMessageSource {
           AND ((m.state = 'failed' AND $3::boolean)
             OR (m.state IN ('received', 'parsed', 'validated', 'mapped')
                 AND $4::timestamptz IS NOT NULL AND entered.since <= $4)
-            OR (m.state = 'delivered'
-                AND $5::timestamptz IS NOT NULL AND entered.since <= $5))
+            OR (m.state = 'delivered' AND m.direction = 'outbound'
+                AND $5::timestamptz IS NOT NULL AND entered.since <= $5
+                AND (SELECT i.acknowledgement_requested FROM api.interchanges i
+                  WHERE i.message_id = m.id ORDER BY i.position DESC LIMIT 1) IS NOT FALSE))
         ORDER BY entered.since, m.id
         LIMIT ${MAX_CANDIDATES + 1}`,
       [environment, query.receivedAfter, query.failed, query.stuckSince, query.unacknowledgedSince],
     );
-    return rows.map((row) => {
-      const error = errorOf(row.error);
-      return {
-        fileName: row.file_name,
-        snapshot: {
-          id: row.id,
-          environment,
-          state: row.state,
-          since: new Date(row.since),
-          ...(row.partner === null ? {} : { partner: row.partner }),
-          ...(error === undefined ? {} : { error }),
-        },
-      };
-    });
+    return rows.map((row) => alertMessage(row, environment));
   }
+
+  async undelivered(environment: Environment, failedAfter: Date): Promise<AlertMessage[]> {
+    const { rows } = await this.#pool.query<MessageRow>(
+      `SELECT m.id, m.state, a.failed_at AS since, p.name AS partner, m.file_name, a.error
+          FROM (
+            SELECT DISTINCT ON (x.message_id) x.message_id, x.failed_at, x.error
+            FROM api.acknowledgements x
+            WHERE x.failed_at IS NOT NULL AND x.failed_at >= $2
+            ORDER BY x.message_id, x.failed_at, x.id
+          ) a
+          JOIN api.messages m ON m.id = a.message_id
+          JOIN api.environments e ON e.id = m.environment_id
+          LEFT JOIN api.partners p ON p.id = m.partner_id
+        WHERE e.key = $1
+        ORDER BY a.failed_at, m.id
+        LIMIT ${MAX_CANDIDATES + 1}`,
+      [environment, failedAfter],
+    );
+    return rows.map((row) => alertMessage(row, environment));
+  }
+}
+
+function alertMessage(row: MessageRow, environment: Environment): AlertMessage {
+  const error = errorOf(row.error);
+  return {
+    fileName: row.file_name,
+    snapshot: {
+      id: row.id,
+      environment,
+      state: row.state,
+      since: new Date(row.since),
+      ...(row.partner === null ? {} : { partner: row.partner }),
+      ...(error === undefined ? {} : { error }),
+    },
+  };
 }
 
 interface AcknowledgementRow {
@@ -109,7 +137,7 @@ export class PgAcknowledgementStore implements AcknowledgementStore {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async find(environment: Environment, incidents: readonly string[]) {
@@ -153,7 +181,7 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async get(environment: Environment): Promise<SavedAlertSettings | undefined> {
@@ -167,10 +195,11 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
     const row = rows[0];
     if (row === undefined) return undefined;
     // A row edited by hand may hold anything. One the worker would not use (it logs it and alerts
-    // from its file) is answered as no saved settings, so that the console shows the defaults and
-    // an administrator can save over it, instead of a 500.
+    // from its file) is answered without settings, so that the console shows the defaults and an
+    // administrator can save over it, instead of a 500.
+    const unusable = { settings: undefined, savedAt: row.saved_at };
     const parsed = StoredSettingsSchema.safeParse(row.settings);
-    if (!parsed.success) return undefined;
+    if (!parsed.success) return unusable;
     const { channels, ...rest } = parsed.data;
     const settings: AlertSettings = {
       ...rest,
@@ -187,10 +216,10 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
         channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
       ),
     });
-    return problems.length > 0 ? undefined : { settings, savedAt: row.saved_at };
+    return problems.length > 0 ? unusable : { settings, savedAt: row.saved_at };
   }
 
-  async save(settings: AlertSettings): Promise<Date> {
+  async save(settings: AlertSettings, expectedSavedAt?: Date | null): Promise<Date | undefined> {
     const { environment, channels, ...rest } = settings;
     const stored: StoredSettings = {
       ...rest,
@@ -201,15 +230,21 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
       ),
     };
     const { rows } = await this.#pool.query<{ saved_at: Date }>(
+      // $3: whether the caller says what it read, $4: the time it read (null: nothing saved), in
+      // milliseconds, as it was answered.
       `INSERT INTO api.alert_settings (environment_id, settings)
-          SELECT id, $2::jsonb FROM api.environments WHERE key = $1
+          SELECT e.id, $2::jsonb FROM api.environments e
+            WHERE e.key = $1 AND (NOT $3 OR $4::timestamptz IS NULL
+              OR EXISTS (SELECT FROM api.alert_settings s WHERE s.environment_id = e.id))
         ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings, saved_at = now()
+          WHERE NOT $3 OR date_trunc('milliseconds', api.alert_settings.saved_at) = $4::timestamptz
         RETURNING saved_at`,
-      [environment, JSON.stringify(stored)],
+      [environment, JSON.stringify(stored), expectedSavedAt !== undefined, expectedSavedAt ?? null],
     );
     const row = rows[0];
-    if (row === undefined) throw new Error(`no environment ${environment}`);
-    return row.saved_at;
+    if (row !== undefined) return row.saved_at;
+    if (expectedSavedAt !== undefined) return undefined;
+    throw new Error(`no environment ${environment}`);
   }
 }
 
@@ -218,7 +253,7 @@ export class PgAlertOutbox implements AlertOutbox {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async request(alert: TestAlert): Promise<boolean> {

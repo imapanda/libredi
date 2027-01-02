@@ -5,6 +5,7 @@ import type {
   RegistryView,
   SentInterchange,
 } from "@libredi/edifact";
+import type { EInvoiceFormat } from "@libredi/einvoice";
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
@@ -83,6 +84,34 @@ export interface DocumentRecord {
   readonly messageVersion?: string;
 }
 
+/** An acknowledgement (CONTRL) written for an interchange received, as it goes to the connectors. */
+export interface AcknowledgementSent {
+  readonly sha256: string;
+  readonly size: number;
+  readonly name: string;
+  /** The interchange answered: its place in the file, from 1, and its reference (UNB 0020). */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected";
+  /** The control reference of the CONTRL itself. */
+  readonly reference: string;
+}
+
+/** What a partner's CONTRL says of an outbound message it was matched with. */
+export interface AcknowledgementReceived {
+  readonly messageId: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /** False when it says the contrary of the answer the message has, which stays. */
+  readonly applied: boolean;
+}
+
+/** What the connectors say of the delivery of an acknowledgement; `error` when it failed. */
+export interface AcknowledgementResult {
+  readonly sha256: string;
+  readonly at: Date;
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
 export interface MessageStore {
   get(client: SqlClient, id: string): Promise<StoredMessage | undefined>;
   /**
@@ -129,8 +158,40 @@ export interface MessageStore {
     id: string,
     interchanges: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]>;
-  /** Records what an outbound message sent, for the acknowledgement to come. */
-  setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
+  /**
+   * Records what an outbound message sent, for the acknowledgement to come, and whether it asked
+   * for one (UNB 0031): one that did not waits for none (#653).
+   */
+  setSent(
+    client: SqlClient,
+    id: string,
+    sent: SentInterchange,
+    acknowledgementRequested: boolean,
+  ): Promise<void>;
+  /**
+   * Records the CONTRLs written for an inbound message, in the transaction that hands them to the
+   * connectors: an interchange has one, and a second is refused.
+   */
+  recordAcknowledgementsSent(
+    client: SqlClient,
+    id: string,
+    acknowledgements: readonly AcknowledgementSent[],
+  ): Promise<void>;
+  /**
+   * Records what became of the delivery of a CONTRL of an inbound message: false when the file is
+   * not one of them. Delivered, it stays so, whatever is told later.
+   */
+  acknowledgementResult(
+    client: SqlClient,
+    id: string,
+    result: AcknowledgementResult,
+  ): Promise<boolean>;
+  /** Records what the CONTRL of the message `contrlId` says of the outbound messages it answers. */
+  recordAcknowledgementsReceived(
+    client: SqlClient,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceived[],
+  ): Promise<void>;
   /** The delivered outbound messages of an environment, with what they sent. */
   awaitingAcknowledgement(
     client: SqlClient,
@@ -226,7 +287,7 @@ export interface Translator {
   runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
 }
 
-export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
+export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat | EInvoiceFormat;
 
 /** What the worker needs of an inbound flow (contracts/flow, #255). */
 export interface InboundFlow {
@@ -248,7 +309,7 @@ export interface InboundFlow {
   /** Applied one after the other, each with its version for the record of the transition. */
   readonly mappings: readonly FlowMapping[];
   readonly format: ErpFormat;
-  /** The file name for JSON and XML formats, which name none. */
+  /** The file name for JSON and XML formats, which name none; an e-invoice format names its own. */
   readonly outputName: string;
   /**
    * How the ERP files of a message are named. `per-message` (the default, ADR 12): the name of
@@ -268,6 +329,11 @@ export interface InboundFlow {
     /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
     readonly fileNames?: "per-message";
   };
+  /**
+   * Whether production takes the interchanges marked as a test (UNB 0035) as real ones (#848): for a
+   * partner that leaves the indicator on. By default their files fail there. Test takes them all.
+   */
+  readonly acceptTests?: boolean;
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }

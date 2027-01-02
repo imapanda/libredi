@@ -130,7 +130,7 @@ export function databaseFault(error: unknown): DatabaseFault | undefined {
  * come, and would be read as the answer of the next statement. Nor does a server that only reads: a
  * new connection finds the primary, where this one would stay on the server that was.
  */
-function stillUsable(error: unknown): boolean {
+export function connectionStillWorks(error: unknown): boolean {
   const fault = databaseFault(error);
   return (
     fault === undefined || fault === "exhausted" || (error as { code?: unknown }).code === "57014"
@@ -158,7 +158,7 @@ export async function inTransaction<T>(
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    broken = !stillUsable(error);
+    broken = !connectionStillWorks(error);
     if (!broken) {
       await client.query("ROLLBACK").catch(() => {
         broken = true;

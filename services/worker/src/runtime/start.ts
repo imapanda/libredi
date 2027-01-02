@@ -1,3 +1,4 @@
+import { consoleUrlProblem } from "@libredi/alerts";
 import { FilesystemArchive } from "@libredi/archive";
 import { connectionConfig, databaseFault, PgMessageStore, PgReferences } from "@libredi/db";
 import type { Outcome, RetryPolicy, SqlClient } from "@libredi/queue";
@@ -134,6 +135,16 @@ export async function startWorker(
         ]),
       ),
     });
+    // Used all the same: a link over http is better than no alert (#634).
+    for (const [environment, settings] of alertSettings) {
+      const problem = consoleUrlProblem(settings.consoleUrl);
+      if (problem === undefined) continue;
+      log({
+        level: "warn",
+        msg: `alert settings of ${environment}: ${problem}. Its alerts are sent with that address: change it (docs/operations.md#alerts)`,
+        file: config.alertsFile,
+      });
+    }
   }
   const retentionPolicy = await loadRetentionFile(config.retentionFile);
   log({
@@ -356,7 +367,7 @@ export async function startWorker(
     readMetricsPort() === undefined
       ? Promise.resolve()
       : watchQueues({
-          database: shared,
+          database: heartbeat,
           queues: [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE, RETENTION_QUEUE],
           intervalMs: 30_000,
           signal: stop.signal,

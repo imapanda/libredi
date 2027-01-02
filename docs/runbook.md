@@ -125,7 +125,9 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose logs --since 15m <service> | grep '"statusCode":5'`; each line has
   its request id.
 - **Do**: PostgreSQL slow or down (the api's `/readyz`), a full disk, a bug (the same route every
-  time: report it with the request id).
+  time: report it with the request id). No such line, and `libredi_http_requests_refused_total`
+  grows: the replica is full, and refuses what it cannot take
+  ([when more comes than a replica can handle](operations.md#when-more-comes-than-a-replica-can-handle)).
 - **Resolved when**: errors fall under 5 %.
 
 ### LibrediApiTokenExpiring
@@ -163,12 +165,15 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: an endpoint answers, but at least one file has failed at every poll for three hours
   (eight intervals, when it is polled less often). The other files come in; those that fail stay at
-  their source.
+  their source. Or its folder holds more files than one listing may, and some are never taken, so
+  that new ones may be hidden behind them ([limits](connectors.md#in-compose)).
 - **Confirm**: `docker compose logs --since 4h connectors | grep '"endpoint":"<name>"'`: `poll
-  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file.
+  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file. For such a folder,
+  one line when it started: `the folder of an endpoint holds more than one listing may`.
 - **Do**: a mail the api does not take (a wrong `partner` or environment of the endpoint); a file
   delivered that cannot be removed or moved at its source (the partner's server does not let us:
-  ask for the right, or set `moveTo`).
+  ask for the right, or set `moveTo`); a folder with too many files that are not for us: move them
+  elsewhere at the source.
 - **Resolved when**: a poll ends without an error.
 
 ### LibrediSftpGatewayFailing
@@ -259,14 +264,14 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediEndpointDisabled
 
 - **Means**: the connectors left an endpoint off: its configuration cannot be used (such as a
-  mailbox without `authServId` while the sender check is on), or its polling stopped on a refusal
-  that trying again could make worse (a login refused, a host key that changed, a destination that
-  is not allowed). The other endpoints run; this one moves no file until the connectors restart.
-- **Confirm**: the line `endpoint disabled` or `polling stopped` of the connectors' log, with its
-  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling stopped'`.
+  mailbox without `authServId` while the sender check is on), or its server refuses them (the login,
+  a host key that changed, a destination that is not allowed), and they try again every hour only, as
+  more logins could lock the account. The other endpoints run; this one takes no file meanwhile.
+- **Confirm**: the line `endpoint disabled` or `polling paused` of the connectors' log, with its
+  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling paused'`.
 - **Do**: fix the endpoint in `connectors.json` ([files in](connectors.md#files-in) for a
   mailbox), or the account with the partner, then `docker compose restart connectors`.
-- **Resolved when**: the connectors start the endpoint
+- **Resolved when**: the connectors start the endpoint, or a poll goes through
   (`libredi_connector_endpoint_disabled` back at 0).
 
 ### LibrediIntakeRefused
@@ -282,8 +287,9 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
   `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
   correct `connectors.json`.
-- **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes.
-  The files themselves are taken at the next poll.
+- **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes,
+  and a poll of it went through: up to its interval after the fix, or at once with a restart. The
+  files themselves are taken at the next poll.
 
 ### LibrediSftpGatewayUsersNotSwept
 
@@ -324,7 +330,10 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Means**: a message has been in one step for an hour, which the alert names (received, parsed,
   validated, mapped): nothing moves it on. A message that stays `mapped` waits for its delivery.
 - **Confirm**: the console, *Messages*, filtered on that state; its history shows the step.
-- **Do**: the service of that step is down or its queue does not drain:
+- **Do**, when they are `mapped`, look first at the server they go to: a partner or an ERP that is down
+  keeps them there, tried again for a day (`deliver.retryFor`), and they go out by themselves once it
+  is back ([LibrediDeliveriesFailing](#libredideliveriesfailing)). Otherwise the service of that step
+  is down or its queue does not drain:
   [LibrediServiceDown](#librediservicedown), [LibrediQueueStuck](#librediqueuestuck). Once it runs
   again, the message goes on by itself.
 - **Resolved when**: no message stays in a step for an hour.
@@ -423,6 +432,17 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: as [LibrediAcknowledgementsOverdue](#librediacknowledgementsoverdue).
 - **Resolved when**: the CONTRL arrives.
 
+### In-app acknowledgement-not-delivered
+
+- **Means**: a partner's interchange was read and answered, and the connectors gave up delivering the
+  answer (its CONTRL) to the partner. The message itself goes on: only the partner does not know.
+- **Do**: read the error in the console's list of alerts, and fix the endpoint the flow sends its
+  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery
+  again from the dead-letter queue `connectors_deliver_dlq`
+  ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
+  Replaying the message does not send it again: a replay answers the partner nothing.
+- **Resolved when**: the CONTRL is delivered.
+
 ### In-app certificate-expiring
 
 - **Means**: the TLS certificate of an endpoint expires soon.
@@ -513,7 +533,8 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediStorageAlmostFull
 
 - **Means**: a volume is more than 90 % full: it will be full soon, and a full database stops
-  every flow.
+  every flow. It stops the changes made in the console or with the api too, revoking a token
+  included ([when something leaks](security-operations.md#when-something-leaks)).
 - **Confirm** and **do**: as [LibrediStorageFilling](#libredistoragefilling), now.
 - **Resolved when**: under 90 %.
 

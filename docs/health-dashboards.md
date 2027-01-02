@@ -75,6 +75,10 @@ by environment, never their `sum`.
 | `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
 | `libredi_api_token_next_expiry_timestamp_seconds` | | When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does. Alert 14 days before |
 
+`libredi_partner_files_refused_total` (`environment`, `code`) is a counter of each replica, added as
+files come in: the files refused because of what their partner may send
+([limits](operations.md#what-a-partner-may-send)). Take its `sum` over the replicas.
+
 These are close to the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
 worker or the connectors, which send the in-app alerts, are down. One differs: the acknowledgements
@@ -93,7 +97,7 @@ in [connectors](connectors.md#observability):
 | `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
 | `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `reason` | Mails in the name of a partner that are not authenticated |
 | `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_expiry_timestamp_seconds` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
-| `libredi_connector_intake_refusals_total` | `endpoint`, `environment` | The api refuses the connectors, not their files |
+| `libredi_connector_intake_refusals_total`, `libredi_connector_last_intake_refusal_timestamp_seconds` | `endpoint`, `environment` | The api refuses the connectors, not their files |
 
 From the worker, about the in-app alerts it sends (#457):
 

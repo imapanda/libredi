@@ -68,7 +68,7 @@ export const fr: Messages = {
   "messages.partner": "Identifiant du partenaire",
   "messages.from": "Reçus à partir du",
   "messages.to": "Reçus avant le",
-  "messages.search": "Nom du fichier ou identifiant du message",
+  "messages.search": "Nom du fichier, ou début de l’identifiant du message",
   "messages.apply": "Afficher",
   "messages.loading": "Chargement des messages…",
   "messages.error": "Les messages n’ont pas pu être chargés.",
@@ -81,6 +81,7 @@ export const fr: Messages = {
   "messages.column.state": "État",
   "messages.column.size": "Taille",
   "messages.column.id": "Identifiant",
+  "messages.replayed": "Rejoué\u00A0: {state}",
   "messages.noFileName": "(sans nom)",
   "messages.noPartner": "Pas encore connu",
   "environment.test": "Test",
@@ -129,6 +130,37 @@ export const fr: Messages = {
   "partners.scheme.edifact": "Identifiant EDIFACT",
   "partners.scheme.x12": "Identifiant X12",
   "partners.scheme.other": "Autre",
+
+  "numbering.title": "Numéros des interchanges vers «\u00A0{name}\u00A0»",
+  "numbering.hint":
+    "Chaque interchange vers ce partenaire, accusés de réception compris, porte le numéro qui suit le précédent. Si un autre prestataire EDI lui en a déjà envoyé, reprenez la suite de ses numéros, écrits de la même façon\u00A0: un partenaire refuse un numéro déjà reçu, ou prend l’interchange pour un doublon et l’écarte. Ces numéros s’enregistrent à part du reste du partenaire.",
+  "numbering.loading": "Chargement des numéros…",
+  "numbering.error": "Les numéros n’ont pas pu être chargés.",
+  "numbering.state.unset":
+    "Personne n’a réglé ces numéros et aucun interchange n’est parti\u00A0: le premier portera le numéro 1.",
+  "numbering.state.set":
+    "Un administrateur a réglé ces numéros et aucun interchange n’est parti depuis\u00A0: ils peuvent encore changer.",
+  "numbering.state.used":
+    "Des interchanges sont partis\u00A0: le prochain numéro ne peut qu’avancer.",
+  "numbering.next": "Prochain numéro",
+  "numbering.nextHint":
+    "Le dernier numéro reçu par le partenaire, plus 1. 1 s’il n’en a jamais reçu.",
+  "numbering.prefix": "Préfixe",
+  "numbering.prefixHint": "Majuscules et chiffres placés avant le numéro, comme IC.",
+  "numbering.width": "Chiffres",
+  "numbering.widthHint":
+    "Des zéros complètent le numéro jusqu’à ce nombre de chiffres\u00A0; 0 n’en ajoute aucun.",
+  "numbering.preview": "Le prochain interchange portera la référence",
+  "numbering.problem.prefix":
+    "Le préfixe ne contient que des majuscules et des chiffres, 8 au plus.",
+  "numbering.problem.number": "Donnez le prochain numéro, 1 ou plus.",
+  "numbering.problem.digits":
+    "Le prochain numéro compte plus de chiffres que cela, et aucun interchange ne pourrait partir\u00A0: donnez plus de chiffres.",
+  "numbering.problem.length":
+    "Une référence compte 14 caractères au plus, préfixe compris\u00A0: raccourcissez le préfixe ou donnez moins de chiffres.",
+  "numbering.save": "Enregistrer les numéros",
+  "numbering.saved": "Les numéros sont enregistrés.",
+  "numbering.saveError": "Les numéros n’ont pas pu être enregistrés.",
   "endpoints.title": "Points d’échange",
   "endpoints.new": "Nouveau point d’échange",
   "endpoints.loading": "Chargement des points d’échange…",
@@ -174,8 +206,6 @@ export const fr: Messages = {
   "flows.direction.inbound": "Entrant",
   "flows.direction.outbound": "Sortant",
   "flows.mappingStep": "{name}, version {version}",
-  "flows.validation.strict": "Validation stricte",
-  "flows.validation.lenient": "Validation souple",
   "flows.acknowledgement.none": "sans accusé de réception",
   "flows.acknowledgement.contrl": "accusé de réception CONTRL",
   "flows.promote": "Promouvoir en production",
@@ -193,10 +223,10 @@ export const fr: Messages = {
   "flows.noMapping": "Aucune pour l’instant",
   "flows.field.direction": "Sens",
   "flows.field.messageType": "Type de message",
-  "flows.field.messageTypeHint": "En majuscules, par exemple ORDERS ou INVOIC.",
+  "flows.field.messageTypeHint":
+    "En majuscules, par exemple ORDERS ou RECADV : la liste propose les types des flux de référence.",
   "flows.field.messageVersion": "Version du message",
   "flows.field.associationCode": "Code d’association (facultatif)",
-  "flows.field.validation": "Validation",
   "flows.field.acknowledgement": "Accusé de réception",
   "flows.field.source": "Point d’échange source",
   "flows.field.destination": "Point d’échange de destination",
@@ -216,6 +246,12 @@ export const fr: Messages = {
     "En production, un message est rejoué par un administrateur de la production, avec une version de mapping promue seulement.",
   "replay.redeliver":
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
+  "replay.newOrders":
+    "Ses interchanges portent des références déjà reçues. J’ai regardé ses commandes\u00A0: elles sont nouvelles, et seront livrées.",
+  "replay.flow": "Plusieurs flux pourraient traiter ce message. Lequel\u00A0?",
+  "replay.chooseFlow": "Choisir un flux",
+  "replay.redeliverFile":
+    "Son fichier a été livré, en tout ou en partie, ou va l’être\u00A0: il sera livré à nouveau. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
   "replay.fromFlow": "Celles que son flux exécute aujourd’hui",
   "replay.choose": "Une version que je choisis",
@@ -251,6 +287,10 @@ export const fr: Messages = {
     "Ce flux n’est pas encore en production\u00A0: la promotion le crée.",
   "promotion.partnerCopied":
     "La production n’a pas encore de partenaire nommé «\u00A0{name}\u00A0»\u00A0: la promotion l’y copie, avec ses identifiants.",
+  "promotion.numbersUnset":
+    "En production, les interchanges vers «\u00A0{name}\u00A0» commencent au numéro 1, accusés de réception compris. Si un autre prestataire EDI lui en a déjà envoyé, réglez d’abord le prochain numéro, sur la page Partenaires de la production (si le partenaire n’y est pas, créez-le avec le même nom et les mêmes identifiants)\u00A0: un flux promu tourne aussitôt.",
+  "promotion.numbersError":
+    "Les numéros des interchanges vers le partenaire en production n’ont pas pu être lus\u00A0: voyez la page Partenaires de la production avant de promouvoir.",
   "promotion.noChange": "La production a déjà ce flux tel qu’il est en test.",
   "promotion.changes": "{count} différences avec la production.",
   "promotion.diffCaption": "Différences entre le test et la production",
@@ -268,7 +308,6 @@ export const fr: Messages = {
   "promotion.field.name": "Nom",
   "promotion.field.source": "Point d’échange source",
   "promotion.field.destination": "Point d’échange de destination",
-  "promotion.field.validation": "Validation",
   "promotion.field.acknowledgement": "Accusé de réception",
   "promotion.field.enabled": "Activé",
   "promotion.field.mappings": "Transformations",
@@ -295,6 +334,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
+  "promotion.checkWarnings": "À vérifier avant de promouvoir\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",
@@ -417,11 +457,13 @@ export const fr: Messages = {
   "alerts.waiting.kind.failed": "En échec",
   "alerts.waiting.kind.stuck": "Bloqué dans une étape",
   "alerts.waiting.kind.missing-acknowledgement": "Sans accusé de réception",
+  "alerts.waiting.kind.acknowledgement-not-delivered": "Notre accusé de réception n’est pas parti",
   "alerts.waiting.noFileName": "(sans nom de fichier)",
   "alerts.waiting.noPartner": "Sans partenaire",
   "alerts.waiting.whyFailed": "Il a échoué ; aucune raison n’est enregistrée.",
   "alerts.waiting.whyStuck": "Il reste dans l’étape « {state} ».",
   "alerts.waiting.whyMissing": "Il a été livré et aucun accusé de réception n’est arrivé.",
+  "alerts.waiting.whyNotDelivered": "Le partenaire n’a pas reçu notre accusé de réception.",
   "alerts.waiting.open": "Ouvert",
   "alerts.waiting.acknowledgedBy": "Acquitté par {token} le {date}",
   "alerts.waiting.note": "Note : {note}",
@@ -465,6 +507,7 @@ export const fr: Messages = {
   "audit.action.token.rotate": "Jeton d’API remplacé",
   "audit.action.partner.create": "Création de partenaire",
   "audit.action.partner.update": "Modification de partenaire",
+  "audit.action.partner.numbering": "Numérotation des interchanges d’un partenaire",
   "audit.action.endpoint.create": "Création de point d’échange",
   "audit.action.endpoint.update": "Modification de point d’échange",
   "audit.action.endpoint.test": "Test de connexion d’un point d’échange",
@@ -547,6 +590,10 @@ export const fr: Messages = {
   "tokens.create.environments": "Environnements",
   "tokens.create.environmentsHint":
     "Ce sur quoi le jeton peut agir. Le test seul est le choix prudent\u00A0; la production est nécessaire pour promouvoir un flux. Vous ne pouvez donner que les environnements de votre propre jeton.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "Pour un assistant IA",
+  "tokens.create.assistantHint":
+    "Quel que soit son rôle, il ne change rien en production, ne promeut rien et ne gère ni jeton ni secret. Cela ne se change plus ensuite.",
   "tokens.create.noEnvironment": "Choisissez au moins un environnement.",
   "nav.samples": "Valider un échantillon",
   "samples.title": "Valider un échantillon",
@@ -606,7 +653,7 @@ export const fr: Messages = {
   "usage.direction.outbound": "Sortant",
   "usage.total": "Total",
   "usage.notYet":
-    "Les livraisons, les échecs et le temps de traduction sont comptés dès que l’API enregistre les résultats du traitement\u00A0; d’ici là, ils restent à 0.",
+    "Livrés et En échec disent où en sont les messages reçus ce jour-là, rejeux compris. Le temps de traduction n’est pas encore enregistré\u00A0: il reste à 0.",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.back": "Retour au tableau de bord",
