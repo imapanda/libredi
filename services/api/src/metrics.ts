@@ -10,14 +10,14 @@ import { defaultRegistry, type Registry } from "@libredi/service-kit";
  * take their `max`, never their `sum`.
  */
 
-/** How many messages of an environment are in a state now. */
+/** How many messages of an environment are in a step of processing now, or failed. */
 export interface StateCount {
   readonly environment: string;
   readonly state: string;
   readonly count: number;
 }
 
-/** The delivered outbound messages of an environment that wait for a partner's CONTRL. */
+/** The messages of an environment delivered to a partner who was asked for a CONTRL, and sent none. */
 export interface AwaitedAcknowledgements {
   readonly environment: string;
   readonly awaited: number;
@@ -77,7 +77,7 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
   const registry = options.registry ?? defaultRegistry;
   const inState = registry.gauge(
     "libredi_messages_in_state",
-    "Messages in each state now, by environment and state, counted from the database by the api.",
+    "Messages in each step of processing now, and those that failed, by environment and state.",
     ["environment", "state"],
   );
   const unhandled = registry.gauge(
@@ -92,7 +92,7 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
   );
   const awaited = registry.gauge(
     "libredi_acknowledgements_awaited",
-    "Delivered outbound messages that wait for an acknowledgement (CONTRL), by environment.",
+    "Messages delivered to a partner in the last 9 days that asked for an acknowledgement (CONTRL) and wait for it, by environment.",
     ["environment"],
   );
   const oldest = registry.gauge(
@@ -119,7 +119,7 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
     running ??= options.source
       .read()
       .then((figures) => {
-        // Every environment and state comes back, those at zero included: a state that empties
+        // Every environment and step comes back, those at zero included: a step that empties
         // must say 0, not keep its last figure.
         for (const { environment, state, count } of figures.states) {
           inState.set({ environment, state }, count);

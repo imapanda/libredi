@@ -63,19 +63,40 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     return id;
   }
 
-  const interchange = (id: string, reference: string) =>
+  /** The interchange of a message, which asks for a CONTRL or not: made before it is delivered. */
+  const interchange = (id: string, reference: string, asks: boolean | null = true) =>
     owner.query(
       `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
-          recipient_id, control_reference)
-        SELECT id, 1, environment_id, direction, 'SENDER', 'RECIPIENT', $2 FROM api.messages
+          recipient_id, control_reference, acknowledgement_requested)
+        SELECT id, 1, environment_id, direction, 'SENDER', 'RECIPIENT', $2, $3 FROM api.messages
         WHERE id = $1`,
-      [id, reference],
+      [id, reference, asks],
     );
 
-  it("counts the messages of every environment in every state, and those that wait for a CONTRL", async () => {
+  /** An outbound message whose interchange asks for a CONTRL, delivered, then moved through `after`. */
+  async function sent(
+    reference: string,
+    asks: boolean | null,
+    after: string[] = [],
+    environment = "test",
+  ): Promise<string> {
+    const id = await message("outbound", ["parsed", "validated", "mapped"], environment);
+    await interchange(id, reference, asks);
+    let from = "mapped";
+    for (const to of ["delivered", ...after]) {
+      await owner.query(
+        "SELECT api.record_transition($1, $2, $3, 'worker', NULL, NULL, NULL, $4)",
+        [id, from, to, to === "failed" ? { code: "X" } : null],
+      );
+      from = to;
+    }
+    return id;
+  }
+
+  it("counts the messages of every environment in every step, and those that wait for a CONTRL", async () => {
     const empty = await new PgMessageFigures(api).read();
-    // Every environment and state, at zero: a gauge that empties says so.
-    expect(empty.states).toHaveLength(2 * 8);
+    // Every environment, the four steps and `failed`, at zero: a gauge that empties says so.
+    expect(empty.states).toHaveLength(2 * 5);
     expect(empty.states.every((figure) => figure.count === 0)).toBe(true);
     expect(empty.acknowledgements).toEqual(
       expect.arrayContaining([
@@ -90,26 +111,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     await message("inbound", ["parsed", "validated", "mapped", "failed"]);
     // Delivered to the ERP: no CONTRL is awaited for a message without an interchange.
     await message("inbound", ["parsed", "validated", "mapped", "delivered"]);
-    const sent = await message("outbound", ["parsed", "validated", "mapped", "delivered"]);
-    await interchange(sent, "1001");
-    // Acknowledged: waits for nothing.
-    const acknowledged = await message("outbound", [
-      "parsed",
-      "validated",
-      "mapped",
-      "delivered",
-      "acknowledged",
-    ]);
-    await interchange(acknowledged, "1002");
+    await sent("1001", true);
+    // Nothing is awaited once it came, or refused the message; nor by an interchange that did not ask
+    // for it (#653), nor by one recorded before the api knew.
+    await sent("1002", true, ["acknowledged"]);
+    await sent("1003", false);
+    await sent("1004", null);
 
     const figures = await new PgMessageFigures(api).read();
     const count = (environment: string, state: string) =>
       figures.states.find((f) => f.environment === environment && f.state === state)?.count;
     expect(count("test", "received")).toBe(1);
     expect(count("test", "failed")).toBe(2);
-    expect(count("test", "delivered")).toBe(2);
-    expect(count("test", "acknowledged")).toBe(1);
     expect(count("production", "failed")).toBe(0);
+    // What is done with is not counted: millions of messages, which the console and SQL can count.
+    expect(count("test", "delivered")).toBeUndefined();
     // Two failed, neither replayed: both wait for a person.
     expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
     // One replayed: its replay carries it on, it no longer waits.
@@ -173,27 +189,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     const parsed = await message("inbound", ["parsed"], "staging");
     await ago(parsed, "3 hours", "10 minutes");
     // Received five hours ago, delivered two hours ago: its CONTRL awaited for two hours.
-    const sent = await message(
-      "outbound",
-      ["parsed", "validated", "mapped", "delivered"],
-      "staging",
-    );
-    await interchange(sent, "2001");
-    await ago(sent, "5 hours", "2 hours");
-    // Older, but awaits nothing: an outbound message without an interchange, and an inbound one.
-    const file = await message(
-      "outbound",
-      ["parsed", "validated", "mapped", "delivered"],
-      "staging",
-    );
-    await ago(file, "9 hours", "8 hours");
-    const received = await message(
-      "inbound",
-      ["parsed", "validated", "mapped", "delivered"],
-      "staging",
-    );
-    await interchange(received, "2002");
-    await ago(received, "9 hours", "8 hours");
+    const delivered = await sent("2001", true, [], "staging");
+    const awaitedFor = (time: string) =>
+      owner.query(
+        `UPDATE api.interchanges SET acknowledgement_awaited_since = now() - $2::interval
+          WHERE message_id = $1`,
+        [delivered, time],
+      );
+    await ago(delivered, "5 hours", "2 hours");
+    await awaitedFor("2 hours");
 
     const figures = await new PgMessageFigures(api).read();
     const inStep = (state: string) =>
@@ -206,11 +210,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(awaited?.awaited).toBe(1);
     expect(awaited?.oldestSeconds).toBeGreaterThanOrEqual(7200);
     expect(awaited?.oldestSeconds).toBeLessThan(7300);
-    expect(
-      figures.states.find((f) => f.environment === "staging" && f.state === "delivered")?.count,
-    ).toBe(3);
     // Past the days the in-app alerts look back, a CONTRL that never came is no longer awaited.
-    await ago(sent, "10 days", "9 days 23 hours");
+    await awaitedFor("9 days 1 minute");
     const later = await new PgMessageFigures(api).read();
     expect(later.acknowledgements.find((f) => f.environment === "staging")).toEqual({
       environment: "staging",
