@@ -40,7 +40,8 @@ function executable(name: string, body: string): void {
   chmodSync(join(bin, name), 0o755);
 }
 
-// Records every call, with the version of .env that a `docker compose up` runs.
+// Records every call, with the version of .env that a `docker compose up` runs. cosign, in its
+// container, finds every signature good: the digest it says is made from the image and its tag.
 executable(
   "docker",
   `line="docker $*"
@@ -49,6 +50,9 @@ case "$*" in
 esac
 echo "$line" >>"$CALLS"
 case "$*" in
+  "run "*" verify ghcr.io/"*)
+    digest=$(printf %s "\${*#* verify }" | sha256sum | cut -d ' ' -f 1)
+    printf '[{"critical":{"image":{"docker-manifest-digest":"sha256:%s"}}}]\\n' "$digest" ;;
   "version --format {{.Server.Version}}") echo 29.1.3 ;;
   "compose version --short") echo 2.40.3 ;;
   "ps --all --filter label=com.docker.compose.project=\${STUB_PROJECT:-none} "*) echo "$STUB_PROJECT_DIR" ;;
@@ -56,7 +60,10 @@ case "$*" in
   "ps --all "*) exit "\${STUB_LIST_FAILS:-0}" ;;
   *libredi_migrations.applied*) echo "\${STUB_MIGRATION-2}" ;;
   "compose up "*) [ -z "\${STUB_UP_FAILS:-}" ] || exit 1 ;;
-  "compose config --images migrate") echo "postgres:18"; echo "ghcr.io/imapanda/libredi-api:$LIBREDI_VERSION" ;;
+  "compose config --images migrate") echo "postgres:18"
+    # As Compose does: the environment wins over .env.
+    was=$(sed -n 's/^LIBREDI_DIGEST_API=//p' .env)
+    echo "ghcr.io/imapanda/libredi-api:$LIBREDI_VERSION\${LIBREDI_DIGEST_API-$was}" ;;
   "compose ps --quiet postgres") echo c0ffee ;;
   *"--entrypoint grep "*) exit "\${STUB_KNOWS_PLAN:-1}" ;;
   *"migrate.js --plan") echo "the database is at migration 21, 13 to apply"; exit "\${STUB_PLAN:-0}" ;;
@@ -317,6 +324,8 @@ describe("an upgrade", () => {
   // #820, #821: migrate refused once the services were stopped and the backup taken.
   it("learns that the migrations would hold the tables too long while the old version runs", () => {
     installed();
+    const before = setting("LIBREDI_DIGEST_API");
+    expect(before).toMatch(/^@sha256:[0-9a-f]{64}$/);
     const plan = (env: Record<string, string>) =>
       install(upgrade, { STUB_KNOWS_PLAN: "0", ...env });
     const long = plan({ STUB_PLAN: "1" });
@@ -325,9 +334,14 @@ describe("an upgrade", () => {
     expect(long.err).toContain("set LIBREDI_MIGRATE_MAX_WAIT_SECONDS in .env");
     expect(steps(long.calls)).toEqual(["check", "pull"]);
     const asked = long.calls.find((call) => call.endsWith("migrate.js --plan"));
-    // The new version's own image, in the network of the database that runs, and no password in sight.
+    // The new version's own image, by the digest that was checked and not by the one that runs, in
+    // the network of the database that runs, and no password in sight.
     expect(asked).toContain("--network container:c0ffee");
-    expect(asked).toContain("ghcr.io/imapanda/libredi-api:sha-2222222 node dist/migrate.js");
+    expect(asked).toMatch(
+      / ghcr\.io\/imapanda\/libredi-api:sha-2222222@sha256:[0-9a-f]{64} node dist\/migrate\.js/,
+    );
+    expect(asked).not.toContain(before);
+    expect(setting("LIBREDI_DIGEST_API")).toBe(before);
     expect(asked).not.toContain("POSTGRES_PASSWORD");
     expect(asked).toMatch(/--env PGPASSWORD --env/);
     // An error is not a plan.

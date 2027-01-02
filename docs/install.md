@@ -6,9 +6,13 @@ look when something goes wrong. Several machines (Kubernetes, Helm) come later
 ([roadmap](roadmap.md), M10). To try Libredi on a workstation, or to work on its code, see
 [development](development.md); for the command line alone, [Command line](#command-line).
 
+<!-- x-release-please-start-version -->
+
 Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next to the EDI
 provider it would replace, on the same traffic, while the provider stays the one the business
 relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes after the pilot.
+
+<!-- x-release-please-end -->
 
 | Step | Section |
 | --- | --- |
@@ -35,8 +39,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 - **A user allowed to use Docker** (the group `docker`), who will own the installation. Not
   `root`: the services run as that user, and the script never runs `sudo`. Membership of `docker`
   is as powerful as `root`: give it to the operators only.
-- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images) and Let's Encrypt, and to your
-  partners' servers.
+- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images), `*.sigstore.dev` (the
+  [signatures](#signatures)) and Let's Encrypt, and to your partners' servers.
 - **For partners to reach it**: a DNS name (such as `edi.example.org`) whose `A` or `AAAA` record
   points to the machine, and the TCP ports **80 and 443** open to the Internet; and, for the SFTP
   gateway, the port you choose for it ([First partner](#first-partner-over-sftp)).
@@ -44,6 +48,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 ## Install with the script
 
 As the user who will run it, on the machine:
+
+<!-- x-release-please-start-version -->
 
 ```bash
 release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
@@ -55,11 +61,30 @@ sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do,
 sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org --sftp
 ```
 
+<!-- x-release-please-end -->
+
 Take the script from the release you install, as above. The release's `SHA256SUMS` lists the
 SHA-256 of `install.sh` and of the archive of the release, `libredi-<version>.tar.gz`, which the
-script downloads and checks against it before it uses a file of it. `SHA256SUMS` itself is signed
-by the workflow that builds the releases: with [cosign](https://docs.sigstore.dev/cosign/)
-installed, the script checks that signature too, and you can check it before you run the script:
+script downloads and checks against it before it uses a file of it.
+
+### Signatures
+
+The script also checks **who made** what it runs, and installs nothing when a check fails:
+
+- `SHA256SUMS`, signed by the workflow that builds the releases of this repository (`bundle.yml`);
+- each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
+  version. The tag of an image can move; its digest cannot: the script writes the digests it checked
+  to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
+  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first.
+
+It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
+pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
+If it cannot, check the files and the images from a machine that can
+([CI/CD](ci-cd.md#verifying-an-image)), then add `--skip-signatures`: the images then run by their
+tag, and the script says that nothing was checked.
+
+`install.sh` itself is what you trust first: its checksum only proves that it is the one of the
+release page. With cosign 3 or later on any machine, check the signature before you run it:
 
 ```bash
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
@@ -69,15 +94,13 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
   --certificate-github-workflow-trigger workflow_dispatch
 ```
 
-It needs cosign 3 or later. Without cosign, the checksums only prove that the files are the ones of
-the release page: a release page that was tampered with would pass. The
-images are signed by the workflow that built them, and [CI/CD](ci-cd.md#verifying-an-image) says
-how to check them before you start the stack.
+### What the script does
 
-What it does, in `~/libredi` unless `--dir` says otherwise:
+In `~/libredi`, unless `--dir` says otherwise, it:
 
 1. **Checks** Linux, the processor, Docker Engine 28+, Compose 2.24+, and that you may use Docker.
-2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
+2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub, and
+   checks them.
 3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
    role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
    a bootstrap admin token, the sealing key pair of the endpoints' stored secrets
@@ -87,9 +110,10 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
    **Keep a copy of the private keys apart from the machine and from its backups** (a password
    manager): without them, the passwords and keys stored for the endpoints cannot be opened
    ([sealing keys](operations.md#the-sealing-keys-of-the-secrets)).
-4. **Sets** the published images of the release
+4. **Checks the signature** of each published image of the release, and **sets** them
    (`COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml`, or
-   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`), and what its options
+   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`, and the digests), and
+   what its options
    ask for: HTTPS for `--domain`, the address for Let's
    Encrypt with `--email`, the SFTP gateway with `--sftp`, the port of the local proxy with `--port`.
 5. **Pulls** the images from `ghcr.io/imapanda` and **starts** the stack, waiting until every service
@@ -116,6 +140,7 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
 | `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
 | `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
+| `--skip-signatures` | Installs without checking the [signatures](#signatures), when you checked them yourself |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
 | `--source <checkout> --images <tag>` | Installs a checkout with the published images of a tag, such as `edge` (the last of `main`) |
@@ -201,9 +226,10 @@ itself, and promoting the flow to production, are in [partner onboarding](partne
 port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
 machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
 port in the cloud's security group to your partners' addresses only, when you know them: as for
-HTTPS, the host firewall does not filter it, and the gateway has no protection of its own against
-password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
-which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+HTTPS, the host firewall does not filter it. The gateway takes keys only and bans an address whose
+logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give
+partners the fingerprint of its host key, which they pin:
+`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and for
@@ -408,7 +434,7 @@ post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' |
 ```
 
 Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has seven to start from, listed in [starting flows](starting-flows.md)) into test with the
+has several to start from, listed in [starting flows](starting-flows.md)) into test with the
 command line, on a workstation with Node.js and a
 checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
 versions, and the flow of the partner, with the endpoint its files come through and the one it
@@ -457,10 +483,17 @@ another machine, from the addresses of the [registry generator](registry-generat
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
 **7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
-`in/`, here the fictitious order of the reference flow, sent by the GLN of
-step 3; the first connection asks to accept the host key, to compare with the
-fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
-its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
+`in/`. The first connection asks to accept the host key: compare it with the fingerprint of step 1,
+answer `yes`, then leave with `bye`:
+
+```bash
+sftp -P 2022 -i ~/retail retail@edi.example.org
+```
+
+Then the file, here the fictitious order of the reference flow, sent by the GLN of step 3, without
+a question (`-b` never asks, and refuses a server it does not know). It moves to `in/.processed/`,
+the console's **Messages** page shows its message, from `received` to `delivered`, and the ERP's
+file is in `data/erp/in/`:
 
 ```bash
 printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
@@ -566,7 +599,7 @@ start:
    on the database of the running stack, reading only. When one lists something, it stops there,
    with what to fix, and the old version keeps running: fix it, then run the same command again
    (`--accept-checks` goes on when all of it is past and cannot be fixed).
-3. **Its images**: pulled while the old version runs.
+3. **Its images**: their [signatures](#signatures) checked, then pulled, while the old version runs.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
    encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`

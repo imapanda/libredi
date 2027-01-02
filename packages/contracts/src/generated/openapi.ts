@@ -1302,7 +1302,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Add a version to a mapping",
-        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`: one document, unique keys, at most 100 aliases, only values that\nJSON holds), which is read into the same document and checked the same way; a YAML body\nthat cannot be read is refused (400) with its line and column only.\n",
+        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,\nonly values that JSON holds), which is read into the same document and checked the same\nway; a YAML body that cannot be read is refused (400) with its line and column only. A\nmapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too\nlong or too much memory to check is refused (422).\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-scope": "None: a new version is a draft; it reaches production by promotion.",
         "x-libredi-audit": "mapping-version.create",
@@ -5177,7 +5177,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "console",
           "mcp"
         ],
-        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond).\n"
+        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond). One that is not a read and acts on a production\nenvironment (named, or changed besides, as by a promotion) is refused (403), whatever its\nrole: a person changes production (ADR 8).\n"
       },
       "AuditEntry": {
         "type": "object",

@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # worker service. Build from the repository root, because the workspace packages are shared:
 #   docker build --file services/worker/Dockerfile --tag libredi/worker .
 
@@ -18,8 +16,12 @@ COPY packages/erp-formats/package.json packages/erp-formats/
 COPY packages/lifecycle/package.json packages/lifecycle/
 COPY packages/mapping/package.json packages/mapping/
 COPY packages/queue/package.json packages/queue/
+COPY packages/registry/package.json packages/registry/
 COPY packages/service-kit/package.json packages/service-kit/
 COPY services/worker/package.json services/worker/
+# A test of the worker runs the translator, a development dependency: with its manifest in place, the
+# install finds the workspace package. Its code is not copied, and nothing of it is in the image.
+COPY services/translator/package.json services/translator/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/worker...
 
@@ -33,6 +35,7 @@ COPY packages/erp-formats packages/erp-formats
 COPY packages/lifecycle packages/lifecycle
 COPY packages/mapping packages/mapping
 COPY packages/queue packages/queue
+COPY packages/registry packages/registry
 COPY packages/service-kit packages/service-kit
 COPY services/worker services/worker
 RUN pnpm --filter @libredi/worker build

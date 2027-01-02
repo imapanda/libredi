@@ -1,10 +1,13 @@
 # Remote MCP server
 
-The `mcp` service lets an AI assistant read a running Libredi instance: its messages, partners and
-flows, with an API token. It is the remote counterpart of the [local MCP server](mcp-local.md),
-which works on files on your computer. Like it, it only reads, or tries things in a test
-environment (a sample file, a mapping on an input) without keeping anything: nothing is written,
-sent, replayed or promoted, and nothing runs in production.
+The `mcp` service lets an AI assistant do on a running Libredi instance what an operator does, with
+an API token: read messages and why they failed, partners, endpoints, flows, mappings and alerts, and
+work in a test environment, from a partner's specification to a flow that runs. It is the remote
+counterpart of the [local MCP server](mcp-local.md), which works on files on your computer.
+
+**Nothing is changed in production, and nothing is promoted** ([ADR 8](adr/0008-mcp-scope.md)): the
+api refuses an assistant's change of production whatever the role of its token, and the promotion of
+a flow is a person's decision, in the console. Secrets and API tokens are a person's too.
 
 ## Connect
 
@@ -15,11 +18,18 @@ The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy,
 Authorization: Bearer libredi_<id>_<secret>
 ```
 
-Create a token for the assistant with the least role it needs (`viewer` for the tools that read,
-`operator` of the test environment for `validate_sample` and `run_mapping`, whose dry runs say so
-too: the [permissions](permissions.md) of each tool), for test only unless it must read production,
-and with an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the
-assistant no longer needs it.
+Create a token for the assistant with the least role it needs, for test only unless it must read
+production, and with an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it
+when the assistant no longer needs it.
+
+| Role | What the assistant can do with it |
+| --- | --- |
+| `viewer` | Read messages, partners, endpoints, flows, mappings and alerts, in the environments of the token |
+| `operator` | Also try samples and mappings, send test files, replay, acknowledge incidents, keep specifications: in test |
+| `admin` | Also create and change partners, endpoints, mappings, flows and alert settings, in test; read the audit log, the tokens and the usage. With production too, `check_promotion` runs, and production still cannot be changed |
+
+`get_connection` tells the assistant what its token allows; [permissions](permissions.md) has the role
+of each tool, and every operation of the api that has none, with the reason.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
   `WWW-Authenticate: Bearer`. The service checks the token before it reads the request.
@@ -41,31 +51,85 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 
 ## Tools
 
-| Tool | Arguments | Gives |
+The arguments in bold are required; `environment` is `test` by default for the tools that act.
+
+<!-- mcp-tools: written by services/mcp/src/docs.test.ts -->
+
+| Tool | What it does | Arguments |
 | --- | --- | --- |
-| `list_messages` | `environment`, and optionally `state`, `partnerId`, `text` (in the file name or id), `limit` (1–100, 50 by default), `cursor` | The messages, newest first, a page at a time: id, direction, state, partner, endpoint, file name, size, reception time. The answer says the `cursor` of the next page. |
-| `get_message` | `id` | What the api records of one message, including the original it duplicates or replays; why it failed (code, message, how many problems, without the issues, which quote the file); `processedWith`, the flow and the mapping versions that mapped it; `replayedWith`, the versions a replay was given; and its replays. |
-| `list_partners` | `environment` | The partners of the environment and their identifiers (GLN, SIRET, EDIFACT identifiers and qualifiers). Each environment has its own partners. |
-| `list_flows` | `environment` | The flows: partner, direction, message, endpoints, validation, acknowledgement and the mapping versions they run. |
-| `message_statistics` | `environment` | The most recent 1,000 messages counted by state, direction and partner, with the oldest and newest reception times. |
-| `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the base64 of 1 MiB fits in; a text full of characters that JSON escapes may not), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
-| `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
-| `ingest_specification` | `name`, `content` (the text of a specification, pages separated by form feeds, or a sample as text or base64 with `encoding`), optionally `kind` (`specification` by default, or `sample`), `partnerId`, `environment` (`test` by default) | Keeps it, as given, in the environment, for this connection's assistant to read back; its id, size and SHA-256. A call is 1 MiB at most, JSON included: about 700 KB of text or of a sample in base64. Needs the operator role; production is refused. |
-| `list_specifications` | optionally `partnerId`, `environment` | The specifications and samples kept, newest first, without their content. |
-| `read_specification` | `id`, optionally `start` | The content, 100,000 characters at a time, between untrusted markers: the partner's text. Each call is one read in the audit log. |
-| `delete_specification` | `id`, optionally `environment` | Deletes it for good. |
+| `get_connection` | What this connection may do | None |
+| `list_tokens` | List the API tokens | `start`, `limit` |
+| `list_audit_log` | Read the audit log | `action`, `tokenId`, `environment`, `via`, `limit`, `cursor` |
+| `get_usage` | Read the usage counters | `from`, `to`, `start`, `limit` |
+| `list_messages` | List messages | **`environment`**, `state`, `partnerId`, `text`, `receivedFrom`, `receivedTo`, `limit`, `cursor` |
+| `get_message` | Read a message | **`id`** |
+| `get_message_history` | Read what happened to a message | **`id`**, `part`, `start`, `limit` |
+| `read_message_file` | Read the file of a message | **`id`**, `sha256`, `start` |
+| `message_statistics` | Count messages | **`environment`**, `days` |
+| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `mappings`, `reason`, `dry_run` |
+| `send_test_file` | Send a file as a partner, in test | **`partnerId`**, **`fileName`**, **`content`**, `environment`, `encoding`, `idempotency_key`, `dry_run` |
+| `list_incidents` | List what waits for a person | **`environment`**, `limit` |
+| `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
+| `get_alert_settings` | Read the alert settings | **`environment`** |
+| `save_alert_settings` | Change the alert settings of test | `environment`, `failed`, `stuckAfterMinutes`, `acknowledgementWithinMinutes`, `consoleUrl`, `channels`, `dry_run` |
+| `send_test_alert` | Send a test alert from test | `environment`, `dry_run` |
+| `list_partners` | List partners | **`environment`**, `text`, `start`, `limit` |
+| `create_partner` | Create a partner in test | **`name`**, `environment`, `identifiers`, `dry_run` |
+| `update_partner` | Change a partner in test | **`id`**, `environment`, `name`, `active`, `identifiers`, `dry_run` |
+| `list_endpoints` | List endpoints | **`environment`**, `text`, `partnerId`, `start`, `limit` |
+| `get_endpoint` | Read an endpoint | **`environment`**, **`id`**, `start` |
+| `create_endpoint` | Create an endpoint in test | **`name`**, **`kind`**, `environment`, `partnerId`, `settings`, `enabled`, `dry_run` |
+| `update_endpoint` | Change an endpoint in test | **`id`**, `environment`, `name`, `settings`, `enabled`, `dry_run` |
+| `test_endpoint` | Test the connection to an endpoint, in test | **`id`**, `environment`, `write`, `dry_run` |
+| `list_mappings` | List mappings | `text`, `start`, `limit` |
+| `list_mapping_versions` | List the versions of a mapping | **`mappingId`**, `start`, `limit` |
+| `get_mapping_version` | Read a version of a mapping | **`mappingId`**, **`version`**, `start` |
+| `create_mapping` | Create a mapping | **`name`**, `dry_run` |
+| `create_mapping_version` | Draft a new version of a mapping | **`mappingId`**, **`document`**, `dry_run` |
+| `run_mapping` | Run a mapping version in test | **`mappingId`**, **`version`**, **`input`**, `environment`, `idempotency_key`, `dry_run` |
+| `list_flows` | List flows | **`environment`**, `text`, `partnerId`, `start`, `limit` |
+| `get_flow` | Read a flow | **`environment`**, **`id`**, `start` |
+| `create_flow` | Create a flow in test | **`partnerId`**, **`direction`**, **`messageType`**, **`messageVersion`**, **`name`**, **`mappings`**, `environment`, `associationCode`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `dry_run` |
+| `update_flow` | Change a flow in test | **`id`**, `environment`, `name`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `mappings`, `dry_run` |
+| `check_promotion` | Check whether a flow can be promoted | **`id`**, `environment` |
+| `validate_sample` | Validate a sample file in test | **`content`**, `environment`, `encoding`, `overrides`, `idempotency_key`, `dry_run` |
+| `ingest_specification` | Keep a partner's specification or sample privately, in test | **`name`**, **`content`**, `environment`, `kind`, `partnerId`, `encoding`, `dry_run` |
+| `list_specifications` | List the specifications and samples kept in test | `environment`, `partnerId` |
+| `read_specification` | Read a kept specification or sample | **`id`**, `environment`, `start` |
+| `delete_specification` | Delete a kept specification or sample | **`id`**, `environment`, `dry_run` |
 
-`validate_sample`, `run_mapping`, `ingest_specification` and `delete_specification` also take
-`dry_run`, and the first two `idempotency_key`. `dry_run` says what would be done, and what would
-refuse it, without doing it: only reads are made. With `idempotency_key`, the same call repeated
-with the same key within 24 hours gives the first result without doing the work again; the api
-keeps it, so it holds across replicas of `mcp`, and per replica of the api.
+<!-- mcp-tools end -->
 
-Every tool but `ingest_specification` and `delete_specification` is marked `readOnlyHint`: the two
-that try things in test keep nothing either. When
-the api refuses a call, the tool answers an error in
-words: the role of the token is too low (403), there is no such item (404), or the api cannot be
-reached.
+- **A long list comes a page at a time**: the answer says how many there are, and the `start` or the
+  `cursor` of the next page. **A long text comes in parts**: `read_message_file` and
+  `get_mapping_version` give 50,000 characters at once, `read_specification` 100,000, and say the
+  `start` of the next part.
+- **`dry_run`** says what would be done, and what would refuse it (the role and the environments of
+  the token included), without doing it: only reads are made. Every tool that acts takes it.
+- **The same call made twice does no more than one.** Creating a partner, an endpoint, a mapping, a
+  version or a flow that is already as asked gives it back. `replay_messages` needs an
+  `idempotency_key`, one for each replay decided, so that a retry never delivers twice. With
+  `idempotency_key`, `validate_sample` and `run_mapping` give the first result again for 24 hours
+  (per replica of the api), and `send_test_file` the message already recorded; without one, the same
+  file sent again is recorded as a duplicate, and not processed.
+- **A draft says where it comes from.** `create_mapping_version` refuses a version where a field
+  that reads the input, and that the assistant added or changed, has no `confidence` or no
+  `specRef` with a source and a location. A field of `low` confidence blocks the promotion until a
+  person raises it: through this server, it stays where it is, and low.
+- **Secrets stay a person's.** The settings of an endpoint name a secret as
+  `{"stored": "<field>"}`, which a person stores in the console; a reference to a variable or a file
+  of the connectors is refused. Of an alert webhook, the assistant reads where it goes, never the
+  whole address.
+- **A flow's settings are checked by name and shape**: the ERP format and the envelope, as
+  [contracts/flow](../contracts/flow/README.md#in-the-database) has them.
+- **Sizes**: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the
+  base64 of a sample of 1 MiB fits in; a text full of characters that JSON escapes may not.
+  `read_message_file` reads files of 4 MiB at most; a person downloads a larger one in the console.
+
+The tools that only read, or that try something and keep nothing (`validate_sample`,
+`run_mapping`), are marked `readOnlyHint`, and `delete_specification` `destructiveHint`. When the api
+refuses a call, the tool answers an error in words: the token may not do it (403), there is no such
+item (404), what is already there stops it (409), or the api cannot be reached.
 
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the

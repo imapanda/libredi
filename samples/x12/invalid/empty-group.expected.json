@@ -1,0 +1,22 @@
+{
+  "sample": "empty-group.x12",
+  "kind": "invalid",
+  "description": "The group holds no transaction set.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "EMPTY_GROUP",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 3,
+        "tag": "GE",
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}
