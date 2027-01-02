@@ -2,6 +2,7 @@ import { Allowance } from "./allowance.ts";
 import { MappingError, overLimit, withDetails } from "./errors.ts";
 import { compileExpression, type Expression, functionsFor, type Run } from "./expression.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
+import type { RecentlyUsed } from "./recently-used.ts";
 import { isFunction, Scale } from "./weigh.ts";
 
 /** A field of a mapping (contracts/mapping): a leaf with an expression, or a group of fields. */
@@ -34,8 +35,6 @@ export interface CompiledMapping {
    * this document, when it is not that of the limits.
    */
   runToJson(input: unknown, timeoutMs?: number): Promise<string>;
-  /** How many expressions it holds, which is what it weighs. */
-  readonly expressions: number;
 }
 
 /**
@@ -66,7 +65,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * instead of a TypeError, and its size, before anything is parsed: the api compiles a mapping it is
  * given, in a process of its own. The schema of contracts/mapping says more: validate against it first.
  */
-export function checkShape(mapping: unknown, limits: Limits): { readonly expressions: number } {
+function checkShape(mapping: unknown, limits: Limits): void {
   const fail = (field: string | null, message: string) =>
     new MappingError({ code: "INVALID_MAPPING", message, field, position: null });
   if (!isRecord(mapping)) throw fail(null, "A mapping is an object.");
@@ -80,10 +79,8 @@ export function checkShape(mapping: unknown, limits: Limits): { readonly express
     }
   }
   let count = 0;
-  let expressions = 0;
   let length = 0;
   const measureText = (text: string, field: string): void => {
-    expressions += 1;
     if (text.length > limits.maxExpressionLength) {
       throw overLimit("maxExpressionLength", limits, field);
     }
@@ -117,7 +114,6 @@ export function checkShape(mapping: unknown, limits: Limits): { readonly express
     }
   };
   visit(mapping["fields"], "", 1);
-  return { expressions };
 }
 
 function compileFields(
@@ -139,6 +135,33 @@ function compileFields(
           fields: compiled,
         };
   });
+}
+
+/** What a caller that compiles many mappings gives to all of them. */
+export interface Surroundings {
+  /**
+   * The time of a processor used so far, in milliseconds, for the time limit to count that one: see
+   * {@link Allowance}.
+   */
+  readonly spent?: () => number;
+  /**
+   * The expressions compiled so far, by their text. The mappings of several partners are for the most
+   * part the same expressions, which are compiled once for all of them; and a mapping then finds its
+   * own again for each document instead of holding them, so that this is all there is in memory.
+   */
+  readonly expressions?: RecentlyUsed<Expression>;
+}
+
+/** Gives the same value each time. Outside of where it is used, whose variables it would keep alive. */
+const always =
+  <T>(value: T) =>
+  (): T =>
+    value;
+
+/** Calls it once, for what is wrong with it, and gives it back: what it gave is not kept. */
+function checked<T>(make: () => T): () => T {
+  make();
+  return make;
 }
 
 /** Where the evaluation is in the input: what `$` and `$index` are, and how it got there. */
@@ -208,27 +231,33 @@ function measure(value: unknown, field: string, budget: Budget, limits: Limits):
  * the evaluation rules of contracts/mapping/README.md, as the reference evaluator of
  * `@libredi/contracts` states them. The limits are checked between two steps of an evaluation, and
  * the size of every value is bounded so that a step ends: all but a regular expression that
- * backtracks, which is stopped only by the worker pool of `@libredi/mapping/pool`. `spent` gives the
- * time of a processor used so far, for the time limit to count that one: see {@link Allowance}.
+ * backtracks, which is stopped only by the worker pool of `@libredi/mapping/pool`.
  */
 export function compileMapping(
   mapping: Mapping,
   limits: Limits = DEFAULT_LIMITS,
-  spent?: () => number,
+  { spent, expressions: shared }: Surroundings = {},
 ): CompiledMapping {
-  const { expressions } = checkShape(mapping, limits);
+  checkShape(mapping, limits);
   const functions = functionsFor(limits);
-  const root = compileFields(mapping.fields, "", (source, field) => {
+  const compile = (source: string, field: string): Expression => {
+    const known = shared?.get(source);
+    if (known !== undefined) return known;
     try {
-      return compileExpression(source, limits, functions);
+      const expression = compileExpression(source, limits, functions);
+      shared?.set(source, expression);
+      return expression;
     } catch (error) {
       throw error instanceof MappingError ? withDetails(error, { field }) : error;
     }
-  });
+  };
+  const link = () => compileFields(mapping.fields, "", compile);
+  // All of them now, whether they are kept or not: an expression that is wrong is refused before any
+  // document, even in a branch that none takes.
+  const rootOf = shared === undefined ? always(link()) : checked(link);
   const lookups = frozenCopy(mapping.lookups ?? {});
 
   return {
-    expressions,
     async run(input) {
       // As JSON: no undefined, no function, no reference into the input.
       return JSON.parse(await this.runToJson(input)) as Record<string, unknown>;
@@ -298,7 +327,7 @@ export function compileMapping(
       };
 
       const text = JSON.stringify(
-        (await build(root, "", { context: input, index: 0, from: "" })) ?? {},
+        (await build(rootOf(), "", { context: input, index: 0, from: "" })) ?? {},
       );
       // `measure` counts characters as they are: written as JSON, a quote takes two and a control
       // character six.

@@ -1,6 +1,8 @@
 import { MappingError, type MappingErrorData, toMappingError } from "./errors.ts";
-import { type CompiledMapping, checkShape, compileMapping, type Mapping } from "./evaluate.ts";
+import { type CompiledMapping, compileMapping, type Mapping } from "./evaluate.ts";
+import type { Expression } from "./expression.ts";
 import type { Limits } from "./limits.ts";
+import { RecentlyUsed } from "./recently-used.ts";
 
 interface AnyJob {
   readonly id: number;
@@ -35,22 +37,28 @@ export interface StatsRequest {
   readonly stats: true;
 }
 
+/** What a worker keeps from one document to the next. */
+export interface Kept {
+  readonly mappings: number;
+  readonly expressions: number;
+}
+
 export interface StatsReply {
-  readonly stats: { readonly compiled: number };
+  readonly stats: Kept;
 }
 
 /**
- * Compiled mappings kept by a worker, the least recently used dropped first, and its compilation
- * with it. A few dozen: a flow uses one or two mappings, and a compiled mapping weighs hundreds of
- * KiB.
+ * Most expressions a worker keeps compiled, for all its mappings: about 25 KB each, where parsing
+ * one again takes 0.15 ms of a processor. More would fill the heap of a worker, and the document in
+ * hand would fail for the memory of those before it. No mapping has more (`maxFields`).
  */
-const CACHE_SIZE = 32;
+const KEPT_EXPRESSIONS = 2_000;
 
 /**
- * Expressions of all of them together, about 20 KB each: 32 mappings of a few hundred fields would
- * fill the heap of a worker, and the document in hand would fail for the memory of those before it.
+ * Most characters of the mappings a worker keeps read, their expressions apart: several hundred of a
+ * few thousand characters, or a few with large lookup tables.
  */
-const CACHE_EXPRESSIONS = 2_000;
+const KEPT_CHARACTERS = 2_000_000;
 
 /** What a worker does with each message, a thread or a process alike. */
 export interface Handler {
@@ -83,24 +91,14 @@ function parseJson(bytes: Uint8Array): unknown {
  * has used so far, in milliseconds, for a worker whose pool counts it too.
  */
 export function createHandler(limits: Limits, spent?: () => number): Handler {
-  const cache = new Map<string, CompiledMapping>();
+  const expressions = new RecentlyUsed<Expression>(KEPT_EXPRESSIONS);
+  const mappings = new RecentlyUsed<CompiledMapping>(KEPT_CHARACTERS);
+  const surroundings = { expressions, ...(spent === undefined ? {} : { spent }) };
   const compiled = (job: Job): CompiledMapping => {
-    let mapping = cache.get(job.key);
-    if (mapping === undefined) {
-      const source = JSON.parse(job.source) as Mapping;
-      // Room is made before the mapping is compiled, so that the heap never holds both.
-      let { expressions } = checkShape(source, limits);
-      for (const kept of cache.values()) expressions += kept.expressions;
-      for (const [key, oldest] of cache) {
-        if (cache.size < CACHE_SIZE && expressions <= CACHE_EXPRESSIONS) break;
-        cache.delete(key);
-        expressions -= oldest.expressions;
-      }
-      mapping = compileMapping(source, limits, spent);
-    } else {
-      cache.delete(job.key);
-    }
-    cache.set(job.key, mapping);
+    const known = mappings.get(job.key);
+    if (known !== undefined) return known;
+    const mapping = compileMapping(JSON.parse(job.source) as Mapping, limits, surroundings);
+    mappings.set(job.key, mapping, job.source.length);
     return mapping;
   };
   return {
@@ -120,6 +118,6 @@ export function createHandler(limits: Limits, spent?: () => number): Handler {
         return { id: job.id, ok: false, error: toMappingError(thrown, limits).toData() };
       }
     },
-    stats: () => ({ stats: { compiled: cache.size } }),
+    stats: () => ({ stats: { mappings: mappings.size, expressions: expressions.size } }),
   };
 }

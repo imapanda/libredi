@@ -14,6 +14,7 @@ import type {
   HeapReply,
   HeapRequest,
   Job,
+  Kept,
   Output,
   Reply,
   StatsReply,
@@ -180,8 +181,8 @@ export interface MappingPool {
   workers(): WorkerCounts;
   /** The heap each running worker uses, in bytes: for tests. */
   heapUsed(): Promise<number[]>;
-  /** How many mappings each running worker keeps compiled: for metrics and tests. */
-  compiledMappings(): Promise<number[]>;
+  /** What each running worker keeps from one document to the next: for tests. */
+  kept(): Promise<Kept[]>;
 }
 
 interface Pending {
@@ -207,8 +208,8 @@ interface Runner {
   unref(): void;
   /** The heap the worker uses, in bytes. */
   heapUsed(): Promise<number>;
-  /** How many mappings the worker keeps compiled. */
-  compiledMappings(): Promise<number>;
+  /** What the worker keeps from one document to the next. */
+  kept(): Promise<Kept>;
   /** The whole memory of the worker, in bytes, where it has one of its own and the system says. */
   residentBytes?(): number | undefined;
   /** The time of a processor the worker has used, in milliseconds, likewise. */
@@ -235,7 +236,7 @@ interface Slot {
   watch: ReturnType<typeof setInterval> | undefined;
   /** Stops the worker when it has been idle for `idleMs`. */
   idleTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Questions that the pool has put to the worker (its heap, its compiled mappings), not answered. */
+  /** Questions that the pool has put to the worker (its heap, what it keeps), not answered. */
   asking: number;
   /** The worker has loaded its code: until then, the time it takes to start does not count. */
   ready: boolean;
@@ -435,9 +436,9 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });
     // Answers to stats requests come in the order they were asked, between the replies to jobs.
-    const statsAsked: ((compiled: number) => void)[] = [];
+    const statsAsked: ((kept: Kept) => void)[] = [];
     worker.on("message", (message: Reply | "ready" | StatsReply) => {
-      if (isStatsReply(message)) statsAsked.shift()?.(message.stats.compiled);
+      if (isStatsReply(message)) statsAsked.shift()?.(message.stats);
       else events.message(message);
     });
     worker.on("error", (error: NodeJS.ErrnoException) => {
@@ -459,7 +460,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       ref: () => worker.ref(),
       unref: () => worker.unref(),
       heapUsed: async () => (await worker.getHeapStatistics()).used_heap_size,
-      compiledMappings: () =>
+      kept: () =>
         new Promise((resolve) => {
           statsAsked.push(resolve);
           worker.postMessage({ stats: true } satisfies StatsRequest);
@@ -495,10 +496,10 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     });
     // The heap is asked over the same channel as the jobs; its answers are told apart by their shape.
     const heapAsked: ((bytes: number) => void)[] = [];
-    const statsAsked: ((compiled: number) => void)[] = [];
+    const statsAsked: ((kept: Kept) => void)[] = [];
     child.on("message", (message: Reply | "ready" | HeapReply | StatsReply) => {
       if (typeof message === "object" && "heap" in message) heapAsked.shift()?.(message.heap);
-      else if (isStatsReply(message)) statsAsked.shift()?.(message.stats.compiled);
+      else if (isStatsReply(message)) statsAsked.shift()?.(message.stats);
       else events.message(message);
     });
     /** Sends a request over the channel; the answer reaches the first of `asked`. */
@@ -554,7 +555,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         child.channel?.unref();
       },
       heapUsed: () => ask(heapAsked, "heap"),
-      compiledMappings: () => ask(statsAsked, { stats: true }),
+      kept: () => ask(statsAsked, { stats: true }),
       residentBytes: () => (child.pid === undefined ? undefined : residentBytes(child.pid)),
       processorMs: () => (child.pid === undefined ? undefined : processorMs(child.pid)),
     };
@@ -762,14 +763,14 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       );
     },
 
-    async compiledMappings() {
+    async kept() {
       return Promise.all(
         [...slots].map(async (slot) => {
           // An idle worker is unref'd: keep the process up until it answers.
           slot.worker.ref();
           slot.asking += 1;
           try {
-            return await slot.worker.compiledMappings();
+            return await slot.worker.kept();
           } finally {
             slot.asking -= 1;
             if (slot.current === undefined) slot.worker.unref();

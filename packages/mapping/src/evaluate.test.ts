@@ -384,8 +384,10 @@ describe("compileMapping", () => {
     let spent = 0;
     await expect(compileMapping(long, limits).run({})).rejects.toMatchObject({ code: "TIMEOUT" });
     // A processor that did nothing for this document in all that time.
-    expect(await compileMapping(long, limits, () => spent).run({})).toEqual({ n: 200_000 });
-    const counting = compileMapping(long, limits, () => (spent += 15));
+    expect(await compileMapping(long, limits, { spent: () => spent }).run({})).toEqual({
+      n: 200_000,
+    });
+    const counting = compileMapping(long, limits, { spent: () => (spent += 15) });
     await expect(counting.run({})).rejects.toMatchObject({ code: "TIMEOUT" });
   });
 
