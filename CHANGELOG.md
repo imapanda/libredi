@@ -66,7 +66,8 @@ an upgrade one service at a time is not supported.
    in `.env` first (`LIBREDI_PARTNER_FILES_PER_MINUTE` and the others), or a part of its files waits (#398)
    ([limits](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#what-a-partner-may-send)).
    An ERP file now holds 10,000 documents at most, as a partner's file does (`TOO_MANY_DOCUMENTS`): have the
-   ERP write several (#817).
+   ERP write several (#817). And a partner's file in which more than 500 interchanges ask for an
+   acknowledgement is refused whole, without an answer (`TOO_MANY_INTERCHANGES`): have it send several (#753).
 8. **If programs of yours call the api**, these changes stop one written for rc.1:
    - `POST /messages` needs `partnerId` (#480), and a replay needs an `Idempotency-Key`: 400 without;
    - in production, only an administrator's token sends a file as a partner (`POST /messages`, or
@@ -89,7 +90,9 @@ an upgrade one service at a time is not supported.
      ([ERP formats](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/contracts/erp-formats/README.md)). In a fixed-width file, a value with a line break is
      refused: replace it with a space in the mapping (#741).
 10. **If the settings of a flow hold `overrides`**, which rc.1 stored and did not use, try that flow in test
-   after the upgrade, before its partner sends again: the worker now applies these rules (#711).
+   after the upgrade, before its partner sends again: the worker now applies these rules (#711). Take out
+   the lines that change the severity of `MISSING_ENVELOPE_SEGMENT` or `UNEXPECTED_SEGMENT`, which are
+   refused now; the api does not start with such a document in `LIBREDI_OVERRIDES_DIR`.
 11. **If you set variables of the translator** in `compose.override.yaml`, they now have a maximum, past
    which it does not start: `TRANSLATOR_POOL_SIZE` 64, `TRANSLATOR_TIMEOUT_MS` 25000, `TRANSLATOR_MEMORY_MB`
    2048, `TRANSLATOR_MAX_IN_FLIGHT` 1024, `TRANSLATOR_MAX_INPUT_BYTES` 64 MiB. Without them, the number of its
