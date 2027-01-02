@@ -86,9 +86,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the day of a partner", () => {
     await send(sender, "clock_timestamp()", { direction: "outbound" });
     await send(sender, "NULL"); // as a message of before 0027
     expect(await day(sender)).toEqual({ today: true, files: 2, bytes: 10 });
+    // The worker finds later that it is an interchange sent again: its bytes were archived.
+    const again = await send(sender);
+    await pool.query(
+      "UPDATE api.messages SET state = 'duplicate', duplicate_of = $2 WHERE id = $1",
+      [again, first],
+    );
+    expect(await day(sender)).toEqual({ today: true, files: 3, bytes: 20 });
     // Retention removes the messages, not what was sent.
-    await pool.query("DELETE FROM api.messages WHERE partner_id = $1", [sender]);
-    expect(await day(sender)).toEqual({ today: true, files: 2, bytes: 10 });
+    await pool.query(
+      "DELETE FROM api.messages WHERE partner_id = $1 AND duplicate_of IS NOT NULL",
+      [sender],
+    );
+    expect(await day(sender)).toEqual({ today: true, files: 3, bytes: 20 });
   });
 
   it("starts again each day, and keeps to the last one", async () => {

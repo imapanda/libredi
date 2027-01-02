@@ -11,7 +11,7 @@ export interface PartnerLimits {
   readonly filesPerMinute: number;
   /** Files of one partner in a day (UTC), duplicates included. */
   readonly filesPerDay: number;
-  /** Bytes of one partner archived in a day (UTC): a duplicate archives none. */
+  /** Bytes of one partner archived in a day (UTC): the same file again archives none. */
   readonly bytesPerDay: number;
 }
 

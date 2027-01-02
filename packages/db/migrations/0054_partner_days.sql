@@ -26,8 +26,10 @@ CREATE TABLE api.partner_days (
   environment_id smallint NOT NULL,
   -- The last day (UTC) the partner sent a file, by the time the database recorded it.
   day date NOT NULL,
-  -- Its inbound messages of that day, duplicates included, and the bytes of the originals. Not the
-  -- replays, which are a person's doing. What retention removes stays counted.
+  -- Its inbound messages of that day, duplicates included, and the bytes they brought to the archive:
+  -- none for the same file again. Not the replays, which are a person's doing. Only added to: what
+  -- retention removes stays counted, and the bytes of a file in which the worker then finds an
+  -- interchange received before.
   files bigint NOT NULL CHECK (files > 0),
   bytes bigint NOT NULL CHECK (bytes >= 0),
   FOREIGN KEY (partner_id, environment_id) REFERENCES api.partners (id, environment_id) ON DELETE CASCADE

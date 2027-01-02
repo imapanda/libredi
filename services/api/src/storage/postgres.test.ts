@@ -727,6 +727,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(usage).toMatchObject({ files: 2, recentFiles: 2 });
     });
 
+    it("counts for each file those before it, when they come together through several replicas", async () => {
+      const crowd = String(
+        (
+          await owner.query(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Crowd Retail') RETURNING id",
+            [count],
+          )
+        ).rows[0].id,
+      );
+      // Each unit of work on a connection of its own, as the api's: it counts, then records.
+      const seen = await Promise.all(
+        Array.from({ length: 24 }, () =>
+          new PgIntakeUnitOfWork(api).run(async ({ messages }) => {
+            await messages.lockPartner?.("count", crowd);
+            const before = await messages.partnerUsage("count", crowd, new Date(), new Date());
+            await messages.insert(message({ environment: "count", partnerId: crowd, size: 10 }));
+            return before;
+          }),
+        ),
+      );
+      const files = seen.map((usage) => usage.files).sort((a, b) => a - b);
+      expect(files).toEqual(Array.from({ length: 24 }, (_, i) => i));
+      for (const usage of seen) expect(usage.bytes).toBe(usage.files * 10);
+    });
+
     it("reads as few rows for the thousandth file of a day as for the first (#853)", async () => {
       const bulk = String(
         (
