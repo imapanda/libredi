@@ -559,13 +559,7 @@ export class Database {
     this.simulation.count("lock waits");
     await new Promise<void>((resolve, reject) => {
       const waiting: Waiting = { tx, mode, grant: resolve, fail: reject, watch: () => {} };
-      // Who holds a weaker lock on the row waits for the others that hold one, and not behind those
-      // that wait, as they may wait for it.
-      const holds = (one: Transaction) =>
-        this.#held.get(key)?.some(({ tx }) => tx === one) === true;
-      const behind = queue.findIndex((other) => !holds(other.tx));
-      if (holds(tx) && behind !== -1) queue.splice(behind, 0, waiting);
-      else queue.push(waiting);
+      queue.push(waiting);
       this.#waiting.set(key, queue);
       tx.waitsFor = key;
       const giveUp = (error: DatabaseError) => {
@@ -607,7 +601,7 @@ export class Database {
       const mode = queue[own]?.mode ?? "update";
       const ahead = [
         ...(this.#held.get(key) ?? []).filter((held) => CONFLICTS[mode].includes(held.mode)),
-        ...queue.slice(0, Math.max(0, own)),
+        ...queue.slice(0, Math.max(0, own)).filter((other) => this.#isBehind(tx, mode, other, key)),
       ].map((other) => other.tx);
       const until = queue[own]?.until;
       if (until !== undefined) ahead.push(until);
@@ -625,12 +619,14 @@ export class Database {
 
   /** Gives back the locks a transaction took after its first `keep`, and wakes who waits for them. */
   release(tx: Transaction, keep: number): void {
-    for (const { key, mode, merged } of tx.locks.splice(keep)) {
+    const given = tx.locks.splice(keep);
+    for (const { key, mode } of given) {
       const held = this.#held.get(key) ?? [];
       const i = held.findIndex((lock) => lock.tx === tx && lock.mode === mode);
       if (i !== -1) held.splice(i, 1);
       if (held.length === 0) this.#held.delete(key);
-      if (merged === true && keep > 0) {
+      // A stronger lock takes the place of the one before: the last one says what is waited for.
+      if (keep > 0 && given.findLast((lock) => lock.key === key)?.merged === true) {
         for (const waiting of this.#waiting.get(key) ?? []) {
           if (CONFLICTS[waiting.mode].includes(mode)) waiting.until = tx;
         }
@@ -645,23 +641,37 @@ export class Database {
     }
   }
 
+  /**
+   * Whether it waits behind another that waits for the same row: when their locks conflict, and it
+   * has none there already. Who wants a stronger one waits for those that have one only, as those
+   * that wait may wait for it.
+   */
+  #isBehind(tx: Transaction, mode: LockMode, other: Waiting, key: string): boolean {
+    const holds = this.#held.get(key)?.some((held) => held.tx === tx) === true;
+    return !holds && CONFLICTS[mode].includes(other.mode);
+  }
+
+  /** Gives a lock to those that wait for it and can have it, in the order they came. */
   #wake(key: string): void {
     const queue = this.#waiting.get(key);
+    if (queue === undefined) return;
     let granted = false;
-    while (queue !== undefined && queue.length > 0) {
-      const first = queue[0] as Waiting;
-      if (first.until !== undefined || !this.#free(first.tx, key, first.mode)) {
-        // Those left wait for another transaction than before.
-        if (granted) for (const waiting of queue) waiting.watch();
-        return;
+    const blocked: Waiting[] = [];
+    for (const next of [...queue]) {
+      const free = next.until === undefined && this.#free(next.tx, key, next.mode);
+      if (!free || blocked.some((other) => this.#isBehind(next.tx, next.mode, other, key))) {
+        blocked.push(next);
+        continue;
       }
       granted = true;
-      queue.shift();
-      this.#take(first.tx, key, first.mode);
-      first.tx.waitsFor = undefined;
-      first.grant();
+      queue.splice(queue.indexOf(next), 1);
+      this.#take(next.tx, key, next.mode);
+      next.tx.waitsFor = undefined;
+      next.grant();
     }
-    this.#waiting.delete(key);
+    if (queue.length === 0) this.#waiting.delete(key);
+    // Those left wait for another transaction than before.
+    else if (granted) for (const waiting of queue) waiting.watch();
   }
 }
 
