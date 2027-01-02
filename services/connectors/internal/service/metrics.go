@@ -47,7 +47,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 	}
 	// A metric by endpoint holds every endpoint of the configuration, however many there are: the
 	// bound of a metric is against labels made of input, which these are not.
-	most := max(obs.MostSeries, 2*(endpoints+1)*max(len(quarantineCodes), len(authReasons)+1))
+	most := max(obs.MostSeries, 2*(endpoints+1)*len(quarantineCodes))
 	byEndpoint := func(m *obs.Metric) *obs.Metric { return m.AtMost(most) }
 	return &serviceMetrics{
 		depth:  r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
