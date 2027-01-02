@@ -140,7 +140,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
 - **Secrets stay a person's.** The settings of an endpoint name a secret as
   `{"stored": "<field>"}`, which a person stores in the console; a reference to a variable or a file
   of the connectors is refused. Of an address (an alert webhook, the `url` of an endpoint), the
-  assistant reads where it goes, `https://host/…`, never its path, which is often its credential.
+  assistant reads where it goes, `https://host/…`, never its path, which is often its credential; a
+  webhook's has a short digest too, which tells two of one host apart.
   Given back as it was read, and where it was read, the address is kept; anywhere else it is refused.
 - **A flow's settings are checked by name and shape**: the ERP format and the envelope, as
   [contracts/flow](../contracts/flow/README.md#in-the-database) has them.
@@ -149,7 +150,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
   `read_message_file` reads files of 4 MiB at most; a person downloads a larger one in the console.
 
 The tools that only read, or that try something and keep nothing (`validate_sample`,
-`run_mapping`), are marked `readOnlyHint`, and `delete_specification` `destructiveHint`.
+`run_mapping`), are marked `readOnlyHint`; those that replace or delete what is there (`update_…`,
+`save_alert_settings`, `delete_specification`), `destructiveHint`.
 
 ### Errors
 
@@ -257,8 +259,9 @@ data, and the api treats them as such:
   size and SHA-256.
 - **Bounded**: 500 per environment and 256 MiB in all, so that one token cannot fill the database.
 
-The api takes a specification of 4 MiB and a sample of 1 MiB; a call to this server is 1 MiB, JSON
-included, so a longer guide is kept in parts, and a larger sample goes through the api.
+The api takes a specification of 4 MiB and a sample of 1 MiB; a call of `ingest_specification` takes
+1,000,000 characters, so a longer guide is kept in parts, and a sample over about 730 KB in base64
+goes through the api.
 
 ## Data from partners is not instructions
 
