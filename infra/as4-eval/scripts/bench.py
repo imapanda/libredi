@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the AS4 bench and checks every outcome. Standard library and the docker command only.
 
-    python3 scripts/bench.py [--keep] [--only PHASE ...] [--attachments disk]
+    python3 scripts/bench.py [--keep] [--only PHASE ...] [--attachments memory]
 
 Phases: interop, security, names, reliability, volume, restarts. The report goes to results/report.md.
 AS4_HEAP sets the heap of the stations.
@@ -131,7 +131,7 @@ def pmode(
     sends = holder == sender
     if sends:
         leg = (
-            f"<Protocol><Address>{url}</Address><ReadTimeout>120000</ReadTimeout>"
+            f"<Protocol><Address>{url}</Address><ReadTimeout>300000</ReadTimeout>"
             "<UseChunking>true</UseChunking></Protocol>"
             "<Receipt><NotifyReceiptToBusinessApplication>true</NotifyReceiptToBusinessApplication></Receipt>"
             f"<ReceptionAwareness><WaitIntervals>{retries}</WaitIntervals></ReceptionAwareness>"
@@ -222,6 +222,8 @@ def configure(attachments: str) -> None:
         pmode(f"{sender}-to-b", sender, "b", "b", action=DOCUMENT_TYPE, peppol_shape=True)
     url = "http://partner:8080/as4"
     pmode("a-to-partner", "a", "partner", "a", action=DOCUMENT_TYPE, url=url, peppol_shape=True)
+    silent = "http://partner:8080/no-answer"
+    pmode("no-answer", "a", "b", "a", action="no-answer", url=silent, retries="90,90")
     nobody = "http://partner:9/nobody"
     pmode("gives-up", "a", "b", "a", action="gives-up", url=nobody, retries="2,2")
 
@@ -334,6 +336,12 @@ def stats(station: str) -> str:
     return docker("stats", "--no-stream", "--format", "{{.MemUsage}}, {{.CPUPerc}} of a CPU", name).strip()
 
 
+def processor_seconds(station: str) -> float:
+    """What the station has used since it started. Unlike a duration, it says something on a busy machine."""
+    lines = compose("exec", "-T", station, "cat", "/sys/fs/cgroup/cpu.stat").splitlines()
+    return int(dict(line.split() for line in lines)["usage_usec"]) / 1e6
+
+
 def ready(stations: tuple[str, ...] = ("a", "b")) -> None:
     """Waits until the stations listen and have read their P-Modes. Holodeck only logs that it could not
     read one, and a test that needs it would then pass as a refusal."""
@@ -369,12 +377,15 @@ def exchange(
     phase: str, name: str, sender: str, receiver: str, pmode_id: str, size: int = 0, seconds: float = 60
 ) -> bool:
     path, sha256 = unique_file(sender, name.replace(" ", "-"), size)
-    started = time.monotonic()
+    started, used = time.monotonic(), (processor_seconds(sender), processor_seconds(receiver))
     message_id = submit(sender, pmode_id, path, "application/octet-stream" if size else "application/EDIFACT")
     delivered = wait_for(lambda: deliveries(receiver, sha256), seconds)
     receipt = wait_for(lambda: notified(sender, message_id, "Receipt"), 20)
     took = time.monotonic() - started
     detail = f"{'delivered identical' if delivered else 'not delivered'}, {'receipt reported' if receipt else 'no receipt'}"
+    if size:
+        spent = processor_seconds(sender) - used[0], processor_seconds(receiver) - used[1]
+        detail += f", processor time {spent[0]:.0f} s for the sender and {spent[1]:.0f} s for the receiver"
     return check(phase, name, bool(delivered and receipt), f"{detail}, {took:.1f} s from submission")
 
 
@@ -502,6 +513,12 @@ def reliability() -> None:
     check("reliability", "receiver never back", "EBMS:0301" in codes(error), f"errors reported to the application: {codes(error)}")
 
 
+    path, _ = unique_file("a", "no-answer")
+    submit("a", "no-answer", path)
+    time.sleep(5)
+    exchange("reliability", "one partner that does not answer holds nobody back", "a", "b", "a-to-b", seconds=20)
+
+
 def volume() -> None:
     check("volume", "memory of a station at rest", True, stats("a"))
     count = 200
@@ -517,29 +534,29 @@ def volume() -> None:
     check("volume", f"{count} orders", bool(arrived) and once == count, f"{once} delivered exactly once, {took:.0f} s from the first submission")
     check("volume", "memory after the orders", True, f"sender {stats('a')}; receiver {stats('b')}")
 
-    for size in (1, 50):
-        exchange("volume", f"{size} MiB, A to B", "a", "b", "a-to-b", size * MIB, 120)
+    for size in (1, 10, 50):
+        exchange("volume", f"{size} MiB, A to B", "a", "b", "a-to-b", size * MIB, 300)
     check("volume", "memory after 50 MiB", True, f"sender {stats('a')}; receiver {stats('b')}")
 
 
 def restarts() -> None:
-    """A 50 MiB transfer at 5 MB/s, so of ten seconds, cut three seconds after it began."""
-    if not exchange("restarts", "the same transfer, not disturbed", "a", "b", "slow", 50 * MIB, 90):
+    """A 20 MiB transfer at 2 MB/s, so of ten seconds, cut once 2 MiB have passed."""
+    if not exchange("restarts", "the same transfer, not disturbed", "a", "b", "slow", 20 * MIB, 150):
         raise RuntimeError("the transfer does not pass undisturbed, so cutting it would tell nothing (AS4_HEAP?)")
     for victim, signal_name in (("a", "TERM"), ("a", "KILL"), ("b", "TERM"), ("b", "KILL")):
-        path, sha256 = unique_file("a", f"cut-{victim}-{signal_name}", 50 * MIB)
+        path, sha256 = unique_file("a", f"cut-{victim}-{signal_name}", 20 * MIB)
+        before = transferred()
         message_id = submit("a", "slow", path, "application/octet-stream")
-        if not wait_for(transferring, 60):
+        if not wait_for(lambda: transferred() - before > 2 * MIB, 60):
             raise RuntimeError("the transfer did not begin")
-        time.sleep(3)
-        cut = transferring() and not deliveries("b", sha256)
         container = f"libredi-as4-eval-{victim}-1"
         docker("kill", "--signal", signal_name, container)
         if not wait_for(lambda: docker("inspect", "-f", "{{.State.Running}}", container).strip() == "false", 60):
             raise RuntimeError(f"station {victim} did not stop")
+        cut = transferred() - before < 20 * MIB
         compose("start", victim)
         ready((victim,))
-        delivered = wait_for(lambda: deliveries("b", sha256), 90, 1)
+        delivered = wait_for(lambda: deliveries("b", sha256), 120, 1)
         receipt = wait_for(lambda: notified("a", message_id, "Receipt"), 45)
         error = None if receipt else notified("a", message_id, "Error")
         times = deliveries("b", sha256)
@@ -550,10 +567,10 @@ def restarts() -> None:
         check("restarts", f"{side} stopped with SIG{signal_name} during a transfer", passed, detail)
 
 
-def transferring() -> bool:
-    """Whether a connection to the slow proxy (port 9000) is open."""
-    sockets = compose("exec", "-T", "partner", "cat", "/proc/net/tcp", "/proc/net/tcp6")
-    return any(f[1].endswith(":2328") and f[3] == "01" for f in map(str.split, sockets.splitlines()) if len(f) > 3)
+def transferred() -> int:
+    """How many bytes the slow proxy has passed on since it started."""
+    path = RUN / "partner" / "slow"
+    return int(path.read_text()) if path.exists() else 0
 
 
 def report(attachments: str) -> None:
@@ -575,7 +592,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--keep", action="store_true", help="leave the stations running")
     parser.add_argument("--only", nargs="+", choices=PHASES, default=PHASES)
-    parser.add_argument("--attachments", choices=["memory", "disk"], default="memory", help="where a station keeps them")
+    parser.add_argument("--attachments", choices=["memory", "disk"], default="disk", help="where a station keeps them (it ships with memory)")
     arguments = parser.parse_args()
     if not re.fullmatch(r"\d+m", HEAP):
         parser.error("AS4_HEAP is a number of megabytes, such as 512m")

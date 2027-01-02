@@ -12,6 +12,7 @@ bench.
 """
 import argparse
 import base64
+import contextlib
 import datetime
 import hashlib
 import http.client
@@ -19,9 +20,10 @@ import http.server
 import json
 import os
 import pathlib
-import subprocess
+import socket
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 
@@ -252,6 +254,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.body()
         if self.path.startswith("/lose-first-answer/"):
             self.forward_and_lose(body)
+        elif self.path == "/no-answer":
+            time.sleep(60)
+            self.close_connection = True
         else:
             self.receive(body)
 
@@ -295,8 +300,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class SlowProxy:
+    """Forwards to B at 2 MB/s, so that a test can stop a station in the middle of a transfer, and notes
+    how much has gone through. When one side goes, the other one is told at once."""
+
+    def __init__(self):
+        self.passed = 0
+
+    def run(self):
+        server = socket.create_server(("0.0.0.0", 9000))
+        while True:
+            client, _ = server.accept()
+            try:
+                station = socket.create_connection(("b", 8080))
+            except OSError:
+                client.close()
+                continue
+            threading.Thread(target=self.pump, args=(client, station, 2_000_000), daemon=True).start()
+            threading.Thread(target=self.pump, args=(station, client, 0), daemon=True).start()
+
+    def pump(self, source: socket.socket, target: socket.socket, rate: int):
+        with contextlib.suppress(OSError):
+            while data := source.recv(64 * 1024):
+                target.sendall(data)
+                if rate:
+                    self.passed += len(data)
+                    (DATA / "slow.tmp").write_text(str(self.passed))
+                    os.replace(DATA / "slow.tmp", DATA / "slow")
+                    time.sleep(len(data) / rate)
+        for side in (source, target):
+            with contextlib.suppress(OSError):
+                side.shutdown(socket.SHUT_RDWR)
+            side.close()
+
+
 def serve() -> int:
-    subprocess.Popen([sys.executable, "/usr/local/bin/slowproxy.py", "9000", "b", "8080", "5000000"])
+    threading.Thread(target=SlowProxy().run, daemon=True).start()
     server = http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print("partner ready", flush=True)

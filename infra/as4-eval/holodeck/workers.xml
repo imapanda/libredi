@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   The workers of Holodeck B2B, as upstream's conf/workers.xml, with shorter intervals so that a run
-  takes minutes, and without the monitoring API (a Java RMI server on port 1701).
+  takes minutes, four messages sent at once instead of one, and without the monitoring API (a Java RMI
+  server on port 1701).
 -->
 <workers xmlns="http://holodeck-b2b.org/schemas/2012/12/workers">
   <worker name="pmodeWatcher" interval="20" activate="true"
     workerClass="org.holodeckb2b.common.pmode.PModeWatcher">
     <parameter name="watchPath">repository/pmodes</parameter>
   </worker>
-  <worker name="senderWorker" interval="1" activate="true" delay="5"
+  <worker name="senderWorker" interval="1" activate="true" delay="5" concurrent="4"
     workerClass="org.holodeckb2b.core.workers.SenderWorker"/>
   <worker name="retransmissionWorker" interval="2" activate="true" delay="5"
     workerClass="org.holodeckb2b.core.receptionawareness.RetransmissionWorker"/>

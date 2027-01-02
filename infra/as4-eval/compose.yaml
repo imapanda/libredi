@@ -4,7 +4,7 @@
 #
 # - a, b: two stations of Holodeck B2B 8.1.1.
 # - partner: an independent station, the Python library `as4`, with a proxy that loses receipts
-#   and another limited to 5 MB/s, for the failure cases.
+#   and another limited to 2 MB/s, for the failure cases.
 #
 # Test certificates and synthetic files only, made at each run. Nothing here is, or talks to, the
 # Peppol Network.
@@ -48,7 +48,6 @@ services:
     pids_limit: 200
     volumes:
       - ./run/partner:/data
-      - ../as2-eval/tools/slowproxy.py:/usr/local/bin/slowproxy.py:ro
 
 networks:
   default:
