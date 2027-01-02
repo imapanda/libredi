@@ -565,9 +565,25 @@ works in a database of its own, copied from a template.
 - `api.worker_flow(flow, versions)` gives the worker, and only it, a flow as stored: its columns,
   its settings, the names of its endpoints, and its mapping versions in order, or those given
   (a replay's), in the order given (#452).
+- It also says whether another partner's files go where the flow's go
+  ([`0036`](migrations/0036_delivery_names.sql), #608): `destination_shared` for the interchanges of
+  an outbound flow, `acknowledgements_shared` for the CONTRLs of an inbound one. References are
+  numbered per partner, so the worker then adds the message id to the file names. Two counters whose
+  prefixes differ, neither starting with the other, never give the same reference, and share
+  nothing. A disabled flow counts: the files it sent may still be in the folder. A change of a
+  counter's prefix notifies the workers too; a number taken does not.
 - A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
+
+### Acknowledgements in any order ([`0037`](migrations/0037_acknowledgement_order.sql))
+
+- `api.worker_sent_interchanges(environment, partner, references)` gives the messages whose
+  interchange a CONTRL names, whatever their state, with the error code of a failed one (#607), and
+  locks them in the order of their ids. `api.worker_awaiting_acknowledgement_of` (0017), delivered
+  messages only, stays for the workers of the version before.
+- `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
+  `received` (#606), and locks the first of them until the transaction ends.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

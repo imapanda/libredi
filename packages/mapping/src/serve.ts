@@ -1,19 +1,23 @@
-import { type MappingErrorData, toMappingError } from "./errors.ts";
+import { MappingError, type MappingErrorData, toMappingError } from "./errors.ts";
 import { type CompiledMapping, checkShape, compileMapping, type Mapping } from "./evaluate.ts";
 import type { Limits } from "./limits.ts";
 
-/** A document to map, as the pool sends it. */
-export interface Job {
+interface AnyJob {
   readonly id: number;
   /** Names the mapping, the SHA-256 of its JSON as written: the same key is always the same `source`. */
   readonly key: string;
   /** The mapping as JSON, parsed and compiled once per worker. */
   readonly source: string;
-  readonly input: unknown;
 }
 
+/** A document to map, as the pool sends it: a value, or the bytes of a JSON file. */
+export type Job = (AnyJob & { readonly input: unknown }) | (AnyJob & { readonly json: Uint8Array });
+
+/** What a document gives: a value for a value, JSON in UTF-8 for a file. */
+export type Output = Record<string, unknown> | Uint8Array;
+
 export type Reply =
-  | { readonly id: number; readonly ok: true; readonly output: Record<string, unknown> }
+  | { readonly id: number; readonly ok: true; readonly output: Output }
   | { readonly id: number; readonly ok: false; readonly error: MappingErrorData };
 
 /** Asks a worker process for the heap it uses; it answers with a {@link HeapReply}. */
@@ -56,8 +60,27 @@ export interface Handler {
 export const isStatsRequest = (message: unknown): message is StatsRequest =>
   typeof message === "object" && message !== null && "stats" in message;
 
-/** What a worker does with each job, a thread or a process alike. */
-export function createHandler(limits: Limits): Handler {
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+function parseJson(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(UTF8.decode(bytes));
+  } catch {
+    // Without the reason, which quotes the document.
+    throw new MappingError({
+      code: "INVALID_INPUT",
+      message: "The input is not a JSON document in UTF-8.",
+      field: null,
+      position: null,
+    });
+  }
+}
+
+/**
+ * What a worker does with each job, a thread or a process alike. `spent`: the time of a processor it
+ * has used so far, in milliseconds, for a worker whose pool counts it too.
+ */
+export function createHandler(limits: Limits, spent?: () => number): Handler {
   const cache = new Map<string, CompiledMapping>();
   const compiled = (job: Job): CompiledMapping => {
     let mapping = cache.get(job.key);
@@ -71,7 +94,7 @@ export function createHandler(limits: Limits): Handler {
         cache.delete(key);
         expressions -= oldest.expressions;
       }
-      mapping = compileMapping(source, limits);
+      mapping = compileMapping(source, limits, spent);
     } else {
       cache.delete(job.key);
     }
@@ -81,6 +104,11 @@ export function createHandler(limits: Limits): Handler {
   return {
     async run(job) {
       try {
+        if ("json" in job) {
+          const input = parseJson(job.json);
+          const text = await compiled(job).runToJson(input);
+          return { id: job.id, ok: true, output: new TextEncoder().encode(text) };
+        }
         return { id: job.id, ok: true, output: await compiled(job).run(job.input) };
       } catch (thrown) {
         // JSONata may still be evaluating the rest of the document that failed. It only ever waits
