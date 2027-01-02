@@ -248,12 +248,12 @@ func utf16Length(s string) int {
 const findLimit = 100
 
 // Find returns the id of the newest message the api received for the same file, by its remote
-// name and its content, at or after since; "" when there is none. A message made by a replay is
-// not the file received. Its errors are those of Record.
+// name and its content, at or after since, but those that not names; "" when there is none. A message
+// made by a replay is not the file received. Its errors are those of Record.
 //
 // It is GET /messages, written by hand: the generated client has no operation with query
 // parameters (tools/codegen/oapi-codegen.yaml).
-func (c *Client) Find(ctx context.Context, f File, since time.Time) (string, error) {
+func (c *Client) Find(ctx context.Context, f File, since time.Time, not func(id string) bool) (string, error) {
 	environment := f.Environment
 	if environment == "" {
 		environment = c.environment
@@ -288,7 +288,7 @@ func (c *Client) Find(ctx context.Context, f File, since time.Time) (string, err
 	}
 	for _, m := range page.Items {
 		if m.FileName != nil && *m.FileName == f.RemoteName && m.FileSha256 == string(f.Ref) &&
-			m.ReplayOf == nil && !m.ReceivedAt.Before(since) {
+			m.ReplayOf == nil && !m.ReceivedAt.Before(since) && !not(m.Id) {
 			return m.Id, nil
 		}
 	}
