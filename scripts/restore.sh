@@ -122,11 +122,12 @@ absolute() {
 
 umask 077
 work=$(mktemp -d)
+copy=""
 staging=""
 restoring=""
 cleanup() {
   status=$?
-  rm -rf "$work"
+  rm -rf "$work" "${copy:-$work}"
   if [ -n "$restoring" ]; then
     # Half restored, and never in use: the next run would drop them too.
     # shellcheck disable=SC2086 # a list of databases
@@ -154,8 +155,24 @@ if command -v flock >/dev/null 2>&1; then
   flock -n 9 || fail "another restore of this stack is running"
 fi
 
-# 1. Check the backup: where it comes from, then the checksums of its files, without the key.
+# 1. Check the backup: where it comes from, then the checksums of its files, without the key. All on a
+# copy that only the caller can write, so that what is restored, as the superuser, is what was checked,
+# whoever can write where the backup is kept. Not the archive, whose objects are checked once they are
+# out of reach too.
 [ -f "$backup/SHA256SUMS" ] || fail "$backup is not a backup of scripts/backup.sh"
+copy=$(mktemp -d "${TMPDIR:-/var/tmp}/libredi-backup.XXXXXX") || fail "cannot write in ${TMPDIR:-/var/tmp}"
+given=$(cd "$backup" && pwd)
+need=$(find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec du -k {} + | awk '{ n += $1 } END { print n + 0 }')
+room=$(df -P -k "$copy" | awk 'NR == 2 { print $4 }')
+[ "${room:-0}" -gt "$need" ] ||
+  fail "$(dirname "$copy") has $((${room:-0} / 1024)) MiB free, and the copy of the backup takes $((need / 1024 + 1)): set TMPDIR to a folder with more"
+backup=$copy
+find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -- {} "$backup/" \; ||
+  fail "cannot copy the files of $given: run this as a user who reads them"
+# What is left where it was, read from there.
+for name in archive.tar archive.tar.age; do
+  [ ! -f "$given/$name" ] || ln -s "$given/$name" "$backup/$name"
+done
 if [ -n "$signer" ]; then
   [ -f "$signer" ] && [ -r "$signer" ] || fail "cannot read the signer's public key $signer"
   ! grep -q 'PRIVATE KEY' "$signer" || fail "$signer is a private key: give the public one (.pub)"
@@ -183,16 +200,19 @@ fi
 # folder. A file added beside them, such as a dump of the SFTP gateway in a backup that has none
 # (encrypted to the public keys backup.txt names), would otherwise be restored as the superuser
 # with nothing to show where it comes from.
-unlisted=$(cd "$backup" && sed -E 's/^[0-9a-f]{64} [ *]//' SHA256SUMS >"$work/listed" &&
-  find . -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig \
-    ! \( -name archive-objects -type d \) | sed 's|^\./||' | while IFS= read -r name; do
+beside() {
+  (cd "$1" && find . -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig \
+    ! \( -name archive-objects -type d \) | sed 's|^\./||')
+}
+unlisted=$(sed -E 's/^[0-9a-f]{64} [ *]//' "$backup/SHA256SUMS" >"$work/listed" &&
+  { beside "$backup" && beside "$given"; } | sort -u | while IFS= read -r name; do
     grep -qxF -e "$name" "$work/listed" || echo "$name"
-  done) || fail "cannot list the files of $backup"
+  done) || fail "cannot list the files of $given"
 [ -z "$unlisted" ] ||
   fail "the backup holds files its checksums do not list, so nothing shows where they come from: $(echo "$unlisted" | head -n 5 | tr '\n' ' ')"
 if [ -n "$archive" ]; then
-  [ -f "$backup/archive.tar.age" ] || [ -d "$backup/archive-objects" ] ||
-    fail "$backup holds no archive objects"
+  [ -f "$backup/archive.tar.age" ] || [ -d "$given/archive-objects" ] ||
+    fail "$given holds no archive objects"
 fi
 
 image=$(compose config --images postgres)
@@ -241,7 +261,7 @@ if [ -n "$archive" ]; then
     check_failed "nothing was changed"
     objects="$staging/objects"
   else
-    objects=$(cd "$backup/archive-objects" && pwd)
+    objects=$(cd "$given/archive-objects" && pwd)
   fi
   [ -d "$objects" ] || fail "the backup holds no objects/ folder"
   # Only folders and objects at their place: <2 hex>/<2 hex>/<64 hex>, named by their SHA-256.
@@ -286,7 +306,7 @@ if has config.tar && [ -z "$no_config" ]; then
   [ -z "$odd" ] || fail "the backup's configuration holds links or special files: $odd"
   config_files=$(find "$work/config" -type f | wc -l | tr -d ' ')
 elif [ -n "$config" ]; then
-  fail "$backup holds no configuration folder (a backup made before it was backed up, or with --no-config)"
+  fail "$given holds no configuration folder (a backup made before it was backed up, or with --no-config)"
 fi
 
 # The SFTP gateway's host keys and folders go back into the volumes of this stack (found by the
@@ -639,6 +659,13 @@ if [ -n "$archive" ]; then
         (cd "$objects" && xargs cp --parents -t "$staging" -- <"$work/write") ||
           echo "copying the objects beside the archive" >>"$work/failed"
         source=$staging
+        # As they are now that nobody else can write them: the folder of the backup is another's.
+        (cd "$source" && xargs sha256sum -- <"$work/write") >"$work/copied" ||
+          echo "checking the objects that were copied" >>"$work/failed"
+        check_failed "the database is restored, the archive is as it was: run again"
+        changed=$(awk '{ n = split($2, part, "/"); if (($1 "") != (part[n] "")) print $2 }' "$work/copied" | head -n 5 | tr '\n' ' ')
+        [ -z "$changed" ] ||
+          fail "these objects of the backup changed while it was restored: $changed- the database is restored, the archive is as it was"
         ;;
     esac
     (cd "$source" && xargs chmod 0440 -- <"$work/write") || echo "the modes of the objects" >>"$work/failed"
@@ -705,6 +732,69 @@ fi
 # The end of this run: the same backup given again restores the databases again.
 admin_sql --command="COMMENT ON DATABASE libredi IS NULL" </dev/null >/dev/null ||
   fail "all is restored, but the mark of this run stays on the database: run this again, or the next restore of this backup would leave the databases out"
+# What the backup brings back that was taken away since it was made: an api token that was revoked, a
+# partner's key that was replaced, a secret stored again because the one before had leaked. A restore
+# cannot tell which of them matter: it names them, for a person to see to before the services start.
+#
+# active <file> <database> <query>: writes `key|state|label` for each thing that gives access.
+active() {
+  compose exec -T postgres psql --username=libredi --dbname="$2" --quiet --tuples-only --no-align \
+    --field-separator='|' --set ON_ERROR_STOP=1 --command="$3" >"$1" 2>/dev/null </dev/null
+}
+# came_back <what> <database> <query> <what to do>
+came_back() {
+  all=""
+  if ! active "$work/restored-rows" "$2" "$3"; then
+    echo "  $1: could not be read. $4" >>"$work/back"
+    return
+  fi
+  case " $aside " in
+    *" $2_before_$stamp "*)
+      if ! active "$work/replaced-rows" "$2_before_$stamp" "$3"; then
+        echo "  $1: the ones of $2_before_$stamp could not be read, so nothing is compared. $4" >>"$work/back"
+        return
+      fi
+      awk -F '|' 'FILENAME == ARGV[1] { state[$1] = $2; next }
+        !($1 in state) { print $3; next } state[$1] != $2 { print $3 " (changed)" }' \
+        "$work/replaced-rows" "$work/restored-rows" >"$work/names"
+      ;;
+    *)
+      all=", all of them: there is nothing to compare with"
+      cut -d '|' -f 3- "$work/restored-rows" >"$work/names"
+      ;;
+  esac
+  count=$(grep -c . "$work/names" || true)
+  [ "$count" -gt 0 ] || return 0
+  more=""
+  [ "$count" -le 20 ] || more=", and $((count - 20)) more"
+  echo "  $1 ($count$all): $(head -n 20 "$work/names" | LC_ALL=C tr -d '\000-\011\013-\037\177' |
+    awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')$more. $4" >>"$work/back"
+}
+: >"$work/back"
+# A name is shown as one field: without what separates them, or ends the line.
+name_of() { printf '%s' "translate($1, E'|,\\n\\r', '    ')"; }
+came_back "API tokens" libredi "SELECT id, 'active', $(name_of name) || ' (' || role || ', ' || $(name_of id) || ')' FROM api.tokens
+  WHERE revoked_at IS NULL AND NOT bootstrap AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at" \
+  "Revoke again those you had revoked (console, API tokens), or before the api starts: docker compose exec postgres psql --username=libredi --dbname=libredi --command=\"UPDATE api.tokens SET revoked_at = now() WHERE id = '<id>'\""
+came_back "secrets of endpoints" libredi "SELECT s.endpoint_id || '/' || s.field, s.updated_at, e.key || '/' || $(name_of p.name) || ' ' || s.field
+  FROM api.endpoint_secrets s JOIN api.endpoints p ON p.id = s.endpoint_id JOIN api.environments e ON e.id = p.environment_id ORDER BY 1" \
+  "Store again the value in use (console, Endpoints)"
+if has sftpgo.dump; then
+  came_back "users of the SFTP gateway" sftpgo "SELECT username, md5(concat_ws('|', password, public_keys, nullif(filters::text, '')::jsonb -> 'allowed_ip')), $(name_of username) FROM users WHERE status = 1 ORDER BY 1" \
+    "Give each the key and the addresses it has now, or disable it (scripts/sftp-gateway.sh user <name>)"
+  came_back "API keys of the SFTP gateway" sftpgo "SELECT key_id, 'active', $(name_of name) FROM api_keys ORDER BY 1" \
+    "scripts/sftp-gateway.sh sweeper --new-key makes a new one and deletes the others"
+fi
+if [ -s "$work/back" ]; then
+  made=$(sed -n 's/^created: //p' "$backup/backup.txt" | head -n 1 | LC_ALL=C tr -cd '0-9TZ:-')
+  case " $aside " in
+    *" libredi_before_$stamp "*)
+      echo "These give access again, as when the backup was made${made:+ ($made)}, and were revoked, replaced or changed since:" ;;
+    *)
+      echo "These give access, as when the backup was made${made:+ ($made)}. Look for those you revoked, replaced or changed since:" ;;
+  esac
+  cat "$work/back"
+fi
 earlier=$(admin_sql --command="SELECT datname FROM pg_catalog.pg_database
   WHERE datname ~ '^(libredi|sftpgo)_before_[0-9]{14}\$' AND right(datname, 14) <> '$stamp' ORDER BY 1" </dev/null) ||
   earlier="(they could not be listed)"
@@ -717,4 +807,4 @@ if [ -n "$aside" ]; then
     echo "  docker compose exec postgres dropdb --username=libredi $database"
   done
 fi
-echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $backup$([ -n "$advance" ] && echo ", every counter of references advanced by $advance")"
+echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $given$([ -n "$advance" ] && echo ", every counter of references advanced by $advance")"

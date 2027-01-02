@@ -151,7 +151,7 @@ same one for ever once the copies stop arriving. Without it, one older than 8 da
 
 It first copies the files of the backup, but the archive, to a folder that only you can write in, and
 checks and restores that copy: nobody can change a file between the two. That folder is in `$TMPDIR`
-(`/tmp` by default), and needs their size: set it to a larger disk for a large database. With
+(`/var/tmp` by default), and needs their size: set it to a larger disk for a large database. With
 `--metrics`, it writes the time of the last good check, and when that backup was made, for the
 alerts below. A run killed before
 its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`.

@@ -20,7 +20,7 @@
 #             of infra/observability.
 #
 # The files of the backup, but the archive, are first copied to a folder that only you can write in
-# ($TMPDIR, /tmp by default: it needs their size), and the copy is what is checked and restored.
+# (in $TMPDIR, /var/tmp by default: it needs their size), and that copy is checked and restored.
 #
 # It checks the signature and the checksums of the files, decrypts them (age refuses a cut file, or
 # one changed by someone without the public key), creates the roles, restores the databases
@@ -75,32 +75,33 @@ fi
 
 umask 077
 work=$(mktemp -d)
+copy=""
 container="libredi-verify-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 cleanup() {
   status=$?
   docker rm --force --volumes "$container" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  rm -rf "$work" "${copy:-$work}"
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+copy=$(mktemp -d "${TMPDIR:-/var/tmp}/libredi-backup.XXXXXX") || fail "cannot write in ${TMPDIR:-/var/tmp}"
 
 # 1. Where the backup comes from, then the checksums of the files, without the key: all on a copy, so
 # that what is restored is what was checked, whoever can write where the backup is kept. Not the
 # archive: each of its objects is checked against the database at the end.
 [ -f "$backup/SHA256SUMS" ] || fail "$backup is not a backup of scripts/backup.sh"
-given=$backup
+given=$(cd "$backup" && pwd)
 need=$(find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec du -k {} + | awk '{ n += $1 } END { print n + 0 }')
-room=$(df -P -k "$work" | awk 'NR == 2 { print $4 }')
+room=$(df -P -k "$copy" | awk 'NR == 2 { print $4 }')
 [ "${room:-0}" -gt "$need" ] ||
-  fail "$work has $((${room:-0} / 1024)) MiB free, and the copy of the backup takes $((need / 1024 + 1)): set TMPDIR to a folder with more"
-backup=$work/backup
-mkdir "$backup"
+  fail "$(dirname "$copy") has $((${room:-0} / 1024)) MiB free, and the copy of the backup takes $((need / 1024 + 1)): set TMPDIR to a folder with more"
+backup=$copy
 find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -- {} "$backup/" \; ||
   fail "cannot copy the files of $given: run this as a user who reads them"
-# What is left where it was, read from there, once.
+# What is left where it was, read from there.
 for name in archive.tar archive.tar.age; do
   [ ! -f "$given/$name" ] || ln -s "$given/$name" "$backup/$name"
 done

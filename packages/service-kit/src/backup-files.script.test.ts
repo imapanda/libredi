@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,18 +126,23 @@ case "$*" in
     for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'$name'"*) echo "$name" ;; esac; done ;;
   *"right(datname, 14) <> "*)
     for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'\${name##*_}'"*) ;; *) echo "$name" ;; esac; done ;;
+  *"FROM api.tokens"*) case "$*" in *_before_*) printf "$STUB_TOKENS_BEFORE" ;; *) printf "$STUB_TOKENS" ;; esac ;;
+  *"FROM api.endpoint_secrets"*) case "$*" in *_before_*) printf "$STUB_SECRETS_BEFORE" ;; *) printf "$STUB_SECRETS" ;; esac ;;
+  *"FROM users WHERE"*) [ -z "$STUB_LIST_FAILS" ] || exit 1; case "$*" in *_before_*) printf "$STUB_USERS_BEFORE" ;; *) printf "$STUB_USERS" ;; esac ;;
+  *"FROM api_keys"*) ;;
   # Asked twice: before anything changes, and before the restored database takes its place.
   *--command*pg_stat_activity*)
     if grep -q pg_restore "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
   *--command*libredi_before_*pg_tables*) ;;
   *--command*datname*libredi_before_*) echo "\${STUB_RENAMED:-0}" ;;
-  *pg_database_size*) echo "\${STUB_NEED:-1000}" ;;
+  # After the checks of the files, and before any of them is restored.
+  *pg_database_size*) [ -z "$STUB_MEANWHILE" ] || sh -c "$STUB_MEANWHILE" >/dev/null; echo "\${STUB_NEED:-1000}" ;;
   *"df -Pk"*) printf 'Filesystem blocks used free\\n/dev/x 9 9 %s 1%% /\\n' "\${STUB_ROOM:-5000000}" ;;
   *pg_tables*) echo "\${STUB_TABLES:-12}" ;;
   *"COPY (SELECT environment_id"*)
     case "$*" in *libredi_restoring*) printf "$STUB_BACKUP_COUNTERS" ;; *) printf "$STUB_COUNTERS" ;; esac ;;
   *"SELECT environment_id ||"*|*"SELECT p.environment_id ||"*) [ -z "$STUB_LIST_FAILS" ] || exit 1 ;;
-  *pg_restore*) cat >/dev/null; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
+  *pg_restore*) sed 's/^/  restored: /' >>"$DOCKER_LOG"; [ -z "$STUB_RESTORE_FAILS" ] || exit 1 ;;
   *--command*|*dropdb*) ;;
   *psql*) sed 's/^/  sql: /' >"$DOCKER_LOG.sql"; cat "$DOCKER_LOG.sql" >>"$DOCKER_LOG"
     [ -z "$STUB_RENAME_FAILS" ] || ! grep -q RENAME "$DOCKER_LOG.sql" || exit 1
@@ -161,6 +176,14 @@ exit 0
           STUB_RESTORE_FAILS: "",
           STUB_RENAME_FAILS: "",
           STUB_VOLUME_FAILS: "",
+          STUB_TOKENS: "",
+          STUB_TOKENS_BEFORE: "",
+          STUB_SECRETS: "",
+          STUB_SECRETS_BEFORE: "",
+          STUB_USERS: "",
+          STUB_USERS_BEFORE: "",
+          TMPDIR: folder,
+          STUB_MEANWHILE: "",
           STUB_COUNTERS: "",
           STUB_BACKUP_COUNTERS: "",
           SERVER: server,
@@ -299,6 +322,96 @@ exit 0
     const other = restore(["--no-advance", "--yes"], {}, backup({}, { "sftpgo-keys.tar": "x\n" }));
     expect(other.status).toBe(0);
     expect(other.log).toContain("RENAME");
+  });
+
+  it("restores what it checked, whatever is put in its place meanwhile", () => {
+    const from = backup();
+    const swapped = restore(
+      ["--no-advance", "--yes"],
+      { STUB_MEANWHILE: `echo another >'${from}/database.dump'; echo x >'${from}/sftpgo.dump'` },
+      from,
+    );
+    expect([swapped.status, swapped.err]).toEqual([0, ""]);
+    expect(readFileSync(join(from, "database.dump"), "utf8")).toBe("another\n");
+    expect(swapped.log).toContain("restored: a fictitious dump");
+    expect(swapped.log).not.toMatch(/restored: (another|x)/);
+    expect(swapped.log).not.toContain("sftpgo_restoring");
+    // The copy is gone.
+    expect(readdirSync(folder).filter((name) => name.startsWith("libredi-backup."))).toEqual([]);
+
+    // The objects of a backup that is not encrypted are read twice: checked, then copied.
+    const bytes = "an object\n";
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const path = `${hash.slice(0, 2)}/${hash.slice(2, 4)}/${hash}`;
+    const whole = backup();
+    mkdirSync(join(whole, "archive-objects", path, ".."), { recursive: true });
+    writeFileSync(join(whole, "archive-objects", path), bytes);
+    const archive = mkdtempSync(join(folder, "archive-"));
+    const given = ["--archive", archive, "--no-advance", "--yes"];
+    const changed = restore(
+      given,
+      { STUB_MEANWHILE: `echo other >'${whole}/archive-objects/${path}'` },
+      whole,
+    );
+    expect(changed.status).toBe(1);
+    expect(changed.err).toContain("these objects of the backup changed while it was restored");
+    expect(existsSync(join(archive, "objects", path))).toBe(false);
+    writeFileSync(join(whole, "archive-objects", path), bytes);
+    expect(restore(given, {}, whole).status).toBe(0);
+    expect(readFileSync(join(archive, "objects", path), "utf8")).toBe(bytes);
+  });
+
+  it("names what gives access again and was revoked or changed since the backup", () => {
+    const from = backup({}, { "sftpgo.dump": "the users\n" });
+    const now = {
+      STUB_TOKENS:
+        "aa|active|ERP of before (operator, aa)\\nbb|active|connectors intake (operator, bb)\\n",
+      STUB_TOKENS_BEFORE:
+        "bb|active|connectors intake (operator, bb)\\ncc|active|new (viewer, cc)\\n",
+      STUB_SECRETS:
+        "7/password|2030-01-01|production/acme password\\n8/password|2030-01-01|test/erp password\\n",
+      STUB_SECRETS_BEFORE:
+        "7/password|2030-06-01|production/acme password\\n8/password|2030-01-01|test/erp password\\n",
+      STUB_USERS: "acme|1|acme\\nold|1|old\\nsame|1|same\\n",
+      STUB_USERS_BEFORE: "acme|2|acme\\nsame|1|same\\n",
+    };
+    const result = restore(["--no-advance", "--yes"], now, from);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.out).toContain("These give access again, as when the backup was made");
+    expect(result.out).toContain("  API tokens (1): ERP of before (operator, aa). Revoke again");
+    expect(result.out).toContain(
+      "  secrets of endpoints (1): production/acme password (changed). Store",
+    );
+    expect(result.out).toContain("  users of the SFTP gateway (2): acme (changed), old. Give each");
+    expect(result.out).not.toContain("API keys of the SFTP gateway");
+    expect(result.out.trimEnd().split("\n").at(-1)).toMatch(/^Restored the database/);
+
+    // Nothing was taken away: not a word.
+    const calm = restore(
+      ["--no-advance", "--yes"],
+      {
+        ...now,
+        ...Object.fromEntries(
+          (["TOKENS", "SECRETS", "USERS"] as const).map((name) => [
+            `STUB_${name}_BEFORE`,
+            now[`STUB_${name}`],
+          ]),
+        ),
+      },
+      from,
+    );
+    expect(calm.out).not.toContain("give access");
+
+    // A new machine has nothing to compare with, and a list that fails is said.
+    const fresh = restore(["--no-advance", "--yes"], { ...now, STUB_TABLES: "0" }, from);
+    expect(fresh.out).toContain(
+      "These give access, as when the backup was made. Look for those you",
+    );
+    expect(fresh.out).toContain(
+      "  API tokens (2, all of them: there is nothing to compare with): ERP of before (operator, aa), connectors",
+    );
+    const unread = restore(["--no-advance", "--yes"], { ...now, STUB_LIST_FAILS: "1" }, from);
+    expect(unread.out).toContain("  users of the SFTP gateway: could not be read.");
   });
 
   it("keeps no empty database: the one of a new installation", () => {
