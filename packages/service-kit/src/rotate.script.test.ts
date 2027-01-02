@@ -101,7 +101,7 @@ case "$*" in
   "compose restart connectors") cp "$INSTALL/config/secrets/intake-token" "$WORLD/running/token" ;;
   "exec --env PGPASSWORD "*)
     name=\${*#*--username=}; name=\${name%% *}
-    [ "$(role "$name")" = "$PGPASSWORD" ] ;;
+    [ "$(role "$name")" = "$PGPASSWORD" ] || [ "$name" = "\${STUB_STILL:-}" ] ;;
   "compose exec -T postgres psql "*)
     sql=$(cat)
     case "$sql" in
@@ -492,6 +492,18 @@ describe("scripts/rotate.sh database-passwords", () => {
       },
       changed,
     );
+  });
+
+  it.each([
+    ["libredi", "of the owner"],
+    ["libredi_worker_login", "of libredi_worker_login"],
+    ["sftpgo", "of sftpgo"],
+  ])("does not end well while the old password of %s is still taken", (role, named) => {
+    const run = rotate(["database-passwords"], { STUB_STILL: role, STUB_GATEWAY: "1" });
+    expect(run.status).toBe(1);
+    expect(run.err).toContain(`the old password ${named} still logs in`);
+    expect(rotate(["database-passwords"], { STUB_GATEWAY: "1" }).status).toBe(0);
+    nothingLeft();
   });
 
   it("goes on with the same passwords once what stopped it is fixed", () => {
