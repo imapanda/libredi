@@ -167,9 +167,9 @@ type DeliverConfig struct {
 	// a slow or silent partner server holds that many workers at most, never all of them. A
 	// job beyond waits, without its attempts running out.
 	PerEndpoint int `json:"perEndpoint,omitempty"`
-	// ForeignWait is how long a job of an environment with no destination here is given back for
-	// the deployment that serves it, before it fails here; DefaultForeignWait when zero. Longer
-	// than that deployment may be stopped (an upgrade, an outage).
+	// ForeignWait is how long a job of an environment with no destination here is given back once
+	// no deployment that serves it is there, before it fails here; DefaultForeignWait when zero.
+	// Longer than that deployment may be stopped (an upgrade, an outage).
 	ForeignWait Duration `json:"foreignWait,omitempty"`
 }
 
@@ -511,7 +511,7 @@ func (c *Config) Validate() error {
 }
 
 // DefaultForeignWait is how long a delivery job of an environment no destination here serves is
-// given back, for the deployment that serves it, before it fails here (deliver.foreignWait).
+// given back once the deployment that serves it is gone, before it fails here (deliver.foreignWait).
 const DefaultForeignWait = 30 * time.Minute
 
 // maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,
