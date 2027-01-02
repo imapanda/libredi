@@ -891,11 +891,11 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	counted := s.endpoint(string(env.Environment), d.Endpoint)
 	if err := send(ctx, d); err != nil {
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
-		s.outcome(ctx, string(env.Environment), d.Endpoint, err)
+		s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, err)
 		s.refused(string(env.Environment), d.Endpoint, err)
 		return err
 	}
-	s.outcome(ctx, string(env.Environment), d.Endpoint, nil)
+	s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, nil)
 	counted.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered })
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil

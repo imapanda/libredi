@@ -295,7 +295,10 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Means**: a message has been in one step for an hour, which the alert names (received, parsed,
   validated, mapped): nothing moves it on. A message that stays `mapped` waits for its delivery.
 - **Confirm**: the console, *Messages*, filtered on that state; its history shows the step.
-- **Do**: the service of that step is down or its queue does not drain:
+- **Do**, when they are `mapped`, look first at the server they go to: a partner or an ERP that is down
+  keeps them there, tried again for a day (`deliver.retryFor`), and they go out by themselves once it
+  is back ([LibrediDeliveriesFailing](#libredideliveriesfailing)). Otherwise the service of that step
+  is down or its queue does not drain:
   [LibrediServiceDown](#librediservicedown), [LibrediQueueStuck](#librediqueuestuck). Once it runs
   again, the message goes on by itself.
 - **Resolved when**: no message stays in a step for an hour.

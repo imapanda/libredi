@@ -104,6 +104,13 @@ func classify(err error) error {
 	return err
 }
 
+// answered says whether an error is what the server answered to a request, rather than a connection lost.
+func answered(err error) bool {
+	var status *sftp.StatusError
+	var ftpErr *textproto.Error
+	return errors.As(err, &status) || errors.As(err, &ftpErr) && ftpErr.Code != 421 // it closes the connection
+}
+
 // checkName accepts a plain file name: no directory part, no control character.
 func checkName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
