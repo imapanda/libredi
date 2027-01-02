@@ -1,7 +1,7 @@
 # Operations
 
 For the person who runs Libredi during the pilot: what to check every day, and what to do when
-something goes wrong, with the exact commands, for the release candidate v1.0.0-rc.1
+something goes wrong, with the exact commands, for the release candidate v1.0.0-rc.2
 ([production readiness](production-readiness.md)). Commands run from the folder of the Compose
 stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it,
 and what to do when a token, a credential or a key leaks:

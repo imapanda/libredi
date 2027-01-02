@@ -1,20 +1,20 @@
 # Production readiness
 
-What the release candidate **v1.0.0-rc.1** covers, what it does not, and what to read before
+What the release candidate **v1.0.0-rc.2** covers, what it does not, and what to read before
 relying on it. It is made for a **shadow pilot**: Libredi runs next to the EDI provider it would
 replace, on the same files, until the [pilot exit criteria](pilot-exit-criteria.md) are met. The
 first production is then **one Linux machine** running Docker Compose, behind Caddy for HTTPS.
 
 ## What it covers
 
-| Area | In v1.0.0-rc.1 |
+| Area | In v1.0.0-rc.2 |
 | --- | --- |
 | Messages | EDIFACT read, validated against the directories you build on your machine ([registry generator](registry-generator.md)) and partner rules ([overrides](partner-overrides.md)), and written back; errors explained in plain words ([validation errors](validation-errors.md)) |
 | Flows | Declarative mappings with fixtures as tests, run in a sandbox ([mapping reference](mapping-reference.md)); ERP files in CSV, fixed width, JSON and XML; reference flows to start from ([examples](../examples/README.md)) |
 | Processing | Received, archived first, recorded once (duplicates detected), parsed, validated, mapped, delivered; CONTRL written for the interchanges that ask for one, and partners' CONTRL matched with what was sent; failed messages explained, and replayed as new linked messages ([architecture](architecture.md)) |
 | Transports | SFTP for partners through the SFTP gateway (SFTPGo); remote SFTP and FTP servers, polled and pushed to; drop folders of the ERP; email in (IMAP, with a DKIM or DMARC pass of the receiving server) and out (SMTP); signed webhooks out ([connectors](connectors.md)) |
 | Configuration | Partners, endpoints, mappings and flows in a test environment, promoted to production once their fixtures pass; the console and the API ([console](console.md)) |
-| Security | API tokens with roles and environments; an audit log of every write; endpoint secrets sealed under master keys; rate limits and HTTPS at the proxy; the [threat model](threat-model.md) |
+| Security | API tokens with roles and environments; an audit log of every write; endpoint secrets sealed to a key that the api does not have; rate limits and HTTPS at the proxy; the [threat model](threat-model.md) |
 | Operations | An install from the published, signed images ([install](install.md)); encrypted and signed backups with a restore drill ([backup](backup.md)); health, metrics, alerts and dashboards ([observability](observability.md), [health dashboards](health-dashboards.md)); alerts by email or signed webhook; capped logs; retention swept every hour, a dry run until you turn it on ([retention](operations.md#retention)); upgrades and migrations by a written policy ([upgrades](upgrades.md)); a daily routine ([operations](operations.md)) |
 | AI assistants | A local MCP server on your machine, and a remote one on the instance: read tools, and tools that act in a test environment only, from a partner's specification to a flow that a person promotes ([local](mcp-local.md), [remote](mcp-remote.md)) |
 

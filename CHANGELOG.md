@@ -1,5 +1,293 @@
 # Changelog
 
+## 1.0.0-rc.2 (date of the release)
+
+**The second release candidate, still for the shadow pilot.** It is what rc.1 showed had to change
+before a first production: who may send what is checked more strictly, the secrets of the endpoints
+can no longer be opened by the api, the SFTP gateway is safe to publish, and an installation can be
+watched, upgraded and rebuilt from its backups, each with a drill. It is not 1.0: that comes after the
+pilot, once its [exit criteria](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/pilot-exit-criteria.md) hold.
+
+**Upgrading from rc.1 asks for work by hand**: read the whole of the next section first, and try it
+on a copy of the machine.
+
+### Upgrade notes
+
+Migrations 0022 to 0042 run at the start, all in one transaction (#773). If one fails, none is applied,
+and rc.1 can be started again on the same database. Once they are applied, going back is a restore of the
+backup that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)). The services are stopped meanwhile:
+an upgrade one service at a time is not supported. With about two million messages, 0039 builds its indexes
+for a minute: `migrate` then refuses to start until `LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300`, in `.env`,
+accepts that time ([what the start does](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#what-the-start-does)).
+
+**Before**, while rc.1 still runs:
+
+1. **Take the stored secrets out of the way**: the passwords, private keys and webhook secrets entered in
+   the console or the api, which `connectors.json` names `{"stored": "<field>"}`. rc.1 sealed them under
+   `LIBREDI_MASTER_KEYS`, which nothing opens any more (#509), and the new connectors do not start
+   while an endpoint names one. For each, put its value in a file of `config/secrets/`, owned by the user
+   who installed Libredi (`LIBREDI_UID`), mode 600; write `{"file": "/etc/libredi/secrets/<name>"}` in its
+   place, and restart the connectors. After the upgrade, you may store them again, under the new keys.
+2. **Say how the sender of a mail is checked.** From this release, a mailbox endpoint
+   (`"kind": "imap"`) takes a mail only with the DMARC pass of your receiving mail server (#489).
+   Add `"authServId": "<the authserv-id it writes at the start of its Authentication-Results
+   headers>"` to each one in `connectors.json`, or it stays off after the start, with
+   `SENDER_CHECK_NOT_CONFIGURED` in the log ([connectors](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/connectors.md#files-in)). On
+   rc.1 there is no check unless you ask for it: set `"requireAuthentication": "dmarc"` as well, now,
+   if you take mail. The first notes of rc.1 said otherwise. In the same file, `deliver.concurrency` may be
+   16 at most: the connectors do not start with more.
+3. **Get a public key from each partner that uses the SFTP gateway with a password.** The gateway
+   takes keys only (#487). These users have a password and no key:
+
+   ```bash
+   docker compose exec postgres psql -U libredi -d sftpgo -c \
+     "select username from users where coalesce(password, '') <> '' and coalesce(public_keys::text, '') in ('', 'null', '[]')"
+   ```
+
+   For a partner that cannot use a key, `LIBREDI_SFTP_PASSWORD_LOGIN=true` in `.env`, with a long password
+   ([gateway](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/sftp-gateway.md#against-password-guessing-and-floods)).
+4. **Look at the names of the files you deliver**: the `name` of each entry of `files` in a CSV or
+   fixed-width format, and the `outputName` of a flow that delivers JSON or XML. A name is now refused
+   when it has one of `/ \ : * ? " < > |`, a control or invisible character, a space or a dot at the start
+   or the end, a name that Windows reserves (`CON`, `NUL`, `COM1`...), or more than 200 bytes, counted with
+   the `-<id of the message>` (37 characters) that one file per message adds (#486). The worker runs no
+   flow with such a name (`FLOW_NOT_CONFIGURED`): change the name in a new version, and promote it before
+   you upgrade. The upgrade lists the flows that are left, and stops (#654).
+5. **Check the mappings against the new engine** (jsonata 2.3.3; rc.1 had 2.2.2). rc.1 has no command for
+   it: from a clone at `v1.0.0-rc.2`, after `pnpm install --frozen-lockfile`, run
+   `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api http://127.0.0.1:8080/api`
+   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#running-an-upgrade)). It decides on the versions that your
+   flows run, and warns of the others (#728). Three things changed for mappings. A number of an EDIFACT
+   element comes without its padding (`0001` reads `1`), so a comparison with the zeros no longer matches
+   (#565). `$toMillis` refuses a date that does not exist, such as 30 February (#565). And a run now has
+   limits of time, memory and steps (#813).
+6. **If production keeps its messages for less than 6 years**, set that floor in the database after
+   the upgrade, as its owner ([retention](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#retention)): until then, nothing is
+   removed (#564).
+7. **If a partner sends more than 120 files a minute, or 20,000 files or 10 GiB a day**, raise its limits
+   in `.env` first (`LIBREDI_PARTNER_FILES_PER_MINUTE` and the others), or a part of its files waits (#398)
+   ([limits](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#what-a-partner-may-send)).
+   An ERP file now holds 10,000 documents at most, as a partner's file does (`TOO_MANY_DOCUMENTS`): have the
+   ERP write several (#817). And a partner's file in which more than 500 interchanges ask for an
+   acknowledgement is refused whole, without an answer (`TOO_MANY_INTERCHANGES`): have it send several (#753).
+8. **If programs of yours call the api**, these changes stop one written for rc.1:
+   - `POST /messages` needs `partnerId` (#480), and a replay needs an `Idempotency-Key`: 400 without;
+   - in production, only an administrator's token sends a file as a partner (`POST /messages`, or
+     `POST /messages/archived` without an endpoint): an operator's gets 403;
+   - the limits of step 7 answer 429, with `Retry-After`;
+   - the channels of `PUT .../alert-settings` name an `endpoint` of the connectors, and have no `secret`
+     (#576);
+   - the search `q` of `GET /messages` finds the start of a message id, no longer any part of it (#801);
+   - the settings of a flow hold no `envelope.test`, and no `fileNames` other than `per-message`: 400 (#604,
+     #608).
+9. **Tell the people who receive your files** what changes for them:
+   - in the test environment, every interchange and CONTRL is marked as a test (UNB 0035), and its name says
+     so (`12.test.edi`). In production none is marked, except the CONTRL of an interchange that is a test,
+     whatever the flow says; names change only where files for two partners go to one endpoint
+     (`12-<id of the message>.edi`) (#604, #608);
+   - a partner that puts acknowledgements and orders in one file has the whole file refused, where its orders
+     were lost (#651); and a CONTRL with a wrong count or reference is refused, where it was applied;
+   - a CSV for the ERP has an apostrophe before each place of a text where a spreadsheet could start a
+     formula, no longer only at its start: `Dock 7; -2 floors` is written `"Dock 7;' -2 floors"`. An ERP that
+     no spreadsheet follows can have `formulaGuard: none`
+     ([ERP formats](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/contracts/erp-formats/README.md)). In a fixed-width file, a value with a line break is
+     refused: replace it with a space in the mapping (#741).
+10. **If the settings of a flow hold `overrides`**, which rc.1 stored and did not use, try that flow in test
+   after the upgrade, before its partner sends again: the worker now applies these rules (#711). Take out
+   the lines that change the severity of `MISSING_ENVELOPE_SEGMENT` or `UNEXPECTED_SEGMENT`, which are
+   refused now; the api does not start with such a document in `LIBREDI_OVERRIDES_DIR`.
+11. **If you set variables of the translator** in `compose.override.yaml`, they now have a maximum, past
+   which it does not start: `TRANSLATOR_POOL_SIZE` 64, `TRANSLATOR_TIMEOUT_MS` 25000, `TRANSLATOR_MEMORY_MB`
+   2048, `TRANSLATOR_MAX_IN_FLIGHT` 1024, `TRANSLATOR_MAX_INPUT_BYTES` 64 MiB. Without them, the number of its
+   workers follows the memory of its container too: 2 with the 768 MiB of `compose.yaml` (#750)
+   ([translator](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/translator.md)).
+
+**The upgrade**, with the new script. Do not run the `scripts/install.sh` of the installation: rc.1's
+replaces itself while it runs, and stops halfway.
+
+```bash
+mkdir ~/rc2 && cd ~/rc2
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.2
+curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
+grep ' install.sh$' SHA256SUMS | sha256sum -c
+sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt
+```
+
+- `--backup-recipients` names the file of the age public keys that your backups are encrypted to
+  ([backup](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/backup.md)).
+- It checks the signature of the files and of every image, and runs the images by their digests: the
+  machine must reach `*.sigstore.dev` as well as `ghcr.io` ([signatures](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/install.md#signatures)).
+- It first runs the checks of the new version on your data, and stops, with rc.1 still running, when
+  one lists something: a partner without the identifier its files carry, or an identifier that two
+  partners of an environment share (#641)
+  ([checks](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#checks-before-an-upgrade)).
+- It adds the sealing keys to `.env`. **Keep a copy of `LIBREDI_SEAL_PRIVATE_KEYS` apart from the
+  machine and its backups**: without it, the secrets you store cannot be opened. On a machine without
+  `openssl`, `LIBREDI_SEAL_PUBLIC_KEY` stays empty: set it to what
+  `docker compose run --rm --no-deps connectors seal-public-key` prints.
+- If you run two deployments of the connectors on one database, one for each environment, upgrade both
+  together: each now tells the other which jobs it takes, and that of rc.1 does not (#914).
+- If it ends with "the stack did not start" and the log of the connectors names a stored secret, do
+  step 1 above for that endpoint, then run the same command again: it goes on from there, without a
+  second backup.
+- The new connectors refuse a delivery that still waits under a name of step 4 (`INVALID_JOB`), and every
+  alert mail of rc.1 has such a name. To lose none, stop the worker first, and wait until the query of
+  [upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#supported-upgrades) gives 0. The messages that a lost alert was about are in
+  the console.
+
+**After**, before the partners send again:
+
+1. **Replace or remove every secret stored by rc.1**, until the list of
+   [operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#the-sealing-keys-of-the-secrets) is empty: with the old
+   key and a copy of the database, they can still be read. Then remove `LIBREDI_MASTER_KEYS` from `.env`,
+   and destroy its copies.
+2. **Bring the SFTP gateway up to date**: its rules, users and keys live in its own database, which no
+   upgrade touches. Open its administration ([install](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/install.md#first-partner-over-sftp), step 2), then, **in
+   this order**:
+
+   ```bash
+   scripts/sftp-gateway.sh rules          # the new rules, with the password of the hook
+   scripts/sftp-gateway.sh sweeper        # the account that sends again the files whose call failed
+   ```
+
+   Name that account in `connectors.json`: add to `sftpGateway`, or complete, `"sweep": { "url":
+   "http://sftp-gateway:8080", "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }, "account":
+   "libredi-sweeper" }`, and restart the connectors. Then, for each partner and the ERP:
+
+   ```bash
+   scripts/sftp-gateway.sh user <name>    # its rights and folders; its keys stay
+   ```
+
+   It refuses a user that has no key: give it with `--key`. With `LIBREDI_SFTP_PASSWORD_LOGIN=true`, a user
+   keeps its password until it is given one (#871). Then close the administration. Until all this is done,
+   files come in as before, except one that a client uploads under a temporary name and renames, as WinSCP does: it waits
+   in `in/` (#512). And a partner's next file of the same name still replaces one that waits (#805).
+   The gateway also bans an address for 30 minutes after repeated refusals, and takes 20 connections from
+   one address and 200 in all: tell a partner that opens more, or raise
+   `LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`.
+3. **Import the flow folders again**, if the order of the fields of an output matters to you: rc.1 lost
+   the order written in a mapping, and its versions keep running as they did (#577)
+   ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#mapping-documents-as-written-migration-0033)).
+4. **The alert settings** can now be saved in the console (#576). Until you save those of an environment,
+   its entry in `config/alerts/alerts.json` still applies; once saved, they replace it.
+   If Prometheus reads your installation, take the new rules of `infra/observability`; in dashboards of your
+   own, the counters of the files of the connectors have a label `environment` more, and
+   `libredi_message_oldest_in_progress_seconds` a label `state` (#823)
+   ([monitoring](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/monitoring.md)).
+5. Run `scripts/check-go-live.sh`, and send a test file through a test flow.
+
+### Known limitations
+
+- **Receiving webhooks** is not wired yet: partners send files over SFTP, FTP or email.
+- **The SFTP gateway's users** are made with `scripts/sftp-gateway.sh`, not from the console.
+- **The private sealing keys** live in `.env`: lose `.env` and its copy, and the stored secrets have
+  to be entered again.
+- **Metrics**: `libredi_acknowledgements_overdue`, which an alert of rc.1 read, is gone. Nothing ever
+  wrote it, so an alert of your own on it never fired.
+- **One machine**: no high availability, no managed PostgreSQL or S3 archive in production yet.
+
+### What changed since 1.0.0-rc.1
+
+Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required for mail by default
+(#489), and **sftp**, the gateway takes keys only (#487).
+
+#### Features
+
+* a permission matrix of every api operation and mcp tool, checked by tests (#442)
+* **api:** take a mapping version as its yaml file, so that no node.js is needed on the install machine (#571)
+* check the parties of a message against the flow's expected parties, when a flow lists them (#511)
+* **cli:** compare the files of each day of the pilot with the provider's, and keep the reports (#476)
+* **connectors:** one api endpoint per sftp user, so the gateway serves several partners and the erp (#569)
+* **connectors:** set aside the files that keep failing, and wait when the intake asks (#516)
+* **db:** count a partner's files on the database's clock, on an index of its own (#519)
+* **examples:** an outbound invoice flow, and a page of the flows a first production starts from (#520)
+* from a partner's specification to a flow in test through the MCP tools, end to end (M6) (#522)
+* keep a partner's specification and samples in a test environment, for the caller's assistant (#513)
+* keep the alert settings in the database, read by the worker's sweeps (#576)
+* **ops:** a go-live checklist, and the install guide's first partner working as written (#524)
+* **ops:** alertmanager, a dead man's switch and the in-app alerts' health in an optional monitoring overlay (#498)
+* **ops:** an upgrade drill from the previous release, and the upgrade and rollback procedure (#449)
+* **ops:** recover a lost machine from its backups, drilled and timed, and an operations routine (#504)
+* record the mapping engine with each mapped message, and recheck the promoted and retired mappings before an upgrade (#515)
+* seal the endpoint secrets to a public key the api cannot open with (#509)
+* **sftp:** keys only, a defender and connection caps on the sftp gateway (#487)
+* **web:** a first-run guide from the first partner to promotion (#523)
+* **web:** the console in a real browser, the versions that processed a message, and what to do on a failed one (#636)
+* **web:** why a message failed in the list, counts per partner and state, and an accessibility pass (#493)
+* what waits for a person on the alerts page, and the audit log by who acted (#514)
+* **mapping:** bound every step of a mapping run, and check and run drafts outside the api's process (#813)
+* replicas share the turns of a partner's endpoint, one lease connection, and the load between them (#775)
+* **translator:** limits that no document can evade, fair turns between flows, and a readiness that means it (#750)
+* **x12:** read, check and write the envelope of an ANSI X12 file (#745)
+* **worker:** the rules a partner changes in a directory apply to its real traffic (#836)
+* **db:** an upgrade is applied whole or not at all, with the services stopped (#773)
+* **db:** lint the migrations for what would hurt an installation with data (#770)
+* **mapping:** errors that say what was read, what it gave and what to change (#835)
+* **mapping:** receiving advices and order changes, each with its canonical document and its flows both ways (#740)
+* **mcp:** a tool for every operation an assistant may use, and the api refuses its changes of production (#722)
+* **ops:** an alert for each way a partner's files can stop, one message per incident, and none on a normal day (#823)
+* **infra:** a limit to the connections open at once on the reverse proxy, in all and per client address (#958)
+* **ops:** an installation runs only signed images, by digest, and what builds them is pinned (#763)
+* **worker:** a record of each acknowledgement, both ways, and a person told when ours does not reach the partner (#753)
+
+#### Bug fixes
+
+* **api:** read a message's bytes only for a token that may see it, and keep mcp entries with the token (#642)
+* **cli:** compare links as files, list what is not compared, and never read a grouped 1.500 as 1,500 (#545)
+* **compose:** every container non-root, read-only and without capabilities, checked in CI (#532)
+* **compose:** write sftp uploads atomically, so the sweeper never takes a cut file (#501)
+* confirm before removing a sealed secret, close the endpoint form on a switch, and replay once per key (#597)
+* **connectors:** a mail whose file the intake refuses for good goes to the error mailbox, and the poller goes on (#483)
+* **connectors:** ask an sftp server for the pinned key's type, and retry a temporary imap login failure (#599)
+* **connectors:** bound polls and deliveries against partner servers that misbehave (#526)
+* **connectors:** one deployment per environment may share the delivery queue, and endpoints without environment are said (#574)
+* **connectors:** open a stored secret only for an endpoint of the same environment in the api (#600)
+* **connectors:** require a dkim or dmarc pass for mailbox intake by default (#489)
+* **connectors:** the connection test uses only the secrets of its own endpoint (#497)
+* **db:** each role does what its service does: send-only queues, no moves or numbers for the api (#563)
+* **db:** keep mapping versions as written, and run them so in the worker (migration 0033) (#577)
+* **db:** the api only reads the environments (#518)
+* **db:** the api's role keeps only the rights its code uses (#803)
+* deliver files under names partners' systems keep, with a bounded media type (#486)
+* **edifact:** contrl positions as the acknowledgement counts them, one table of error codes, and padding after the last unz (#549)
+* **mapping:** field order, impossible dates, padded numbers, frozen lookups and fixtures a message can give (#565)
+* **mcp:** a 1 MiB sample reaches validate_sample, run_mapping's dry run checks the token, and the api's idempotent results are bounded in bytes (#566)
+* **observability:** export the metrics that the alerts on messages, jobs and queues read (#474)
+* refuse a sender identifier that more than one partner could own (#641)
+* **sftp:** leave a client's temporary name to its rename, and record the file it renames into in/ (#512)
+* size every service's postgresql connections, and give postgresql room for the replicas (#568)
+* **web:** harden the console and the api's answers against partner content (#521)
+* **web:** wait as long as the api for slow calls, and say why a token is not revoked (#598)
+* **worker:** claim the interchanges of an inbound file, so that one received again is a duplicate (#570)
+* **worker:** reject in the CONTRL the interchange of a file not taken, and read files message by message (#567)
+* **worker:** retention keeps to a floor that only the database owner sets, and the api sets legal holds for a person (#564)
+* **worker:** the alert sweep waits for a contrl only when asked, and alerts it cannot send no longer hide new incidents (#575)
+* **api:** files sent as they are read, and places that are always given back (#729)
+* **cli:** recheck decides on the mapping versions that flows run, and warns of the others (#728)
+* **connectors:** a partner's file is recorded or kept, never replaced, and the sweeper has an account of its own (#805)
+* **connectors:** limits on what a server answers and on the nesting of a mail (#749)
+* **connectors:** read the sender's verdict in every header the mail server wrote (#756)
+* **worker:** count the senders of a file in one query, and at most 50 distinct ones (#719)
+* **worker:** a file that mixes acknowledgements and orders fails whole, and no CONTRL is applied in part (#792)
+* **worker:** acknowledgements apply in any order, each interchange is answered once, and file names are unique (#798)
+* **worker:** only the test environment marks what it sends as a test, and a file name no one can receive is refused first (#800)
+* **erp-formats:** guard csv values after every separator, and refuse line breaks in fixed width (#741)
+* **archive:** an acknowledged file survives a power cut, and a failing disk is never a missing file (#751)
+* **connectors:** the SFTP gateway's intake under load and after an outage, and a bound to what it keeps on disk (#871)
+* **db:** a revocation that is never undone, and mapping versions that never go back (#843)
+* **connectors:** a backlog is left to the deployment that serves it, a file put back is taken, and a database restart costs no poll (#914)
+* **edifact:** bound what one file can make the engine hold and compute (#814)
+* **infra:** the proxy passes over a stopped replica, and leaves none out for requests its clients did not finish (#901)
+* **worker:** retention goes on past a replayed message, and reads only what it removes (#827)
+
+#### Performance
+
+* **api:** lists of messages and of the audit log that stay fast on a year of traffic (#801)
+* process a file of 10,000 messages in bounded jobs and memory, and read erp files in linear time (#817)
+* **ops:** restore.sh links the archive objects into place in one pass, and the backup key pair is made without Compose (#525)
+* read archived files into buffers of their size, and measure the stored flows and the translator alone (#561)
+
 ## 1.0.0-rc.1 (2026-12-12)
 
 **A release candidate, for the shadow pilot.** Libredi 1.0.0-rc.1 is the version that runs next to

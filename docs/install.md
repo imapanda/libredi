@@ -8,7 +8,7 @@ look when something goes wrong. Several machines (Kubernetes, Helm) come later
 
 <!-- x-release-please-start-version -->
 
-Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next to the EDI
+Libredi 1.0.0-rc.2 is a **release candidate for the shadow pilot**: it runs next to the EDI
 provider it would replace, on the same traffic, while the provider stays the one the business
 relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes after the pilot.
 
@@ -52,13 +52,13 @@ As the user who will run it, on the machine:
 <!-- x-release-please-start-version -->
 
 ```bash
-release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.2
 curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
 grep ' install.sh$' SHA256SUMS | sha256sum -c             # install.sh: OK
 less install.sh                                          # read it first
 sh install.sh --check                                    # only check the prerequisites
-sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do, change nothing
-sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org --sftp
+sh install.sh --version v1.0.0-rc.2 --dry-run            # say what it would do, change nothing
+sh install.sh --version v1.0.0-rc.2 --domain edi.example.org --email ops@example.org --sftp
 ```
 
 <!-- x-release-please-end -->
