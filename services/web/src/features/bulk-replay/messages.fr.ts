@@ -10,7 +10,7 @@ export const bulkFr: BulkMessages = {
   "bulk.intro":
     "Chaque message sélectionné est rejoué comme un nouveau message, à partir du même fichier, avec la version de mapping choisie. Les messages restent tels quels, et chaque nouveau message est lié à son original.",
   "bulk.redeliver":
-    "Certains ont été livrés : leurs fichiers seront livrés à nouveau. Je confirme.",
+    "Certains ont été livrés\u00A0: livrer aussi leurs fichiers à nouveau. Sans cocher, ils sont refusés, et les autres sont rejoués.",
   "bulk.review": "Vérifier le rejeu (sélection : {count})",
   "bulk.clear": "Vider la sélection",
   "bulk.confirmTitle": "Confirmer le rejeu en {environment}",
@@ -20,6 +20,8 @@ export const bulkFr: BulkMessages = {
     "Avec la version {version} du mapping « {mapping} ». Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
   "bulk.confirmFlow":
     "Avec les versions de mapping que le flux de chaque message exécute aujourd’hui. Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
+  "bulk.confirmAgain": "Les fichiers déjà livrés seront livrés à nouveau.",
+  "bulk.confirmOnce": "Aucun fichier n’est livré deux fois\u00A0: ceux déjà livrés sont refusés.",
   "bulk.confirm": "Rejouer maintenant ({count})",
   "bulk.cancel": "Annuler",
   "bulk.error": "Les messages n’ont pas pu être rejoués.",

@@ -70,11 +70,33 @@ export function PromotionPage() {
     [testPartners.data, productionPartners.data],
   );
   const partnerName = (flow: { partnerId: string }) => names.get(flow.partnerId) ?? flow.partnerId;
-  // The gate of the promotion, run by the api without promoting: admins see it at once.
+  const all = [
+    testFlows,
+    productionFlows,
+    testEndpoints,
+    productionEndpoints,
+    mappings,
+    testPartners,
+    productionPartners,
+  ];
+  // The gate of the promotion, run by the api without promoting: admins see it at once. What the
+  // page compares is read again once the api answered: it is never older than the report, and the
+  // api refuses the promotion (409) when anything changed after the report.
   const check = useQuery({
     queryKey: ["promotion-check", id],
-    queryFn: () => api.checkFlowPromotion({ params: { environment: "test", id } }, SLOW_CALL),
-    enabled: admin,
+    queryFn: async () => {
+      const report = await api.checkFlowPromotion(
+        { params: { environment: "test", id } },
+        SLOW_CALL,
+      );
+      await Promise.all(
+        [["flows"], ["endpoints"], ["partners"], ["mappings"]].map((queryKey) =>
+          queryClient.refetchQueries({ queryKey, type: "active" }, { throwOnError: true }),
+        ),
+      );
+      return report;
+    },
+    enabled: admin && all.every((result) => result.data !== undefined),
     retry: false,
   });
   const flowInTest = testFlows.data?.items.find((candidate) => candidate.id === id);
@@ -105,23 +127,17 @@ export function PromotionPage() {
   // Nothing is promoted that could not be compared (#688).
   const compared = versions.every((result) => result.isSuccess);
   const promote = useMutation({
-    mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
-    // Also when no answer came: the comparison then says whether production has it. Not waited for:
-    // the outcome comes first.
+    // The promotion of the report on the page, and of nothing else: 409 when it changed since.
+    mutationFn: (reviewed: string) =>
+      api.promoteFlow({ params: { environment: "test", id }, body: { reviewed } }, SLOW_CALL),
+    // What there is to review now: the check reads again what production has, also when no answer
+    // came. Not waited for: the outcome comes first.
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ["flows"] });
+      void queryClient.invalidateQueries({ queryKey: ["promotion-check", id] });
     },
   });
 
-  const all = [
-    testFlows,
-    productionFlows,
-    testEndpoints,
-    productionEndpoints,
-    mappings,
-    testPartners,
-    productionPartners,
-  ];
   const failed = all.find((result) => result.isError);
   // Without production, nothing can be compared or promoted: say why rather than fail.
   if (!hasProduction) {
@@ -334,7 +350,19 @@ export function PromotionPage() {
           ) : check.isError ? (
             <ProblemMessage error={check.error} message="promotion.checkError" />
           ) : check.data?.passed ? (
-            <p role="status">{t("promotion.checkPassed")}</p>
+            <div role="status">
+              <p>{t("promotion.checkPassed")}</p>
+              {check.data.warnings.length > 0 && (
+                <>
+                  <p>{t("promotion.checkWarnings")}</p>
+                  <ul lang="en">
+                    {check.data.warnings.map((warning) => (
+                      <li key={warning}>{warning}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
           ) : check.data !== undefined ? (
             <PromotionRefusal report={check.data} title="promotion.checkFailed" />
           ) : null}
@@ -349,11 +377,14 @@ export function PromotionPage() {
       )}
       {admin && (
         <BusyButton
-          busy={promote.isPending}
+          busy={promote.isPending || check.isFetching}
           disabled={check.data?.passed !== true || !compared}
           onClick={() => {
+            const reviewed = check.data?.digest;
             const question = flow.enabled ? "promotion.confirm" : "promotion.confirmDisabled";
-            if (globalThis.confirm(t(question, { name: flow.name }))) promote.mutate();
+            if (reviewed !== undefined && globalThis.confirm(t(question, { name: flow.name }))) {
+              promote.mutate(reviewed);
+            }
           }}
         >
           {t("flows.promote")}

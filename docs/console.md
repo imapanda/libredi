@@ -11,7 +11,7 @@ depend on its **role**.
 
 | Role | In the console |
 | --- | --- |
-| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms |
+| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms. Only an administrator reads the path of a web address in an endpoint's or an alert's settings (often its credential) and the addresses an alert's email goes to |
 | **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
 | **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 
@@ -191,7 +191,8 @@ Everyone sees it; a token sees only the messages of its environments (#122).
   (`PROCESSING_STOPPED`: the worker gave up after its retries) says so, and is sent back this way
   once the cause is fixed. Operators replay
   in test; in production, admins of production, with promoted versions only. Replaying a
-  delivered message delivers its file again, which the panel asks to confirm. The original keeps
+  delivered message, or one whose replay went through, delivers its file again, which the panel asks
+  to confirm and the api requires (`deliverAgain`). The original keeps
   its state and history, and the replay is in the audit log.
 
 Four tabs follow; the arrow keys, Home and End move between them.

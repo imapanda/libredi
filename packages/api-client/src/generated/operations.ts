@@ -49,7 +49,7 @@ export interface LibrediApi {
   /** Change a flow. */
   updateFlow(input: { params: { environment: string; id: string }; body: Schemas["FlowUpdate"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
   /** Promote a flow to production. */
-  promoteFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
+  promoteFlow(input: { params: { environment: string; id: string }; body: Schemas["PromotionRequest"] }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
   /** Check a promotion without promoting. */
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
@@ -83,7 +83,7 @@ export interface LibrediApi {
   /** Create a mapping. */
   createMapping(input: { body: Schemas["NewMapping"] }, options?: CallOptions): Promise<Schemas["Mapping"]>;
   /** List the versions of a mapping. */
-  listMappingVersions(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["MappingVersionList"]>;
+  listMappingVersions(input: { params: { id: string }; query?: { limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["MappingVersionList"]>;
   /** Add a version to a mapping. */
   createMappingVersion(input: { params: { id: string }; body: Schemas["NewMappingVersion"] }, options?: CallOptions): Promise<Schemas["MappingVersion"]>;
   /** Read a version of a mapping. */
