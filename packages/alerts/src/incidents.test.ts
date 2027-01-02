@@ -59,6 +59,11 @@ describe("which messages alert", () => {
     const [failed] = findIncidents([message()], settings, NOW);
     expect(undeliveredAcknowledgements([message()], settings)[0]?.id).not.toBe(failed?.id);
     expect(undeliveredAcknowledgements(given, { ...settings, failed: false })).toEqual([]);
+    // Of several that failed together, the first still open moves as they are sent again: one alert.
+    const at = (time: string) =>
+      undeliveredAcknowledgements([message({ since: new Date(time) })], settings)[0]?.id;
+    expect(at("2026-01-15T10:04:00Z")).toBe(at("2026-01-15T10:41:30Z"));
+    expect(at("2026-01-15T10:04:00Z")).not.toBe(at("2026-01-15T11:02:00Z"));
   });
 
   it("follows the settings: what is switched off never alerts", () => {

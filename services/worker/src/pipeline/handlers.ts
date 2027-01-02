@@ -1388,7 +1388,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           code: "CONTRL_NOT_UNDERSTOOD",
           message: `The CONTRL cannot be understood: ${
             unclear.length === 0
-              ? "a part of it names no interchange it answers (UCI)"
+              ? (reading.stopped?.message ?? "a part of it names no interchange it answers (UCI)")
               : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
           }. Nothing of it is applied. Ask the partner what its answer is.`,
         },

@@ -335,6 +335,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("what a partner answers, when it goes 
     expect(await pipeline.acknowledgements(id)).toEqual([]);
   });
 
+  it("applies nothing of a CONTRL of more answers than the engine reads, and says so", async () => {
+    const { id, reference } = await delivered();
+    const segments = Array.from(
+      { length: 100_000 },
+      (_, i) => `UCM+${i + 1}+DESADV:D:96A:UN:EAN007+7'`,
+    ).join("\n");
+    const read = await answer([{ to: reference, action: "7", segments }]);
+    expect(await pipeline.message(read)).toMatchObject({
+      state: "failed",
+      code: "CONTRL_NOT_UNDERSTOOD",
+      text: expect.stringContaining("more than 100000 UCI"),
+    });
+    // Its answer is still awaited, and its alert comes if none does.
+    expect((await pipeline.message(id)).state).toBe("delivered");
+    expect(await awaited(id)).toBe(true);
+  }, 30_000);
+
   it("fails at once for a character the database can hold in no text, and applies nothing", async () => {
     const { id, reference } = await delivered();
     const read = await answer([
@@ -498,10 +515,7 @@ describe.skipIf(TEST_DATABASE_URL === "")(
       },
       {
         level: "a message of another type than agreed",
-        change: (edi: string) =>
-          edi
-            .replace("ORDERS:D:96A:UN:LBR001", "ORDERS:D:01B:UN:LBR001")
-            .replace("IMD+F++", "IMD+F++"),
+        change: (edi: string) => edi.replace("ORDERS:D:96A:UN:LBR001", "ORDERS:D:01B:UN:LBR001"),
         code: "17",
       },
       {

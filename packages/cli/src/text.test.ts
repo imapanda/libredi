@@ -25,6 +25,7 @@ describe("the text of an issue", () => {
       warningCount: 0,
       valid: false,
       complete: true,
+      stopped: null,
       messageCount: 0,
       interchangeCount: 0,
       interchanges: [],
