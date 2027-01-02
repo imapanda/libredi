@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import type { EnvelopeSettings } from "@libredi/edifact";
+import { type EInvoiceFormat, EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import {
   type CsvFormat,
   type FixedWidthFormat,
@@ -33,7 +34,9 @@ import { missingIn, type Schema, type Shape, shapeOfMapping, shapeOfSchema } fro
 /** A flow file, or a file it names, that cannot be used: the message says which and why. */
 export class FlowError extends Error {}
 
-export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
+export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat | EInvoiceFormat;
+/** The formats that say where each value is in a file: an e-invoice format has no column to check. */
+type FileFormat = Exclude<ErpFormat, EInvoiceFormat>;
 
 /** The envelope of what an outbound flow writes, without what changes at each conversion. */
 export type FlowEnvelope = Omit<EnvelopeSettings, "reference" | "preparedAt">;
@@ -58,7 +61,7 @@ export interface Flow {
    */
   readonly mappings: readonly MappingDocument[];
   readonly format: ErpFormat;
-  /** The name of the file of a JSON or XML format, which the format does not give. */
+  /** The name of the file of a JSON, XML or e-invoice format, which the format does not give. */
   readonly outputName: string;
   /** The EDIFACT message: `ORDRSP`, `D`, `96A`, `UN`, and the association code of UNH. */
   readonly message: {
@@ -112,12 +115,17 @@ function loadFormat(config: unknown, file: string): ErpFormat {
         return loadJsonFormat(config);
       case "xml":
         return loadXmlFormat(config);
+      case "einvoice":
+        return loadEInvoiceFormat(config);
       default:
         throw new FlowError(
-          `${file} is not an ERP format: format must be csv, fixed-width, json or xml`,
+          `${file} is not an ERP format: format must be csv, fixed-width, json, xml or einvoice`,
         );
     }
   } catch (error) {
+    if (error instanceof EInvoiceFormatError) {
+      throw new FlowError(`${file} is not a valid e-invoice format: ${error.message}`);
+    }
     if (!(error instanceof LayoutError)) throw error;
     const [first] = error.problems;
     throw new FlowError(
@@ -178,7 +186,7 @@ function canonicalShape(documentType: string): Shape {
  * with one (`lines`, `rows`), and the same for the fields and records that describe a JSON or an
  * XML file. Without them, JSON and XML write whole documents and say nothing of their shape.
  */
-function formatProperties(format: ErpFormat): Set<string> | null {
+function formatProperties(format: FileFormat): Set<string> | null {
   const names = new Set<string>();
   const first = (path: string) => path.split(/[.[]/)[0] as string;
   if (!("files" in format)) {
@@ -220,6 +228,17 @@ function checkFormat(
   files: readonly string[],
   direction: "inbound" | "outbound",
 ): string[] {
+  if (format.format === "einvoice") {
+    const { documentType } = (mappings[0] as MappingDocument).flow.canonical;
+    if (documentType !== "invoice" || mappings.length > 1) {
+      throw new FlowError(
+        documentType === "invoice"
+          ? `${formatFile} writes the canonical invoice itself: a flow with an e-invoice format has no ERP mapping`
+          : `${formatFile} writes invoices, and ${files[0]} is about ${documentType}`,
+      );
+    }
+    return [];
+  }
   const properties = formatProperties(format);
   const next = direction === "inbound" ? mappings.length - 1 : 0;
   const erp = mappings.length > 1 ? (mappings[next] as MappingDocument) : undefined;
@@ -259,7 +278,7 @@ const SHOWN_NAMES = 12;
 
 /** A warning for each value of the format that `giver`, of that shape, does not have. */
 function missingValues(
-  format: ErpFormat,
+  format: FileFormat,
   formatFile: string,
   shape: Shape,
   giver: string,
@@ -324,7 +343,12 @@ export async function loadFlow(path: string): Promise<Flow> {
       `${mappingFile}: the message of a flow is an EDIFACT message with a version such as D.96A, not ${syntax} ${version}`,
     );
   }
-  const unreadable = direction === "outbound" ? whyNotReadable(format) : undefined;
+  const unreadable =
+    direction === "inbound"
+      ? undefined
+      : format.format === "einvoice"
+        ? "einvoice is written only"
+        : whyNotReadable(format);
   if (unreadable !== undefined) {
     throw new FlowError(`${flow.format}: an outbound flow reads ERP files, and ${unreadable}`);
   }
@@ -381,7 +405,8 @@ export async function loadFlow(path: string): Promise<Flow> {
     direction,
     mappings,
     format,
-    outputName: basename(flow.format).replace(/\.ya?ml$/, ""),
+    outputName:
+      format.format === "einvoice" ? "invoice.xml" : basename(flow.format).replace(/\.ya?ml$/, ""),
     message: {
       type,
       version: directory,

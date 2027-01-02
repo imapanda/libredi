@@ -333,6 +333,21 @@ received): the connectors hand the files of the folder over one after the other,
 2026-12-11. The next step is that intake (several files at a time, or the endpoints spread over
 several connectors), not the worker, the translator or PostgreSQL (26 % of a core on average).
 
+### Reception over SFTP
+
+Measured on 2027-01-02 with `LIBREDI_TEST_GATEWAY_LOAD=full scripts/test-sftp-intake.sh`: SFTPGo in
+one container with the limits of `compose.yaml` (1 CPU, 512 MiB), in front of the real hook and
+sweeper of the connectors, whose api is a stand-in that answers in 5 ms. The machine was shared and
+busy, so the times are an order of magnitude; the counts are checked by the test.
+
+| | Files | Taken |
+| --- | --- | --- |
+| 200 partners at once, 5 files each, while another sends 10,000, one call of the api in ten failing | 11,000 | All, once each: 9,700 to 9,900 by the hook as they came, the others by the sweeper, within 30 s |
+| After an outage in which a partner sent 10,000 files under one name and 200 others 3 each | 10,600 | All, in the order of each partner, in 40 s, with 4 calls of the api at once at most |
+
+The gateway took 309 MiB at most, and from 33 to 209 threads, one for each transfer that waits for
+the disk (`pids_limit` is 1024 for it).
+
 ### The database at a year of production (2027-01-01)
 
 What the api's queries read when the tables are large: 2.2 million messages received over a year, of
@@ -380,6 +395,38 @@ What changed:
   with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
   0.2 to 0.4 second at each run.
 
+**Retention** (migration 0041), on 473,000 messages of the same year, half of them past a
+retention of six months, invoices kept longer:
+
+| | Pages before | Pages after |
+| --- | --- | --- |
+| To find the next 1,000 messages to remove | 2,183,078 | 16,302 |
+| A job that removes them, with their 4,700 files | 2,611,901 | 446,887 |
+| The dry run, every hour | 4,377,916 | 166,699 |
+
+Before, each job found all that was past its retention, then took the first 1,000, so that a job cost
+more the larger the table; and it began at the oldest again, past the messages that stay. Now it
+reads in the order of reception, stops at 1,000, and the next one goes on from there. What is left is
+the removal itself: each archived file is looked for in the five places that may refer to it, twice
+(by the sweep, then by the foreign keys), at random places of large indexes.
+
+**Autovacuum** keeps up with its default settings, and no table has settings of its own:
+
+- After 230 jobs of a sweep (134,000 messages and 535,000 rows of the archive removed in 222 seconds,
+  10 KB of WAL for each message), 0 to 4 % of the rows of the large tables were dead. While a job ran,
+  the lists read the same number of pages as without it.
+- With statistics 35 days old, which the default thresholds allow on such a table, the counts of a
+  week, the newest messages, the alerts of a sweep and the day of a partner took the same plans and
+  read the same pages as with fresh ones.
+
+**Connections**: each costs PostgreSQL 3.4 MB once it has done the work of a worker or of the api (190
+connections, 5 rounds each). With the 150 MB that they share and what the system keeps for them, 100
+take 560 MB of the 1 GiB of the container, and 190 take 910 MB: the 200 that `compose.yaml` allows leave
+nothing for a sort or for the files in memory ([connections](operations.md#connections)).
+
+**Backup and restore**, on 332,000 messages (1.7 GB): a dump of 274 MB in 26 seconds
+([backup](backup.md#at-volume)).
+
 Still proportional to the table, and why:
 
 - A list of the `delivered` or `acknowledged` messages where there are none reads them all: these are
@@ -399,7 +446,8 @@ request, that a page reads a few pages of the tables.
 - A poller that hands several files over at once: the limit found on 2026-12-11.
 - Several translator replicas, and the translator alone on orders of a typical size (measured alone
   on 2026-12-12 on the fixture of 793 bytes only).
-- Reception over SFTP under load (the load here goes through a polled folder), and the outbound flows.
+- Reception over SFTP with the real api behind it (the load of the chain goes through a polled
+  folder), and the outbound flows.
 - `pg_stat_statements` (not loaded in the image of `infra/postgres`).
 - The cost for the hosted offer beyond CPU: storage, disk and network.
 - Orders of a typical size (about 10 KB, 100 lines): the fixture is 793 bytes, which sets the

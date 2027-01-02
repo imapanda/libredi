@@ -142,6 +142,28 @@ describe("a stored flow", () => {
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
   });
 
+  it("writes electronic invoices from the partner's mapping of an invoice, and nothing else", async () => {
+    const record = await example("invoic-to-einvoice", { destinationEndpoint: "platform-drop" });
+    expect(flowOfRecord(record, [])).toMatchObject({
+      direction: "inbound",
+      message: { type: "INVOIC" },
+      format: { format: "einvoice", syntax: "ubl", requirements: "france" },
+      endpoint: "platform-drop",
+    });
+    const orders = await example("orders-to-csv");
+    expect(refusal({ ...orders, settings: record.settings })).toContain(
+      "an e-invoice format writes the canonical invoice itself",
+    );
+    // What an ERP mapping gives is not the canonical invoice.
+    const supplier = await example("invoic-to-csv");
+    expect(supplier.mappings).toHaveLength(2);
+    expect(refusal({ ...supplier, settings: record.settings })).toContain("has one mapping");
+    const format = { ...(record.settings["format"] as object), syntax: "pdf" };
+    expect(refusal({ ...record, settings: { format } })).toContain(
+      "its ERP format (settings.format) is not valid: /syntax",
+    );
+  });
+
   it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
     const outbound = await example("csv-to-desadv");
     const asked = (record: FlowRecord, fileNames: string) => ({
@@ -271,7 +293,7 @@ describe("a stored flow", () => {
       /^Flow 7: its ERP format \(settings\.format\) is not valid: /,
     );
     expect(refusal({ ...record, settings: { format: { format: "pdf" } } })).toContain(
-      "must be csv, fixed-width, json or xml",
+      "must be csv, fixed-width, json, xml or einvoice",
     );
     expect(refusal({ ...record, destinationEndpoint: null })).toBe(
       "Flow 7: it has no destination endpoint to deliver to.",

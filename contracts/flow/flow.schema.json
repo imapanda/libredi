@@ -16,7 +16,7 @@
       "items": { "$ref": "#/$defs/path" }
     },
     "format": {
-      "description": "The ERP format file (contracts/erp-formats): CSV or fixed width both ways; JSON and XML both ways when the format describes the file with fields or records, written only otherwise.",
+      "description": "The ERP format file (contracts/erp-formats): CSV or fixed width both ways; JSON and XML both ways when the format describes the file with fields or records, written only otherwise; e-invoice written only.",
       "$ref": "#/$defs/path"
     },
     "message": {
