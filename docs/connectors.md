@@ -397,8 +397,8 @@ worker, before anything is sent: the message is `failed`, with a reason that say
 name breaks, never the name, and none of the files of an ERP set goes out. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
-Retries do not duplicate: the SFTP and FTP pushes and the drop
-folder find the same bytes already there (and a drop folder in the marker mode gets the
+Retries do not duplicate while the first copy is where it was put: the SFTP and FTP pushes and the
+drop folder find the same bytes already there (and a drop folder in the marker mode gets the
 marker a stopped try did not write); webhooks carry a key of the delivery as
 `Idempotency-Key`, and mails a Message-ID made of it. The key is the SHA-256 of the message
 id, the endpoint, the file name and the archive reference: the same on every retry of one
@@ -411,6 +411,19 @@ claim, every 200 ms up to every 5 s, while they keep the job's lease: the job is
 again, and its file not sent again, unless the replica stops or loses the lease meanwhile.
 A stopping replica leaves such a job to its lease rather than giving it back at once. The
 log line `job done but not completed` says which jobs wait.
+
+**A file can arrive twice after a crash**
+([#867](https://github.com/imapanda/libredi/issues/867)). When the connectors die between a delivery
+and its record, the file is sent again once they are back. If the receiver has taken the first copy
+meanwhile, nothing is there to show that it was sent, and it gets the same bytes again, **under the
+same name**. No transaction covers a partner's server and our database, so this cannot be ruled out,
+and nothing says so on the message yet. A receiver must be ready for it:
+
+- **A partner** knows an interchange by its sender and its reference (UNB 0020), the same in both.
+- **An ERP** that deletes the files it imports has to remember their names, or refuse an order number
+  that it has: unless the flow says otherwise (`fileNames`), the names that Libredi gives end with
+  the id of the message (`orders-<id>.csv`).
+- **A webhook** gets the same `Idempotency-Key`, and a mail the same Message-ID.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
 which suits EDI files: the subject is the endpoint's `subject`, or else the file name.

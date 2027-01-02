@@ -539,7 +539,8 @@ What a delivery sent twice does depends on the endpoint:
   imports the file once. Two files of one message have two keys.
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
-  name is refused (`CONFLICT`) rather than overwritten.
+  name is refused (`CONFLICT`) rather than overwritten. One that the receiver has taken away is
+  written again, under the same name ([who must be ready for it](connectors.md#files-out)).
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 

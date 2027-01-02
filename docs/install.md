@@ -334,7 +334,9 @@ docker compose up --detach --wait connectors && docker compose logs --tail 20 co
 
 The connectors write the ERP's files as your user, readable by its group (mode 640), in a folder
 that only you may open after the `umask` above: an ERP that reads it as another user needs access
-to both (`chmod 750 data/erp data/erp/in`, and that user in your group).
+to both (`chmod 750 data/erp data/erp/in`, and that user in your group). After a crash, a file can
+come again, the same under the same name: an ERP that deletes what it imports must not book it twice
+([why](connectors.md#files-out)).
 
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
 rules that hand every file uploaded under `in/`, or renamed into it, to the connectors, and then
