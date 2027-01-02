@@ -286,7 +286,24 @@ function checkValue(
 ): void {
   const { sink, locate, interchange } = context;
   const measure = measureOf(def, component, interchange);
+  const { separators } = interchange;
+  const mark = String.fromCharCode(separators.decimalMark);
+  if (measure === "ambiguous") {
+    sink.add(
+      {
+        ...where,
+        code: "AMBIGUOUS_NUMBER",
+        name: def.label,
+        expected: `"${mark}" before the decimals`,
+        found: shown(component.text()),
+        offset: component.start,
+      },
+      locate,
+    );
+    return;
+  }
   if (measure === null) {
+    const marks = decimalMarkIsFree(interchange) ? '"." or ","' : `"${mark}"`;
     sink.add(
       {
         ...where,
@@ -294,7 +311,7 @@ function checkValue(
         name: def.label,
         expected:
           def.type === "n"
-            ? `a number (digits, with "${String.fromCharCode(interchange.separators.decimalMark)}" as the decimal mark)`
+            ? `a number (digits, with ${marks} as the decimal mark)`
             : "letters only",
         found: shown(component.text()),
         offset: component.start,
@@ -361,13 +378,14 @@ function checkValue(
 
 /**
  * The length of a value in characters, or null when its type is wrong. A number is digits with
- * an optional minus sign in front and one decimal mark, and its length is that of the digits.
+ * an optional minus sign in front and one decimal mark, and its length is that of the digits;
+ * "ambiguous" is one that could be another number (see {@link isAmbiguousNumber}).
  */
 function measureOf(
   def: ElementDef,
   component: Component,
   interchange: MessageInterchange,
-): Measure | null {
+): Measure | null | "ambiguous" {
   const bytes = interchange.source;
   const { release, decimalMark } = interchange.separators;
   let length = 0;
@@ -382,12 +400,7 @@ function measureOf(
     }
   }
   if (!plain) {
-    const text = component.text();
-    let chars = 0;
-    for (const _char of text) {
-      chars++;
-    }
-    return typeCheck(def, text, decimalMark) ? { length: lengthOf(def, text, chars), text } : null;
+    return measureText(def, component.text(), interchange);
   }
   if (def.type === "an") {
     return { length: end - component.start, text: null };
@@ -400,7 +413,8 @@ function measureOf(
       } else if (byte === decimalMark && marks === 0) {
         marks++;
       } else if (!(byte === MINUS && i === component.start)) {
-        return null;
+        // Not the usual number: the other mark, maybe.
+        return measureText(def, component.text(), interchange);
       }
     } else if (!((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a))) {
       return null;
@@ -414,39 +428,60 @@ function measureOf(
 
 const LETTER = /^[\p{L}\p{M}]+$/u;
 
-/** The slow path of the type, for text that is not plain ASCII. */
-function typeCheck(def: ElementDef, text: string, decimalMark: number): boolean {
-  if (def.type === "an") {
-    return true;
+/** The slow path, for a value with a release character, outside ASCII, or with another mark. */
+function measureText(
+  def: ElementDef,
+  text: string,
+  interchange: MessageInterchange,
+): Measure | null | "ambiguous" {
+  if (def.type === "n") {
+    const length = numberLength(text, interchange);
+    return typeof length === "number" ? { length, text } : length;
   }
-  if (def.type === "a") {
-    return LETTER.test(text);
+  let length = 0;
+  for (const _char of text) {
+    length++;
   }
-  const mark = String.fromCharCode(decimalMark);
-  let marks = 0;
-  let digits = 0;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i] as string;
-    if (char >= "0" && char <= "9") {
-      digits++;
-    } else if (char === mark && marks === 0) {
-      marks++;
-    } else if (!(char === "-" && i === 0)) {
-      return false;
-    }
-  }
-  return digits > 0;
+  return def.type === "an" || LETTER.test(text) ? { length, text } : null;
 }
 
-function lengthOf(def: ElementDef, text: string, chars: number): number {
-  if (def.type !== "n") {
-    return chars;
+const NUMBER = /^-?([0-9]*)(?:([.,])([0-9]*))?$/;
+
+/** Whether a number may have a point or a comma, whatever the UNA string says or without one. */
+const decimalMarkIsFree = ({ separators, syntaxVersion }: MessageInterchange): boolean =>
+  !separators.declared || syntaxVersion === "4";
+
+/**
+ * Whether a number has a mark that could be that of the decimals or a separator of thousands: one
+ * that nobody declared, after one to three digits and before three. The syntax forbids to separate
+ * thousands, and senders do it; a quantity a thousand times too small is worse than a file refused.
+ */
+export function isAmbiguousNumber(text: string, interchange: MessageInterchange): boolean {
+  const [, whole = "", mark, decimals = ""] = NUMBER.exec(text) ?? [];
+  return (
+    mark !== undefined &&
+    mark.charCodeAt(0) !== interchange.separators.decimalMark &&
+    /^[1-9][0-9]{0,2}$/.test(whole) &&
+    decimals.length === 3
+  );
+}
+
+/**
+ * The digits of a number, null for text that is not one. The decimal mark is the one of the UNA
+ * string. Without a UNA string a number may have the point or the comma, and in syntax version 4 in
+ * any case, unless it is ambiguous.
+ */
+function numberLength(text: string, interchange: MessageInterchange): number | null | "ambiguous" {
+  const [, whole = "", mark, decimals = ""] = NUMBER.exec(text) ?? [];
+  const length = whole.length + decimals.length;
+  if (length === 0) {
+    return null;
   }
-  let digits = 0;
-  for (const char of text) {
-    if (char >= "0" && char <= "9") {
-      digits++;
-    }
+  if (mark === undefined || mark.charCodeAt(0) === interchange.separators.decimalMark) {
+    return length;
   }
-  return digits;
+  if (!decimalMarkIsFree(interchange)) {
+    return null;
+  }
+  return isAmbiguousNumber(text, interchange) ? "ambiguous" : length;
 }

@@ -42,7 +42,13 @@ type Pusher struct {
 	// AttemptTimeout bounds one attempt, connection included; ten minutes when zero.
 	AttemptTimeout time.Duration
 
-	mu sync.Mutex
+	// KeepOpen, when set, is how long the session of a delivery stays open for the next one: a backlog
+	// of thousands of files would else log in once for each, which takes longer than most files do and is
+	// what servers limit.
+	KeepOpen time.Duration
+
+	mu   sync.Mutex
+	idle []*pushSession // between two deliveries, the one used last at the end
 	// left are the temporary files of the tries that lost their connection: the next session removes
 	// them, or a server that goes down in the middle of each upload would fill with them for a day.
 	left []leftover
@@ -133,36 +139,41 @@ func (p *Pusher) Push(ctx context.Context, name string, ref archive.Ref) (Delive
 }
 
 func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (int64, bool, error) {
-	s, closeSession, err := open(ctx, p.Dial)
-	if err != nil {
+	s, size, same, err := p.look(ctx, target, ref)
+	if s == nil {
 		return 0, false, err
 	}
-	defer closeSession()
-	p.clear(s)
-
-	if size, same, err := delivered(s, target, ref); err != nil || same {
-		return size, same, err
+	well := false
+	defer func() { p.done(s, well) }() // not after a panic either
+	if err == nil && !same {
+		p.clear(s)
+		size, err = p.upload(ctx, s, target, ref)
 	}
+	well = err == nil
+	return size, same, err
+}
 
+// upload sends the file under a temporary name, and gives it its own once it is whole.
+func (p *Pusher) upload(ctx context.Context, s Session, target string, ref archive.Ref) (int64, error) {
 	src, err := p.Archive.Get(ctx, ref)
 	if errors.Is(err, archive.ErrUnavailable) {
-		return 0, false, err // the archive's disk or volume, which may come back: tried again
+		return 0, err // the archive's disk or volume, which may come back: tried again
 	}
 	if err != nil {
-		return 0, false, retry.Permanent(err)
+		return 0, retry.Permanent(err)
 	}
 	defer func() { _ = src.Close() }()
 	temp := path.Join(path.Dir(target), "."+path.Base(target)+"."+string(ref[:16])+"."+nonce()+".part")
-	w, err := s.Create(temp)
-	if err != nil {
-		return 0, false, fmt.Errorf("create %s: %w", temp, err)
-	}
 	renamed := false
 	defer func() {
-		if !renamed {
+		if !renamed { // and when the answer to its creation was lost: it may be there
 			p.leave(s, temp, 0)
 		}
 	}()
+	w, err := s.Create(temp)
+	if err != nil {
+		return 0, fmt.Errorf("create %s: %w", temp, err)
+	}
 	size, err := io.Copy(w, src)
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
@@ -171,16 +182,16 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 		err = retry.Permanent(err) // reading it again would not change it
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("write %s: %w", temp, err)
+		return 0, fmt.Errorf("write %s: %w", temp, err)
 	}
 	if err := s.Rename(temp, target); err != nil {
 		// The rename may have happened with its reply lost, or another replica delivered
 		// the same bytes first: check before retrying. The deferred Remove clears the
 		// temporary file if it is still there.
 		if _, same, checkErr := delivered(s, target, ref); checkErr == nil && same {
-			return size, false, nil
+			return size, nil
 		}
-		return 0, false, fmt.Errorf("rename %s: %w", temp, err)
+		return 0, fmt.Errorf("rename %s: %w", temp, err)
 	}
 	renamed = true
 	// Delivered. The partner may already have taken the file, so "not found" is fine; a
@@ -189,11 +200,11 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return size, false, nil // delivered; only the confirmation failed
+		return size, nil // delivered; only the confirmation failed
 	case e.Size != size:
-		return size, false, retry.Permanent(fmt.Errorf("confirm %s: remote size %d, sent %d", target, e.Size, size))
+		return size, retry.Permanent(fmt.Errorf("confirm %s: remote size %d, sent %d", target, e.Size, size))
 	}
-	return size, false, nil
+	return size, nil
 }
 
 // delivered reports whether target exists with the content ref, and fails with a

@@ -26,6 +26,7 @@ type Handler = (job: Job, client: SqlClient, delivery: Delivery) => Promise<void
 const COUNTED: Partial<Record<Outcome["result"], string>> = {
   done: "succeeded",
   retry: "retried",
+  deferred: "deferred",
   dead: "dead_lettered",
 };
 
