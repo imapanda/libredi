@@ -849,6 +849,29 @@ describe("an interchange received again (#556)", () => {
     expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
   });
 
+  it("is processed again after a file valid by the partner's rules and not read, which claimed nothing (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const hiding = {
+      ...(await ordersFlow()),
+      overrides: [{ directory, severity: { TOO_MANY_REPETITIONS: "off" as const } }],
+    };
+    const original = await text();
+    const twice = original
+      .replace(/(BGM\+[^']*'\s*)/, "$1$1")
+      .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`);
+    const refused = await receiveBytes(bytes(twice));
+    await work(undefined, new MemoryFlows([hiding]), true);
+    expect(store.transitions.get(refused)?.map((t) => [t.to, t.error?.code])).toEqual([
+      ["parsed", undefined],
+      ["failed", "MESSAGE_NOT_READ"],
+    ]);
+    expect(store.interchanges.size).toBe(0);
+    // The partner sends it again under the same reference, as the directory allows it.
+    const corrected = await receiveBytes(bytes(original));
+    await work(undefined, new MemoryFlows([hiding]), true);
+    expect(states(corrected)).toEqual(["parsed", "validated", "mapped"]);
+  });
+
   it("is processed again after a file refused for its parties, which claimed nothing", async () => {
     flow = {
       ...(await ordersFlow()),
