@@ -345,6 +345,7 @@ export const NewEndpoint = z.strictObject({
 export const EndpointUpdate = z.strictObject({
   expectedUpdatedAt: ExpectedUpdatedAt,
   name: Name.optional(),
+  partnerId: z.string().nullable().optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
 });

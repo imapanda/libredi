@@ -1306,9 +1306,12 @@ type EndpointUpdate struct {
 
 	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
 	// and nothing is changed. Without it, the change is made to whatever is there.
-	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
-	Name              *string                 `json:"name,omitempty"`
-	Settings          *map[string]interface{} `json:"settings,omitempty"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	Name              *string    `json:"name,omitempty"`
+
+	// PartnerId Whose files come through the endpoint; null for the ERP's.
+	PartnerId *string                 `json:"partnerId,omitempty"`
+	Settings  *map[string]interface{} `json:"settings,omitempty"`
 }
 
 // Environment defines model for Environment.
@@ -1969,8 +1972,9 @@ type PromotionReport struct {
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
 
-	// Warnings What does not stop the promotion, and keeps the files of the flow out of production until
-	// it changes: its partner, or the endpoint its files come through, is turned off there.
+	// Warnings What does not stop the promotion, and a person should know before it: the partner, or the
+	// endpoint the files come through, is turned off in production; the partner has identifiers
+	// in test that it lacks there; an older flow of the same message goes on there.
 	Warnings []string `json:"warnings"`
 }
 

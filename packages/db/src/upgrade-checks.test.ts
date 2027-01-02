@@ -248,3 +248,39 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
     expect(sorted(await check())).toEqual(sorted(EXPECTED));
   });
 });
+
+describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of the sources", () => {
+  it("lists the endpoints that several enabled outbound flows take the files of (#679)", async () => {
+    const database = await freshDatabase();
+    const pool = new pg.Pool({ connectionString: database.url, max: 1 });
+    try {
+      await migrate({ connection: database.url });
+      await pool.query(`
+        INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
+        INSERT INTO api.partners (environment_id, name)
+          SELECT id, name FROM api.environments, unnest(ARRAY['A', 'B', 'C']) AS name;
+        INSERT INTO api.endpoints (environment_id, name, kind)
+          SELECT id, name, 'local-folder' FROM api.environments, unnest(ARRAY['shared', 'alone']) AS name;
+        INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+            message_version, source_endpoint_id, enabled)
+          SELECT p.environment_id, p.id, 'To ' || p.name, f.direction, f.type, 'D96A', n.id, f.enabled
+            FROM (VALUES ('A', 'outbound', 'DESADV', 'shared', true),
+              ('B', 'outbound', 'DESADV', 'shared', true), ('C', 'outbound', 'DESADV', 'shared', false),
+              ('C', 'outbound', 'INVOIC', 'alone', true), ('A', 'inbound', 'ORDERS', 'alone', true),
+              ('B', 'inbound', 'ORDERS', 'alone', true)) AS f (partner, direction, type, source, enabled)
+            JOIN api.partners p ON p.name = f.partner JOIN api.endpoints n ON n.name = f.source
+            ORDER BY p.name`);
+      const query = await readFile(
+        fileURLToPath(
+          new URL("../../../scripts/upgrade-checks/shared-sources.sql", import.meta.url),
+        ),
+        "utf8",
+      );
+      const { rows } = await pool.query({ text: query, rowMode: "array" });
+      expect(rows).toEqual([["test", "shared", "To A (A)", "To B (B)"]]);
+    } finally {
+      await pool.end();
+      await database.drop();
+    }
+  });
+});

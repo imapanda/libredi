@@ -584,7 +584,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Change an endpoint",
-        "description": "The settings are checked as for a new endpoint: a secret is named by reference, never\ngiven (400).\n",
+        "description": "The settings are checked as for a new endpoint: a secret is named by reference, never\ngiven (400). The partner can be set, or corrected, until a file came through the endpoint\n(409 after it, or when a flow of another partner uses it).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.update",
         "parameters": [
@@ -1503,7 +1503,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Change a flow",
-        "description": "Refused in production (409): change the test flow, then promote it.\n",
+        "description": "In production, `enabled` only: it stops a flow at once, or starts it again. Anything else is\nrefused there (409): change the test flow, then promote it.\n\nAn outbound flow takes the files of its source endpoint alone (409, `SOURCE_TAKEN`): a file of\nthe ERP does not say which flow it is for.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "flow.update",
         "parameters": [
@@ -3188,6 +3188,13 @@ export const openapi: { readonly [key: string]: unknown } = {
             "minLength": 1,
             "maxLength": 200
           },
+          "partnerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose files come through the endpoint; null for the ERP's.\n"
+          },
           "settings": {
             "type": "object"
           },
@@ -3826,7 +3833,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "warnings": {
             "type": "array",
-            "description": "What does not stop the promotion, and keeps the files of the flow out of production until\nit changes: its partner, or the endpoint its files come through, is turned off there.\n",
+            "description": "What does not stop the promotion, and a person should know before it: the partner, or the\nendpoint the files come through, is turned off in production; the partner has identifiers\nin test that it lacks there; an older flow of the same message goes on there.\n",
             "items": {
               "type": "string"
             }

@@ -381,7 +381,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       createMappingVersion: () => ({ parameters: { id: mapping }, body: { document: MAPPING } }),
       getMappingVersion: () => ({ parameters: { id: mapping, version: "1" } }),
       listFlows: () => ({ parameters: { environment } }),
-      createFlow: () => ({
+      createFlow: async () => ({
         parameters: { environment },
         body: {
           partnerId: partner,
@@ -391,7 +391,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           messageType: "DESADV",
           messageVersion: unique("V"),
           associationCode: "EAN008",
-          sourceEndpointId: endpoint,
+          // An outbound flow has its source endpoint alone.
+          sourceEndpointId: await create(`${t}/endpoints`, {
+            name: unique("erp"),
+            kind: "local-folder",
+          }),
           destinationEndpointId: endpoint,
           validation: "strict",
           acknowledgement: "none",

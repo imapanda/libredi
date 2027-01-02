@@ -273,6 +273,16 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     );
   }
 
+  /** No index finds it: read once in a while, to correct the partner of an endpoint. */
+  async endpointUsed(id: string): Promise<boolean> {
+    if (!isRowId(id)) return false;
+    const { rows } = await this.#pool.query<{ used: boolean }>(
+      "SELECT EXISTS (SELECT FROM api.messages WHERE endpoint_id = $1::bigint) AS used",
+      [id],
+    );
+    return rows[0]?.used ?? false;
+  }
+
   /** One row by the primary key or by the name, which is unique in an environment. */
   async findEndpoint(environment: string, idOrName: string) {
     return (

@@ -36,6 +36,8 @@ export interface ConfigurationRepository {
   findEndpoint(environment: string, idOrName: string): Promise<Endpoint | undefined>;
   /** Inside a transaction: another change of the endpoint waits until it ends (#699). */
   lockEndpoint(id: string): Promise<void>;
+  /** Whether a file came through an endpoint, or left by it. */
+  endpointUsed(id: string): Promise<boolean>;
   saveEndpoint(endpoint: Endpoint): Promise<void>;
 
   /** Every mapping, each with its newest version's number: no version is read for it (#581). */
@@ -121,6 +123,11 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   }
   /** Nothing to take, as for the mappings. */
   async lockEndpoint(_id: string): Promise<void> {}
+  /** The messages are kept elsewhere: a test says which endpoints were used. */
+  readonly usedEndpoints = new Set<string>();
+  async endpointUsed(id: string): Promise<boolean> {
+    return this.usedEndpoints.has(id);
+  }
   async saveEndpoint(endpoint: Endpoint) {
     this.#endpoints.set(endpoint.id, endpoint);
   }

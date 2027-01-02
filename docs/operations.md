@@ -280,8 +280,9 @@ A promotion says what is turned off in production (`warnings` of its report), an
 there a partner that is turned off in test.
 
 What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
-disable its flows (`enabled: false`, each message then fails with the reason until it is replayed)
-or remove its outbound endpoints from the connectors
+disable its flows (`PATCH /api/environments/<env>/flows/<id>` with `{"enabled": false}`, in
+production too: each message then fails with the reason until it is replayed) or remove its outbound
+endpoints from the connectors
 ([a compromised partner account](security-operations.md#a-compromised-partner-account)).
 
 ## Health of the services and their logs

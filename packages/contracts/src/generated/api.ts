@@ -558,6 +558,11 @@ export interface EndpointUpdate {
    */
   expectedUpdatedAt?: string;
   name?: string;
+  /**
+   * Whose files come through the endpoint; null for the ERP's.
+   *
+   */
+  partnerId?: string | null;
   settings?: {
     [k: string]: unknown;
   };
@@ -840,8 +845,9 @@ export interface PromotionReport {
    */
   problems: string[];
   /**
-   * What does not stop the promotion, and keeps the files of the flow out of production until
-   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
    *
    */
   warnings: string[];
@@ -1878,8 +1884,9 @@ export interface PromotionReport1 {
    */
   problems: string[];
   /**
-   * What does not stop the promotion, and keeps the files of the flow out of production until
-   * it changes: its partner, or the endpoint its files come through, is turned off there.
+   * What does not stop the promotion, and a person should know before it: the partner, or the
+   * endpoint the files come through, is turned off in production; the partner has identifiers
+   * in test that it lacks there; an older flow of the same message goes on there.
    *
    */
   warnings: string[];
