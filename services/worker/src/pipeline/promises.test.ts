@@ -138,7 +138,7 @@ describe("the pipeline, in memory", () => {
     expect((await deliveries()).map((job) => job.messageId)).toEqual([corrected]);
   });
 
-  it("stores the file of a job again when the archive lost it before the job ended", async () => {
+  it("sends nothing of a job whose file left the archive before it ended, and stores it at the next attempt", async () => {
     await receive(await order());
     expect(await work(2)).toEqual(["done", "done"]); // parsed, mapped
     // The retention sweep removes a file that no message refers to yet (packages/db, 0021).
@@ -152,7 +152,13 @@ describe("the pipeline, in memory", () => {
         return sha256;
       },
     };
-    expect(await work(1, sweeping)).toEqual(["done"]); // rendered
+    const before = structuredClone([...store.messages]);
+    expect(await work(1, sweeping)).toEqual(["retry"]); // rendered, and its file gone
+    expect(await deliveries()).toEqual([]);
+    // The transaction of the job takes back what it recorded, which the store in memory does not.
+    for (const [id, message] of before) store.messages.set(id, message);
+    await db.query(`UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = clock_timestamp()`);
+    expect(await work(20, sweeping)).toEqual(["done"]);
     const [delivery] = await deliveries();
     const csv = await archive.get(delivery?.payload["archiveSha256"] as string);
     expect(Buffer.from(csv)).toEqual(
