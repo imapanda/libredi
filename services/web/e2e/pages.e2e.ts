@@ -53,7 +53,20 @@ for (const language of ["en", "fr"] as const) {
         },
         [language, theme] as const,
       );
-      for (const { path, heading, form } of PAGES) {
+      // The two pages whose address is an id: of a message that was delivered, and of a flow.
+      await page.goto("/messages");
+      const delivered = page.getByRole("row").filter({ hasText: t["state.delivered"] });
+      const message = await delivered.getByRole("link").first().getAttribute("href");
+      const file = await delivered.getByRole("link").first().textContent();
+      await page.goto("/flows");
+      const flow = page.getByRole("row").filter({ has: page.locator('a[href$="/promotion"]') });
+      const promotion = await flow.locator('a[href$="/promotion"]').first().getAttribute("href");
+      const name = await flow.getByRole("rowheader").first().textContent();
+      const byId: typeof PAGES = [
+        { path: message ?? "", heading: () => file ?? "" },
+        { path: promotion ?? "", heading: () => name ?? "" },
+      ];
+      for (const { path, heading, form } of [...PAGES, ...byId]) {
         const what = `${path} (${language}, ${theme})`;
         await page.goto(path);
         await expect(page.getByRole("heading", { level: 1, name: heading(t) })).toBeVisible();

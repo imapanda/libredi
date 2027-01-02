@@ -151,14 +151,15 @@ Everyone sees it.
   - **Choice**: the versions each message's flow runs now (the default), or one mapping version
     for all; and a reason. When a delivered message is
     selected, a box confirms that its files will be delivered again.
-  - **Confirmation**: *Review the replay* sends nothing. It shows where and how many, with the
-    mapping and version; only *Replay now* sends.
+  - **Confirmation**: *Review the replay* sends nothing. It shows where, how many and which files,
+    with the mapping and version; only *Replay now* sends. Another list, or another filter, closes
+    it.
   - **Outcome**: each message is replayed as a new message linked to its original, or refused
     with the reason of the api (a message that moved on meanwhile, a draft in production). The
     others go on. The page lists each outcome, with a link to each new message.
   - **Retries**: the action has its own key, so sending it again gives back the replays it made
     instead of making new ones. When no answer comes, the page says that the outcome is not
-    known: the same order, sent again, keeps its key.
+    known: the same order, sent again, keeps its key, also after a look at other pages.
   - **Audit log**: each replay, and the action with its messages and replays
     (*Messages replayed together*).
   - **Api**: `POST /environments/{environment}/messages/replays`, 30 actions a minute per token
@@ -332,7 +333,9 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
    *Check again* after a fix.
 3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions
-   are frozen. If a check fails, the promotion is refused and nothing changes: the page says which
+   are frozen. A flow that is disabled in test is disabled in production too, which the page says
+   before and after. When no answer comes, the comparison is read again: it says what production
+   has. If a check fails, the promotion is refused and nothing changes: the page says which
    fixture fails or which field to review.
 
 ## Mappings

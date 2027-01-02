@@ -248,7 +248,9 @@ export function flowSettings(
               ...(draft.lineBreak === "" ? {} : { lineBreak: draft.lineBreak }),
             },
           }
-        : {}),
+        : draft.direction === "inbound" && oldEnvelope !== undefined
+          ? { envelope: oldEnvelope }
+          : {}),
       ...(contrl
         ? {
             acknowledgements: {
@@ -256,7 +258,10 @@ export function flowSettings(
               endpoint: draft.acknowledgementEndpoint,
             },
           }
-        : {}),
+        : // Read by nothing then, and there for the day the CONTRLs are turned on again.
+          oldAcknowledgements === undefined
+          ? {}
+          : { acknowledgements: oldAcknowledgements }),
     } as Settings,
   };
 }

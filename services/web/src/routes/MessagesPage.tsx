@@ -317,9 +317,10 @@ export function MessagesPage() {
             </BusyButton>
           )}
           {replays && replayable.length > 0 && (
-            // A panel per environment: what was reviewed in one is never sent to another.
+            // A panel per list: what was reviewed in one is never sent from another, where its
+            // messages are not shown.
             <BulkReplayPanel
-              key={filters.environment}
+              key={JSON.stringify(filters)}
               environment={filters.environment}
               selected={selected}
               capped={capped}

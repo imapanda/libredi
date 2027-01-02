@@ -15,6 +15,7 @@ export const bulkFr: BulkMessages = {
   "bulk.clear": "Vider la sélection",
   "bulk.confirmTitle": "Confirmer le rejeu en {environment}",
   "bulk.confirmCount": "Messages à rejouer : {count}.",
+  "bulk.confirmNames": "Les fichiers",
   "bulk.confirmText":
     "Avec la version {version} du mapping « {mapping} ». Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
   "bulk.confirmFlow":

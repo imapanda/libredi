@@ -205,6 +205,11 @@ fieldset > button {
   justify-self: start;
 }
 
+/* The action of a page does not touch the list under it, nor another action. */
+section > button {
+  margin-block: var(--space-2);
+}
+
 button.secondary {
   background: var(--color-bg);
   color: var(--color-accent);
@@ -317,6 +322,8 @@ h2:focus-visible {
 .field {
   display: grid;
   gap: var(--space-1);
+  /* A long choice, such as the name of a token, does not go over its neighbour. */
+  min-width: 0;
 }
 
 fieldset {
@@ -522,6 +529,7 @@ td.count {
 }
 
 /* The review before a promotion: a long value wraps, so that both sides are on the screen. */
+.facts code,
 .compare code {
   overflow-wrap: anywhere;
   white-space: pre-wrap;

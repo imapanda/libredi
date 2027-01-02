@@ -1,12 +1,12 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { isPartlyReceived } from "../features/errors/plain.ts";
 import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
-import { randomId } from "../random-id.ts";
+import { keyOf, settled } from "../replay-keys.ts";
 import { isUnknownOutcome } from "../retry.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
@@ -58,29 +58,24 @@ export function ReplayPanel({ message }: { message: Message }) {
   const [version, setVersion] = useState("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  // One key per replay asked: a second click, or the same order after a lost answer, returns the
-  // same replay instead of a second one; another version is another replay (#686).
-  const keys = useRef(new Map<string, string>());
-  const keyOf = (order: string) => {
-    const key = keys.current.get(order) ?? `replay-${randomId()}`;
-    keys.current.set(order, key);
-    return key;
-  };
+  // A second click, or the same order after a lost answer, returns the same replay instead of a
+  // second one; another version is another replay (#686).
+  const order = JSON.stringify([message.id, mode === "flow" ? null : [mappingId, Number(version)]]);
   const replay = useMutation({
     mutationFn: () =>
       api.replayMessage({
         params: { environment: message.environment, id: message.id },
-        headers: {
-          "Idempotency-Key": keyOf(mode === "flow" ? "flow" : `${mappingId}@${Number(version)}`),
-        },
+        headers: { "Idempotency-Key": keyOf(order) },
         body: {
           // Without versions, the api runs those of the message's flow.
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
         },
       }),
-    // The list, and the history of this message, which names its replays.
-    onSuccess: () =>
+    onSuccess: () => settled(order),
+    // The list, and the history of this message, which names its replays: also when no answer came,
+    // as the history then says whether it was replayed.
+    onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: ["messages"] }),
         queryClient.invalidateQueries({ queryKey: ["message-history", message.id] }),

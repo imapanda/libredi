@@ -15,6 +15,7 @@ import {
   type PartChange,
   sameMessage,
 } from "../promotion.ts";
+import { isUnknownOutcome } from "../retry.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { SLOW_CALL } from "../slow-calls.ts";
 
@@ -105,7 +106,8 @@ export function PromotionPage() {
   const compared = versions.every((result) => result.isSuccess);
   const promote = useMutation({
     mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
+    // Also when no answer came: the comparison then says whether production has it.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
   });
 
   const all = [
@@ -179,6 +181,7 @@ export function PromotionPage() {
             ? t("promotion.noChange")
             : t("promotion.changes", { count: changes })}
       </p>
+      {!flow.enabled && <p className="hint">{t("promotion.disabled")}</p>}
       {partnerCopied && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
       )}
@@ -193,7 +196,7 @@ export function PromotionPage() {
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {rows.slice(0, MOST_PARTS).map((row) => (
             <tr
               key={`${row.field}-${row.path ?? ""}`}
               className={row.changed ? "changed" : undefined}
@@ -221,6 +224,9 @@ export function PromotionPage() {
           ))}
         </tbody>
       </table>
+      {rows.length > MOST_PARTS && (
+        <p>{t("promotion.partsMore", { shown: MOST_PARTS, count: rows.length })}</p>
+      )}
       <h2>{t("promotion.fieldsTitle")}</h2>
       {steps.map(({ step, before }) => {
         const name =
@@ -341,7 +347,8 @@ export function PromotionPage() {
           busy={promote.isPending}
           disabled={check.data?.passed !== true || !compared}
           onClick={() => {
-            if (globalThis.confirm(t("promotion.confirm", { name: flow.name }))) promote.mutate();
+            const question = flow.enabled ? "promotion.confirm" : "promotion.confirmDisabled";
+            if (globalThis.confirm(t(question, { name: flow.name }))) promote.mutate();
           }}
         >
           {t("flows.promote")}
@@ -349,10 +356,17 @@ export function PromotionPage() {
       )}
       <div aria-live="polite">
         {promote.isPending && <p role="status">{t("promotion.promoting")}</p>}
-        {promote.isSuccess && <p role="status">{t("flows.promoted")}</p>}
+        {promote.isSuccess && (
+          <p role="status">
+            {t(promote.data.flow.enabled ? "flows.promoted" : "flows.promotedDisabled")}
+          </p>
+        )}
         {refused !== undefined && <PromotionRefusal report={refused} />}
         {promote.isError && refused === undefined && (
-          <ProblemMessage error={promote.error} message="flows.promoteError" />
+          <ProblemMessage
+            error={promote.error}
+            message={isUnknownOutcome(promote.error) ? "promotion.unknown" : "flows.promoteError"}
+          />
         )}
       </div>
     </section>

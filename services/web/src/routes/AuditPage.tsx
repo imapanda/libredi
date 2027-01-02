@@ -218,7 +218,7 @@ export function AuditPage() {
                   </td>
                   <td>{t(`audit.outcome.${entry.outcome}`)}</td>
                   <td>
-                    <ul className="plain">
+                    <ul className="plain facts">
                       {detailLines(entry.details).map((line) => (
                         <li key={line}>
                           <code>{line}</code>

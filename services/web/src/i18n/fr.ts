@@ -211,6 +211,8 @@ export const fr: Messages = {
   "flows.promote": "Promouvoir en production",
   "flows.promoteLabel": "Promouvoir le flux «\u00A0{name}\u00A0» en production",
   "flows.promoted": "Promu\u00A0: la production utilise maintenant ce flux.",
+  "flows.promotedDisabled":
+    "Promu, désactivé\u00A0: la production ne prend aucun fichier de ce message tant qu’il n’est pas activé en test, puis promu à nouveau.",
   "flows.promoteError": "Le flux n’a pas pu être promu.",
   "flows.refused": "Promotion refusée, rien n’a été modifié\u00A0:",
   "flows.fixtureFailed":
@@ -303,6 +305,12 @@ export const fr: Messages = {
     "La promotion exécute d’abord les jeux d’essai de chaque mapping\u00A0: elle est refusée, sans rien modifier, si l’un échoue ou si un champ est de faible confiance.",
   "promotion.confirm":
     "Promouvoir «\u00A0{name}\u00A0» en production\u00A0? Ses versions de mapping sont alors figées.",
+  "promotion.confirmDisabled":
+    "«\u00A0{name}\u00A0» est désactivé en test\u00A0: promu, il l’est aussi en production, où les fichiers de ce message échouent alors. Le promouvoir quand même\u00A0?",
+  "promotion.disabled":
+    "Ce flux est désactivé en test, et le serait aussi en production\u00A0: activez-le d’abord, sauf si la production ne doit plus prendre ce message.",
+  "promotion.unknown":
+    "Le résultat de la promotion n’est pas connu\u00A0: aucune réponse n’est arrivée à temps. La comparaison ci-dessus est relue\u00A0: elle dit si la production a ce flux.",
   "promotion.field.name": "Nom",
   "promotion.field.source": "Point d’échange source",
   "promotion.field.destination": "Point d’échange de destination",

@@ -2,6 +2,15 @@ import { type ReactNode, useEffect, useRef } from "react";
 import type { MessageKey } from "./i18n/en.ts";
 import { useI18n } from "./i18n/i18n.tsx";
 
+/** On the document once someone used it: a click or a key. */
+export const USED = "data-used";
+for (const event of ["pointerdown", "keydown"]) {
+  globalThis.addEventListener(event, () => document.documentElement.setAttribute(USED, ""), {
+    capture: true,
+    passive: true,
+  });
+}
+
 /**
  * The h1 of a page. It names the page in document.title, and takes the focus when the page
  * appears, so that a screen reader announces where a navigation led. Not when the browser has just
@@ -15,7 +24,7 @@ export function PageHeading({ title, children }: { title: MessageKey; children?:
     document.title = t("app.pageTitle", { page: text });
   }, [t, text]);
   useEffect(() => {
-    if (navigator.userActivation?.hasBeenActive === false) return;
+    if (!document.documentElement.hasAttribute(USED)) return;
     heading.current?.focus();
   }, []);
   return (

@@ -207,6 +207,8 @@ export const en = {
   "flows.promote": "Promote to production",
   "flows.promoteLabel": "Promote the flow “{name}” to production",
   "flows.promoted": "Promoted: production now uses this flow.",
+  "flows.promotedDisabled":
+    "Promoted, disabled: production takes no file of this message until it is enabled in test and promoted again.",
   "flows.promoteError": "The flow could not be promoted.",
   "flows.refused": "Promotion refused, nothing was changed:",
   "flows.fixtureFailed": "Mapping “{mapping}”: the fixture “{fixture}” fails.",
@@ -295,6 +297,12 @@ export const en = {
   "promotion.gateHint":
     "The promotion runs the fixtures of every mapping first: it is refused, and nothing changes, if one fails or a field has low confidence.",
   "promotion.confirm": "Promote “{name}” to production? Its mapping versions are then frozen.",
+  "promotion.confirmDisabled":
+    "“{name}” is disabled in test: promoted, it is disabled in production too, where the files of this message then fail. Promote it all the same?",
+  "promotion.disabled":
+    "This flow is disabled in test, and so would it be in production: enable it first, unless production must stop taking this message.",
+  "promotion.unknown":
+    "The outcome of the promotion is not known: no answer came in time. The comparison above is read again: it says whether production has this flow.",
   "promotion.field.name": "Name",
   "promotion.field.source": "Source endpoint",
   "promotion.field.destination": "Destination endpoint",
