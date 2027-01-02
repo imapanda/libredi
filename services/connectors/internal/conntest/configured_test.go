@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +43,7 @@ func (relaySession) Auth(string) (sasl.Server, error) {
 		if user == "edi" && pass == password {
 			return nil
 		}
-		return errors.New("denied")
+		return &smtp.SMTPError{Code: 535, EnhancedCode: smtp.EnhancedCode{5, 7, 8}, Message: "denied"} // as a relay does (RFC 4954)
 	}), nil
 }
 func (s relaySession) Mail(string, *smtp.MailOptions) error {

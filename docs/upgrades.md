@@ -138,6 +138,19 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Lenient validation** (#704) is refused by the api, but from a flow that has it already, and
+  gone from the console: it never changed anything. What a partner may bend is said rule by rule,
+  in the `overrides` of its flow, which the worker now applies (#711, [the partner's
+  rules](../contracts/flow/README.md#the-partners-rules)).
+- **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
+  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
+  the settings of its flows before you upgrade
+  ([flow](../contracts/flow/README.md#in-the-database)).
+- **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
+  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  upgrade were not recorded, so a copy of one is still processed. A partner that starts its
+  references again had its new orders processed until now: they become duplicates. Ask it for
+  references of its own for each interchange, and for those orders again under new ones.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or

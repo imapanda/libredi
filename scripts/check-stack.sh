@@ -191,7 +191,7 @@ if [ -n "$database" ]; then
   # its retry is not counted), and dead letters, which wait for a person.
   section "Queues"
   if queues=$(psql <<'SQL'
-SELECT format('SELECT %L, count(*), count(*) FILTER (WHERE vt <= clock_timestamp()), coalesce(extract(epoch FROM clock_timestamp() - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::bigint FROM pgmq.%I', queue_name, 'q_' || queue_name) FROM pgmq.meta ORDER BY queue_name \gexec
+SELECT format('SELECT %L, count(*), count(*) FILTER (WHERE vt <= clock_timestamp()), coalesce(extract(epoch FROM clock_timestamp() - min(vt) FILTER (WHERE vt <= clock_timestamp())), 0)::bigint FROM pgmq.%I', queue_name, 'q_' || queue_name) FROM pgmq.meta ORDER BY queue_name \gexec
 SQL
   ); then
     stuck=0
