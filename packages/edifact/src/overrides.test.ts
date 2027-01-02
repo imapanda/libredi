@@ -7,6 +7,7 @@ import {
   buildInterchange,
   DocumentError,
   ISSUE_CATALOGUE,
+  ISSUE_CODES,
   type OverridesView,
   parseMessages,
   type RegistryView,
@@ -16,6 +17,7 @@ import {
   severityRules,
   validate,
 } from "./index.ts";
+import { severityMayChange } from "./issues.ts";
 import { type ExpectedInvalid, expectedOf, readSample, samples } from "./testing/corpus.ts";
 import { corpusRegistries } from "./testing/corpus-registry.ts";
 import { bytesOf, textOf } from "./testing/helpers.ts";
@@ -547,11 +549,7 @@ describe("the files of contracts/overrides", () => {
     const schema = read("overrides/overrides.schema.json") as {
       properties: { severity: { propertyNames: { enum: string[] } } };
     };
-    const allowed = Object.entries(ISSUE_CATALOGUE)
-      .filter(([, info]) => info.layer !== "tokenizer")
-      .map(([code]) => code)
-      .filter((code) => code !== "MISSING_ENVELOPE_SEGMENT" && code !== "UNEXPECTED_SEGMENT")
-      .sort();
+    const allowed = ISSUE_CODES.filter(severityMayChange).sort();
     expect(schema.properties.severity.propertyNames.enum).toEqual(allowed);
     // The engine agrees with the schema about which ones count.
     const all = Object.fromEntries(

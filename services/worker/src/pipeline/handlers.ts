@@ -267,8 +267,9 @@ const UNANSWERED: ReadonlySet<string> = new Set([
 export const MOST_SENDERS_PER_FILE = 50;
 
 /**
- * The reference of a message (UNH 0062) as its document records it: an..14. The validation takes a
- * longer one, which the database refuses: such a document is recorded without it.
+ * The reference of a message (UNH 0062) as its document records it: an..14. The validation refuses
+ * a longer one (`VALUE_TOO_LONG`), and so would the database: should one pass, its document is
+ * recorded without it.
  */
 function documentReference(reference: string | undefined): { reference?: string } {
   const valid = reference !== undefined && reference.length >= 1 && reference.length <= 14;
@@ -277,8 +278,9 @@ function documentReference(reference: string | undefined): { reference?: string 
 
 /**
  * A text as the key of an interchange holds it: itself, or, longer than the `most` characters the
- * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). A
- * reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
+ * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). The
+ * validation refuses one (`VALUE_TOO_LONG`), whatever the partner's rules: this is for one that would
+ * pass. A reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
  */
 function claimKey(text: string, most: number): string {
   if (text.length <= most) return text;
