@@ -4,7 +4,9 @@ name: ERP order confirmation (CSV) to order response
 description: >-
   Reads the rows of the confirmation file, one per order line, and builds the canonical order
   response. A copy of contracts/mapping/examples/csv-to-order-response.mapping.yaml, reviewed for
-  the flow: an unknown unit is refused, and a rejected line without a confirmed quantity has 0.
+  the flow: an unknown unit or status is refused, a rejected line without a confirmed quantity has
+  0, and a confirmation whose rows do not agree on the order, the dates or the parties is refused,
+  not read from its first row.
 version: 1
 flow:
   direction: inbound
@@ -29,7 +31,19 @@ fields:
   schemaVersion:
     expression: "1"
   documentNumber:
-    expression: rows[0].confirmation_number
+    expression: >-
+      (
+        $differs := ["order_number", "confirmation_date", "delivery_date", "buyer_gln", "supplier_gln"][
+          (
+            $name := $;
+            $of := $name = "delivery_date" ? $root.rows[status_code != "R"] : $root.rows;
+            $count($distinct($of.($lookup($, $name) ?? ""))) > 1
+          )
+        ];
+        $exists($differs)
+          ? $error("the rows of the confirmation " & rows[0].confirmation_number & " do not agree on " & $join($differs, ", "))
+          : rows[0].confirmation_number
+      )
     confidence: high
   issueDate:
     expression: rows[0].confirmation_date
@@ -41,7 +55,8 @@ fields:
     confidence: medium
     note: The guide gives a status per line only; the status of the whole order is deduced from them.
   confirmedDeliveryDate:
-    expression: rows[0].delivery_date
+    expression: '(rows[status_code != "R"] ?? rows)[0].delivery_date'
+    note: The rows agree on it, but for the lines refused, which are not delivered.
     confidence: high
   parties:
     fields:
@@ -65,7 +80,9 @@ fields:
           gtin:
             expression: gtin
       status:
-        expression: $lookup($lookups.lineStatus, status_code)
+        expression: >-
+          $lookup($lookups.lineStatus, status_code)
+          ?? $error("line " & line & " has an unknown status " & status_code)
         confidence: high
         specRef:
           source: Sample ERP confirmation export guide, version 2

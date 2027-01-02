@@ -31,8 +31,8 @@ COPY tsconfig.base.json ./
 COPY contracts contracts
 COPY packages/alerts packages/alerts
 COPY packages/archive packages/archive
-COPY packages/contracts packages/contracts
 COPY packages/db packages/db
+COPY packages/contracts packages/contracts
 COPY packages/edifact packages/edifact
 COPY packages/einvoice packages/einvoice
 COPY packages/erp-formats packages/erp-formats

@@ -109,8 +109,21 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		}
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
-	return func(ctx context.Context) (Session, error) {
+	return func(ctx context.Context) (session Session, err error) {
 		s := &ftpSession{}
+		// The library knows no context: a server that sends a byte now and then is never idle, and
+		// would hold the login for ever. It has twice the idle timeout in all (a greeting held back by
+		// a lookup of the client's name, then the exchanges), and less when ctx ends before.
+		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+		defer func() {
+			if !stop() { // ctx ended: the session is closed, or about to be, also after the login
+				session, err = nil, errors.Join(ctx.Err(), err)
+			}
+			if session == nil {
+				_ = s.Close() // refused, out of time, or stopped by a bug: nobody else has it
+			}
+		}()
+		loginBy := time.Now().Add(2 * timeout)
 		// Every connection, control and data, goes through dialIdle: reads and writes have
 		// an idle timeout, and Close can shut them all at once. With a dial function, the
 		// library leaves TLS to it, except for the AUTH TLS upgrade of the control
@@ -132,15 +145,17 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			switch {
 			case first:
 				conn.Allow(replies.Reply)
+				conn.until.Store(loginBy.UnixNano())
 			case s.listing.Load():
-				conn.Allow(replies.Listing)
+				conn.Allow(replies.ListingHard)
 			}
 			var read net.Conn = conn
 			if tlsConfig != nil && (!first || c.TLS == FTPImplicitTLS) {
 				read = tls.Client(conn, tlsConfig)
 			}
 			if !first && s.listing.Load() {
-				read = replies.Lines(read, replies.Entries)
+				s.lines = replies.Cut(read, replies.Entries, replies.Listing)
+				read = s.lines
 			}
 			return read, nil
 		})}
@@ -149,12 +164,8 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		} else if c.TLS == FTPImplicitTLS {
 			options = append(options, ftp.DialWithTLS(tlsConfig))
 		}
-		// The greeting and the login end with ctx too: the caller has no session to close yet.
-		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
-		defer stop()
 		conn, err := ftp.Dial(addr, options...)
 		if err != nil {
-			_ = s.Close()
 			return nil, err
 		}
 		s.c = conn
@@ -162,6 +173,7 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			_ = s.Close()
 			return nil, err
 		}
+		s.control().until.Store(0) // logged in: only its silences are limited from now on
 		return s, nil
 	}, nil
 }
@@ -173,7 +185,8 @@ type ftpSession struct {
 	mu      sync.Mutex
 	conns   []*idleConn
 	done    bool
-	listing atomic.Bool // the data connection opened now is a listing's
+	listing atomic.Bool    // the data connection opened now is a listing's
+	lines   *replies.Lines // the last listing's
 	// stamps are the files watched, on a server without MLST.
 	stamps map[string]stamp
 }
@@ -221,7 +234,7 @@ func (s *ftpSession) stamp(p string) (int64, time.Time, error) {
 }
 
 // control is the control connection, nil before it is open.
-func (s *ftpSession) control() net.Conn {
+func (s *ftpSession) control() *idleConn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.conns) == 0 {
@@ -270,8 +283,13 @@ func (s *ftpSession) command() *ftp.ServerConn {
 
 func (s *ftpSession) List(dir string) ([]Entry, error) {
 	s.listing.Store(true)
+	s.lines = nil
 	list, err := s.command().List(dir)
 	s.listing.Store(false)
+	cut := s.lines != nil && s.lines.Cut()
+	if cut { // the server answered that its data connection was closed: it goes on all the same
+		err = s.command().NoOp()
+	}
 	if err != nil {
 		return nil, notExist(err)
 	}
@@ -283,6 +301,9 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 		entries = append(entries, Entry{
 			Name: path.Base(e.Name), Size: size(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile,
 		})
+	}
+	if cut {
+		return entries, errListing
 	}
 	return entries, nil
 }
@@ -317,13 +338,13 @@ func (s *ftpSession) Stat(p string) (Entry, error) {
 		// listing gives and the poll compares. The listing says.
 	}
 	entries, err := s.List(path.Dir(p))
-	if err != nil {
-		return Entry{}, err
-	}
 	for _, e := range entries {
 		if e.Name == path.Base(p) {
 			return e, nil
 		}
+	}
+	if err != nil {
+		return Entry{}, err
 	}
 	return Entry{}, fmt.Errorf("%s: %w", p, fs.ErrNotExist)
 }

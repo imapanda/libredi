@@ -385,4 +385,35 @@ describe("libredi flow import", () => {
     expect(await flowCommand([...args, "--environment", "production"], context, client)).toBe(1);
     expect(err.join("")).toContain("the api refused it: There is no environment.");
   });
+
+  it("says that the api cannot answer now, and goes on from there when it is run again", async () => {
+    const { api, flows, calls } = memoryApi();
+    const err: string[] = [];
+    const context = {
+      env: { LIBREDI_API_TOKEN: "libredi_test_token" },
+      stdout: () => undefined,
+      stderr: (text: string) => {
+        err.push(text);
+      },
+    };
+    // The api stops answering between the first write and the last.
+    const failures = [new ApiError("answered 503: The database cannot be used now", 503)];
+    const broken = {
+      ...api,
+      createFlow: async (...input: Parameters<LibrediApi["createFlow"]>) => {
+        const failure = failures.pop();
+        if (failure !== undefined) throw failure;
+        return api.createFlow(...input);
+      },
+    } as LibrediApi;
+    const args = ["import", example("orders-to-csv"), "--api", "http://localhost:8080"];
+    const names = ["--partner", "Sample Retail", "--destination", "erp-orders"];
+    expect(await flowCommand([...args, ...names], context, () => broken)).toBe(4);
+    expect(err.join("")).toContain("the api cannot take it now");
+    expect(err.join("")).not.toContain("refused");
+    expect(flows).toHaveLength(0);
+    expect(await flowCommand([...args, ...names], context, () => broken)).toBe(0);
+    expect(flows).toHaveLength(1);
+    expect(calls.filter((call) => call.startsWith("createMapping"))).toHaveLength(2);
+  });
 });

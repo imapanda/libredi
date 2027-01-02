@@ -1,6 +1,6 @@
 import type { Outcome } from "@libredi/queue";
 import { describe, expect, it } from "vitest";
-import { leveled, outcomeEntries } from "./log.ts";
+import { deferralNotice, leveled, outcomeEntries } from "./log.ts";
 
 // Values of a partner's document, as an engine quotes them in an error (#400).
 const QUOTED = /12\.50|5412345000013|Example Retail/;
@@ -99,5 +99,40 @@ describe("the worker's log lines", () => {
     lines.length = 0;
     leveled(write, { LOG_LEVEL: "warn" })({ level: "info", msg: "x" });
     expect(lines).toEqual([]);
+  });
+});
+
+describe("the notice of jobs that wait for something that is down", () => {
+  const waiting = (errorName: string): Outcome => ({
+    msgId: "1",
+    result: "deferred",
+    delaySeconds: 300,
+    errorName,
+    error: `${errorName}: quotes 12.50`,
+  });
+
+  it("is given at once, then once a minute for each cause, with how many jobs were put back", () => {
+    let now = 0;
+    const lines: Record<string, unknown>[] = [];
+    const tell = deferralNotice(
+      (entry) => lines.push(entry),
+      () => now,
+    );
+    for (let i = 0; i < 1_000; i++) tell("messages", waiting("TranslatorUnavailable"));
+    tell("messages", waiting("ArchiveUnavailable"));
+    tell("messages", { msgId: "2", result: "done" });
+    expect(lines).toMatchObject([
+      { level: "warn", queue: "messages", errorName: "TranslatorUnavailable", jobs: 1 },
+      { level: "warn", queue: "messages", errorName: "ArchiveUnavailable", jobs: 1 },
+    ]);
+    now = 60_000;
+    tell("messages", waiting("TranslatorUnavailable"));
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toMatchObject({ errorName: "TranslatorUnavailable", jobs: 1_000 });
+    expect(JSON.stringify(lines)).not.toMatch(QUOTED);
+    // The jobs themselves are told at debug.
+    expect(
+      outcomeEntries("messages", waiting("TranslatorUnavailable")).map((entry) => entry["level"]),
+    ).toEqual(["debug", "debug"]);
   });
 });

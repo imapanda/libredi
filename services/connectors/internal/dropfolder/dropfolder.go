@@ -29,8 +29,10 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/steady"
 )
 
 // Pickup modes.
@@ -287,10 +289,14 @@ type Watcher struct {
 	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
 	// intake or the archive no longer answered.
 	Polled func(clean bool)
+	// Changing, when set, is told of each file that changed at every scan for an hour or more, so that it
+	// is never taken: once for each, with its name, and how many there are at each scan.
+	Changing func(name string, files int)
 
-	mu      sync.Mutex
-	seen    map[string]observation
-	stopped map[string]bool // the files earlier scans stopped at: they go last
+	mu       sync.Mutex
+	seen     map[string]observation
+	changing steady.Files
+	stopped  map[string]bool // the files earlier scans stopped at: they go last
 }
 
 type observation struct {
@@ -315,13 +321,15 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 	}
 	var got []Received
 	err := lease.Hold(ctx, w.Leases, w.LeaseKey(), w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
-		var err error
-		got, err = w.scan(ctx, h)
+		err := obs.Caught(func() (err error) { got, err = w.scan(ctx, h); return err })
 		if w.Interval > 0 {
 			h.Rest(retry.Wait(err, w.Interval))
 		}
 		return err
 	})
+	if errors.Is(err, lease.ErrHeld) && w.Changing != nil {
+		w.Changing("", 0) // the replica that scans says it
+	}
 	return got, err
 }
 
@@ -372,6 +380,8 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	endpoint := cmp.Or(w.Name, c.Dir)
 	setAside := w.Quarantine.Skipper(ctx, endpoint) // one read of the store per scan
 	cutShort := false
+	started := time.Now()
+	w.changing.Look()
 	for i, e := range entries {
 		name := e.Name()
 		if !e.Type().IsRegular() || CheckName(name) != nil {
@@ -399,12 +409,15 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			now := observation{info.Size(), info.ModTime()}
 			seen[name] = now
 			if before, ok := w.seen[name]; !ok || before != now {
+				if ok {
+					w.changed(name, started)
+				}
 				continue // new or still changing: look again next scan
 			}
 		}
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
-			w.observe(seen, entries[i+1:])
+			w.observe(seen, entries[i+1:], started)
 			cutShort = true
 			break
 		}
@@ -412,7 +425,10 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if setAside(key) {
 			continue // set aside and left in place: until released, or until it changes
 		}
-		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker)
+		var r Received
+		err = obs.Caught(func() error {
+			return w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker, &r)
+		})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -427,7 +443,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// stops here.
 			errs = append(errs, err)
 			w.stopped[name] = true
-			w.observe(seen, entries[i+1:])
+			w.observe(seen, entries[i+1:], started)
 			cutShort = true
 			break
 		}
@@ -445,6 +461,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
+	if w.Changing != nil {
+		w.Changing("", w.changing.Told())
+	}
 	if w.Polled != nil && !cutShort {
 		w.Polled(len(errs) == 0)
 	}
@@ -453,7 +472,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 
 // observe records the size and time of the files a scan stopped before, so that they need not
 // wait one more scan to be seen stable.
-func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
+func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry, at time.Time) {
 	if w.Config.Pickup == PickupMarker {
 		return
 	}
@@ -462,8 +481,19 @@ func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
 			continue
 		}
 		if info, err := e.Info(); err == nil {
-			seen[e.Name()] = observation{info.Size(), info.ModTime()}
+			now := observation{info.Size(), info.ModTime()}
+			seen[e.Name()] = now
+			if before, ok := w.seen[e.Name()]; ok && before != now {
+				w.changed(e.Name(), at)
+			}
 		}
+	}
+}
+
+// changed counts a file that is not as the scan before found it, and tells of one that never stays.
+func (w *Watcher) changed(name string, at time.Time) {
+	if w.changing.Changed(name, at) && w.Changing != nil {
+		w.Changing(name, w.changing.Told())
 	}
 }
 
@@ -496,46 +526,50 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo) (Received, error) {
+// take archives a file, delivers it and moves it aside. It says in got that the file was delivered as
+// soon as it was, whatever comes after.
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo, got *Received) error {
 	c := w.Config
 	f, err := openRegular(root, name)
 	if err != nil {
-		return Received{}, err
+		return err
 	}
+	defer func() { _ = f.Close() }() // a bug in between; otherwise closed below, before the file moves
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
 		// failed sends a refusal that will not change (too large) to the error folder; a
 		// transient failure (disk full, backend unreachable) leaves it for the next scan.
-		return Received{}, fmt.Errorf("archive %s: %w", name, err)
+		return fmt.Errorf("archive %s: %w", name, err)
 	}
 	// The ERP may have rewritten the file while it was read: leave it for the next scan.
 	if size != listed.size || !unchanged(root, name, listed) {
-		return Received{}, nil
+		return nil
 	}
 	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size, ModTime: listed.modTime}
 	if err := w.Deliver(ctx, r); err != nil {
-		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
+		return fmt.Errorf("deliver %s: %w", name, err)
 	}
+	*got = r
 	if h != nil {
 		if err := h.Confirm(ctx); err != nil {
-			return r, fmt.Errorf("%s left in place: %w", name, err)
+			return fmt.Errorf("%s left in place: %w", name, err)
 		}
 	}
 	// Delivered. A file written meanwhile under the same name is another one, which nothing took yet: it
 	// stays for the next scan, instead of going to the done folder unread (#682).
 	if _, err := moveListed(root, name, c.DoneDir, listed); errors.Is(err, errRewritten) {
 		if marker == nil {
-			return r, nil
+			return nil
 		}
-		return r, removeServed(root, name, c.MarkerSuffix, marker)
+		return removeServed(root, name, c.MarkerSuffix, marker)
 	} else if err != nil {
-		return r, err
+		return err
 	}
 	if c.Pickup == PickupMarker {
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
-	return r, nil
+	return nil
 }
 
 // removeServed removes the marker of a file that was taken and then written again, and says so: it

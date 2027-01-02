@@ -123,6 +123,10 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Connections to PostgreSQL**: the login of each service may open three quarters of them, 147
+  with the 200 of `LIBREDI_POSTGRES_MAX_CONNECTIONS` by default: 12 worker replicas with their
+  defaults. An installation that runs more raises the setting first
+  ([operations](operations.md#connections)).
 - **Two deployments of the connectors on one database** (#872), one per environment: each tells the
   others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
   nothing: upgrade both together, or the jobs of the other environment go on failing after
@@ -135,6 +139,24 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
+  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate, one
+  whose totals are not those of its lines
+  ([rules between fields](../contracts/canonical/README.md#rules-between-fields)), or a date the ERP
+  writes `25/10/2030`. A mapping that gives such documents today stops working on them
+  after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
+  runs the last messages of the instance through their mappings again and lists those this version
+  would refuse. Correct the mappings it names, promote them, and run it until it passes. There is
+  no setting to keep the former behaviour. A flow whose mappings do not meet on one canonical
+  document (each `flow.direction` and `flow.canonical` in its place, as `libredi flow import`
+  requires) now fails its messages with `FLOW_NOT_CONFIGURED`; the recheck finds those too.
+  In a rolling upgrade, upgrade the translator before the worker: the new worker takes no canonical
+  document from a translator that does not check it, and tries again until it meets one that does.
+- **Flows copied from `examples/flows`** (#692): the examples of 1.0.0-rc.1 dropped without a word what
+  they do not read: a cancelled order was booked as a new one, a price for a hundred as the price of
+  one, a discount on a supplier's invoice was lost. They now carry it or refuse the file. A copy of
+  yours keeps its former behaviour: compare its mappings with the new ones, and take the checks you
+  need.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow. The api answers 400
@@ -145,19 +167,33 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   in the `overrides` of its flow, which the worker now applies (#711, [the partner's
   rules](../contracts/flow/README.md#the-partners-rules)).
 - **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
-  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
-  the settings of its flows before you upgrade
+  more processed there as a real order, and a CONTRL it marks so is no more applied to what
+  production sent (#919). If a partner leaves the indicator on, set `acceptTests` in the settings
+  of its flows, both ways, before you upgrade: the eleventh element of the UNB of its files is then
+  `1` to `5`, or `T` (*Messages* in the console shows them)
   ([flow](../contracts/flow/README.md#in-the-database)).
 - **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
-  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  no qualifier. Those received before the
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
   references again had its new orders processed until now: they become duplicates. Ask it for
   references of its own for each interchange, and for those orders again under new ones.
+- **Replays** (migration 0049): the replay of a file that failed its checks now claims its
+  interchanges. It ends as a `duplicate`, or fails with `INTERCHANGE_RECEIVED_ALREADY`, when the
+  partner sent the same ones again meanwhile and they were processed. It processed them a second
+  time before.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
   `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
   api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
+- **Acknowledgements** (migration 0038, #753): a CONTRL of ours that cannot be delivered to its
+  partner now alerts, under the setting of the failed messages. A webhook that receives your alerts
+  gets a `kind` it may not know, `acknowledgement-not-delivered`: it should still show `summary` and
+  `link` ([the event](../contracts/alerts/alert-event.schema.json)). The CONTRLs sent before the
+  upgrade have no record: their history stays empty, and one that fails on the day of the upgrade
+  alerts nobody. A file whose interchanges ask for more than 500 CONTRLs is now refused
+  ([`TOO_MANY_INTERCHANGES`](validation-errors.md#too_many_interchanges)): warn a partner that
+  sends such files.
 - **What goes to partners** (#604, #608, migration 0036): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
@@ -165,6 +201,23 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Files of partners** (#693, #769): a file that was accepted may be refused, with a CONTRL when
+  it asks for one. Run the new version's [`libredi inspect`](../packages/cli/README.md) on a recent
+  file of each partner before you upgrade. It is refused when:
+  - a name of its envelope is too long (`VALUE_TOO_LONG`): a control reference of more than 14
+    characters, an identifier of UNB or UNG of more than 35 or its qualifier of more than 4, a
+    message type in UNH of more than 6, its version, release or agency of more than 3;
+  - a segment of the envelope has a value that it has no place for (`UNEXPECTED_ELEMENT`,
+    `UNEXPECTED_COMPONENT`, `REPETITION_NOT_ALLOWED`);
+  - the fourth component of the first element of UNB names another encoding than the character set
+    has, such as code page 850 (`UNSUPPORTED_CHARSET`);
+  - it has messages both in groups and outside them (`GROUPS_AND_MESSAGES_MIXED`);
+  - it has no interchange, or no UNB after its UNA string (`NO_INTERCHANGE`,
+    `MISSING_ENVELOPE_SEGMENT`);
+  - it starts with a UTF-8 byte order mark and says that it is in ISO 8859 (`WRONG_ENCODING`).
+
+  A warning is new too, and worth a look: `SUSPECT_ENCODING` names the partners whose accents reach
+  the ERP garbled.
 - **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
   and a partner with `active: false` still let files in. From this version on, the api takes none
   ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
@@ -268,21 +321,24 @@ the folder of the stack:
    `scripts/init-env.sh`, which adds to `.env` the settings the new version needs and never
    changes one that is set (until it has run, `docker compose` refuses to start).
 2. **Check the data and the mappings against the new version**, with the stack of the current
-   version still running: `scripts/check-upgrade.sh`. It runs the [checks before an
-   upgrade](#checks-before-an-upgrade) of the new version on the database, reading only, and lists
-   what that version would refuse. Fix what it lists, run it again until it says there is nothing to
-   fix, then go on. It exits with 1 while something is listed. It reaches the database through
-   `docker compose`, so run it with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set
-   one. Then check the promoted mappings against the new engine, with an API token of the running
+   version still running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
+   of the new version on the database, reading only, and lists what that version would refuse.
+   Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
+   with 1 while something is listed. It reaches the database through `docker compose`, so run it
+   with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
+   Then check the promoted mappings against the new engine, with an API token of the running
    instance that is allowed in every environment: `LIBREDI_API_TOKEN=<token> pnpm --filter
-   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the engine
-   that runs it is not: the version of `jsonata` is in the release notes, and each mapped message
-   records the engine of the worker's release (`engine` in the `detail` of its move to `mapped`, in
-   `api.transitions`). Every version that an enabled flow runs must pass: one that fails would map
-   its messages differently after the upgrade. Fix it in test, promote the flow with the new
-   version, and run the check again. The versions that no flow runs any more are listed apart, as
-   warnings: only the replay of an old message runs them. A release that changes the engine is best
-   upgraded all at once, not one service at a time.
+   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
+   engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped
+   message records the engine of the worker's release (`engine` in the `detail` of its move to
+   `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
+   fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
+   the new version, and run the check again. The versions that no flow runs any more are listed
+   apart, as warnings: only the replay of an old message runs them. The command then runs the last
+   messages of each environment (50 in each state; `--messages` changes it) through what their flow
+   runs now, up to their canonical document, and lists those this version would refuse, and what it
+   could not check. A release that changes the engine is best upgraded all at once, not one service
+   at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
@@ -459,6 +515,7 @@ say to run the script.
 | `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
 | `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
+| `partner-files` | The test mark and the names of what goes to partners (#604, #608) | Each enabled flow of production with `envelope.test` in its settings, whose interchanges leave marked as tests and would be real ones; and each with `fileNames: per-message`, for its interchanges or its CONTRLs (`acknowledgements.fileNames`), which 1.0.0-rc.1 ignored and which now adds the id of the message to their names. It does not list the partners that share an endpoint, whose names change too. | Change the flow in test, then promote it: production takes its settings from there, with everything else you changed in it. A flow still on trial: disable it, until the partner is ready for real orders; otherwise remove `envelope.test`. A flow with `fileNames`: remove it, and set it again after the upgrade, when the partner expects such names. |
 
 ## Rules for changes
 
@@ -563,6 +620,14 @@ Upgrade the api before using `libredi flow import` of this version against it: a
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### Tokens made for an AI assistant (migration 0047)
+
+The tokens of before keep what they may do: none is an assistant's. Replace the one an assistant uses
+by a token made for it ([remote MCP server](mcp-remote.md#connect)), then revoke the old one. An api
+of an earlier version does not know the difference, and gives such a token all that its role allows:
+make the first once every replica of the api is upgraded, and revoke them before an earlier api is
+started on this database, which [rolling back](#rolling-back) never does.
 
 ### PostgreSQL itself
 
