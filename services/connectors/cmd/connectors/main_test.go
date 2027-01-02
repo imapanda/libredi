@@ -225,17 +225,14 @@ func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
 	}
 }
 
+// The port stops the service, and the level of its logs does not.
 func TestRunRejectsBadObservabilitySettings(t *testing.T) {
-	for key, value := range map[string]string{"LOG_LEVEL": "loud", "METRICS_PORT": "metrics"} {
-		env := func(k string) string {
-			if k == key {
-				return value
-			}
-			return ""
-		}
-		if code := run(nil, env, io.Discard); code != 2 {
-			t.Errorf("%s=%s: exit code %d, want 2", key, value, code)
-		}
+	env := func(k string) string {
+		return map[string]string{"LOG_LEVEL": "loud", "METRICS_PORT": "metrics"}[k]
+	}
+	var out strings.Builder
+	if code := run(nil, env, &out); code != 2 || !strings.Contains(out.String(), "METRICS_PORT") {
+		t.Errorf("exit code %d, want 2 for METRICS_PORT, log %s", code, out.String())
 	}
 }
 

@@ -316,6 +316,26 @@ Also since 1.0.0-rc.1, two changes of `compose.yaml` may ask something of an ins
   the REST API served it too. The API stays ([the administrator](sftp-gateway.md#the-administrator));
   check that every administrator of the gateway is yours.
 
+### Settings of .env that start to act
+
+1.0.0-rc.1 did nothing with these, though its pages or its `.env.example` named some of them; this
+version passes them to the services. A value left there acts at the first start:
+
+```bash
+grep -E '^(LIBREDI_WORKER_(CONCURRENCY|NOTIFY)|MCP_ALLOWED_ORIGINS|TRANSLATOR_[A-Z_]+|LIBREDI_LOG_LEVEL)=.' .env
+```
+
+- `LIBREDI_WORKER_CONCURRENCY` is from 1 to 32, `LIBREDI_WORKER_NOTIFY` is `on` or `off`: the worker
+  does not start with anything else. Each job at a time is one more connection to PostgreSQL
+  ([connections](operations.md#connections)).
+- `MCP_ALLOWED_ORIGINS` lists the web pages that may call the MCP server
+  ([settings](mcp-remote.md)).
+- `TRANSLATOR_…` have their bounds in [the translator's settings](translator.md#settings); it does not
+  start outside them.
+- `LIBREDI_LOG_LEVEL` is `debug`, `info`, `warn` or `error`; anything else is `info`.
+
+Remove a line you do not recognise: empty or absent, it is the default, as before.
+
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,

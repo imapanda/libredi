@@ -858,11 +858,12 @@ the same with real partner servers in containers.
 
 The connectors follow the conventions of the TypeScript services (`docs/observability.md`):
 
-- **Logs**: one JSON object per line, `time`, `level`, `msg` and `service` first, then
-  `traceId`, `spanId`, `messageId` and `correlationId` for the work of a job (read from its
-  envelope) or of a received file (a new trace). `LOG_LEVEL` is `debug`, `info` (default),
-  `warn` or `error`. An error is logged by its kind only (`errorName`, `errorCode`); its
-  text, which can quote a partner's file or answer, is written at the debug level only.
+- **Logs**: one JSON object per line, `time`, `level`, `msg` and `service` first, then `traceId`,
+  `spanId`, `messageId` and `correlationId` for the work of a job (read from its envelope) or of a
+  received file (a new trace). `LOG_LEVEL` is `debug`, `info` (default), `warn` or `error`
+  (`LIBREDI_LOG_LEVEL` of `.env` in Compose). An error is logged by its kind only (`errorName`,
+  `errorCode`); its text, which can quote a partner's file or answer, is written at the debug level
+  only.
 - **Traces**: a job continues the trace of its `traceparent`; the `transport.result` it
   sends carries a span of the same trace; a received file starts a trace, sent to the
   intake as a `traceparent` header.

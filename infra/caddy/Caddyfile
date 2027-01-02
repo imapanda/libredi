@@ -3,9 +3,37 @@
 # name up again every few seconds, so replicas added with `--scale` receive traffic at once.
 {
 	admin off
+	# Nothing reads the copy that Caddy keeps of its configuration: these files are it.
+	persist_config off
 	auto_https off
 	# The limit of requests per client address (routes.caddy) runs before everything else.
 	order rate_limit before basic_auth
+	# What the proxy writes about a request, in its access log (routes.caddy) and in its errors: who
+	# (the client's address), when, the method, the path, the status, the size and the time. Never
+	# the headers (a token, a cookie) nor the query of an address (what someone searched for), and no
+	# more than the start of a name or a path that a client makes long to fill the log.
+	log {
+		exclude http.handlers.rate_limit
+		format filter {
+			request>headers delete
+			request>uri regexp `^([^?]{0,512}).*$` "$1"
+			request>host regexp `^(.{0,253}).*$` "$1"
+			request>tls delete
+			resp_headers delete
+			wrap json
+		}
+	}
+	# The requests refused for their number (429) are apart, one short line each with the address
+	# that was counted, and 20 lines at most every 10 seconds: a client that sends thousands of them
+	# does not push the lines of the others out of the log.
+	log refusals {
+		include http.handlers.rate_limit
+		sampling {
+			interval 10s
+			first 20
+			thereafter 1000000
+		}
+	}
 	servers {
 		# Protocols, timeouts, header size: shared with Caddyfile.tls.
 		import server.caddy
@@ -29,4 +57,11 @@ import routes.caddy
 
 :80 {
 	import libredi
+}
+
+# The health check of the container: on the loopback of the container, not published, whatever host
+# names LIBREDI_HOSTS lists.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
 }

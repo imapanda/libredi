@@ -35,6 +35,8 @@ interface Service {
   pid?: string;
   ipc?: string;
   restart?: string;
+  shm_size?: string;
+  oom_score_adj?: number;
   healthcheck?: { test?: string | string[]; disable?: boolean };
   stop_grace_period?: string;
 }
@@ -84,6 +86,27 @@ describe("compose.yaml gives every container a limit", () => {
           `${name} must have at least ${times} x ${budget} MiB`,
         ).toBeGreaterThanOrEqual(times * budget);
       }
+    }
+  });
+
+  // After a crash, a memory limit reached or a restart of the machine; not after `docker compose stop`.
+  it.each(services)("%s starts again by itself, unless it is a one-shot", (name, service) => {
+    expect(service.restart).toBe(name === "migrate" ? "no" : "unless-stopped");
+  });
+
+  it.each(services)("%s has the time to end what it does before it is killed", (_name, service) => {
+    const [, value, unit] = /^(\d+)(s|m)$/.exec(service.stop_grace_period ?? "") ?? [];
+    // A service ends what it has in hand, and closes, within 18 s (docs/operations.md).
+    expect(Number(value) * (unit === "m" ? 60 : 1)).toBeGreaterThanOrEqual(20);
+  });
+
+  it("gives PostgreSQL room for parallel queries, within its memory, and kills it last", () => {
+    const postgres = compose.services["postgres"];
+    expect(mebibytes(postgres?.shm_size)).toBeGreaterThanOrEqual(256);
+    expect(mebibytes(postgres?.shm_size)).toBeLessThanOrEqual(mebibytes(postgres?.mem_limit) / 2);
+    expect(postgres?.oom_score_adj).toBeLessThan(0);
+    for (const [name, service] of services) {
+      if (name !== "postgres") expect(service.oom_score_adj ?? 0, name).toBeGreaterThanOrEqual(0);
     }
   });
 

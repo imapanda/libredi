@@ -2,7 +2,8 @@
 # Checks the limits of the reverse proxy on its built image (#396), with the Caddyfiles of
 # infra/caddy and stubs in place of the services (Caddy answering as api, mcp and web):
 #   - requests per client address: 429 with Retry-After and a problem document, counted by the
-#     address the trusted front gives, read from the right of X-Forwarded-For;
+#     address the trusted front gives, read from the right of X-Forwarded-For, the console's page
+#     and files apart, with a page that tries again for who opens it in a browser;
 #   - requests are still answered when a replica is stopped, and after requests that their clients
 #     did not finish;
 #   - the connections open at once, in all and per address: the next one is closed, and the health
@@ -10,9 +11,12 @@
 #   - the largest bodies of /api, /mcp and the console: 413;
 #   - the security headers, without overriding the console's own policy;
 #   - slow clients cut off: headers, body, idle keep-alive connections;
-#   - with the `tls` profile, HSTS for a real domain and never for localhost.
+#   - its access log: each request by client address, without its headers nor its query;
+#   - with the `tls` profile, HSTS for a real domain and never for localhost, TLS 1.2 and 1.3 only
+#     with modern ciphers, HTTP sent to HTTPS, no other name answered, and a certificate obtained
+#     from an ACME authority over port 80, as from Let's Encrypt (Pebble, its test server).
 # The limits are lowered with the variables of .env, so the checks take seconds. Needs docker,
-# curl, jq and bash.
+# curl, jq, openssl and bash.
 #
 #   scripts/check-proxy.sh                        builds infra/caddy as libredi/proxy:check
 #   PROXY_IMAGE=libredi/proxy:scan scripts/check-proxy.sh    with an image already built
@@ -21,6 +25,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 image="${PROXY_IMAGE:-libredi/proxy:check}"
+pebble_image=ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef
 name="libredi-check-proxy-$$"
 work=$(mktemp -d)
 
@@ -28,8 +33,10 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     docker logs --tail 30 "$name-proxy" >&2 2>&1 || true
+    docker logs --tail 30 "$name-tls" >&2 2>&1 || true
   fi
-  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-replica" "$name-mcp" "$name-web" >/dev/null 2>&1 || true
+  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-replica" "$name-mcp" \
+    "$name-web" "$name-pebble" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$status"
@@ -41,7 +48,7 @@ fail() {
   exit 1
 }
 
-for tool in docker curl jq bash timeout; do
+for tool in docker curl jq openssl bash timeout; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
 done
 
@@ -53,12 +60,14 @@ fi
 docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false "$name" >/dev/null
 
 # The services: api, with two replicas, reads the body of a request, then answers with the
-# X-Forwarded-For it receives, and mcp with JSON, neither with a policy of its own; web sends its
-# own, as the console does (services/web/server/static.ts).
+# X-Forwarded-For it receives, and in Seen with what it is told of the name and the scheme, and mcp
+# with JSON, neither with a policy of its own; web sends its own, as the console does
+# (services/web/server/static.ts).
 for replica in services replica; do
   docker run --detach --name "$name-$replica" --network "$name" --network-alias api \
-    --entrypoint caddy "$image" \
-    respond --listen :8080 '{http.request.header.X-Forwarded-For}{http.request.body}' >/dev/null
+    --entrypoint caddy "$image" respond --listen :8080 \
+    --header 'Seen: [{http.request.header.X-Forwarded-Host}|{http.request.header.X-Forwarded-Proto}]' \
+    '{http.request.header.X-Forwarded-For}{http.request.body}' >/dev/null
 done
 docker run --detach --name "$name-mcp" --network "$name" --network-alias mcp \
   --entrypoint caddy "$image" \
@@ -69,9 +78,12 @@ docker run --detach --name "$name-web" --network "$name" --network-alias web \
 
 # The plain proxy as compose.yaml runs it, with low limits.
 docker run --detach --name "$name-proxy" --network "$name" --network-alias proxy \
-  --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE \
-  --security-opt no-new-privileges:true --publish 127.0.0.1::80 \
-  --env LIBREDI_PROXY_RATE_EVENTS=20 --env LIBREDI_PROXY_RATE_WINDOW=1m \
+  --user 65532:65532 --sysctl net.ipv4.ip_unprivileged_port_start=0 --read-only \
+  --tmpfs /data:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700 \
+  --tmpfs /config:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700 \
+  --cap-drop ALL --security-opt no-new-privileges:true --publish 127.0.0.1::80 \
+  --env LIBREDI_PROXY_RATE_EVENTS=20 --env LIBREDI_PROXY_CONSOLE_RATE_EVENTS=20 \
+  --env LIBREDI_PROXY_RATE_WINDOW=1m \
   --env LIBREDI_PROXY_HEADER_TIMEOUT=2s --env LIBREDI_PROXY_BODY_TIMEOUT=3s \
   --env LIBREDI_PROXY_IDLE_TIMEOUT=2s --env LIBREDI_PROXY_API_MAX_BODY=1KiB \
   --env LIBREDI_PROXY_CONNECTIONS=30 \
@@ -86,6 +98,10 @@ for _ in $(seq 1 50); do
   curl --silent --output /dev/null --max-time 1 "$base/healthz" && break
   sleep 0.2
 done
+
+# Nothing at its start is an error (#737): an operator reads this log first.
+docker logs "$name-proxy" >"$work/start" 2>&1
+! grep '"level":"error"' "$work/start" >&2 || fail "the proxy logs an error when it starts (above)"
 
 # status <curl arguments...>: the HTTP status of one request.
 status() {
@@ -144,6 +160,11 @@ forwarded=$(curl --silent --max-time 5 --header "X-Forwarded-For: 198.51.100.9, 
   "$base/api/healthz")
 [ "$forwarded" = 203.0.113.9 ] ||
   fail "the api received X-Forwarded-For \"$forwarded\", not the client address 203.0.113.9"
+# Nor the name and the scheme that a client writes in its request.
+curl --silent --output /dev/null --dump-header "$work/seen" --max-time 5 \
+  --header "X-Forwarded-Host: other.example" --header "X-Forwarded-Proto: https" "$base/api/healthz"
+grep -qi '^seen: \[|\]' "$work/seen" ||
+  fail "the api is told a name or a scheme by the client: $(grep -i '^seen:' "$work/seen")"
 
 client=203.0.113.7
 for n in $(seq 1 20); do
@@ -168,11 +189,34 @@ for error in 429 413; do
     fail "a $error of the proxy lacks the security headers"
 done
 # A client cannot leave its budget by writing an address of its own at the left.
-[ "$(status --header "X-Forwarded-For: 198.51.100.1, $client" "$base/")" = 429 ] ||
+[ "$(status --header "X-Forwarded-For: 198.51.100.1, $client" "$base/mcp/")" = 429 ] ||
   fail "a forged X-Forwarded-For escaped the limit: the address is not read from the right"
-# Every path counts, the console's included; another client keeps its budget.
-[ "$(status --header "X-Forwarded-For: 198.51.100.2" "$base/")" = 200 ] ||
+[ "$(status --header "X-Forwarded-For: 198.51.100.2" "$base/api/healthz")" = 200 ] ||
   fail "another client address was limited"
+# A partner's AS2 messages (compose.as2.yaml) count with the calls of programs, not with the console.
+[ "$(status --header "X-Forwarded-For: $client" "$base/as2")" = 429 ] ||
+  fail "the messages of AS2 count with the console's files"
+# The console's page and its files count apart (#881): the people of an office share an address.
+for n in $(seq 1 20); do
+  code=$(status --header "X-Forwarded-For: $client" "$base/assets/$n.js") || code="no answer"
+  [ "$code" = 200 ] || fail "file $n of the console got $code, under its limit of 20"
+done
+[ "$(status --header "X-Forwarded-For: $client" "$base/assets/21.js")" = 429 ] ||
+  fail "the files of the console have no limit"
+# Who reloads it then gets a page that tries again by itself, and a program its problem document.
+curl --silent --dump-header "$work/page" --output "$work/page.html" --max-time 5 \
+  --header "X-Forwarded-For: $client" --header 'Accept: text/html,*/*;q=0.8' "$base/alerts"
+if [ "$(head -n 1 "$work/page" | cut -d ' ' -f 2)" != 429 ] ||
+  [ "$(header "$work/page" Content-Type)" != "text/html; charset=utf-8" ] ||
+  [ "$(header "$work/page" Cache-Control)" != no-store ] ||
+  [ "$(header "$work/page" X-Content-Type-Options)" != nosniff ] ||
+  ! grep -q '<meta http-equiv="refresh" content="5">' "$work/page.html"; then
+  fail "a browser over the limit gets no page that tries again"
+fi
+curl --silent --output "$work/page.json" --max-time 5 --header "X-Forwarded-For: $client" \
+  --header 'Accept: text/html' "$base/api/healthz"
+jq -e '.status == 429' "$work/page.json" >/dev/null ||
+  fail "the api's refusals are not a problem document for a browser"
 
 # Slow clients, over a raw connection (bash's /dev/tcp: nc keeps waiting while its input is
 # open). closes_within <seconds> <what to send>: the proxy closes the connection in time.
@@ -188,6 +232,29 @@ closes_within 6 'POST /api/messages HTTP/1.1\r\nHost: localhost\r\nContent-Lengt
   fail "a client sending its body slowly kept its connection (body timeout of 3 s)"
 closes_within 5 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n' ||
   fail "an idle keep-alive connection stayed open (idle timeout of 2 s)"
+
+# The access log: each request with the address of the client, its path and its status, and neither
+# its headers (a token) nor its query; not the health checks.
+curl --silent --output /dev/null --max-time 5 --header 'X-Forwarded-For: 203.0.113.20' \
+  --header 'Authorization: Bearer check-proxy-token' --header 'Cookie: check-proxy-cookie=1' \
+  "$base/api/logged?q=check-proxy-query"
+docker logs "$name-proxy" >"$work/log" 2>&1
+jq -R -e -s 'split("\n") | map(fromjson? // empty) | map(select(.logger == "http.log.access"
+    and .request.client_ip == "203.0.113.20" and .request.uri == "/api/logged" and .status == 200))
+  | length == 1' "$work/log" >/dev/null || fail "the access log does not have the request of a client"
+! grep -q -e check-proxy-token -e check-proxy-cookie -e check-proxy-query "$work/log" ||
+  fail "the proxy logs a header or the query of a request"
+! grep -q '"uri":"/healthz"' "$work/log" || fail "the access log has the health checks"
+# Those refused for their number are apart, with the address that was counted, and bounded: a client
+# that sends many does not push the others out of the log.
+seq 1 200 | sed 's|.*|url = '"$base"'/refused|; a output = /dev/null' >"$work/many"
+curl --silent --max-time 60 --header 'X-Forwarded-For: 203.0.113.21' --config "$work/many" || true
+docker logs "$name-proxy" >"$work/log" 2>&1
+jq -R -e -s 'split("\n") | map(fromjson? // empty)
+  | (map(select(.msg == "rate limit exceeded" and .key == "203.0.113.21")) | length | . >= 1 and . <= 40)
+    and (map(select(.logger == "http.log.access" and .status == 429)) | length == 0)
+    and (map(select(.logger == "http.log.access" and .request.uri == "/refused")) | length == 20)' \
+  "$work/log" >/dev/null || fail "the refusals of the limit are not apart in the log, or not bounded"
 
 # Connections open at once. holding <port> <how many> <command...>: runs the command while that many
 # are open, none of which sends anything.
@@ -212,7 +279,7 @@ plain_client() {
 }
 # The proxy closes a new connection, and passes its own health check all the same.
 full() {
-  ! plain_client && docker exec "$name-proxy" wget --quiet --spider http://127.0.0.1/healthz
+  ! plain_client && docker exec "$name-proxy" wget --quiet --spider http://127.0.0.1:8081/healthz
 }
 # closes_at <port> <how many> <check>: whether the check passes while that many are open. Tried more
 # than once: the proxy gives up those that send nothing (2 s here), on a slow machine before the check.
@@ -255,12 +322,13 @@ code=$(status --header "X-Forwarded-For: 198.51.100.5" "$base/api/healthz") || c
 
 # The tls profile, offline: Caddy's own authority (local_certs) instead of Let's Encrypt.
 printf 'local_certs\nskip_install_trust\n' >"$work/tls-extra.caddy"
-chmod 0644 "$work/tls-extra.caddy"
+: >"$work/ca.pem"
+chmod 0644 "$work/tls-extra.caddy" "$work/ca.pem"
 # tls_headers <domain>: the headers of the tls profile's answer for that domain, in $work/tls.
 tls_headers() {
   domain=$1
   docker rm --force "$name-tls" >/dev/null 2>&1 || true
-  docker run --detach --name "$name-tls" --network "$name" \
+  docker run --detach --name "$name-tls" --network "$name" --network-alias "$domain" \
     --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE \
     --security-opt no-new-privileges:true --publish 127.0.0.1::443 --publish 127.0.0.1::80 \
     --env "LIBREDI_DOMAIN=$domain" --env "LIBREDI_HOSTS=$domain" \
@@ -268,14 +336,19 @@ tls_headers() {
     --volume "$PWD/infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro" \
     --volume "$PWD/infra/caddy/server.caddy:/etc/caddy/server.caddy:ro" \
     --volume "$PWD/infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro" \
-    --volume "$work/tls-extra.caddy:/etc/caddy/tls-extra.caddy:ro" \
+    --volume "$work/tls-extra.caddy:/etc/caddy/tls-extra.caddy:ro" --volume "$work/ca.pem:/ca.pem:ro" \
     "$image" caddy run --config /etc/caddy/Caddyfile.tls --adapter caddyfile >/dev/null
   tls_port=$(docker port "$name-tls" 443/tcp | head -n 1 | sed 's/.*://')
   http_port=$(docker port "$name-tls" 80/tcp | head -n 1 | sed 's/.*://')
   rm -f "$work/tls"
   for _ in $(seq 1 50); do
     curl --silent --insecure --dump-header "$work/tls" --output /dev/null --max-time 2 \
-      --resolve "$domain:$tls_port:127.0.0.1" "https://$domain:$tls_port/api/healthz" && return
+      --resolve "$domain:$tls_port:127.0.0.1" "https://$domain:$tls_port/api/healthz" && {
+      docker logs "$name-tls" >"$work/start" 2>&1
+      ! grep '"level":"error"' "$work/start" >&2 ||
+        fail "the tls profile logs an error when it starts (above)"
+      return
+    }
     sleep 0.2
   done
   fail "the tls profile did not answer for $domain"
@@ -283,6 +356,52 @@ tls_headers() {
 tls_headers edi.example.org
 [ "$(header "$work/tls" Strict-Transport-Security)" = "max-age=31536000" ] ||
   fail "no HSTS for a real domain"
+
+# TLS 1.2 and 1.3 only, and of TLS 1.2 only the suites with forward secrecy and an AEAD. OpenSSL is
+# told to offer the others (SECLEVEL=0), or it would refuse them itself.
+# tls_handshake <s_client options...>: whether the proxy agrees.
+tls_handshake() {
+  openssl s_client -connect "127.0.0.1:$tls_port" -servername edi.example.org "$@" \
+    </dev/null >"$work/handshake" 2>&1 && ! grep -q 'Cipher is (NONE)' "$work/handshake"
+}
+tls_handshake -tls1_3 || fail "the proxy refuses TLS 1.3"
+tls_handshake -tls1_2 || fail "the proxy refuses TLS 1.2"
+# tls_refused <s_client options...>: the proxy itself says no, with an alert: a handshake that fails
+# for another reason (an OpenSSL without these versions, a proxy that is down) proves nothing.
+tls_refused() {
+  ! tls_handshake "$@" || fail "the proxy takes $*: $(grep 'Cipher is' "$work/handshake")"
+  grep -Eq 'alert (protocol version|handshake failure)' "$work/handshake" ||
+    fail "the handshake with $* failed without an alert of the proxy: $(head -n 5 "$work/handshake")"
+}
+tls_refused -tls1 -cipher 'ALL:@SECLEVEL=0'
+tls_refused -tls1_1 -cipher 'ALL:@SECLEVEL=0'
+tls_refused -tls1_2 -cipher 'ALL:!ECDHE+AESGCM:!ECDHE+CHACHA20:@SECLEVEL=0'
+
+# Plain HTTP is sent to HTTPS, for the domain; a request for another host gets no answer, over
+# either, and none of these answers names the server.
+curl --silent --head --max-time 5 --output "$work/redirect" --header 'Host: edi.example.org' \
+  "http://127.0.0.1:$http_port/messages?environment=test"
+[ "$(head -n 1 "$work/redirect" | cut -d ' ' -f 2)" = 308 ] &&
+  [ "$(header "$work/redirect" Location)" = "https://edi.example.org/messages?environment=test" ] ||
+  fail "the tls profile does not send HTTP to HTTPS"
+[ -z "$(header "$work/redirect" Server)" ] || fail "the redirect to HTTPS sends a Server header"
+[ "$(status --header 'Host: other.example' "http://127.0.0.1:$http_port/")" = 421 ] ||
+  fail "the tls profile answers another host over HTTP"
+[ "$(status --insecure --resolve "edi.example.org:$tls_port:127.0.0.1" \
+  --header 'Host: other.example' "https://edi.example.org:$tls_port/")" = 421 ] ||
+  fail "the tls profile answers another host over HTTPS"
+# Those leave their lines in the access log too, cut short when the client makes them long.
+long=$(head -c 3000 /dev/zero | tr '\0' a)
+[ "$(status --header 'Host: other.example' "http://127.0.0.1:$http_port/$long?q=check-proxy-query")" = 421 ] ||
+  fail "the tls profile answers another host with a long path"
+docker logs "$name-tls" >"$work/log-tls" 2>&1
+jq -R -e -s 'split("\n") | map(fromjson? // empty) | map(select(.logger == "http.log.access"))
+  | (map(select(.status == 308 and .request.uri == "/messages")) | length == 1)
+    and (map(select(.status == 421 and .request.host == "other.example")) | length == 3)
+    and (map(.request.uri | length) | max == 512)' "$work/log-tls" >/dev/null ||
+  fail "the access log of the tls profile lacks a redirect or a refusal, or has a long path whole"
+! grep -q -e check-proxy-query -e environment=test "$work/log-tls" || fail "the tls profile logs a query"
+
 tls_headers localhost
 [ "$(head -n 1 "$work/tls" | cut -d ' ' -f 2)" = 200 ] || fail "the tls profile failed for localhost"
 [ -z "$(header "$work/tls" Strict-Transport-Security)" ] || fail "HSTS was sent for localhost"
@@ -299,4 +418,30 @@ for each in "$tls_port" "$http_port"; do
   closes_at "$each" 10 refused || fail "the connections of one address have no limit on both ports"
 done
 
-echo "OK: the proxy limits requests per address, bodies and slow clients, and sends its headers"
+# The certificate of a real domain, from an authority that asks for it over port 80, where the proxy
+# also redirects and refuses: Pebble, on the same network, which resolves the domain to the proxy.
+cat >"$work/pebble.json" <<'EOF'
+{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+  "certificate": "test/certs/localhost/cert.pem", "privateKey": "test/certs/localhost/key.pem",
+  "httpPort": 80, "tlsPort": 443, "retryAfter": {"authz": 1, "order": 1},
+  "profiles": {"default": {"description": "default", "validityPeriod": 7776000}}}}
+EOF
+chmod 0644 "$work/pebble.json"
+docker run --detach --name "$name-pebble" --network "$name" --network-alias pebble \
+  --env PEBBLE_VA_NOSLEEP=1 --volume "$work/pebble.json:/pebble.json:ro" \
+  "$pebble_image" -config /pebble.json >/dev/null
+docker cp "$name-pebble:/test/certs/pebble.minica.pem" "$work/ca.pem" >/dev/null
+chmod 0644 "$work/ca.pem"
+cat >"$work/tls-extra.caddy" <<'EOF'
+cert_issuer acme {
+  dir https://pebble:14000/dir
+  trusted_roots /ca.pem
+  disable_tlsalpn_challenge
+}
+EOF
+tls_headers edi.example.org
+openssl s_client -connect "127.0.0.1:$tls_port" -servername edi.example.org </dev/null 2>/dev/null |
+  openssl x509 -noout -issuer | grep -q 'Pebble' ||
+  fail "the tls profile did not get its certificate from the authority over port 80"
+
+echo "OK: the proxy limits requests per address, bodies and slow clients, logs no header, sends its headers, and gets its certificate"

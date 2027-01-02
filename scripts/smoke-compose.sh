@@ -2,7 +2,7 @@
 # Starts the whole stack with three workers and checks the acceptance criteria:
 # everything healthy, no service port on the host, routes through the proxy, network
 # isolation, pgmq working, the services on PostgreSQL with their login roles, an encrypted backup
-# checked and restored.
+# checked and restored, and no secret of the run in any log.
 # Runs in its own Compose project, so it never touches a developer's data.
 #
 #   scripts/smoke-compose.sh            (WORKERS=5 LIBREDI_PORT=18081 to change the defaults)
@@ -32,6 +32,15 @@ export LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD LIBREDI_CONNECTORS_DB_
 LIBREDI_API_DB_PASSWORD=$(random)
 LIBREDI_WORKER_DB_PASSWORD=$(random)
 LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
+# The other secrets an installation has: the bootstrap admin token, the secret the api and the
+# connectors share, and the private key of the stored secrets (its public key is optional).
+export LIBREDI_ADMIN_TOKEN CONNECTORS_API_SECRET LIBREDI_SEAL_PRIVATE_KEYS
+token_secret="$(random)$(random | cut -c 1-11)"
+LIBREDI_ADMIN_TOKEN="libredi_$(random | cut -c 1-16)_$token_secret"
+CONNECTORS_API_SECRET=$(random)
+seal_key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
+LIBREDI_SEAL_PRIVATE_KEYS="smoke:$seal_key"
+unset LIBREDI_SEAL_PUBLIC_KEY
 export LIBREDI_UID LIBREDI_GID LIBREDI_ARCHIVE_PATH="$run/archive" LIBREDI_CONFIG_PATH="$run/config"
 LIBREDI_UID=$(id -u)
 LIBREDI_GID=$(id -g)
@@ -288,6 +297,19 @@ done
 [ "$logins" = "$expected" ] ||
   fail "expected the api, the connectors and the worker connected with their login roles, got: $logins"
 
+# The admin token of the run works through the proxy, and a wrong secret does not: both leave their
+# lines in the logs, read at the end.
+with_token() {
+  printf 'Authorization: Bearer %s\n' "$1" |
+    curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 --header @- "$2"
+}
+[ "$(with_token "$LIBREDI_ADMIN_TOKEN" "$base/api/tokens")" = 200 ] ||
+  fail "the api refuses the bootstrap admin token"
+wrong_token="${LIBREDI_ADMIN_TOKEN%?????}wrong"
+[ "$(with_token "$wrong_token" "$base/api/tokens")" = 401 ] ||
+  fail "the api takes a wrong token"
+with_token "$LIBREDI_ADMIN_TOKEN" "$base/mcp/" >/dev/null
+
 # Backup, check and restore: a table and an archive object survive their loss. The backup is
 # encrypted to a key of this run only, made with the age of the PostgreSQL image, and signed with
 # an SSH key of this run.
@@ -343,4 +365,18 @@ code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 
   --header "Authorization: Bearer $unknown_token" "$base/api/messages")
 [ "$code" = 401 ] || fail "the api answered $code on the restored database, expected 401"
 
-echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored"
+# No log of any container holds a password, a token or a key of the run (ADR 14), from the first
+# start to the restore, PostgreSQL's and the gateway's included. The secrets go to grep through a
+# file, never its command line; the file is checked to hold them all, or the check proves nothing.
+printf '%s\n' "$POSTGRES_PASSWORD" "$LIBREDI_API_DB_PASSWORD" "$LIBREDI_WORKER_DB_PASSWORD" \
+  "$LIBREDI_CONNECTORS_DB_PASSWORD" "$SFTPGO_DB_PASSWORD" "$token_secret" "$CONNECTORS_API_SECRET" \
+  "$seal_key" "${token_secret%?????}wrong" >"$run/secrets"
+[ "$(grep -c '^.\{16,\}$' "$run/secrets")" = 9 ] || fail "a secret of the run is empty or short"
+docker compose logs --no-color >"$run/logs" 2>&1
+for service in postgres migrate api worker translator connectors mcp web proxy sftp-gateway; do
+  grep -q "^$service-" "$run/logs" || fail "no log of $service to check"
+done
+leaks=$(grep -F -f "$run/secrets" "$run/logs" | cut -d '|' -f 1 | sort | uniq -c | tr -s ' \n' ' ') || true
+[ -z "$leaks" ] || fail "secrets of the run are in the logs of:$leaks"
+
+echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored, no secret in the logs"

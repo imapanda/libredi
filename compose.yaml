@@ -100,6 +100,7 @@ x-service: &service
 x-proxy-limits: &proxy-limits
   LIBREDI_PROXY_CONNECTIONS: ${LIBREDI_PROXY_CONNECTIONS:-2000}
   LIBREDI_PROXY_RATE_EVENTS: ${LIBREDI_PROXY_RATE_EVENTS:-100}
+  LIBREDI_PROXY_CONSOLE_RATE_EVENTS: ${LIBREDI_PROXY_CONSOLE_RATE_EVENTS:-200}
   LIBREDI_PROXY_RATE_WINDOW: ${LIBREDI_PROXY_RATE_WINDOW:-5s}
   LIBREDI_PROXY_HEADER_TIMEOUT: ${LIBREDI_PROXY_HEADER_TIMEOUT:-10s}
   LIBREDI_PROXY_BODY_TIMEOUT: ${LIBREDI_PROXY_BODY_TIMEOUT:-30s}
@@ -145,6 +146,15 @@ services:
       - random_page_cost=1.1
       - -c
       - jit=off
+    # The parallel workers of a query share their memory in /dev/shm, within mem_limit: with Docker's
+    # 64 MiB, a large join or sort fails ("could not resize shared memory segment").
+    shm_size: 256m
+    # When the machine runs out of memory (the limits of the services add up to more than a small one
+    # has), the kernel ends a service, which starts again, before the database of them all.
+    oom_score_adj: -500
+    # Time to write what is in memory before it stops: killed earlier, it goes through its journal
+    # at the next start, and the services wait for it.
+    stop_grace_period: 1m
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
@@ -201,6 +211,8 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      # debug adds the text of errors, which can quote a partner's file (docs/operations.md).
+      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       # Who may say the address of a client (X-Forwarded-For): the proxies, and the MCP server for
       # its clients. Nothing else of the private networks chooses the address a client is limited by.
       LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls,mcp
@@ -248,6 +260,11 @@ services:
       context: .
       dockerfile: services/worker/Dockerfile
     environment:
+      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
+      # Jobs handled at once by a replica, which holds this + 8 PostgreSQL connections
+      # (docs/operations.md, "Connections").
+      LIBREDI_WORKER_CONCURRENCY: ${LIBREDI_WORKER_CONCURRENCY:-4}
+      LIBREDI_WORKER_NOTIFY: ${LIBREDI_WORKER_NOTIFY:-on}
       LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${LIBREDI_WORKER_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       LIBREDI_TRANSLATOR_URL: http://translator:8080
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
@@ -299,7 +316,19 @@ services:
       context: .
       dockerfile: services/translator/Dockerfile
     environment:
+      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       ARCHIVE_DIR: /var/lib/libredi/archive
+      # docs/translator.md, "Settings". Empty: the service's default, which for the number of workers
+      # follows the limits above.
+      TRANSLATOR_POOL_SIZE: ${TRANSLATOR_POOL_SIZE:-}
+      TRANSLATOR_ISOLATION: ${TRANSLATOR_ISOLATION:-}
+      TRANSLATOR_IDLE_MS: ${TRANSLATOR_IDLE_MS:-}
+      TRANSLATOR_TIMEOUT_MS: ${TRANSLATOR_TIMEOUT_MS:-}
+      TRANSLATOR_MEMORY_MB: ${TRANSLATOR_MEMORY_MB:-}
+      TRANSLATOR_ARCHIVE_TIMEOUT_MS: ${TRANSLATOR_ARCHIVE_TIMEOUT_MS:-}
+      TRANSLATOR_MAX_IN_FLIGHT: ${TRANSLATOR_MAX_IN_FLIGHT:-}
+      TRANSLATOR_MAX_WAIT_MS: ${TRANSLATOR_MAX_WAIT_MS:-}
+      TRANSLATOR_MAX_INPUT_BYTES: ${TRANSLATOR_MAX_INPUT_BYTES:-}
     volumes:
       - *archive
 
@@ -313,6 +342,7 @@ services:
       context: .
       dockerfile: services/mcp/Dockerfile
     environment:
+      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       # The api, reached directly on the network `app`; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
       # The hosts whose pages may call the server from a browser; none by default (docs/mcp-remote.md).
@@ -348,6 +378,7 @@ services:
     networks: [data, sftp, egress]
     build: ./services/connectors
     environment:
+      LOG_LEVEL: ${LIBREDI_LOG_LEVEL:-info}
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
       # Under mem_limit: the garbage collector works harder as the memory nears it, rather than let
       # it grow to twice what is in use.
@@ -489,12 +520,15 @@ services:
       # gives the address of the client; `private_ranges` covers one on this machine.
       LIBREDI_TRUSTED_PROXIES: ${LIBREDI_TRUSTED_PROXIES:-private_ranges}
     # Not root, and no capability: port 80 of its own network namespace is open to every user of
-    # the container, which is the proxy alone. Its state is in tmpfs.
+    # the container, which is the proxy alone. Its state is in tmpfs, which is this user's: Docker
+    # gives one to root otherwise, as the folder of the image.
     user: "65532:65532"
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
-    tmpfs: ["/data:noexec,nosuid,nodev", "/config:noexec,nosuid,nodev"]
+    tmpfs:
+      - /data:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
+      - /config:noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
@@ -503,12 +537,9 @@ services:
     memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
-    # It logs every request it refuses: under a flood, the log must not fill the disk.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "5"
+    # Its access log has a line per request, and one more for each it refuses: bounded, so that a
+    # flood does not fill the disk.
+    logging: *logging
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
@@ -523,7 +554,7 @@ services:
       web:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8081/healthz"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -572,12 +603,9 @@ services:
     memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
-    # It logs every request it refuses: under a flood, the log must not fill the disk.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "5"
+    # Its access log has a line per request, and one more for each it refuses: bounded, so that a
+    # flood does not fill the disk.
+    logging: *logging
     ports:
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"

@@ -17,10 +17,13 @@ interface Service {
   ports?: string[];
   environment?: Record<string, string>;
   volumes?: string[];
+  user?: string;
+  tmpfs?: string[];
   read_only?: boolean;
   cap_drop?: string[];
   security_opt?: string[];
   depends_on?: Record<string, { condition: string }>;
+  healthcheck?: { test?: string[] };
 }
 
 const root = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
@@ -196,12 +199,48 @@ describe("the Caddyfiles", () => {
     expect(globalOf(plainFile)).toContain("trusted_proxies_strict");
     expect(tlsFile).not.toMatch(/trusted_proxies/);
     // The services behind count by the address the proxy found, and by nothing a client wrote.
-    expect(routes).toContain("header_up X-Forwarded-For {client_ip}");
+    const told = /^\t\theader_up .*$/gm;
+    for (const way of ["upstream", "as2"]) {
+      const snippet =
+        new RegExp(`^\\(${way}\\) \\{\\n([\\s\\S]*?)^\\}`, "m").exec(routes)?.[1] ?? "";
+      expect(snippet.match(told), way).toEqual([
+        "\t\theader_up X-Forwarded-For {client_ip}",
+        "\t\theader_up -X-Forwarded-Host",
+        "\t\theader_up -X-Forwarded-Proto",
+      ]);
+    }
+    expect(routes.match(/^\s*reverse_proxy /gm)).toHaveLength(2);
   });
 
   it("limit requests per client address, never per token, and keep no metric per address", () => {
     const limit = /^\trate_limit \{\n([\s\S]*?)^\t\}/m.exec(routes)?.[1] ?? "";
-    expect(limit).toMatch(/^\t\t\tkey \{client_ip\}$/m);
+    // What programs call, and all the rest: each request is in one of the two zones.
+    const zones = [...limit.matchAll(/^\t\tzone (\w+) \{\n([\s\S]*?)^\t\t\}/gm)];
+    expect(zones.map((zone) => zone[1])).toEqual(["per_address", "console_per_address"]);
+    const paths = zones.map((zone) => /^\t{4}((?:not )?path .*)$/m.exec(zone[2] ?? "")?.[1]);
+    expect(paths[1]).toBe(`not ${paths[0]}`);
+    // Every route but the console's, those that compose.as2.yaml adds included, counts with the api,
+    // and has no error page for a browser.
+    const counted = (paths[0] ?? "").split(" ").slice(1);
+    const routed = [
+      ...`${routes}\n${text("infra/caddy/as2.caddy")}`.matchAll(
+        /^\t*handle(?:_path)? (\/\S+) \{$/gm,
+      ),
+    ]
+      .map((route) => route[1] ?? "")
+      .filter((path) => path !== "/healthz");
+    expect(routed).toEqual(["/api/*", "/mcp/*", "/as2/receipts", "/as2"]);
+    for (const path of routed) {
+      expect(
+        counted.some((c) => c === path || (c.endsWith("/*") && path.startsWith(c.slice(0, -1)))),
+        path,
+      ).toBe(true);
+    }
+    expect(/@page \{[^}]*?\n\t{3}not (path .*)\n/.exec(routes)?.[1]).toBe(paths[0]);
+    for (const [, name, zone] of zones) {
+      expect(zone, name).toMatch(/^\t\t\tkey \{client_ip\}$/m);
+      expect(zone, name).toMatch(/^\t\t\tipv6_prefix 56$/m);
+    }
     expect(limit).toContain("disable_metrics");
     // A header anyone can make up would be a new counter, in memory, for each made-up value.
     expect(limit).not.toMatch(/key .*header/i);
@@ -232,9 +271,86 @@ describe("the Caddyfiles", () => {
     );
   });
 
-  it("have no admin endpoint", () => {
-    expect(plainFile).toMatch(/^\tadmin off$/m);
-    expect(tlsFile).toMatch(/^\tadmin off$/m);
+  it("log each request without its headers nor its query, the same way in both", () => {
+    const filter = /^\tlog \{\n([\s\S]*?)^\t\}/m;
+    const plainLog = filter.exec(globalOf(plainFile))?.[1] ?? "";
+    // The global logger: what the proxy writes of a request in its errors is filtered too.
+    expect(filter.exec(globalOf(tlsFile))?.[1]).toBe(plainLog);
+    for (const field of ["request>headers", "resp_headers", "request>tls"]) {
+      expect(plainLog).toMatch(new RegExp(`^\\t\\t\\t${field} delete$`, "m"));
+    }
+    expect(plainLog).toContain('\t\t\trequest>uri regexp `^([^?]{0,512}).*$` "$1"\n');
+    expect(plainLog).toContain('\t\t\trequest>host regexp `^(.{0,253}).*$` "$1"\n');
+    expect(`${plainFile}${tlsFile}${routes}`).not.toContain("log_credentials");
+    // Every site of both proxies logs, and limits: a scan that is refused or redirected leaves its
+    // lines, and counts. The health checks do not fill the log.
+    expect(routes).toMatch(/^\(every-request\) \{\n(\t#.*\n)*\tlog$/m);
+    expect(routes).toMatch(/^\(libredi\) \{\n\timport every-request$/m);
+    const sites = [
+      ...`${plainFile}\n${tlsFile}`.matchAll(/^(\S.*) \{\n((?:\t.*\n|\n)*)\}/gm),
+    ].filter(([, name]) => name !== "http://127.0.0.1:8081");
+    expect(sites.map(([, name]) => name).sort()).toEqual([
+      ":80",
+      "http://, https://",
+      "http://{$LIBREDI_DOMAIN:localhost}",
+      "{$LIBREDI_DOMAIN:localhost}",
+    ]);
+    for (const [, name, body] of sites) {
+      expect(body, name).toMatch(/^\timport (libredi|every-request)$/m);
+    }
+    expect(routes).toMatch(/handle \/healthz \{\n\t\t\tlog_skip$/m);
+  });
+
+  it("keep the refusals of the limit apart in the log, and bound them, the same way in both", () => {
+    const refusals = /^\tlog refusals \{\n([\s\S]*?)^\t\}/m;
+    const plainLog = refusals.exec(globalOf(plainFile))?.[1] ?? "";
+    expect(plainLog).toContain("\t\tinclude http.handlers.rate_limit\n");
+    expect(plainLog).toMatch(/interval 10s\n\t*first 20\n\t*thereafter 1000000\n/);
+    expect(refusals.exec(globalOf(tlsFile))?.[1]).toBe(plainLog);
+    for (const file of [plainFile, tlsFile]) {
+      expect(globalOf(file)).toMatch(/^\tlog \{\n\t\texclude http\.handlers\.rate_limit$/m);
+    }
+    expect(routes).toMatch(
+      /@counted expression \{err\.status_code\} == 429\n\t\tlog_skip @counted$/m,
+    );
+  });
+
+  it("send HTTP to HTTPS for the domain only, and answer no other name on either port", () => {
+    expect(tlsFile).toMatch(
+      /^http:\/\/\{\$LIBREDI_DOMAIN:localhost\} \{\n\timport every-request\n\timport security-headers\n\tredir https:\/\/\{\$LIBREDI_DOMAIN:localhost\}\{uri\} 308\n\}$/m,
+    );
+    expect(tlsFile).toMatch(
+      /^http:\/\/, https:\/\/ \{\n\timport every-request\n\timport security-headers\n\trespond "Unknown host" 421\n\}$/m,
+    );
+  });
+
+  it("answer the health check on a listener of their own, whatever host names they answer to (#716)", () => {
+    for (const [file, service] of [
+      [plainFile, plain],
+      [tlsFile, tls],
+    ] as const) {
+      expect(file).toMatch(
+        /^http:\/\/127\.0\.0\.1:8081 \{\n\tbind 127\.0\.0\.1\n\trespond \/healthz "ok" 200\n\}$/m,
+      );
+      expect(service.healthcheck?.test).toContain("http://127.0.0.1:8081/healthz");
+    }
+  });
+
+  it("have no admin endpoint, and keep no copy of the configuration", () => {
+    for (const file of [plainFile, tlsFile]) {
+      expect(globalOf(file)).toMatch(/^\tadmin off$/m);
+      expect(globalOf(file)).toMatch(/^\tpersist_config off$/m);
+    }
+  });
+
+  it("give the folders in memory of the plain proxy to its user, or it cannot write them (#737)", () => {
+    const [uid, gid] = String(plain.user).split(":");
+    expect(plain.tmpfs?.length).toBe(2);
+    for (const mount of plain.tmpfs ?? []) {
+      expect(mount.split(":")[1]?.split(",")).toEqual(
+        expect.arrayContaining([`uid=${uid}`, `gid=${gid}`, "mode=0700"]),
+      );
+    }
   });
 
   it("take the options of the operator inside the global block, where Caddy allows them", () => {

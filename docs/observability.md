@@ -50,7 +50,8 @@ One JSON object per line on the standard output, which the container runtime col
 
 `time`, `level`, `msg` and `service` come first, then the ids when the work has a context, then the
 fields of the call; a field cannot replace a standard one. `LOG_LEVEL` (`debug`, `info`, `warn`,
-`error`; default `info`) sets the least level written. A service writes with
+`error`; default `info`) sets the least level written; in Compose, `LIBREDI_LOG_LEVEL` of `.env`
+sets it for every service. A service writes with
 `createLogger({ service })`; `errorFields(error)` gives the fields that say what went wrong.
 
 **What a log line says of an error is its kind, not its text.** The errors of the engine quote the

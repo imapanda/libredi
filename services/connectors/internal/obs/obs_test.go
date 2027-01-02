@@ -117,11 +117,13 @@ func TestMetricsRenderAndCapTheirSeries(t *testing.T) {
 
 func TestEnvironmentSettings(t *testing.T) {
 	env := func(v map[string]string) func(string) string { return func(k string) string { return v[k] } }
-	if _, err := LevelFromEnv(env(map[string]string{"LOG_LEVEL": "loud"})); err == nil {
-		t.Error("bad LOG_LEVEL accepted")
-	}
-	if l, err := LevelFromEnv(env(nil)); err != nil || l != slog.LevelInfo {
-		t.Error("default level")
+	for value, want := range map[string]slog.Level{
+		"": slog.LevelInfo, "debug": slog.LevelDebug, "WARN": slog.LevelWarn, "error": slog.LevelError,
+		"warning": slog.LevelInfo,
+	} {
+		if got := LevelFromEnv(env(map[string]string{"LOG_LEVEL": value})); got != want {
+			t.Errorf("LOG_LEVEL=%q: %v, want %v", value, got, want)
+		}
 	}
 	if _, err := MetricsPort(env(map[string]string{"METRICS_PORT": "0"})); err == nil {
 		t.Error("METRICS_PORT 0 accepted")
