@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/server"
 )
 
 // The connectors export the metrics that contracts/metrics/metrics.json says, no more and no less,
@@ -38,6 +41,9 @@ func TestTheMetricsAreThoseOfTheCatalogue(t *testing.T) {
 	}
 	registry := obs.NewRegistry()
 	newServiceMetrics(registry, 0)
+	as2.NewMetrics(registry)
+	apiCircuit(slog.New(slog.DiscardHandler), registry)
+	server.NewLimiter(registry)
 	if _, err := jobs.NewConsumer(jobs.Options{Queue: &jobs.Memory{}, Queues: []string{DefaultQueue},
 		Handler: (&Service{}).handle, Metrics: registry}); err != nil {
 		t.Fatal(err)

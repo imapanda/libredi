@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -43,6 +46,8 @@ type Entry struct {
 // The Close of a reader returned by Open reports whether the transfer was complete: a
 // reader may end with io.EOF on a cut connection, and only Close tells (FTP 226 or 426).
 type Session interface {
+	// List gives the entries of a folder. With replies.ErrTooLong, it gives the first ones of a listing
+	// longer than the connectors read, unless there are none, and the session goes on.
 	List(dir string) ([]Entry, error)
 	Stat(p string) (Entry, error)
 	Open(p string) (io.ReadCloser, error)
@@ -76,26 +81,40 @@ func open(ctx context.Context, dial Dialer) (Session, func(), error) {
 // ErrHostKey means the server's host key is not the expected one.
 var ErrHostKey = errors.New("host key mismatch")
 
+// ErrAuthentication means the server refused the login.
+var ErrAuthentication = errors.New("the server refused the login")
+
 // classify marks as permanent the errors a retry cannot fix and that could do harm if
 // repeated: a wrong password retried five times may lock the account at the partner.
 func classify(err error) error {
-	if err == nil || retry.IsPermanent(err) {
+	// The files of the archive are not the server's: its volume that is not mounted is not a folder that
+	// the partner lacks.
+	if err == nil || retry.IsPermanent(err) || errors.Is(err, archive.ErrUnavailable) {
 		return err
 	}
 	var sshAuth *ssh.ServerAuthError
 	var status *sftp.StatusError
 	var ftpErr *textproto.Error
 	switch {
-	case errors.Is(err, ErrHostKey), errors.As(err, &sshAuth),
-		strings.Contains(err.Error(), "ssh: unable to authenticate"),
-		errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+	case errors.As(err, &sshAuth), strings.Contains(err.Error(), "ssh: unable to authenticate"),
+		strings.Contains(err.Error(), "Too many authentication failures"), // OpenSSH at MaxAuthTries, which hangs up
+		errors.As(err, &ftpErr) && ftpErr.Code == 530:
+		return retry.Permanent(fmt.Errorf("%w: %w", ErrAuthentication, err))
+	case errors.Is(err, ErrHostKey), errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
 		return retry.Permanent(err)
 	case errors.As(err, &status) && (status.FxCode() == sftp.ErrSSHFxNoSuchFile || status.FxCode() == sftp.ErrSSHFxPermissionDenied):
 		return retry.Permanent(err)
-	case errors.As(err, &ftpErr) && (ftpErr.Code == 530 || ftpErr.Code == 550):
+	case errors.As(err, &ftpErr) && ftpErr.Code == 550:
 		return retry.Permanent(err)
 	}
 	return err
+}
+
+// answered says whether an error is what the server answered to a request, rather than a connection lost.
+func answered(err error) bool {
+	var status *sftp.StatusError
+	var ftpErr *textproto.Error
+	return errors.As(err, &status) || errors.As(err, &ftpErr) && ftpErr.Code != 421 // it closes the connection
 }
 
 // checkName accepts a plain file name: no directory part, no control character.
@@ -136,7 +155,8 @@ func remoteSHA256(s Session, p string) (string, int64, error) {
 }
 
 // idleConn bounds every read and write: a peer that stops answering (a half-open
-// connection) makes the next read or write fail after idle, instead of blocking forever.
+// connection) makes the next read or write fail after idle, instead of blocking forever. The
+// connection is closed then: an answer that came late would be read as that of the next command.
 // Until, when set, is an absolute deadline that also applies (the handshake). What the server
 // may send is bounded too, by what the session is doing: see replies.Conn.Allow.
 type idleConn struct {
@@ -155,12 +175,32 @@ func (c *idleConn) deadline() time.Time {
 
 func (c *idleConn) Read(b []byte) (int, error) {
 	_ = c.SetReadDeadline(c.deadline())
-	return c.Conn.Read(b)
+	return c.closeLate(c.Conn.Read(b))
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.SetWriteDeadline(c.deadline())
-	return c.Conn.Write(b)
+	return c.closeLate(c.Conn.Write(b))
+}
+
+func (c *idleConn) closeLate(n int, err error) (int, error) {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		_ = c.Conn.Close()
+	}
+	return n, err
+}
+
+// dialPeer opens another connection to the host of conn.
+func dialPeer(ctx context.Context, conn net.Conn, address string, timeout time.Duration) (*idleConn, error) {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	data, err := egress.DialPeer(ctx, conn.RemoteAddr(), port, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return &idleConn{Conn: replies.Limit(data, replies.Unlimited), idle: timeout}, nil
 }
 
 func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleConn, error) {

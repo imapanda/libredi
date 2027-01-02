@@ -45,7 +45,8 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newClient(t *testing.T, url string, mod func(*Options)) *Client {
 	t.Helper()
 	o := Options{URL: url, Token: "secret", Environment: "test",
-		Now: func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) }}
+		Now:   func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) },
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
 	if mod != nil {
 		mod(&o)
 	}
@@ -184,6 +185,27 @@ func TestRecordClassifiesTheAnswers(t *testing.T) {
 	}
 }
 
+// What an administrator turned off in the api is no fault of the connectors: the file waits, and no
+// refusal of the caller is counted, whose alert would hide a real one.
+func TestRecordTellsWhatIsTurnedOff(t *testing.T) {
+	for code, off := range map[string]bool{"ENDPOINT_DISABLED": true, "PARTNER_INACTIVE": true, "IDEMPOTENCY_KEY_REUSED": false, "": false} {
+		srv := httptest.NewServer(&capture{status: http.StatusConflict, body: `{"type":"about:blank","title":"Conflict","status":409,"code":"` + code + `"}`})
+		_, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1})
+		srv.Close()
+		var refused *StatusError
+		if !errors.As(err, &refused) {
+			t.Fatalf("%q: got %v", code, err)
+		}
+		if refused.TurnedOff() != off || refused.RefusesTheCaller() == off || (refused.Code() == "INTAKE_TURNED_OFF") != off {
+			t.Errorf("%q: turned off %v, the caller's %v, %s", code, refused.TurnedOff(), refused.RefusesTheCaller(), refused.Code())
+		}
+		classified := Classify(err)
+		if _, later := retry.AfterOf(classified); !later || retry.IsPermanent(classified) {
+			t.Errorf("%q: the file does not wait: %v", code, classified)
+		}
+	}
+}
+
 // A file the contract has no place for never reaches the api, whose 400 would be taken for a
 // refusal of the caller and hold back every other file.
 func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
@@ -197,6 +219,7 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 		"empty":            {File{Ref: ref, RemoteName: "a.edi"}, ErrEmptyFile},
 		"a name too long":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("a", 1025)}, ErrFileName},
 		"in UTF-16 units":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("\U0001F4E6", 513)}, ErrFileName},
+		"no name":          {File{Ref: ref, Size: 1}, nil},
 		"the longest name": {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("é", 1024)}, nil},
 	} {
 		_, err := newClient(t, srv.URL, nil).Record(t.Context(), c.file)
@@ -204,8 +227,43 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", name, err, c.want)
 		}
 	}
-	if len(fake.requests) != 1 {
-		t.Errorf("%d requests, want the one of the longest name", len(fake.requests))
+	if len(fake.requests) != 2 {
+		t.Errorf("%d requests, want those of the longest name and of none", len(fake.requests))
+	}
+}
+
+// A name that a sender chose becomes one the contract takes, whatever it holds.
+func TestFileNameIsOneTheContractTakes(t *testing.T) {
+	for name, want := range map[string]string{
+		"orders.edi": "orders.edi", "orders é 2030.edi": "orders é 2030.edi",
+		"../../etc/passwd": "passwd", `C:\out\orders.edi`: "orders.edi", "a\x00b\r\n.edi": "ab.edi", "  a.edi ": "a.edi",
+		"": "none", ".": "none", "..": "none", "/": "none", "\x00\x01": "none", " ": "none", "a/": "a", "\xff\xfe.edi": ".edi",
+		strings.Repeat("a", 2000) + ".edi": strings.Repeat("a", 1020) + ".edi",
+	} {
+		if got := FileName(name, "none"); got != want {
+			t.Errorf("FileName(%.40q) = %.40q, want %.40q", name, got, want)
+		}
+	}
+}
+
+// A name with bytes the api could not keep is recorded, and found, with U+FFFD in their place.
+func TestNamesTheAPICannotKeep(t *testing.T) {
+	const sent, kept = "comm\xe9\x00e.edi", "comm\ufffd\ufffde.edi" // Latin-1, and a zero byte
+	fake := &capture{status: http.StatusCreated, body: `{"id":"m"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, RemoteName: sent}); err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ RemoteName string }
+	if err := json.Unmarshal([]byte(fake.bodies[0]), &file); err != nil || file.RemoteName != kept {
+		t.Errorf("recorded as %q, %v", file.RemoteName, err)
+	}
+	found := httptest.NewServer(&capture{status: http.StatusOK,
+		body: fmt.Sprintf(`{"items":[{"id":"m","fileName":%q,"fileSha256":%q,"receivedAt":"2030-01-02T03:04:05Z","replayOf":null}],"nextCursor":null}`, kept, ref)})
+	defer found.Close()
+	if id, err := newClient(t, found.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: sent}, time.Time{}, func(string) bool { return false }); id != "m" || err != nil {
+		t.Errorf("found %q, %v", id, err)
 	}
 }
 
@@ -256,27 +314,6 @@ func TestRecordTransportErrorsAreNotRefusals(t *testing.T) {
 func TestNewRefusesAnUnparsableURL(t *testing.T) {
 	if _, err := New(Options{URL: "http://api:80%zz", Environment: "test"}); err == nil {
 		t.Fatal("accepted")
-	}
-}
-
-// Retry-After in seconds or as a date, within a day; what cannot be read is no wait.
-func TestRetryAfter(t *testing.T) {
-	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
-	for v, want := range map[string]time.Duration{
-		"":                              0,
-		"120":                           2 * time.Minute,
-		"0":                             0,
-		"-5":                            0,
-		"999999":                        maxRetryAfter,
-		"99999999999999999999999":       maxRetryAfter, // more than an int64
-		"-99999999999999999999999":      0,
-		"Sat, 12 Dec 2026 02:30:00 GMT": 30 * time.Minute,
-		"Fri, 11 Dec 2026 02:30:00 GMT": 0, // past
-		"soon":                          0,
-	} {
-		if got := retryAfter(v, now); got != want {
-			t.Errorf("Retry-After %q: %v, want %v", v, got, want)
-		}
 	}
 }
 

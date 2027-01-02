@@ -29,7 +29,8 @@
 
 - ISO 9735 versions 1 (1988), 2 (1990), 3 (1992), 4 (1998; repetition separator, UGH/UGT,
   security, CONTRL integrated in the syntax). The v4 parts are paid ISO documents; the v3
-  rules are published by UNECE.
+  rules are published by UNECE. What the engine knows of the envelope segments is written by hand
+  (`packages/edifact/src/service-segments.ts`); nothing of it is generated from a directory.
 - In France, EANCOM 1994/1997/2002 are used **with syntax 3**; syntax 4 is rare.
 - Character sets: UNOA (EANCOM default, uppercase), UNOB (adds lowercase), UNOC
   (ISO 8859-1, covers French), UNOD–UNOK (ISO 8859-2…9), UNOW (UTF-8), UNOY (ISO 10646).

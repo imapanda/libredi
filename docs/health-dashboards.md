@@ -55,12 +55,17 @@ them in a query of your own:
   figures: take their `max` by environment, never their `sum`. Without `METRICS_PORT` on the api, none
   is counted, and the alerts that read them stay silent.
 - **A gauge that one replica at a time writes** is read with `max` too: one polls an endpoint, sweeps
-  the SFTP gateway or checks a certificate, and the others keep their older time.
+  the SFTP gateway or checks a certificate, and the others keep their older time. So is
+  `libredi_connector_files_changing`, which each replica counts from its own polls.
+- **A counter is of each replica**: take its `sum`, as of `libredi_partner_files_refused_total`, the
+  files refused because of [what their partner may send](operations.md#what-a-partner-may-send).
 - **An endpoint always goes with its environment**: a name may be used in both.
 - **A queue's age is the wait of a job that is ready**, not of one between two tries:
   `libredi_queue_oldest_message_age_seconds` of the service that consumes the queue, and
   `libredi_postgres_queue_oldest_message_age_seconds` of `scripts/check-postgres.sh`, which goes on
   when that service is down.
+- **A queue's depth is exact up to 10,000 jobs**, then PostgreSQL's estimate of the table, so that
+  reading it costs the same whatever waits.
 - **A job dead-lettered before its handler ran** (unreadable, or read too often) has the type
   `unknown`.
 

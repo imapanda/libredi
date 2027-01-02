@@ -56,7 +56,7 @@ export function jobMetrics(registry: Registry = defaultRegistry) {
   return {
     jobs: registry.counter(
       "libredi_jobs_total",
-      "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (its endpoint was busy) or dead_lettered.",
+      "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (it waits for something that is down, or busy) or dead_lettered.",
       ["queue", "type", "outcome"],
     ),
     duration: registry.histogram(

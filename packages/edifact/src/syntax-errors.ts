@@ -30,8 +30,10 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   MISSING_MANDATORY_ELEMENT: "13",
   MISSING_MANDATORY_SEGMENT: "13",
   MISSING_ENVELOPE_SEGMENT: "13",
+  GROUPS_AND_MESSAGES_MIXED: "30",
   // A character of a type the data element does not take (a letter in a numeric one).
   INVALID_DATA_TYPE: "37",
+  AMBIGUOUS_NUMBER: "12",
   VALUE_TOO_LONG: "39",
   VALUE_TOO_SHORT: "40",
   INVALID_CHARACTER: "21",
@@ -70,6 +72,7 @@ export const SYNTAX_ERROR_WORDS: Readonly<Record<string, string>> = {
   "26": "a duplicate interchange or message was detected",
   "28": "the control references do not match",
   "29": "the control count does not match what was received",
+  "30": "the interchange has groups and messages outside them",
   "32": "a level holds nothing: an interchange or a group without messages",
   "35": "a segment or data element repeats too often",
   "36": "a segment group repeats too often",

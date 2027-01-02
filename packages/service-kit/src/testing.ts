@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import type { MetricDescription } from "./metrics.ts";
+import { limitRequests } from "./admission.ts";
+import type { MetricDescription, Registry } from "./metrics.ts";
 import type { SpanData, SpanExporter } from "./tracing.ts";
 
 /** Helpers of the tests: spans kept in memory, and an exporter that can be told to fail. */
@@ -55,3 +57,13 @@ export const CATALOGUE_HINT =
 
 export const byName = (metrics: readonly MetricDescription[]): MetricDescription[] =>
   [...metrics].sort((a, b) => (a.name < b.name ? -1 : 1));
+
+/** Registers the metrics of `limitRequests`, as a service that limits its requests does at start. */
+export function registerAdmissionMetrics(registry: Registry): void {
+  limitRequests(createServer(), {
+    registry,
+    classes: { any: { atOnce: 1, waiting: 0, maxWaitMs: 0 } },
+    classOf: () => "any",
+    answerTimeoutMs: 1_000,
+  });
+}

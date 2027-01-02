@@ -197,7 +197,8 @@ describe("libredi convert", () => {
       ),
     );
     expect(text).toContain("CPS+2'");
-    expect(text).toContain("CNT+2:1'");
+    // One line of the despatch, and two LIN segments, which is what CNT counts (#692).
+    expect(text).toContain("CNT+2:2'");
     const mixed = await run([row("395200000000000012", "40"), row("", "8")]);
     expect(mixed.status).toBe(1);
     expect(mixed.err).toContain("some rows have an SSCC and others none");

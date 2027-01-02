@@ -157,11 +157,14 @@ at night; the others the same day. The delay is the time from the failure to the
 | Messages received but not processed or delivered, every service up | `LibrediProbeFailing` (critical), with the [synthetic probe](#the-synthetic-probe) | 35 minutes |
 | A message stuck in a step, which the alert names | `LibrediMessagesStuck` | 1 hour |
 | A message that failed, a job given up on | `LibrediMessagesFailed`, `LibrediJobsDeadLettered`, `LibrediDeadLetters`, and the in-app alert of the message | 5 minutes |
+| The translator or the archive that cannot be used (stopped, hung, a full disk, a folder that is not mounted): the messages wait for it | `LibrediMessagesWaiting` (critical), `LibrediDependencyUnavailable` (critical) | 15 minutes, 6 minutes |
 | A queue that nobody drains, jobs that fail | `LibrediQueueStuck` (critical), `LibrediJobsFailing` | 15 minutes |
 | A partner unreachable: its files do not come in, or ours do not leave | `LibrediEndpointNotPolled`, `LibrediDeliveriesFailing` | 1 hour |
 | A partner at its quota | `LibrediEndpointNotPolled`: its files wait at their source | 1 hour |
 | A login, a host key or a certificate refused | `LibrediEndpointDisabled` (critical), `LibrediEndpointUntrusted` (critical) | 1 minute |
 | A certificate about to expire | `LibrediCertificateExpiring` | 10 days before |
+| An AS2 certificate about to end, ours or a partner's ([AS2](as2-gateway.md)) | `LibrediAs2CertificateExpiring`, `LibrediAs2CertificateEnding` (critical) | 30 days, 7 days before |
+| An AS2 partner with whom nothing can be exchanged, or files that stay between the connectors and the AS2 gateway | `LibrediAs2EndpointNotReady` (critical), `LibrediAs2FilesWaiting` (critical) | 5 minutes, 20 minutes |
 | Our SFTP gateway down, or some of its users out of the connectors' reach | `LibrediSftpGatewayFailing` (critical), `LibrediSftpGatewayUsersNotSwept` | 35 minutes, 1 hour |
 | A file that came in and did not become a message | `LibrediFilesSetAside`, `LibrediMailsRefused`; `LibrediEndpointFilesFailing`, `LibrediSftpGatewayFilesLeft` when it stays at its source | 1 minute; 3 hours, 1 day |
 | The api refuses the connectors (their token, or what `connectors.json` names), or a token is about to expire | `LibrediIntakeRefused` (critical), `LibrediApiTokenExpiring` | 10 minutes, 14 days before |
@@ -187,8 +190,9 @@ minutes, a burst on Monday morning
 - A file whose name does not match the `pattern` of its endpoint, or a mail of a sender who is not
   allowed: left out as configured, and counted for the mails only
   (`libredi_connector_mails_refused_total`, reason `sender_not_allowed`).
-- A file that a server lists with another time or size at every poll: it looks as if it were still
-  being written (#879).
+- A file that a server lists with another time or size at every poll looks as if it were still being
+  written, and is not taken. After an hour and ten polls, the connectors' log says so (`a file changes
+  at every poll`) and `libredi_connector_files_changing` counts it, but no alert reads that yet.
 - The console down, with the api up: whoever opens it sees it, and no file waits for it. The proxy
   down is told by the [synthetic probe](#the-synthetic-probe), which goes through it.
 

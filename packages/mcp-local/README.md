@@ -37,10 +37,11 @@ node packages/mcp-local/src/main.ts ~/edi-work
   handle) and written into folders of mode 700 as files of mode 600, whole or not at all.
   Calls for one partner take turns on `SOURCES.json`, so that none loses what another recorded.
   The tests make fictitious PDFs, one hostile (scripts and a link), and no partner data.
-- What comes from a file goes between `<untrusted-file-content id="...">` markers; the id is random
-  for each answer, so a file cannot close the markers itself.
+- An answer is a sentence of the server, then what comes from files between
+  `<untrusted-content id="...">` markers ([`@libredi/mcp-text`](../mcp-text/README.md), shared with
+  the remote server).
 - A failure the assistant can correct (a missing file, a registry that is not valid) is a tool
-  result with `isError` and a plain-language message, not a protocol error.
+  result with `isError`, a code and a plain-language message, not a protocol error.
 
 `createServer(folders)` builds the server without connecting it, so the tests connect a client to
 it in memory ([`InMemoryTransport`](src/server.test.ts)); one test also starts `main.ts` as a

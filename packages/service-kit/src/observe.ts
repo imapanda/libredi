@@ -60,6 +60,10 @@ function createHttpMetrics(registry: Registry) {
       ["method", "route"],
     ),
     inFlight: registry.gauge("libredi_http_requests_in_flight", "HTTP requests being handled."),
+    dropped: registry.counter(
+      "libredi_http_connections_dropped_total",
+      "Connections closed as they came, because the server had as many as it may have.",
+    ),
   };
 }
 
@@ -162,6 +166,9 @@ export function instrumentServer(server: Server, options: HttpObservation = {}):
     response: ServerResponse,
   ) => unknown)[];
   server.removeAllListeners("request");
+  const { dropped } = httpMetricsOf(options.registry ?? defaultRegistry);
+  dropped.inc(undefined, 0);
+  server.on("drop", () => dropped.inc());
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
     void observeRequest(options, request, response, () => {
       for (const listener of listeners) listener.call(server, request, response);

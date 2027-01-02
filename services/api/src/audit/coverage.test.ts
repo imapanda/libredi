@@ -5,8 +5,10 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { As2CertificateService, InMemoryAs2CertificateRepository } from "../configuration/as2.ts";
 import { EndpointSecretService } from "../configuration/secrets.ts";
 import { ConfigurationService } from "../configuration/service.ts";
+import { testCertificate } from "../configuration/test-certificate.ts";
 import { SpecificationService } from "../specifications/service.ts";
 import { AUDIT_ACTIONS, MemoryAuditLog } from "./log.ts";
 
@@ -56,6 +58,7 @@ const SHOWN_ELSEWHERE: Readonly<Record<string, string>> = {
   "sample.validate": "../samples/samples.test.ts",
   "flow.promote": "../configuration/configuration.test.ts",
   "message.replay": "../messages/replay.test.ts",
+  "message.resend-acknowledgement": "../messages/history.test.ts",
   "message.bulk-replay": "../messages/bulk-replay.test.ts",
   "alert.acknowledge": "../alerts/incidents.test.ts",
   "alert-settings.test": "./audit.test.ts",
@@ -88,6 +91,10 @@ describe("the audit log covers every write (#149)", () => {
     }
   });
 
+  it("has actions that the database takes (0005_audit_log.sql)", () => {
+    for (const action of AUDIT_ACTIONS) expect(action).toMatch(/^[a-z][a-z-]*\.[a-z][a-z-]*$/);
+  });
+
   it("has no action that no operation records, but the MCP calls", () => {
     // A write, or a read that is recorded too (`specification.read`).
     const declared = new Set(DECLARED.values());
@@ -118,6 +125,11 @@ describe("the audit log covers every write (#149)", () => {
       audit: log,
       configuration,
       endpointSecrets: new EndpointSecretService({ configuration, sealKey }),
+      as2Certificates: new As2CertificateService({
+        configuration,
+        repository: new InMemoryAs2CertificateRepository(),
+        sealKey,
+      }),
       specifications: new SpecificationService({ configuration }),
     });
     const recorded = new Set<string>();
@@ -151,6 +163,16 @@ describe("the audit log covers every write (#149)", () => {
     await call("updatePartner", "PATCH", `/environments/test/partners/${partner.id}`, {
       name: "Retailer SA",
     });
+    await call(
+      "setPartnerNumbering",
+      "PUT",
+      `/environments/test/partners/${partner.id}/numbering`,
+      {
+        prefix: "IC",
+        width: 6,
+        next: 4712,
+      },
+    );
     const endpoint = await call("createEndpoint", "POST", "/environments/test/endpoints", {
       partnerId: partner.id,
       name: "drop",
@@ -169,6 +191,15 @@ describe("the audit log covers every write (#149)", () => {
     const secret = `/environments/test/endpoints/${remote.id}/secrets/password`;
     await call("setEndpointSecret", "PUT", secret, { value: "Fict1tious-p4ssword" });
     await call("deleteEndpointSecret", "DELETE", secret);
+    const certificates = "/environments/test/as2-certificates";
+    const input = (serial: number) => ({
+      as2Id: "ACME",
+      certificate: testCertificate({ serial }).certificate,
+    });
+    const first = await call("addAs2Certificate", "POST", certificates, input(1));
+    const next = await call("addAs2Certificate", "POST", certificates, input(2));
+    await call("promoteAs2Certificate", "POST", `${certificates}/${next.id}/promotion`);
+    await call("deleteAs2Certificate", "DELETE", `${certificates}/${first.id}`);
     const mapping = await call("createMapping", "POST", "/mappings", { name: "orders" });
     await call("createMappingVersion", "POST", `/mappings/${mapping.id}/versions`, {
       document: MAPPING,

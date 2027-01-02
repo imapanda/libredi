@@ -88,8 +88,18 @@
       "means": "The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both."
     },
     "code": {
-      "values": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL"],
-      "means": "Why the connectors set a file aside."
+      "values": [
+        "FAILED",
+        "REFUSED",
+        "TOO_LARGE",
+        "MAIL",
+        "DAMAGED",
+        "FILE_TOO_LARGE",
+        "PARTNER_RATE_REACHED",
+        "PARTNER_DAILY_FILES_REACHED",
+        "PARTNER_DAILY_BYTES_REACHED"
+      ],
+      "means": "Why the connectors set a file aside, or the api refused it for what its partner may send."
     },
     "volume": {
       "values": ["database", "archive", "backups"],
@@ -147,9 +157,33 @@
         "time",
         "memory",
         "failed",
-        "closed"
+        "closed",
+        "no_sender",
+        "late",
+        "slow",
+        "reading",
+        "pipelined",
+        "full",
+        "waited",
+        "closing"
       ],
-      "means": "Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended."
+      "means": "Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended; why a request had no place, or a connection was cut."
+    },
+    "class": {
+      "values": ["intake", "files", "console", "tools", "tests"],
+      "means": "The requests that share the places of a service: of the api, the files that come in (`intake`), those that are read (`files`) and everything else (`console`); the tools of mcp; the tests of an endpoint by the connectors."
+    },
+    "dependency": {
+      "values": ["translator", "api"],
+      "means": "What a service calls, and leaves alone while it keeps failing."
+    },
+    "as2_id": {
+      "configured": true,
+      "means": "An AS2 identifier, ours or a partner's, as the configuration has it; always with its environment."
+    },
+    "direction": {
+      "values": ["to_send", "received"],
+      "means": "A folder shared with the AS2 gateway: what it has to send, or what it received."
     }
   },
   "metrics": [
@@ -213,6 +247,34 @@
       "from": ["api"]
     },
     {
+      "name": "libredi_as2_certificate_days_left",
+      "type": "gauge",
+      "help": "Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after",
+      "labels": ["as2_id", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_configuration_errors_total",
+      "type": "counter",
+      "help": "Times the configuration of the AS2 gateway could not be read or written",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_endpoint_ready",
+      "type": "gauge",
+      "help": "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_oldest_file_age_seconds",
+      "type": "gauge",
+      "help": "Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet)",
+      "labels": ["direction"],
+      "from": ["connectors"]
+    },
+    {
       "name": "libredi_backup_last_size_bytes",
       "type": "gauge",
       "help": "The size of the last backup of scripts/backup.sh.",
@@ -232,6 +294,13 @@
       "help": "When scripts/verify-backup.sh last restored a backup successfully.",
       "labels": [],
       "from": ["scripts/verify-backup.sh"]
+    },
+    {
+      "name": "libredi_circuit_open",
+      "type": "gauge",
+      "help": "1 while the calls to a dependency that keeps failing are refused, 0 otherwise, by dependency.",
+      "labels": ["dependency"],
+      "from": ["worker", "mcp", "connectors"]
     },
     {
       "name": "libredi_connector_certificate_days_left",
@@ -257,7 +326,7 @@
     {
       "name": "libredi_connector_endpoint_disabled",
       "type": "gauge",
-      "help": "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix.",
+      "help": "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour.",
       "labels": ["endpoint", "environment"],
       "from": ["connectors"]
     },
@@ -265,6 +334,13 @@
       "name": "libredi_connector_endpoint_untrusted",
       "type": "gauge",
       "help": "1 while the host key or the certificate of an endpoint is refused.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_files_changing",
+      "type": "gauge",
+      "help": "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken.",
       "labels": ["endpoint", "environment"],
       "from": ["connectors"]
     },
@@ -278,10 +354,10 @@
     {
       "name": "libredi_connector_files_quarantined_total",
       "type": "counter",
-      "help": "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL).",
+      "help": "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED).",
       "labels": ["endpoint", "environment", "code"],
       "values": {
-        "code": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL"]
+        "code": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL", "DAMAGED"]
       },
       "from": ["connectors"]
     },
@@ -307,9 +383,23 @@
       "from": ["connectors"]
     },
     {
+      "name": "libredi_connector_intake_turned_off_total",
+      "type": "counter",
+      "help": "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
       "name": "libredi_connector_last_clean_poll_timestamp_seconds",
       "type": "gauge",
       "help": "When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_last_intake_refusal_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the api last refused the connectors for a file of an endpoint.",
       "labels": ["endpoint", "environment"],
       "from": ["connectors"]
     },
@@ -328,6 +418,7 @@
       "values": {
         "reason": [
           "sender_not_allowed",
+          "no_sender",
           "no_verdict",
           "other_server",
           "unreadable",
@@ -365,9 +456,70 @@
     {
       "name": "libredi_connector_shadow_mode",
       "type": "gauge",
-      "help": "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint",
+      "help": "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint.",
       "labels": [],
       "from": ["connectors"]
+    },
+    {
+      "name": "libredi_dependency_failures_total",
+      "type": "counter",
+      "help": "Calls to a dependency that it failed (no answer, or an answer that says it is in trouble), by dependency.",
+      "labels": ["dependency"],
+      "from": ["worker", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_http_clients_at_their_pace",
+      "type": "gauge",
+      "help": "Requests without a place while their client sends the body or reads the answer.",
+      "labels": [],
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_http_clients_cut_total",
+      "type": "counter",
+      "help": "Connections cut, by reason: late (the answer was not over in time), slow (too many clients sent or read slowly), reading (others waited for the place of the answer) or pipelined (a second request before the first was answered).",
+      "labels": ["reason"],
+      "values": {
+        "reason": ["late", "slow", "reading", "pipelined"]
+      },
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_http_connections_dropped_total",
+      "type": "counter",
+      "help": "Connections closed as they came, because the server had as many as it may have.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "libredi_http_place_wait_seconds",
+      "type": "histogram",
+      "help": "Time requests that had to wait for a place waited, by class, when they got one.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools"]
+      },
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_http_places",
+      "type": "gauge",
+      "help": "Requests of a class that this replica handles at once, at most.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools", "tests"]
+      },
+      "from": ["api", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_http_places_taken",
+      "type": "gauge",
+      "help": "Requests of a class that have a place.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools", "tests"]
+      },
+      "from": ["api", "mcp", "connectors"]
     },
     {
       "name": "libredi_http_request_duration_seconds",
@@ -384,11 +536,31 @@
       "from": ["api", "translator", "mcp", "worker"]
     },
     {
+      "name": "libredi_http_requests_refused_total",
+      "type": "counter",
+      "help": "Requests refused for lack of a place, by class and reason (full, waited or closing).",
+      "labels": ["class", "reason"],
+      "values": {
+        "reason": ["full", "waited", "closing"]
+      },
+      "from": ["api", "mcp", "connectors"]
+    },
+    {
       "name": "libredi_http_requests_total",
       "type": "counter",
       "help": "HTTP requests answered, by method, route and status.",
       "labels": ["method", "route", "status"],
       "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "libredi_http_requests_waiting",
+      "type": "gauge",
+      "help": "Requests of a class that wait for a place.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools"]
+      },
+      "from": ["api", "mcp"]
     },
     {
       "name": "libredi_job_duration_seconds",
@@ -407,7 +579,7 @@
     {
       "name": "libredi_jobs_total",
       "type": "counter",
-      "help": "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (its endpoint was busy) or dead_lettered.",
+      "help": "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (it waits for something that is down, or busy) or dead_lettered.",
       "labels": ["queue", "type", "outcome"],
       "values": {
         "outcome": ["succeeded", "retried", "deferred", "dead_lettered"]
@@ -454,6 +626,21 @@
       "help": "Observations not recorded, by metric: it had too many label sets.",
       "labels": ["metric"],
       "from": ["api", "translator", "mcp", "worker", "connectors"]
+    },
+    {
+      "name": "libredi_partner_files_refused_total",
+      "type": "counter",
+      "help": "Files the intake refused because of what their partner may send (size, rate, daily quotas), by environment and reason; a file tried again counts again.",
+      "labels": ["environment", "code"],
+      "values": {
+        "code": [
+          "FILE_TOO_LARGE",
+          "PARTNER_RATE_REACHED",
+          "PARTNER_DAILY_FILES_REACHED",
+          "PARTNER_DAILY_BYTES_REACHED"
+        ]
+      },
+      "from": ["api"]
     },
     {
       "name": "libredi_postgres_check_timestamp_seconds",
@@ -643,7 +830,7 @@
     {
       "name": "libredi_sftp_gateway_oldest_waiting_seconds",
       "type": "gauge",
-      "help": "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does",
+      "help": "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does.",
       "labels": [],
       "from": ["connectors"]
     },
@@ -681,7 +868,7 @@
     {
       "name": "libredi_sftp_gateway_uploads_total",
       "type": "counter",
-      "help": "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record)",
+      "help": "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record).",
       "labels": ["outcome"],
       "values": {
         "outcome": [
@@ -700,7 +887,7 @@
     {
       "name": "libredi_sftp_gateway_waiting_files",
       "type": "gauge",
-      "help": "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep",
+      "help": "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep.",
       "labels": [],
       "from": ["connectors"]
     },

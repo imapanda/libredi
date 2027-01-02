@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http/httptest"
 	"strconv"
@@ -37,7 +38,7 @@ func TestLogLinesStartWithTheStandardFieldsAndHideErrorTexts(t *testing.T) {
 	if m["errorName"] != "obs.codedError" || m["errorCode"] != "INVALID_PRICE" || m["messageId"] == nil || m["correlationId"] != nil {
 		t.Fatalf("fields %v", m)
 	}
-	if strings.Contains(line, "12.50") {
+	if strings.Contains(line, "is not a number") { // not the price: the time of the line may hold 12.50 too
 		t.Fatalf("the error's text reached an error line: %s", line)
 	}
 
@@ -130,6 +131,28 @@ func TestEnvironmentSettings(t *testing.T) {
 	}
 }
 
+// net/http logs by itself what a server sends that nobody asked for: a partner's data, which a line
+// at warn never quotes.
+func TestALineOfALibraryNeverQuotesAPartner(t *testing.T) {
+	logged := func(level slog.Level, format string, args ...any) string {
+		var buf bytes.Buffer
+		log.New(LibraryLog(NewLogger("connectors", &buf, level)), "", log.Lshortfile).Printf(format, args...)
+		return buf.String()
+	}
+	const unasked = "Unsolicited response received on idle HTTP channel starting with %q; err=%v"
+	got := logged(slog.LevelInfo, unasked, "ORDER 4711", nil)
+	if !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"at":"obs_test.go:`) || strings.Contains(got, "4711") || strings.Count(got, "\n") != 1 {
+		t.Errorf("logged %s", got)
+	}
+	if got := logged(slog.LevelDebug, unasked, "ORDER 4711", nil); !strings.Contains(got, "4711") {
+		t.Errorf("the debug log does not hold the text: %s", got)
+	}
+	// What the system says of our own port is for the operator.
+	if got := logged(slog.LevelInfo, "http: Accept error: %v; retrying in %v", "accept4: too many open files", "5ms"); !strings.Contains(got, "too many open files") {
+		t.Errorf("logged %s", got)
+	}
+}
+
 func TestAtMostKeepsMoreLabelSetsThanTheDefault(t *testing.T) {
 	r := NewRegistry()
 	g := r.Gauge("libredi_connector_endpoint_disabled", "Off", "endpoint").AtMost(MostSeries + 2)
@@ -157,11 +180,14 @@ func TestAMetricIsRegisteredOnce(t *testing.T) {
 			t.Errorf("%d times %q in\n%s", strings.Count(out, want), want, out)
 		}
 	}
+	read := func() float64 { return 1 }
+	r.GaugeFunc("c", "A gauge that is read.", "of", "one", read)
 	for name, register := range map[string]func(){
 		"another help":         func() { r.HistogramIn(WaitBuckets, "a_seconds", "Something else.", "queue") },
 		"other labels":         func() { r.HistogramIn(WaitBuckets, "a_seconds", "How long a thing waits.", "type") },
 		"other buckets":        func() { r.Histogram("a_seconds", "How long a thing waits.", "queue") },
 		"another type":         func() { r.Gauge("a_seconds", "How long a thing waits.", "queue") },
+		"a second reader":      func() { r.GaugeFunc("c", "A gauge that is read.", "of", "two", read) },
 		"buckets that go down": func() { r.HistogramIn([]float64{1, 1}, "b_seconds", "How long another waits.") },
 	} {
 		func() {

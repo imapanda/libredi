@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   FIXTURE_INVALID,
   fixtureProblems,
@@ -16,6 +15,7 @@ import {
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { Busy } from "../busy.ts";
 
 /** A mapping document the service cannot accept, with what is wrong. */
 export class InvalidMappingDocument extends Error {
@@ -34,22 +34,6 @@ export interface Fixture {
 const ajv = new Ajv2020({ strict: true, allErrors: false });
 addFormats(ajv);
 const validateSchema = ajv.compile(mappingSchema);
-
-/** JSON text with sorted keys: the same document always gives the same SHA-256. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-export function documentSha256(document: unknown): string {
-  return createHash("sha256").update(canonicalJson(document), "utf8").digest("hex");
-}
 
 /** Most lists and objects one inside the other in a mapping document, its fixtures included. */
 const MOST_LEVELS = 200;
@@ -221,11 +205,8 @@ export async function runEach(
 }
 
 /** Too many promotions are running: the caller should try again in a moment (HTTP 503). */
-export class FixturesBusy extends Error {
+export class FixturesBusy extends Busy {
   override readonly name = "FixturesBusy";
-  readonly statusCode = 503;
-  /** The problem document shows the message: it tells the caller what to do. */
-  readonly expose = true;
   constructor() {
     super("Too many promotions are running their fixtures: try again in a moment.");
   }

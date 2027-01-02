@@ -536,8 +536,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
           ORDER BY p.proname COLLATE "C"`,
       );
       expect(functions.rows.map((row) => row.name)).toEqual([
+        // add_, delete_ and promote_as2_certificate keep one current for an identifier (as2_certificates).
+        "add_as2_certificate",
+        "alert_messages",
+        "delete_as2_certificate",
+        "promote_as2_certificate",
         "put_endpoint_secret",
+        "queue_state",
         "replay_message",
+        "resend_acknowledgement",
+        "set_interchange_numbering",
         "set_legal_hold",
       ]);
     });

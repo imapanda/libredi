@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -109,6 +110,26 @@ describe("a stored flow", () => {
       endpoint: "partner-in",
     });
     expect(flow.mappings.map((m) => m.versionId)).toEqual(["40", "41"]);
+  });
+
+  it("refuses mappings that do not meet on one canonical document, which nothing would check (#638)", async () => {
+    const record = await example("csv-to-desadv");
+    const [erp, partner] = record.mappings;
+    expect(refusal({ ...record, mappings: [partner, erp] } as typeof record)).toMatch(
+      /is outbound, and number 1 of an outbound flow gives the canonical document/,
+    );
+    const order = { documentType: "order", schemaVersion: 1 };
+    const document = {
+      ...erp?.document,
+      flow: { ...(erp?.document["flow"] as object), canonical: order },
+    };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document }, partner] } as typeof record),
+    ).toMatch(/is about a canonical order \(version 1\), and mapping ".+" about despatchAdvice/);
+    const { flow: _, ...bare } = { ...erp?.document };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document: bare }, partner] } as typeof record),
+    ).toMatch(/names no canonical document/);
   });
 
   it("reads a message version written without its dot, as the console proposes it", async () => {
@@ -244,6 +265,18 @@ describe("a stored flow", () => {
       expect(
         refused([document({}), document({ severity: { UNKNOWN_CODE: "off" } }, other)]),
       ).toContain("document 2 is for");
+    }
+  });
+
+  it("takes what the partner marks as a test only when its settings say true, both ways (#848, #919)", async () => {
+    for (const name of ["orders-to-csv", "csv-to-desadv"]) {
+      const record = await example(name);
+      const read = (acceptTests: unknown) =>
+        flowOfRecord({ ...record, settings: { ...record.settings, acceptTests } }, []);
+      expect(read(true)).toMatchObject({ acceptTests: true });
+      for (const other of [undefined, false, "true", 1]) {
+        expect(read(other)).not.toHaveProperty("acceptTests");
+      }
     }
   });
 
@@ -691,4 +724,42 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
     expect(refusedByTheWorker.length).toBeGreaterThan(50);
     expect(listed.sort()).toEqual(refusedByTheWorker.sort());
   }, 30_000);
+});
+
+describe("the flows the worker and the console agree on (#734)", () => {
+  // The console says what a flow still needs by the same cases (services/web, features/flows).
+  const { cases } = JSON.parse(
+    readFileSync(
+      new URL("../../../../packages/contracts/src/flow-cases.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    cases: {
+      name: string;
+      example: string;
+      flow?: Partial<FlowRecord>;
+      settings?: Record<string, unknown>;
+      destination: string | null;
+      runs: boolean;
+    }[];
+  };
+  it.each(cases)(
+    "runs what the shared cases say, and refuses the rest: $name",
+    async (flowCase) => {
+      const base = await example(flowCase.example);
+      const settings = Object.fromEntries(
+        Object.entries({ ...base.settings, ...flowCase.settings }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
+      const record = {
+        ...base,
+        ...flowCase.flow,
+        settings,
+        destinationEndpoint: flowCase.destination,
+      };
+      if (flowCase.runs) expect(() => flowOfRecord(record, [])).not.toThrow();
+      else refusal(record);
+    },
+  );
 });
