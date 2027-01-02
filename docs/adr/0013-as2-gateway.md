@@ -136,9 +136,11 @@ hundreds of partners. This is what Libredi sets or adds, and what proves it:
 | What a message expands to and is made of has a limit, and it is looked at before it is read; so has a partner's answer, which leads nowhere else | `Shape`, limits | 14 | matrix |
 | One partner that does not answer holds nobody back | `ResendModule` | none | the run with 500 partners |
 | A configuration that lacks a certificate it names is refused, the one before stays in use | `Configuration` | none | matrix |
+| The certificates are replaced all at once, so that a message that comes in meanwhile finds its own | `Certificates` | none | matrix |
+| No receipt for a file that Libredi would not record: empty, or over its limit | `InboxModule` | none | matrix |
 | The REST API, the console, the tracking database and their libraries are not there | configuration, image | none | scan of the image |
 
-In numbers: **1,350 lines of Java**, without the comments, on the extension points OpenAS2
+In numbers: **1,400 lines of Java**, without the comments, on the extension points OpenAS2
 documents, which an upgrade compiles against the new version, and **two patches of 33 lines in
 all**, which stop the build when they no longer apply. The matrix then says whether the rules still
 hold.
@@ -195,7 +197,7 @@ partners write them, their receipts, and two certificates at once on both sides 
 
 | | OpenAS2, wrapped | A gateway of our own |
 | --- | --- | --- |
-| Code to keep | 1,350 lines of Java, 33 lines of patches | the 1,180 lines of Go of the test partner, and what follows |
+| Code to keep | 1,400 lines of Java, 33 lines of patches | the 1,180 lines of Go of the test partner, and what follows |
 | Still to write | nothing in the gateway itself | the same limits, turns, outcomes and restarts, the persistence of receipts, the rotation, a review of the cryptography: most of the 25 days estimated below |
 | Interoperability | four stations, without a failure of its own | each variant to come is ours to find |
 | Memory | 340 to 940 MiB | a few MiB at rest, and large files without holding them whole |
