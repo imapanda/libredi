@@ -143,14 +143,20 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   in the `overrides` of its flow, which the worker now applies (#711, [the partner's
   rules](../contracts/flow/README.md#the-partners-rules)).
 - **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
-  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
-  the settings of its flows before you upgrade
+  more processed there as a real order, and a CONTRL it marks so is no more applied to what
+  production sent (#919). If a partner leaves the indicator on, set `acceptTests` in the settings
+  of its flows, both ways, before you upgrade: the eleventh element of the UNB of its files is then
+  `1` to `5`, or `T` (*Messages* in the console shows them)
   ([flow](../contracts/flow/README.md#in-the-database)).
 - **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
   no qualifier. Those received before the
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
   references again had its new orders processed until now: they become duplicates. Ask it for
   references of its own for each interchange, and for those orders again under new ones.
+- **Replays** (migration 0049): the replay of a file that failed its checks now claims its
+  interchanges. It ends as a `duplicate`, or fails with `INTERCHANGE_RECEIVED_ALREADY`, when the
+  partner sent the same ones again meanwhile and they were processed. It processed them a second
+  time before.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
