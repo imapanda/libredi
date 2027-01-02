@@ -257,6 +257,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
       "the SFTP gateway is published on port 2022 of every address: open it to the partners only",
       "wholesale may connect from any address: its filters.allowed_ip, when the partner's are known",
       "LIBREDI_RETENTION_APPLY=off in .env (docs/operations.md#what-is-kept-and-for-how-long)",
+      "the images are built here, not the signed ones of a release (docs/install.md#signatures)",
     ]);
     expect(run.out).toContain("To confirm by hand");
     expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart");
@@ -551,8 +552,33 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain(
       "note     LIBREDI_ADMIN_TOKEN, the bootstrap token, is still in .env",
     );
-    expect(run.out).toContain("[ ] the signatures of the release's images checked");
     expect(run.out).not.toContain("libredi_a_b");
+  });
+
+  it("wants every published image to run by the digest whose signature install.sh checked", () => {
+    const images = ["API", "CONNECTORS", "MCP", "POSTGRES", "PROXY", "TRANSLATOR", "WEB", "WORKER"];
+    const withDigests = (names: string[]) => {
+      const digests = names.map((name) => `LIBREDI_DIGEST_${name}=@sha256:${"0".repeat(64)}`);
+      writeFileSync(
+        join(install, ".env"),
+        [
+          "LIBREDI_SEAL_PUBLIC_KEY=p",
+          "LIBREDI_SEAL_PRIVATE_KEYS=k",
+          "COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml",
+          ...digests,
+          "",
+        ].join("\n"),
+        { mode: 0o600 },
+      );
+      return check({}, []);
+    };
+    const checked = withDigests(images);
+    expect(problems(checked.out)).toEqual([]);
+    expect(checked.out).toContain("ok       the images run by the digests whose signatures");
+    // Installed with --skip-signatures, or by an install.sh that did not check them.
+    expect(problems(withDigests(images.filter((name) => name !== "WEB")).out)).toEqual([
+      "images that run by their tag, whose signatures install.sh did not check: web (run install.sh again, without --skip-signatures: docs/install.md#signatures)",
+    ]);
   });
 
   it("strips C1 and bidirectional characters of what the database says, and notes risky permissions", () => {
