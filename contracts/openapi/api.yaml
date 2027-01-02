@@ -1273,7 +1273,7 @@ paths:
       tags: [messages]
       summary: List messages
       description: |
-        The messages of one environment, newest first, filtered. A page holds `limit` messages;
+        The messages of one environment, newest first by reception, filtered. A page holds `limit` messages;
         pass `nextCursor` as `cursor` for the next one.
       x-libredi-role: viewer
       parameters:
@@ -1308,7 +1308,7 @@ paths:
             format: date-time
         - name: q
           in: query
-          description: Text found in the file name or the message id.
+          description: Text found in the file name, or the start of a message id (8 characters or more).
           schema:
             type: string
             minLength: 1
