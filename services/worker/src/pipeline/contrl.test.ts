@@ -209,6 +209,60 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     );
   });
 
+  it("applies no CONTRL of a file that holds an order too, whichever job reads it (#651)", async () => {
+    const sent = await sentAndDelivered();
+    const order = new TextDecoder().decode(
+      await read("samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi"),
+    );
+    const mixed = new TextDecoder().decode(partnerContrl(sent.edifact)) + order;
+    const contrl = await receiveContrl(new TextEncoder().encode(mixed));
+    const last = store.transitions.get(contrl)?.at(-1);
+    expect([last?.to, last?.error?.code]).toEqual(["failed", "CONTRL_MIXED"]);
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
+  /** The partner's CONTRL for what was sent, with one change. */
+  const changed = (edifact: Uint8Array, from: RegExp, to: string) => {
+    const whole = new TextDecoder().decode(partnerContrl(edifact));
+    const other = whole.replace(from, to);
+    expect(other).not.toBe(whole);
+    return new TextEncoder().encode(other);
+  };
+
+  it("fails a message the partner rejects in an interchange it only says it received (#651)", async () => {
+    const sent = await sentAndDelivered();
+    const contrl = await receiveContrl(
+      changed(sent.edifact, /(UCI\+.*)\+7'(\s*UCM\+.*)\+7'/, "$1+8'$2+4+12'"),
+    );
+    expect(store.transitions.get(sent.id)?.at(-1)?.error?.code).toBe("CONTRL_REJECTED");
+    expect(store.messages.get(contrl)?.state).toBe("acknowledged");
+  });
+
+  it("fails a CONTRL whose answer it does not understand, and leaves what was sent waiting (#651)", async () => {
+    const sent = await sentAndDelivered();
+    for (const [from, to] of [
+      [/(UCI\+.*)\+7'/, "$1+5'"],
+      [/(UCM\+.*)\+7'/, "$1+5'"],
+    ] as const) {
+      const contrl = await receiveContrl(changed(sent.edifact, from, to));
+      const last = store.transitions.get(contrl)?.at(-1);
+      expect([last?.to, last?.error?.code]).toEqual(["failed", "CONTRL_NOT_UNDERSTOOD"]);
+      expect(last?.error?.message).toContain("interchange IC000900");
+      expect(store.messages.get(sent.id)?.state).toBe("delivered");
+    }
+  });
+
+  it("fails a CONTRL that names no interchange for what it says (#651)", async () => {
+    const sent = await sentAndDelivered();
+    // The UCM before the UCI it is under.
+    const contrl = await receiveContrl(
+      changed(sent.edifact, /(UCI\+[^']*'\s*)(UCM\+[^']*'\s*)/, "$2$1"),
+    );
+    const last = store.transitions.get(contrl)?.at(-1);
+    expect([last?.to, last?.error?.code]).toEqual(["failed", "CONTRL_NOT_UNDERSTOOD"]);
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
   it("fails a CONTRL that answers an interchange that was not sent, and touches nothing else", async () => {
     const sent = await sentAndDelivered();
     const other = partnerContrl(
@@ -300,13 +354,37 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
   });
 
-  it("checks the sender of what it reads of a damaged CONTRL, without throwing", async () => {
-    const sent = await sentAndDelivered();
-    const damaged = `${new TextDecoder().decode(partnerContrl(sent.edifact))}UNB+UNOA:3+A`;
-    const contrl = await receiveContrl(new TextEncoder().encode(damaged));
-    expect(history(contrl)?.at(-1)).toBe("validated>acknowledged");
-    expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
-  });
+  it.each([
+    ["in a segment", (whole: string) => `${whole}UNB+UNOA:3+A`, "UNEXPECTED_END_OF_FILE"],
+    // What it still says may leave a rejection out: the UCM of a message came next.
+    [
+      "between two segments",
+      (whole: string) => whole.slice(0, whole.indexOf("'", whole.indexOf("UCI+")) + 1),
+      "MISSING_ENVELOPE_SEGMENT",
+    ],
+    [
+      "in its middle, a segment lost",
+      (whole: string) => whole.replace(/UCM\+[^']*'\n?/, ""),
+      "UNT_COUNT_MISMATCH",
+    ],
+  ])(
+    "fails a CONTRL file cut %s, with the place, and applies none of it (#651)",
+    async (_name, damage, code) => {
+      const sent = await sentAndDelivered();
+      const whole = new TextDecoder().decode(partnerContrl(sent.edifact));
+      const damaged = damage(whole);
+      expect(damaged).not.toBe(whole);
+      const contrl = await receiveContrl(new TextEncoder().encode(damaged));
+      expect(history(contrl)).toEqual(["received>failed"]);
+      const error = store.transitions.get(contrl)?.[0]?.error;
+      expect(error?.code).toBe(code);
+      expect(error?.issues?.[0]?.offset).toEqual(expect.any(Number));
+      expect(store.messages.get(sent.id)?.state).toBe("delivered");
+      // The partner sends it again, whole.
+      await receiveContrl(new TextEncoder().encode(whole));
+      expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
+    },
+  );
 
   it("fails a CONTRL that came through an endpoint of no partner, and touches nothing", async () => {
     const sent = await sentAndDelivered();

@@ -59,12 +59,22 @@
           "description": "Ask the recipient for a CONTRL (UNB 0031).",
           "type": "boolean"
         },
-        "test": { "description": "A test interchange (UNB 0035).", "type": "boolean" },
+        "test": {
+          "description": "A test interchange (UNB 0035), for libredi convert only: on the platform, the environment says it. Every interchange of the test environment is marked as a test, and none of production is.",
+          "type": "boolean"
+        },
         "una": { "description": "Write the UNA string. Default true.", "type": "boolean" },
         "lineBreak": { "description": "After each segment. Default none.", "enum": ["lf", "crlf"] }
       },
       "required": ["syntax", "sender", "recipient"],
       "additionalProperties": false
+    },
+    "overrides": {
+      "description": "Optional: what the partner changes in the directory (contracts/overrides), a list of files applied in order, such as the partner's rules, then those of this flow. The messages are checked, read and built with them, by libredi convert and by the worker.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/path" }
     },
     "parties": {
       "description": "Optional: the parties each message must name, by environment (test, production...). The worker checks the parties of a message against the flow's expected parties of its environment and refuses a message that names no expected party, when it is required, or another one. No check for an environment the flow lists none for.",

@@ -1,0 +1,22 @@
+{
+  "sample": "se-count-mismatch.x12",
+  "kind": "invalid",
+  "description": "SE counts one segment too many.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "SE_COUNT_MISMATCH",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 9,
+        "tag": "SE",
+        "element": 1,
+        "component": null
+      },
+      "expected": "7",
+      "found": "8"
+    }
+  ]
+}

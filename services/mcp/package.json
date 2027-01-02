@@ -2,7 +2,7 @@
   "name": "@libredi/mcp",
   "version": "0.0.0",
   "private": true,
-  "description": "Libredi mcp service: the remote MCP server, read-only tools over the api",
+  "description": "Libredi mcp service: the remote MCP server, tools over the api that read everywhere and act in test",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -18,11 +18,13 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@libredi/api": "workspace:*",
     "@libredi/contracts": "workspace:*",
     "@modelcontextprotocol/client": "catalog:",
     "@types/node": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   }
 }

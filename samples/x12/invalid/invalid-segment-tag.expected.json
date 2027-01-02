@@ -1,0 +1,22 @@
+{
+  "sample": "invalid-segment-tag.x12",
+  "kind": "invalid",
+  "description": "A value holds the segment terminator, which cuts the segment in two.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": false,
+  "expectedErrors": [
+    {
+      "code": "INVALID_SEGMENT_TAG",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 7,
+        "tag": null,
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}

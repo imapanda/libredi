@@ -1,0 +1,22 @@
+{
+  "sample": "invalid-isa-delimiter.x12",
+  "kind": "invalid",
+  "description": "The component separator is a letter.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": false,
+  "expectedErrors": [
+    {
+      "code": "INVALID_ISA",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 1,
+        "tag": "ISA",
+        "element": 16,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}

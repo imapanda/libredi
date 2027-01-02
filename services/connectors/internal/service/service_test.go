@@ -463,6 +463,56 @@ func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testin
 	}
 }
 
+// The worker is told whose failure it was: an archive that does not answer is not a partner that
+// cannot be reached.
+func TestAnArchiveThatDoesNotAnswerHasItsCode(t *testing.T) {
+	for err, want := range map[error]string{
+		archive.ErrUnavailable: "ARCHIVE_UNAVAILABLE",
+		archive.ErrCorrupted:   "FILE_UNAVAILABLE",
+		archive.ErrNotFound:    "FILE_UNAVAILABLE",
+	} {
+		if got := classify(fmt.Errorf("push /in/orders.edi: %w", err)).Code; got != want {
+			t.Errorf("classify(%v) = %s, want %s", err, got, want)
+		}
+	}
+}
+
+// Every kind of delivery reads the archive the same way: what reading again would not change is
+// permanent, an archive that does not answer is not.
+func TestDeliveriesTellAFileTheyCannotHaveFromAnArchiveThatFails(t *testing.T) {
+	folder := &archive.Filesystem{Root: t.TempDir()}
+	ref, _, err := folder.Put(t.Context(), strings.NewReader("UNB+UNOA:3+SENDER+RECIPIENT'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deliveries{folder}
+	if _, err := d.Get(t.Context(), archive.Ref(strings.Repeat("0", 64))); !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a missing file: %v", err)
+	}
+	stored := filepath.Join(folder.Root, "objects", string(ref[:2]), string(ref[2:4]), string(ref))
+	if err := os.Remove(stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, []byte("UNB+UNOA:3+SEN"), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.Get(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(r)
+	_ = r.Close()
+	if !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a damaged file: %v", err)
+	}
+	if err := os.Rename(folder.Root, folder.Root+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Get(t.Context(), ref); err == nil || retry.IsPermanent(err) || classify(err).Code != "ARCHIVE_UNAVAILABLE" {
+		t.Fatalf("an archive that is not there: %v", err)
+	}
+}
+
 func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
 	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {
@@ -703,4 +753,30 @@ func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
 	if !strings.Contains(registry.Render(), `libredi_connector_endpoint_disabled{endpoint="old-mailbox",environment="test"} 1`) {
 		t.Fatalf("no gauge: %s", registry.Render())
 	}
+}
+
+// A mail refused for its sender is counted by reason, and logged without who sent it (#662).
+func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
+	var logs strings.Builder
+	registry := obs.NewRegistry()
+	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry, 1)}
+	mailbox := s.endpoint("test", "partner-mail")
+	mailbox.mailbox()
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
+		From: "orders@partner.example", MessageID: "1@partner.example"})
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
+	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="not_checked"} 1`,
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="sender_not_allowed"} 1`,
+		// Every reason starts at zero: Prometheus sees the first refusal.
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="result_temperror"} 0`} {
+		if !strings.Contains(registry.Render(), want) {
+			t.Errorf("no %s in %s", want, registry.Render())
+		}
+	}
+	if got := logs.String(); !strings.Contains(got, `"errorCode":"SENDER_NOT_AUTHENTICATED","reason":"not_checked"`) ||
+		strings.Contains(got, ".example") {
+		t.Errorf("log: %s", got)
+	}
+	none := &Service{log: s.log}
+	none.mailRefused(none.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
 }
