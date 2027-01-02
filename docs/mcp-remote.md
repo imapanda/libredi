@@ -186,7 +186,9 @@ follows, as data.
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the
 route, its short parameters, the tool and the status. Nothing is written to the log but by the api.
-Administrators see them on the console's Audit log page, or with `GET /api/audit?via=mcp`.
+So is every call of a token made for an assistant, whatever makes it. Administrators see them on the
+console's Audit log page, or with `GET /api/audit?action=mcp.call`; `via` says which came through this
+server.
 
 ## Limits
 
