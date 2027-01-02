@@ -904,13 +904,20 @@ func TestSweepLeavesTheApiToTheFilesThatCome(t *testing.T) {
 	for i := range paceBurst {
 		fake.files["retail"][fmt.Sprintf("/in/%d.edi", i)] = fakeFile{body: fmt.Sprintf("UNB+%d'", i), modified: now.Add(-time.Hour)}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	for ctx.Err() == nil {
-		_, _ = s.Sweep(ctx)
+	requests := func() int {
+		in.mu.Lock()
+		defer in.mu.Unlock()
+		return len(in.received) + len(in.asked)
 	}
-	if got := len(in.received) + len(in.asked); got != paceBurst {
-		t.Errorf("%d requests in a second, want the %d of a burst", got, paceBurst)
+	ctx, cancel := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	go func() { _, _ = s.Sweep(ctx); close(over) }()
+	within(t, 30*time.Second, "a burst", func() bool { return requests() >= paceBurst })
+	time.Sleep(200 * time.Millisecond) // the next one is a minute away
+	cancel()
+	<-over
+	if got := requests(); got != paceBurst {
+		t.Errorf("%d requests at once, want the %d of a burst", got, paceBurst)
 	}
 }
 

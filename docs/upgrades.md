@@ -75,7 +75,6 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   which an upgrade does not change: [bring them up to date](#the-sftp-gateway-of-an-earlier-version),
   in that order. Until then files still come in, but for the ones a client uploads under a temporary
   name; and a partner that logs in with a password is refused.
-
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
   `authServId` of that server. Give it to every mailbox in the connectors' configuration before
