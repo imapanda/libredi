@@ -194,16 +194,23 @@ describe("the rules between the fields of an invoice", () => {
 
   const withTotals = (document: Json, totals: Json): Json => ({ ...document, totals });
 
-  it("takes random invoices by the thousand, in every currency they are drawn in (gate)", () => {
-    for (const values of ["any", "ordinary"] as const) {
+  // One test for each thousand: together, they take longer than a test may on a busy machine.
+  it.each([
+    ["any", 1],
+    ["any", 2],
+    ["ordinary", 1],
+    ["ordinary", 2],
+  ] as const)(
+    "takes a thousand random invoices of %s values, in every currency they are drawn in (gate, %i)",
+    (values) => {
       fc.assert(
         fc.property(canonicalDocuments("invoice", { values }), (document) => {
           expect(check(document)).toBeNull();
         }),
-        { numRuns: 2000 },
+        { numRuns: 1000 },
       );
-    }
-  });
+    },
+  );
 
   it("adds amounts exactly, where binary floats would not", () => {
     // 0.1 + 0.2 is 0.30000000000000004 in floats.
