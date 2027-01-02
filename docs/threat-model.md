@@ -258,7 +258,7 @@ On `main`:
   so that a sealed value copied to another row, field or environment does not open; rotation with a
   rewrap; a `Secret` type that never prints. The api seals what an admin enters with the public key
   only: it can neither read a stored value back nor open one. No answer, log or audit entry holds a
-  value, and the settings of an endpoint refuse one; the MCP server has no tool for them. Only the
+  value, and the settings of an endpoint refuse one; no tool of the MCP server takes one. Only the
   connectors hold the private keys, and send a stored secret only where their own configuration
   sends that endpoint, the connection test included. The private keys are in `.env` and in the
   connectors' environment, never in the database or its backups, which leave `.env` out. Sealing

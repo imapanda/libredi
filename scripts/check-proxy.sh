@@ -10,9 +10,10 @@
 #   - the largest bodies of /api, /mcp and the console: 413;
 #   - the security headers, without overriding the console's own policy;
 #   - slow clients cut off: headers, body, idle keep-alive connections;
-#   - with the `tls` profile, HSTS for a real domain and never for localhost.
+#   - an IPv6 client counted by its /56;
+#   - with the `tls` profile, TLS 1.2 and 1.3 only, and HSTS for a real domain and never for localhost.
 # The limits are lowered with the variables of .env, so the checks take seconds. Needs docker,
-# curl, jq and bash.
+# curl, jq, openssl and bash.
 #
 #   scripts/check-proxy.sh                        builds infra/caddy as libredi/proxy:check
 #   PROXY_IMAGE=libredi/proxy:scan scripts/check-proxy.sh    with an image already built
@@ -41,7 +42,7 @@ fail() {
   exit 1
 }
 
-for tool in docker curl jq bash timeout; do
+for tool in docker curl jq bash timeout openssl; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
 done
 
@@ -174,6 +175,18 @@ done
 [ "$(status --header "X-Forwarded-For: 198.51.100.2" "$base/")" = 200 ] ||
   fail "another client address was limited"
 
+# An IPv6 client counts by its /56, the block one customer site usually has: another address of the
+# block shares the budget, the next block has its own.
+for n in $(seq 1 20); do
+  code=$(status --header "X-Forwarded-For: 2001:db8:0:12$(printf '%02x' "$n")::$n" "$base/api/healthz") ||
+    code="no answer"
+  [ "$code" = 200 ] || fail "request $n of an IPv6 /56 got $code, under the limit of 20"
+done
+[ "$(status --header "X-Forwarded-For: 2001:db8:0:12ff::1" "$base/api/healthz")" = 429 ] ||
+  fail "an address of an IPv6 /56 over its limit was not limited with its block"
+[ "$(status --header "X-Forwarded-For: 2001:db8:0:1300::1" "$base/api/healthz")" = 200 ] ||
+  fail "the next IPv6 /56 was limited with its neighbour"
+
 # Slow clients, over a raw connection (bash's /dev/tcp: nc keeps waiting while its input is
 # open). closes_within <seconds> <what to send>: the proxy closes the connection in time.
 closes_within() {
@@ -283,6 +296,22 @@ tls_headers() {
 tls_headers edi.example.org
 [ "$(header "$work/tls" Strict-Transport-Security)" = "max-age=31536000" ] ||
   fail "no HSTS for a real domain"
+# TLS 1.2 and 1.3 only. The client offers each version alone, with the old ones its own library
+# would refuse to speak let in again, so that the refusal is the proxy's: its alert says so.
+tls_version() {
+  openssl s_client -connect "127.0.0.1:$tls_port" -servername "$domain" "$@" \
+    </dev/null 2>&1 || true
+}
+for version in tls1_2 tls1_3; do
+  said=$(tls_version "-$version")
+  printf '%s\n' "$said" | grep -q 'Cipher is [^(]' ||
+    fail "the proxy does not speak $version; openssl says: $(printf '%s\n' "$said" | head -n 3)"
+done
+for version in tls1 tls1_1; do
+  said=$(tls_version "-$version" -cipher 'DEFAULT:@SECLEVEL=0')
+  printf '%s\n' "$said" | grep -q 'alert protocol version' ||
+    fail "the proxy did not refuse $version; openssl (OpenSSL 3, not LibreSSL) says: $(printf '%s\n' "$said" | head -n 3)"
+done
 tls_headers localhost
 [ "$(head -n 1 "$work/tls" | cut -d ' ' -f 2)" = 200 ] || fail "the tls profile failed for localhost"
 [ -z "$(header "$work/tls" Strict-Transport-Security)" ] || fail "HSTS was sent for localhost"
