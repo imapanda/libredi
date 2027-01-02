@@ -314,6 +314,17 @@ describe("mappings and flows", () => {
     expect(await refused(admin, "create_flow", { ...wanted, name: "Another" })).toMatch(
       /^Error CONFLICT[\s\S]*already handles this message/,
     );
+    // A setting the server does not know is kept, and said: the contract may have gained it.
+    const toCome = { id, settings: { format: FORMAT, formats: {} } };
+    for (const dry_run of [true, false]) {
+      expect(await ok(admin, "update_flow", { ...toCome, dry_run })).toMatch(
+        /This server does not know 1 of its settings/,
+      );
+    }
+    expect(await refused(admin, "update_flow", { id, settings: { format: {} } })).toMatch(
+      /^Error INVALID_ARGUMENTS: [\s\S]*settings\.format\.format/,
+    );
+    await ok(admin, "update_flow", { id, settings: { format: FORMAT } });
     const listed = await ok(operator, "list_flows", { environment: "test", partnerId });
     expect(listed).not.toContain("orders.csv");
     expect(dataOf(listed)).toMatchObject([{ id, mappings: [{ mappingId, version: 2 }] }]);
@@ -667,7 +678,10 @@ describe("alerts, usage and the audit log", () => {
     expect(usage).toMatch(/^From \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\. \d+ rows/);
     const log = await ok(admin, "list_audit_log", { action: "flow.update", environment: "test" });
     expect(dataOf(log)).toMatchObject(
-      Array.from({ length: 2 }, () => ({ via: "mcp", details: { fields: ["mappings"] } })),
+      ["mappings", "mappings", "settings", "settings"].map((field) => ({
+        via: "mcp",
+        details: { fields: [field] },
+      })),
     );
   });
 });

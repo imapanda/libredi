@@ -26,7 +26,7 @@ import {
   testEnvironment,
 } from "../tool.ts";
 import { type Chained, chainOf, missingVersions, present, type Reader } from "./chain.ts";
-import { FORMAT_EXAMPLE, flowSettings } from "./flow-settings.ts";
+import { FORMAT_EXAMPLE, flowSettings, sameSettings, unknownSettings } from "./flow-settings.ts";
 import { doubtsCopied, doubtsLost, type Step, tableChanges } from "./review.ts";
 
 type FlowBody = Parameters<LibrediApi["createFlow"]>[0]["body"];
@@ -173,7 +173,7 @@ export function registerFlowTools(tools: Toolbox): void {
       return {
         would: asked
           ? say`change nothing: flow ${same.id} of ${environment} is already as asked`
-          : say`create an ${wanted.direction} flow for ${wanted.messageType} ${wanted.messageVersion} in ${environment}${wanted.settings.format === undefined ? say`, without the ERP format its messages need (settings.format)` : NOTHING}`,
+          : say`create an ${wanted.direction} flow for ${wanted.messageType} ${wanted.messageVersion} in ${environment}${wanted.settings.format === undefined ? say`, without the ERP format its messages need (settings.format)` : NOTHING}${settingsNote(wanted.settings)[0]}`,
         ...(lost.length === 0 ? {} : { details: lost }),
         problems: asked
           ? []
@@ -208,8 +208,10 @@ export function registerFlowTools(tools: Toolbox): void {
       }
       try {
         const flow = await api.createFlow({ params, body: wanted as unknown as FlowBody });
+        const [note, data] = settingsNote(wanted.settings);
         return result(
-          say`Created flow ${flow.id} in ${environment}. Try it with send_test_file, then check_promotion.`,
+          say`Created flow ${flow.id} in ${environment}.${note} Try it with send_test_file, then check_promotion.`,
+          ...data,
         );
       } catch (error) {
         if (!isConflict(error)) throw error;
@@ -236,7 +238,10 @@ export function registerFlowTools(tools: Toolbox): void {
       destinationEndpointId: fields.destinationEndpointId.optional(),
       validation: fields.validation.optional(),
       acknowledgement: fields.acknowledgement.optional(),
-      settings: fields.settings.optional(),
+      settings: sameSettings
+        .optional()
+        .describe("The settings whole, as create_flow takes them: read them with get_flow first.")
+        .meta({ examples: [{ format: FORMAT_EXAMPLE }] }),
       enabled: fields.enabled.optional(),
       mappings: chain.optional(),
     },
@@ -264,7 +269,7 @@ export function registerFlowTools(tools: Toolbox): void {
           ? []
           : doubtsLost(present(await chainOf(flow.mappings, api)), present(steps));
       return {
-        would: say`change ${namesOf(changes)} of flow ${id} in ${environment}`,
+        would: say`change ${namesOf(changes)} of flow ${id} in ${environment}${settingsNote(patch.settings)[0]}`,
         details: lost.length === 0 ? changes : { ...changes, lowConfidenceLost: lost },
         problems: [
           ...missingVersions(wanted, steps),
@@ -303,7 +308,8 @@ export function registerFlowTools(tools: Toolbox): void {
         params: { environment, id },
         body: body as unknown as FlowPatch,
       });
-      return result(say`Flow ${id} of ${environment} is changed (${listed(names)}).`, {
+      const [note] = settingsNote(patch.settings);
+      return result(say`Flow ${id} of ${environment} is changed (${listed(names)}).${note}`, {
         value: { ...flow, settings: Object.keys(flow.settings) },
       });
     },
@@ -381,6 +387,19 @@ interface MessageOf {
   readonly messageType: string;
   readonly messageVersion: string;
   readonly associationCode: string;
+}
+
+/** What is said of settings this server does not know: kept as they are, whether right or not. */
+function settingsNote(
+  settings: Readonly<Record<string, unknown>> | undefined,
+): [Said, { value: unknown }[]] {
+  const unknown = unknownSettings(settings);
+  return unknown.length === 0
+    ? [NOTHING, []]
+    : [
+        say` This server does not know ${unknown.length} of its settings: check their names (contracts/flow).`,
+        [{ value: { unknownSettings: unknown } }],
+      ];
 }
 
 /** The endpoints named that the environment does not have. */

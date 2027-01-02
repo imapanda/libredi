@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { LibrediApi } from "@libredi/api-client";
 import { z } from "zod";
+import mapping from "../../../../contracts/mapping/mapping.schema.json" with { type: "json" };
 import { TOPICS } from "../reference.ts";
 import {
   idempotencyKey,
@@ -27,6 +28,9 @@ import { draftProblems, fieldsOf, tableChanges } from "./review.ts";
 type Document = Record<string, unknown>;
 
 const text = z.string().min(1).max(1000);
+/** What a mapping may be about: as the contract has it, which gains kinds of messages. */
+const about = mapping.properties.flow.properties;
+const kinds = (of: string[]) => z.enum(of as [string, ...string[]]);
 const versionNumber = z
   .int()
   .min(1)
@@ -69,12 +73,12 @@ export const mappingDocument = z.strictObject({
   flow: z.strictObject({
     direction: z.enum(["inbound", "outbound"]),
     message: z.strictObject({
-      syntax: z.enum(["edifact", "x12", "csv", "fixed-width", "json", "xml"]),
+      syntax: kinds(about.message.properties.syntax.enum),
       type: text.describe("Such as `ORDERS`, or the name of an ERP file."),
       version: text.optional().describe("Such as `D.96A`."),
     }),
     canonical: z.strictObject({
-      documentType: z.enum(["order", "orderResponse", "despatchAdvice", "invoice"]),
+      documentType: kinds(about.canonical.properties.documentType.enum),
       schemaVersion: z.literal(1),
     }),
   }),
