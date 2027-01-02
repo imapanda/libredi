@@ -5,6 +5,8 @@ import {
   type EndpointSecretRepository,
 } from "../configuration/secrets.ts";
 
+import { sharedPool } from "./transaction.ts";
+
 const FOREIGN_KEY_VIOLATION = "23503";
 
 /*
@@ -29,7 +31,7 @@ export class PgEndpointSecretRepository implements EndpointSecretRepository {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async list(endpointId: string): Promise<EndpointSecretInfo[]> {

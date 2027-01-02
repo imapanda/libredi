@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -861,6 +863,91 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 		strings.Contains(got, ".example") {
 		t.Errorf("log: %s", got)
 	}
-	none := &Service{log: s.log}
-	none.mailRefused(none.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+	silent := &Service{log: s.log}
+	silent.mailRefused(silent.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+}
+
+// A mail whose end is sent when the service stops, and that the mail server has not answered yet, is
+// not given back to be sent a second time by the next replica: its message fails, and says that a
+// person has to ask the recipient (#723).
+func TestAMailWithoutAnAnswerWhenTheServiceStopsIsNotSentAgain(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	ended := make(chan struct{}, 9)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.WriteString(conn, "220 silent.test\r\n")
+				in, inMail := bufio.NewReader(conn), false
+				for {
+					line, err := in.ReadString('\n')
+					switch {
+					case err != nil:
+						return
+					case inMail && line == ".\r\n":
+						ended <- struct{}{} // and not a word
+					case inMail:
+					case strings.HasPrefix(line, "DATA"):
+						inMail = true
+						_, _ = io.WriteString(conn, "354 go on\r\n")
+					default:
+						_, _ = io.WriteString(conn, "250 ok\r\n")
+					}
+				}
+			}()
+		}
+	}()
+	cfg := &Config{ReplicaID: "r1", ArchiveDir: t.TempDir(), Deliver: &DeliverConfig{}, CertificateCheck: &CertCheckConfig{Off: true},
+		Intake: &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		Endpoints: []Endpoint{{Name: "partner-mail", Kind: KindSMTP, SMTP: &SMTPEndpoint{To: []string{"orders@partner.example"},
+			SMTPConfig: email.SMTPConfig{From: "edi@libredi.example", Server: email.Server{Host: "127.0.0.1",
+				Port: ln.Addr().(*net.TCPAddr).Port, TLS: email.TLSNone}}}}}}
+	queue := &jobs.Memory{}
+	svc, err := New(t.Context(), cfg, func(string) string { return "intake-token" }, slog.New(slog.DiscardHandler), Options{Queue: queue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNH+1+ORDERS'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Send(t.Context(), DefaultQueue, envelope(t, "11111111-1111-4111-8111-111111111111",
+		map[string]any{"endpoint": "partner-mail", "fileName": "orders.edi", "archiveSha256": string(ref)}), 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx, 50*time.Millisecond); close(done) }()
+	<-ended
+	cancel()
+	<-done
+	results, err := queue.Claim(t.Context(), ResultQueue, 10, time.Minute)
+	if err != nil || len(results) != 1 || !strings.Contains(string(results[0].Message), `"code":"UNCONFIRMED"`) {
+		t.Fatalf("results %+v, %v; want one, UNCONFIRMED", results, err)
+	}
+	if s, _ := queue.Stats(t.Context(), DefaultQueue); s.Depth != 0 || s.InFlight != 0 || len(ended) != 0 {
+		t.Fatalf("queue %+v, %d more mails; want the delivery ended after one", s, len(ended))
+	}
+}
+
+func TestMailFailuresHaveTheirCode(t *testing.T) {
+	for err, code := range map[error]string{email.ErrUnconfirmed: "UNCONFIRMED", email.ErrMailTooLarge: "TOO_LARGE",
+		email.ErrLogin: "AUTHENTICATION_FAILED"} {
+		if r := classify(retry.Permanent(fmt.Errorf("%w: 535 secret of the relay", err))); r.Code != code || strings.Contains(r.Message, "secret") {
+			t.Errorf("%v: %+v, want %s", err, r, code)
+		}
+	}
+	bad := Endpoint{Name: "mail", Kind: KindSMTP, SMTP: &SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.example",
+		Server: email.Server{Host: "smtp.example"}}, To: []string{"orders@partner.example", `"a> SIZE=1"@partner.example`}}}
+	if err := bad.validate(); err == nil || !strings.Contains(err.Error(), "smtp to") {
+		t.Errorf("validate = %v, want the address named", err)
+	}
 }
