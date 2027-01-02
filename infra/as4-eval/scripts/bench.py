@@ -30,7 +30,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUN = ROOT / "run"
 PHASES = ["interop", "security", "names", "reliability", "volume", "restarts"]
 HOLODECK, PARTNER = "libredi-as4-eval/holodeck:8.1.1", "libredi-as4-eval/partner:1"
-HEAP = os.environ.setdefault("AS4_HEAP", "512m")
+HEAP = os.environ.setdefault("AS4_HEAP", "1024m")
 CORE = "http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/"
 AP = "urn:fdc:peppol.eu:2017:identifiers:ap"
 DOCUMENT_TYPE = "busdox-docid-qns::urn:libredi:bench:order-1::Order##urn:libredi:bench:1.0::1.0"
@@ -595,7 +595,7 @@ def main() -> int:
     parser.add_argument("--attachments", choices=["memory", "disk"], default="disk", help="where a station keeps them (it ships with memory)")
     arguments = parser.parse_args()
     if not re.fullmatch(r"\d+m", HEAP):
-        parser.error("AS4_HEAP is a number of megabytes, such as 512m")
+        parser.error("AS4_HEAP is a number of megabytes, such as 1024m")
     # So that the clean-up below also runs when the bench is stopped from outside.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, _: sys.exit(128 + received))

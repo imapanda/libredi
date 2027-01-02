@@ -419,8 +419,8 @@ and which way to go, is for the founder to decide in an ADR, not here.
    under the exception of §5.4.2? Only a request would tell, and only the founder can make one.
 6. **The French texts** behind section 5 must be read again once `impots.gouv.fr` is back.
 7. **Holodeck B2B or phase4 for plain AS4?** One is a ready gateway that ships older libraries, the
-   other a more active library that needs a service around it. Only a test bench such as
-   [`infra/as2-eval`](../../infra/as2-eval/README.md) can settle it.
+   other a more active library that needs a service around it. Only a test bench can settle it:
+   [`infra/as4-eval`](../../infra/as4-eval/README.md) has run the first, not yet the second.
 
 ## Sources
 

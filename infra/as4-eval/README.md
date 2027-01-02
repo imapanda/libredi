@@ -20,14 +20,15 @@ nothing about Peppol certification.
 
 | Service | Role |
 | --- | --- |
-| `a`, `b` | Holodeck B2B 8.1.1 (GPL-3.0) from the distribution of its project, checked against its SHA-256 ([Dockerfile](holodeck/Dockerfile)): no image is published upstream. Driven through its folders |
-| `partner` | the Python library [`as4`](https://pypi.org/project/as4/) 0.2.0 (Apache-2.0), on lxml and `cryptography`: it shares no code with Holodeck B2B. It also runs a proxy that loses the first receipt, and one limited to 5 MB/s |
+| `a`, `b` | Holodeck B2B 8.1.1 (GPL-3.0) from the distribution of its project, checked against its SHA-256 ([Dockerfile](holodeck/Dockerfile)): we found no image published by its project. Driven through its folders |
+| `partner` | the Python library [`as4`](https://pypi.org/project/as4/) 0.2.0 (Apache-2.0), on lxml and `cryptography`: it shares no code with Holodeck B2B. It also runs a proxy that loses the first receipt, and one limited to 2 MB/s |
 
-Two things differ from Holodeck's default configuration:
+Three things differ from Holodeck's default configuration:
 
 - [`holodeck/workers.xml`](holodeck/workers.xml) shortens the intervals of its workers (1 second
   instead of 10 to send and to pick up files, 2 instead of 30 to send again), so the times measured
   here are not those of a default installation;
+- the same file lets it send four messages at once instead of one;
 - the parts of a message are kept on the disk while it is read, by three parameters that
   `conf/holodeckb2b.xml` ships commented out. `--attachments memory` runs it as it ships.
 
@@ -47,17 +48,17 @@ begin or end with a message that must pass, so that a station refusing everythin
 described below are known: they are reported without failing it.
 
 **What is not here**: receipts that are wrong, and requests made to exhaust a station. A gateway has
-to be tested for both before it faces a partner
-([the rules](https://github.com/imapanda/libredi/pull/710)); what such tests show of a product that
-others run concerns its authors first, so neither the cases nor an outcome are published here.
+to be tested for both before it faces a partner ([the
+rules](https://github.com/imapanda/libredi/pull/710)). What such tests find in software that other
+people run is for its authors to hear first, so neither the cases nor the outcomes are here.
 
 ## Results
 
-On 2027-01-02, on a shared machine under heavy load ([output](results/2027-01-02.md)), with a heap of
-1,024 MB. What Holodeck B2B 8.1.1 did:
+On 2027-01-02, on a shared machine under heavy load ([output](results/2027-01-02.md)), with a heap
+of 1,024 MB. What Holodeck B2B 8.1.1 did:
 
 - **Exchanges**: signed and encrypted, between its own stations and, both ways, with the independent
-  library; the receipts were signed and held the right digests.
+  library. The library checked the receipts it got: signed, with the right digests.
 - **Refusals**, each with an ebMS error and nothing delivered: a certificate of another authority, a
   message encrypted for somebody else, a payload or a header changed in transit, a message with no
   protection, an unsigned message.
@@ -75,31 +76,31 @@ On 2027-01-02, on a shared machine under heavy load ([output](results/2027-01-02
 Five things it does not do. A gateway has to add them:
 
 - **It does not tie a signature to the partner it names.** A message that named one partner, signed
-  with the certificate of another partner of the same authority, was accepted. Its P-Mode schema
-  says so: for incoming messages, validation "is based on the information provided in the message
-  itself"; the certificate given in the P-Mode serves to send.
+  with the certificate of another partner of the same authority, was accepted. The schema of its
+  P-Modes says that for an incoming message the validation "is based on the information provided in
+  the message itself"; the certificate given in the P-Mode serves to send.
 - **It does not require encryption.** A signed message in clear was accepted although the P-Mode
-  sets an encryption. Only the signature has a policy check, as its changelog says.
-- **It recognises a duplicate by its identifier alone**, as the standard has it (AS4 §3.2). A new
-  message under an identifier that another partner had used was acknowledged and not delivered. Its
-  sender believes it has arrived.
+  sets an encryption. Its changelog lists a policy check for the signature, and none for encryption.
+- **It recognises a duplicate by its identifier, whoever sent the first message.** The standard asks
+  for detection on that identifier (AS4 §3.2). A new message under an identifier that another
+  partner had used was acknowledged and not delivered: its sender believes it has arrived.
 - **It does not send again what a stop cut off.** A transfer of 50 MiB, cut by
   a stop of its sender (SIGTERM, then SIGKILL), was not sent again in the two minutes that followed
   the restart, and no error was reported.
-- **It sends one message at a time** as it ships: one for another partner waited 107 seconds while the
-  station waited for the receipt of a large one. An attribute of its worker, `concurrent`, changes
-  that; the bench sets it to 4.
+- **It sends one message at a time** as it ships: one for another partner waited 107 seconds while
+  the station waited for the receipt of a large one. An attribute of its worker, `concurrent`,
+  changes that; the bench sets it to 4.
 
 ## Running it
 
 It needs Docker, Python 3.11 or later, about 2 GB of disk and about 20 minutes:
 
 ```sh
-AS4_HEAP=1024m flock /home/ubuntu/.cache/libredi/heavy.lock python3 scripts/bench.py
+flock /home/ubuntu/.cache/libredi/heavy.lock python3 scripts/bench.py
 ```
 
 The lock is for a machine that several sessions share; leave it out elsewhere. `--only interop
 security` runs some phases, `--keep` leaves the stations running, and `AS4_HEAP` sets the heap of
-Holodeck's stations (512 MB unless told otherwise). The report goes to `results/report.md` and the
+Holodeck's stations (`1024m` unless told otherwise). The report goes to `results/report.md` and the
 logs of the stations to `run/logs.txt`, neither of them committed. At the end the containers, the
 images, the certificates and the files are removed.
