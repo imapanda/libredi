@@ -228,10 +228,7 @@ describe("the detail page of a message", () => {
       within(panel)
         .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent),
-    ).toEqual([
-      "Document read from the ERP file",
-      "EDIFACT message, written by the mappings",
-    ]);
+    ).toEqual(["Document read from the ERP file", "EDIFACT message, written by the mappings"]);
   });
 
   it("lists the outputs with their files, shows one and downloads it", async () => {
