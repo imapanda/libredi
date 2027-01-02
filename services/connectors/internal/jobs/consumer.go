@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -378,7 +379,9 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	started := time.Now()
 	result := make(chan error, 1)
 	go func() {
-		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		jc := JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts}
+		// A handler that panics fails its job, as an error would; the other jobs go on.
+		result <- guard.Run(func() error { return o.Handler(ctx, job, jc) })
 	}()
 	var timeout <-chan time.Time
 	if o.Timeout > 0 {

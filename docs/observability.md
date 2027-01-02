@@ -55,8 +55,9 @@ fields of the call; a field cannot replace a standard one. `LOG_LEVEL` (`debug`,
 
 **What a log line says of an error is its kind, not its text.** The errors of the engine quote the
 values of the file they could not read (a price, a GLN, a name), so the text and the stack of an
-error can hold **data of a partner**. A line at any level has only `errorName`, `errorCode` and
-`errorPosition`; the text and the stack are written in a separate line at the **debug** level
+error can hold **data of a partner**. A line at any level has only `errorName`, `errorCode`,
+`errorPosition` and, for a bug of the connectors, `errorAt` (a function and a line of the code); the
+text and the stack are written in a separate line at the **debug** level
 (`errorDetails`), which an operator turns on to find a bug, and which is to be kept as customer data.
 A span that fails says the same, `RangeError` or `MappingError TIMEOUT`, because spans leave for a
 collector. Do the same in new code: `logger.error("...", errorFields(error))`, and the text only

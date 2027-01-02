@@ -50,7 +50,8 @@ type Coder interface{ Code() string }
 
 // ErrorFields says what kind of error happened, never its text: an error's text can quote
 // a partner's file or answer. errorName is the Go type of the innermost error that is
-// not a plain wrapper; errorCode comes from an error that has one.
+// not a plain wrapper; errorCode comes from an error that has one, and errorAt, the line of our
+// code, from a bug (guard.Panic).
 func ErrorFields(err error) []any {
 	if err == nil {
 		return nil
@@ -59,6 +60,10 @@ func ErrorFields(err error) []any {
 	var c Coder
 	if errors.As(err, &c) && c.Code() != "" {
 		fields = append(fields, "errorCode", c.Code())
+	}
+	var bug interface{ At() string }
+	if errors.As(err, &bug) {
+		fields = append(fields, "errorAt", bug.At())
 	}
 	return fields
 }
@@ -69,7 +74,26 @@ func ErrorDetails(err error) []any {
 	if err == nil {
 		return nil
 	}
-	return []any{"errorName", errorName(err), "errorDetails", err.Error()}
+	fields := []any{"errorName", errorName(err), "errorDetails", err.Error()}
+	var bug interface{ Stack() string }
+	if errors.As(err, &bug) {
+		fields = append(fields, "errorStack", bug.Stack())
+	}
+	return fields
+}
+
+// LibraryLog is where the standard library writes the lines it logs by itself (package log). Their
+// text is for a debug line only, like an error's: net/http writes there what a server sent that
+// nobody had asked for, 4 KiB of it.
+func LibraryLog(log *slog.Logger) io.Writer { return libraryLog{log} }
+
+type libraryLog struct{ log *slog.Logger }
+
+// Write implements io.Writer: package log gives it one line at a time.
+func (l libraryLog) Write(line []byte) (int, error) {
+	l.log.Warn("a library logged a line of its own: its text is in the debug log")
+	l.log.Debug("a library logged a line of its own", "text", strings.TrimSpace(string(line)))
+	return len(line), nil
 }
 
 // wrappers are the error types that only wrap another: the name is the one they wrap.

@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 )
 
 // ErrHeld means another owner holds the lease.
@@ -115,7 +117,8 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 			}
 		}
 	}()
-	err = fn(workCtx, h)
+	// A bug met under the lease ends this work alone, and its error says so.
+	err = guard.Run(func() error { return fn(workCtx, h) })
 	close(done)
 	<-renewed
 	if cause := context.Cause(workCtx); errors.Is(cause, ErrLost) {

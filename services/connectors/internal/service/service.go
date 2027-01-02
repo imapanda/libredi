@@ -34,6 +34,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
@@ -910,7 +911,8 @@ func (s *Service) refused(environment, endpoint string, err error) {
 	s.checks.Go(func() {
 		ctx, cancel := context.WithTimeout(base, time.Minute)
 		defer cancel()
-		if err := s.checker.CheckEndpoint(ctx, environment, endpoint); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+		err := guard.Run(func() error { return s.checker.CheckEndpoint(ctx, environment, endpoint) })
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			obs.LogWarn(ctx, s.log, "could not check the endpoint's host key or certificate", err, "endpoint", endpoint, "environment", environment)
 		}
 	})

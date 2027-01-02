@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -214,7 +215,8 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if fetched == maxFiles {
 			p.next = e.Name
 		}
-		r, err := p.fetch(ctx, s, h, e)
+		var r Received
+		err := guard.Run(func() (err error) { r, err = p.fetch(ctx, s, h, e); return err })
 		if r.Ref != "" {
 			received = append(received, r)
 			delete(p.seen, e.Name)

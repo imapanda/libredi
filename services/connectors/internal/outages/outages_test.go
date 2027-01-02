@@ -134,23 +134,18 @@ func calls(t *testing.T) map[string]call {
 		p := &remote.Pusher{Dial: dial, Dir: "/in", Archive: files, Retry: once}
 		return func(ctx context.Context) error { _, err := p.Push(ctx, "orders.edi", ref); return err }
 	}
-	sftp := func(host string, port int) (remote.Dialer, error) {
-		return remote.SFTPConfig{Host: host, Port: port, User: "libredi", Password: password, Timeout: config.Duration(idle),
-			HostKeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}.Dialer(env)
+	sftp := func(use func(remote.Dialer) func(context.Context) error) call {
+		return perServer(func(host string, port int) (func(context.Context) error, error) {
+			dial, err := remote.SFTPConfig{Host: host, Port: port, User: "libredi", Password: password, Timeout: config.Duration(idle),
+				HostKeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}.Dialer(env)
+			return use(dial), err
+		})
 	}
-	ftp := func(mode string) func(host string, port int) (remote.Dialer, error) {
-		return func(host string, port int) (remote.Dialer, error) {
-			return remote.FTPConfig{Host: host, Port: port, User: "libredi", Password: password, Timeout: config.Duration(idle), TLS: mode}.Dialer(env)
-		}
-	}
-	with := func(dialer func(string, int) (remote.Dialer, error), use func(remote.Dialer) func(context.Context) error) call {
-		return func(ctx context.Context, host string, port int) error {
-			dial, err := dialer(host, port)
-			if err != nil {
-				return retry.Permanent(err)
-			}
-			return use(dial)(ctx)
-		}
+	ftp := func(mode string, use func(remote.Dialer) func(context.Context) error) call {
+		return perServer(func(host string, port int) (func(context.Context) error, error) {
+			dial, err := remote.FTPConfig{Host: host, Port: port, User: "libredi", Password: password, Timeout: config.Duration(idle), TLS: mode}.Dialer(env)
+			return use(dial), err
+		})
 	}
 	mail := func(host string, port int, mode string) email.Server {
 		s := email.Server{Host: host, Port: port, TLS: mode, Timeout: config.Duration(idle)}
@@ -160,54 +155,80 @@ func calls(t *testing.T) map[string]call {
 		return s
 	}
 	smtp := func(mode string) call {
-		return func(ctx context.Context, host string, port int) error {
+		return perServer(func(host string, port int) (func(context.Context) error, error) {
 			s, err := email.NewSender(email.SMTPConfig{Server: mail(host, port, mode), From: "edi@example.org"}, env, files)
 			if err != nil {
-				return retry.Permanent(err)
+				return nil, err
 			}
 			s.Retry = once
-			_, err = s.Send(ctx, email.Mail{To: []string{"partner@example.org"}, Subject: "Order", Text: "An order."})
-			return err
-		}
+			return func(ctx context.Context) error {
+				_, err := s.Send(ctx, email.Mail{To: []string{"partner@example.org"}, Subject: "Order", Text: "An order."})
+				return err
+			}, nil
+		})
 	}
 	return map[string]call{
-		"sftp poll":              with(sftp, poll),
-		"sftp push":              with(sftp, push),
-		"ftp poll":               with(ftp(remote.FTPPlaintext), poll),
-		"ftps poll (explicit)":   with(ftp(remote.FTPExplicitTLS), poll),
-		"ftps push (implicit)":   with(ftp(remote.FTPImplicitTLS), push),
+		"sftp poll":              sftp(poll),
+		"sftp push":              sftp(push),
+		"ftp poll":               ftp(remote.FTPPlaintext, poll),
+		"ftps poll (explicit)":   ftp(remote.FTPExplicitTLS, poll),
+		"ftps push (implicit)":   ftp(remote.FTPImplicitTLS, push),
 		"smtp":                   smtp(email.TLSNone),
 		"smtp over implicit tls": smtp(email.TLSImplicit),
-		"imap": func(ctx context.Context, host string, port int) error {
+		"imap": perServer(func(host string, port int) (func(context.Context) error, error) {
 			p, err := email.NewPoller("mailbox", email.IMAPConfig{Server: mail(host, port, email.TLSImplicit), RequireAuthentication: email.AuthNone,
 				AllowedSenders: []string{"@example.org"}}, env)
 			if err != nil {
-				return retry.Permanent(err)
+				return nil, err
 			}
 			p.Archive, p.Leases, p.Owner = files, &lease.Memory{}, "test"
 			p.Deliver = func(context.Context, email.Received) error { return errors.New("nothing to deliver") }
-			_, err = p.PollOnce(ctx)
-			return err
-		},
-		"webhook": func(ctx context.Context, host string, port int) error {
+			return func(ctx context.Context) error { _, err := p.PollOnce(ctx); return err }, nil
+		}),
+		"webhook": perServer(func(host string, port int) (func(context.Context) error, error) {
 			s, err := webhook.NewSender(webhook.Config{URL: "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/orders", AllowHTTP: true,
 				Secret: secret.Ref{Env: "SECRET"}, Timeout: config.Duration(idle)}, env, nil)
 			if err != nil {
-				return retry.Permanent(err)
+				return nil, err
 			}
 			s.Retry = once
-			_, err = s.Send(ctx, "delivery-1", "application/edifact", []byte("UNB'"))
-			return err
-		},
-		"the api": func(ctx context.Context, host string, port int) error {
+			return func(ctx context.Context) error {
+				_, err := s.Send(ctx, "delivery-1", "application/edifact", []byte("UNB'"))
+				return err
+			}, nil
+		}),
+		"the api": perServer(func(host string, port int) (func(context.Context) error, error) {
 			c, err := intake.New(intake.Options{URL: "http://" + net.JoinHostPort(host, strconv.Itoa(port)), Token: "t", Environment: "test",
 				HTTPClient: &http.Client{Timeout: idle, Transport: &http.Transport{DisableKeepAlives: true}}})
 			if err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context) error {
+				_, err := c.Record(ctx, intake.File{Ref: ref, Size: 27, IdempotencyKey: "k", EndpointID: "partner"})
+				return err
+			}, nil
+		}),
+	}
+}
+
+// perServer makes a call of a transport that is built once for each server, as the service builds
+// one for each endpoint: what it keeps from a call to the next is part of the test.
+func perServer(build func(host string, port int) (func(context.Context) error, error)) call {
+	var mu sync.Mutex
+	built := map[int]func(context.Context) error{}
+	return func(ctx context.Context, host string, port int) error {
+		mu.Lock()
+		use := built[port]
+		if use == nil {
+			var err error
+			if use, err = build(host, port); err != nil {
+				mu.Unlock()
 				return retry.Permanent(err)
 			}
-			_, err = c.Record(ctx, intake.File{Ref: ref, Size: 27, IdempotencyKey: "k", EndpointID: "partner"})
-			return err
-		},
+			built[port] = use
+		}
+		mu.Unlock()
+		return use(ctx)
 	}
 }
 

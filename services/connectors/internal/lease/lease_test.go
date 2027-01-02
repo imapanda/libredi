@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 )
 
 type clock struct {
@@ -103,5 +105,19 @@ func TestHoldCancelsWorkWhenRenewalsKeepFailing(t *testing.T) {
 	})
 	if !errors.Is(err, ErrLost) || time.Since(start) > time.Second {
 		t.Fatalf("got %v after %v, want ErrLost within the TTL", err, time.Since(start))
+	}
+}
+
+// A bug met under a lease is the error of that work: the process goes on, and the lease is free for
+// the next poll.
+func TestHoldGivesBackTheLeaseOfWorkThatPanics(t *testing.T) {
+	m := &Memory{}
+	err := Hold(t.Context(), m, "k", "a", time.Minute, func(context.Context, *Held) error { panic("a bug") })
+	var bug *guard.Panic
+	if !errors.As(err, &bug) {
+		t.Fatalf("got %v, want the panic as an error", err)
+	}
+	if ok, _ := m.Acquire(t.Context(), "k", "b", time.Minute); !ok {
+		t.Error("the lease is still held")
 	}
 }

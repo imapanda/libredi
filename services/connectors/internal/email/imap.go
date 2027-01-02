@@ -21,6 +21,7 @@ import (
 	"github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -299,7 +300,9 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 			continue // a message cut in this poll is tried again: to be moved
 		}
 		tried[uid] = true
-		r, err := p.process(ctx, client, conn, h, uid)
+		// A mail that meets a bug stays where it is, unread, and the others are taken.
+		var r []Received
+		err := guard.Run(func() (err error) { r, err = p.process(ctx, client, conn, h, uid); return err })
 		got = append(got, r...)
 		if _, later := retry.AfterOf(err); later {
 			// The intake asked to wait (a partner's quota), or refuses what is not the file's: no

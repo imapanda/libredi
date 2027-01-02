@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -388,7 +389,11 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if setAside(key) {
 			continue // set aside and left in place: until released, or until it changes
 		}
-		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
+		var r Received
+		err = guard.Run(func() (err error) {
+			r, err = w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
+			return err
+		})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)

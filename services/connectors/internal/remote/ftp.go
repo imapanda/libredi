@@ -20,6 +20,7 @@ import (
 	"github.com/jlaffaye/ftp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -270,7 +271,7 @@ func (s *ftpSession) Create(p string) (io.WriteCloser, error) {
 	r, w := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := s.c.Stor(p, r)
+		err := guard.Run(func() error { return s.c.Stor(p, r) })
 		_ = r.CloseWithError(err) // unblocks the writer if the server failed early
 		done <- err
 	}()

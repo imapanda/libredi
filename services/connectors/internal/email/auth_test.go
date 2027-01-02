@@ -15,6 +15,7 @@ import (
 	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -448,5 +449,37 @@ func TestIMAPTriesTheMailItStoppedAtLast(t *testing.T) {
 	}
 	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 2 {
 		t.Fatalf("second poll: got %+v, %v; want the two others, then the first again", got, err)
+	}
+}
+
+// A mail that meets a bug of the connectors stays unread where it is, and the others are taken.
+func TestIMAPTakesTheOtherMailsWhenOneMeetsABug(t *testing.T) {
+	cfg, user := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "3@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+BAD+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "4@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+2+ORDERS'"))
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	var taken []string
+	p.Deliver = func(_ context.Context, r Received) error {
+		if r.MailID == "3@partner.test" {
+			panic("a bug")
+		}
+		taken = append(taken, r.MailID)
+		return nil
+	}
+	for poll := 1; poll <= 2; poll++ {
+		var bug *guard.Panic
+		if _, err := p.PollOnce(t.Context()); !errors.As(err, &bug) {
+			t.Fatalf("poll %d: %v, want the bug as an error", poll, err)
+		}
+	}
+	if len(taken) != 1 || taken[0] != "4@partner.test" {
+		t.Errorf("took %v, want the other mail once", taken)
+	}
+	if n := unseen(t, user, "INBOX"); n != 1 {
+		t.Errorf("%d mails unread, want the one that met the bug", n)
 	}
 }

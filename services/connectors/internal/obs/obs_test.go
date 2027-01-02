@@ -129,3 +129,22 @@ func TestEnvironmentSettings(t *testing.T) {
 		t.Error("METRICS_PORT")
 	}
 }
+
+// net/http logs by itself what a server sends that nobody asked for: a partner's data, which a line
+// at warn never quotes.
+func TestALineOfALibraryNeverQuotesAPartner(t *testing.T) {
+	var buf bytes.Buffer
+	w := LibraryLog(NewLogger("connectors", &buf, slog.LevelInfo))
+	line := "Unsolicited response received on idle HTTP channel starting with \"ORDER 4711\"; err=<nil>\n"
+	if n, err := w.Write([]byte(line)); n != len(line) || err != nil {
+		t.Fatalf("%d, %v", n, err)
+	}
+	if got := buf.String(); !strings.Contains(got, `"level":"warn"`) || strings.Contains(got, "4711") || strings.Count(got, "\n") != 1 {
+		t.Errorf("logged %s", got)
+	}
+	buf.Reset()
+	_, _ = LibraryLog(NewLogger("connectors", &buf, slog.LevelDebug)).Write([]byte(line))
+	if !strings.Contains(buf.String(), "4711") {
+		t.Errorf("the debug log does not hold the text: %s", buf.String())
+	}
+}

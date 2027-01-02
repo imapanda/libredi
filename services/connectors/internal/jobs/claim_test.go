@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
 )
 
 // claiming is a queue whose claims fail, or hang, as those of a database that is down.
@@ -172,4 +174,49 @@ func TestHeartbeatIsTriedAgainWhenARenewalHangs(t *testing.T) {
 	q.stuck.Store(false)
 	close(done)
 	stopsWithin(t, c, time.Second, 4*time.Second)
+}
+
+// A handler that panics fails its own job, attempt after attempt; the other jobs go on, and the log
+// says where the bug is without the text of the panic, which may quote a partner.
+func TestAHandlerThatPanicsFailsItsJobAlone(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"bad":true}`)
+	send(t, q, `{"bad":false}`)
+	var good atomic.Int32
+	var buf safeBuffer
+	var outcome atomic.Value
+	c := consumer(t, q, func(_ context.Context, job ClaimedJob, _ JobContext) error {
+		if strings.Contains(string(job.Message), "true") {
+			panic("ORDER 4711 of the partner")
+		}
+		good.Add(1)
+		return nil
+	}, func(o *Options) {
+		o.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+		o.Result = func(_ ClaimedJob, err error) []Outgoing {
+			if err != nil {
+				outcome.Store(err)
+			}
+			return nil
+		}
+	})
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the other job, and the end of this one", func() bool { return good.Load() == 1 && len(q.Dead("deliver")) == 1 })
+	dead := q.Dead("deliver")[0]
+	if dead.Attempts != 5 || !strings.Contains(dead.Reason, "5 attempts, the last failed: panic") {
+		t.Errorf("dead letter %+v, want five attempts that failed", dead)
+	}
+	var bug *guard.Panic
+	if err, _ := outcome.Load().(error); !errors.As(err, &bug) {
+		t.Errorf("the result is given %v, want the panic", outcome.Load())
+	}
+	for _, want := range []string{`"errorCode":"PANIC"`, `"errorAt":"jobs.TestAHandlerThatPanicsFailsItsJobAlone`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("the log does not say %s: %s", want, buf.String())
+		}
+	}
+	if strings.Contains(buf.String(), "4711") {
+		t.Errorf("the log quotes the panic: %s", buf.String())
+	}
 }

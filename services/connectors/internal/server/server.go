@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
+	"github.com/imapanda/libredi/services/connectors/internal/guard"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // New returns a handler that only answers GET and HEAD /healthz: liveness of the process.
@@ -38,6 +41,21 @@ func New(service string) http.Handler {
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(body)
 		}
+	})
+}
+
+// Guarded logs the bug that a request meets, where it is and nothing of what the request or a
+// partner's server said, and closes its connection: the caller gets no answer, and the others go on.
+func Guarded(handler http.Handler, log *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := guard.Run(func() error { handler.ServeHTTP(w, r); return nil })
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, http.ErrAbortHandler) {
+			obs.LogError(r.Context(), log, "a request met a bug", err)
+		}
+		panic(http.ErrAbortHandler) // net/http closes the connection, and logs nothing
 	})
 }
 
