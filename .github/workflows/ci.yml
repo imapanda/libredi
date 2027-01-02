@@ -228,6 +228,7 @@ jobs:
               - 'packages/erp-formats/**'
               - 'packages/mapping/**'
               - 'packages/mcp-local/**'
+              - 'packages/mcp-text/**'
               - 'packages/registry/**'
               - 'packages/secrets/**'
               - 'packages/service-kit/**'
@@ -277,7 +278,6 @@ jobs:
               # Its tests drive the real api.
               - *api
               - 'services/mcp/**'
-              - 'packages/mcp-text/**'
               # The pages and the settings that must say what it does.
               - '.env.example'
               - 'compose.yaml'
