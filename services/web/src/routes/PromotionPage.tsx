@@ -8,6 +8,7 @@ import { ProblemMessage } from "../ProblemMessage.tsx";
 import { compareFlows, compareMappingFields, type DiffField, sameMessage } from "../promotion.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { SLOW_CALL } from "../slow-calls.ts";
+import { UnsetNumbers } from "./PartnerNumbering.tsx";
 
 type Report = Components["schemas"]["PromotionReport"];
 
@@ -131,7 +132,7 @@ export function PromotionPage() {
   const production = productionFlows.data?.items.find((candidate) =>
     sameMessage(candidate, flow, partnerName),
   );
-  const partnerCopied = !(productionPartners.data?.items ?? []).some(
+  const productionPartner = (productionPartners.data?.items ?? []).find(
     (partner) => partner.name === partnerName(flow),
   );
   const rows = compareFlows(flow, production, {
@@ -163,9 +164,10 @@ export function PromotionPage() {
             ? t("promotion.noChange")
             : t("promotion.changes", { count: String(changes) })}
       </p>
-      {partnerCopied && (
+      {productionPartner === undefined && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
       )}
+      <UnsetNumbers name={partnerName(flow)} partnerId={productionPartner?.id} />
       <table>
         <caption className="visually-hidden">{t("promotion.diffCaption")}</caption>
         <thead>

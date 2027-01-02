@@ -102,6 +102,14 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		return 0
 	}
 
+	// The shadow mode (docs/pilot.md): a folder that cannot be used stops the start here, before
+	// anything could leave.
+	shadow, err := service.ShadowDir(getenv)
+	if err != nil {
+		logger.Error("invalid configuration", "error", err)
+		return 2
+	}
+
 	// Every interface: inside a container the port is only reachable through the proxy.
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
@@ -153,9 +161,10 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}
 	// Outbound connections, the connection test's included, go through the destination
 	// guard: a request cannot make the connectors reach the internal network.
-	egress.SetDefault(egress.Policy{})
+	// In shadow mode, it makes them reach nothing at all.
+	egress.SetDefault(egress.Policy{RefuseAll: shadow != ""})
 	mux := http.NewServeMux()
-	tester := &conntest.Tester{Getenv: getenv}
+	tester := &conntest.Tester{Getenv: getenv, Shadow: shadow != ""}
 	// The file of the service secret is never a secret of a test.
 	tester.RefuseFile(getenv("CONNECTORS_API_SECRET_FILE"))
 	mux.Handle("/v1/endpoints/test", server.NewLimiter(registry).AtOnce("tests", testsAtOnce,
@@ -165,6 +174,11 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
 		cfg, err := service.Load(path)
 		if err != nil {
+			logger.Error("invalid configuration", "error", err)
+			return 2
+		}
+		if err := cfg.CheckShadow(shadow); err != nil {
+			_ = listener.Close()
 			logger.Error("invalid configuration", "error", err)
 			return 2
 		}
@@ -188,7 +202,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			return notStarted(ctx, logger, "invalid configuration", err)
 		}
 		defer closeStore()
-		opts := service.Options{Metrics: registry}
+		opts := service.Options{Metrics: registry, Shadow: shadow}
 		if store != nil {
 			tester.Opener, tester.Endpoints = store, conntest.DestinationsFrom(cfg)
 			opts.Secrets = store
@@ -197,6 +211,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		// no loopback, private, link-local or metadata address unless the configuration
 		// allows it (validated by Load).
 		policy, _ := cfg.EgressPolicy()
+		policy.RefuseAll = shadow != ""
 		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, opts); err != nil {
 			return notStarted(ctx, logger, "cannot start the connectors", err)

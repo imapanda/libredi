@@ -229,6 +229,8 @@ func TestEachUserUploadsThroughItsOwnEndpoint(t *testing.T) {
 		}
 	}
 	var refused []string
+	outcomes := map[Outcome]int{}
+	hook.Answered = func(o Outcome) { outcomes[o]++ }
 	hook.Refused = func(user string, err error) {
 		if errors.Is(err, ErrUnnamedUser) {
 			refused = append(refused, user)
@@ -237,6 +239,9 @@ func TestEachUserUploadsThroughItsOwnEndpoint(t *testing.T) {
 	body, ct := form(t, "forgotten", "/in/orders.csv", "H;PO-1")
 	if w := post(t, hook, "sftpgo", "hook-secret", body, ct); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("a user the map does not name: status %d, want 422", w.Code)
+	}
+	if outcomes[OutcomeUnnamed] != 1 || len(outcomes) != 1 {
+		t.Errorf("outcomes %v: its files are not those refused for good", outcomes)
 	}
 	if len(refused) != 1 || refused[0] != "forgotten" {
 		t.Fatalf("refused %v; want the forgotten user reported", refused)

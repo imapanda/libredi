@@ -77,7 +77,7 @@ func (c *calls) Do(req *http.Request) (*http.Response, error) {
 		}
 		wait := retry.Backoff(c.policy, attempt)
 		if last.resp != nil {
-			asked := retryAfter(last.resp.Header.Get("Retry-After"), c.now())
+			asked := retry.AfterHeader(last.resp.Header.Get("Retry-After"), c.now())
 			if asked > c.policy.Max {
 				return last.resp, nil
 			}
