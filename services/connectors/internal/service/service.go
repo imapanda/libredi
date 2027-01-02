@@ -70,6 +70,7 @@ type Service struct {
 	// on its mailbox.
 	otherSenders map[string][]string
 	closers      []func()
+	ping         func(context.Context) error // the database, for /readyz; nil without one
 	now          func() time.Time
 	metrics      *serviceMetrics
 	hook         http.Handler // SFTPGo's upload action, when configured
@@ -252,6 +253,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return fmt.Errorf("database: %w", err)
 		}
 		s.closers = append(s.closers, pool.Close)
+		s.ping = pool.Ping
 		s.failures = &quarantine.Postgres{Pool: pool}
 		if queue == nil && cfg.Deliver != nil {
 			queue = &jobs.Postgres{Pool: pool}
@@ -269,7 +271,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	var in *intake.Client
 	if cfg.Intake != nil {
 		var err error
-		if in, err = newIntake(cfg.Intake, getenv, s.intakeAnswered); err != nil {
+		if in, err = newIntake(cfg.Intake, getenv, apiCircuit(log, opt.Metrics), s.intakeAnswered); err != nil {
 			errs = append(errs, fmt.Errorf("intake: %w", err))
 		} else {
 			s.startRefusals(cfg)
@@ -1278,6 +1280,14 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 
 // HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).
 const HookPath = "/hooks/sftpgo/upload"
+
+// Checks are the dependencies /readyz looks at: the database, when the configuration has one.
+func (s *Service) Checks() map[string]func(context.Context) error {
+	if s == nil || s.ping == nil {
+		return nil
+	}
+	return map[string]func(context.Context) error{"database": s.ping}
+}
 
 // Handler serves SFTPGo's upload hook at HookPath when it is configured, and base for
 // everything else.

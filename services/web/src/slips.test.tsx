@@ -105,7 +105,15 @@ describe("a list that cannot be read again (#689)", () => {
 });
 
 describe("a replay whose answer is lost (#686)", () => {
+  /** The connection cut: the client of the api asks again by itself, three times in all. */
   const lost = () => new TypeError("Failed to fetch");
+  const TIMES = 3;
+  /** The api gave up waiting: nobody knows either, and the client does not ask again. */
+  const unknown = () =>
+    Response.json(
+      { type: "about:blank", title: "Service Unavailable", status: 503, code: "ROUTE_TIMEOUT" },
+      { status: 503, headers: { "content-type": "application/problem+json" } },
+    );
 
   it("in bulk: says that the outcome is not known, and sends the same order with the same key", async () => {
     let cut = true;
@@ -123,11 +131,14 @@ describe("a replay whose answer is lost (#686)", () => {
     };
     await user.click(await screen.findByRole("checkbox", { name: "Select a.edi" }));
     await review();
-    expect(await screen.findByText(/^The outcome is not known/)).toBeTruthy();
+    const notKnown = () =>
+      screen.findByText(/^The outcome is not known/, undefined, { timeout: 5_000 });
+    expect(await notKnown()).toBeTruthy();
     // Cancelled and reviewed again: the same order, so the same key.
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await review();
-    await waitFor(() => expect(api.bulkReplays).toHaveLength(2));
+    await waitFor(() => expect(api.bulkReplays).toHaveLength(2 * TIMES), { timeout: 5_000 });
+    expect(await notKnown()).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     // Another selection is another order.
     await user.click(screen.getByRole("checkbox", { name: "Select b.edi" }));
@@ -135,9 +146,10 @@ describe("a replay whose answer is lost (#686)", () => {
     await review();
     await screen.findByText(/^Replayed: /);
     const keys = api.bulkReplays.map(({ key }) => key);
-    expect(keys[1]).toBe(keys[0]);
-    expect(keys[2]).not.toBe(keys[0]);
-  });
+    expect(new Set(keys.slice(0, 2 * TIMES)).size).toBe(1);
+    expect(keys).toHaveLength(2 * TIMES + 1);
+    expect(keys.at(-1)).not.toBe(keys[0]);
+  }, 20_000);
 
   it("in bulk: the same order keeps its key after a look at another list, where it is not sent", async () => {
     let cut = true;
@@ -147,7 +159,7 @@ describe("a replay whose answer is lost (#686)", () => {
         given.addMessage({ fileName: "a.edi", state: "failed" });
         given.addMessage({ fileName: "b.edi", state: "delivered" });
       },
-      { answer: (call) => (cut && call.startsWith("POST") ? lost() : undefined) },
+      { answer: (call) => (cut && call.startsWith("POST") ? unknown() : undefined) },
     );
     const show = async (state: string, file: string) => {
       await user.selectOptions(screen.getByLabelText("State"), state);
@@ -185,7 +197,7 @@ describe("a replay whose answer is lost (#686)", () => {
       (given) => {
         given.addMessage({ fileName: "a.edi", state: "failed" });
       },
-      { answer: (call) => (cut && call.startsWith("POST") ? lost() : undefined) },
+      { answer: (call) => (cut && call.startsWith("POST") ? unknown() : undefined) },
     );
     for (const _time of [1, 2, 3]) {
       // The first one, under its replays, which have its name.
@@ -279,7 +291,7 @@ describe("a replay whose answer is lost (#686)", () => {
       (given) => {
         given.addMessage({ fileName: "a.edi", state: "failed" });
       },
-      { answer: (call) => (cut && call.startsWith("POST") ? lost() : undefined) },
+      { answer: (call) => (cut && call.startsWith("POST") ? unknown() : undefined) },
     );
     await user.click(await screen.findByRole("link", { name: "a.edi" }));
     const send = async () =>

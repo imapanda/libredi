@@ -202,15 +202,15 @@ callers that leave and a wait that is too long.
 A change is in the log: `not ready`, with the check and why, then `ready again`.
 
 Whoever chooses between replicas reads `/readyz`: on Kubernetes it is the readiness probe, and
-`/healthz` the liveness probe. The health check of the container is `/healthz`, as for the other
-services: Compose chooses nothing by it, and a volume that is gone is not mended by another
-container.
+`/healthz` the liveness probe. The health check of the container asks `/readyz`, as for the other
+services ([stopping and starting](operations.md#stopping-and-starting)): `docker compose ps` then
+says that a replica has lost its volume. Nothing restarts it for that, and nothing should.
 
 **Stopping** (`SIGTERM`): `/readyz` turns to 503; the calls that wait for their turn, and the new
 ones, get a 503 at once, for another replica; the documents that have a place are mapped and
 answered, each answer closing its connection; then the workers are stopped and the service exits
-with 0. It takes as long as those documents, a few milliseconds most often. What is not over after 8
-s is cut, well before the 20 s of `stop_grace_period`.
+with 0. It takes as long as those documents, a few milliseconds most often. What is not over after 12
+s is answered 503 and cut, well before the 20 s of `stop_grace_period`.
 
 **Dying** in the middle of a document leaves nothing to repair. The output is written under the name
 of its content, whole or not at all; the worker service sees its connection end and sends the

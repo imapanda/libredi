@@ -4,7 +4,7 @@ import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { I18nProvider, type Language, useI18n } from "./i18n/i18n.tsx";
 import { LoginPage } from "./LoginPage.tsx";
-import { retries, retryDelay } from "./retry.ts";
+import { readAgainAfter } from "./recovery.ts";
 import { createAppRouter } from "./router.tsx";
 import { rememberMessagesSearch } from "./search.ts";
 import { type ApiToken, SessionProvider, useSession } from "./session.tsx";
@@ -31,8 +31,12 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
       mutationCache: new MutationCache({ onError }),
       defaultOptions: {
         queries: {
-          retry: retries,
-          retryDelay,
+          // The client of the api makes a read again when that can help, and when the api says
+          // (packages/api-client/src/retry.ts): once more here would multiply the calls.
+          retry: false,
+          // A page that could not be read because the api was not able to answer reads again by
+          // itself: whoever left it open finds it up to date once the api is back.
+          refetchInterval: (query) => readAgainAfter(query.state.error),
         },
       },
     });
