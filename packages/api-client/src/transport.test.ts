@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, createApiClient } from "./index.ts";
+import { ApiError, createApiClient, isTemporary } from "./index.ts";
 import { buildUrl } from "./transport.ts";
 
 interface Recorded {
@@ -63,23 +63,37 @@ describe("the API client", () => {
     expect((error as ApiError).message).toContain("gone");
   });
 
-  it("says how long to wait when the answer does, in seconds", async () => {
-    const after = async (value?: string) => {
-      const api = createApiClient({
-        baseUrl: "http://api.test",
-        fetch: (async () =>
-          new Response("Too many requests", {
-            status: 429,
-            ...(value === undefined ? {} : { headers: { "retry-after": value } }),
-          })) as typeof fetch,
-      });
-      const error = await api.getCurrentToken().catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(ApiError);
-      return (error as ApiError).retryAfterSeconds;
+  it("gives the seconds that Retry-After asks for, and says which failures may pass", async () => {
+    const answer = async (status: number, headers: Record<string, string> = {}) => {
+      const { fetch } = fakeFetch(
+        () =>
+          new Response("{}", {
+            status,
+            headers: { "content-type": "application/json", ...headers },
+          }),
+      );
+      const client = createApiClient({ baseUrl: "/api", fetch });
+      return (await client.getHealth().catch((caught: unknown) => caught)) as ApiError;
     };
-    expect(await after("5")).toBe(5);
-    expect(await after("Fri, 01 Jan 2027 21:00:00 GMT")).toBeUndefined();
-    expect(await after()).toBeUndefined();
+    expect((await answer(503, { "retry-after": "7" })).retryAfterSeconds).toBe(7);
+    expect((await answer(503)).retryAfterSeconds).toBeUndefined();
+    const date = "Wed, 21 Oct 2030 07:28:00 GMT";
+    expect((await answer(503, { "retry-after": date })).retryAfterSeconds).toBeUndefined();
+    for (const status of [408, 429, 502, 503, 504]) {
+      expect(isTemporary(await answer(status)), String(status)).toBe(true);
+    }
+    for (const status of [400, 401, 403, 404, 409, 422, 500]) {
+      expect(isTemporary(await answer(status)), String(status)).toBe(false);
+    }
+    expect(isTemporary(new ApiError("no answer", 0))).toBe(true);
+    const refused = (details: object) =>
+      new ApiError("not made", 0, undefined, undefined, undefined, {
+        noAnswer: "refused",
+        ...details,
+      });
+    expect(isTemporary(refused({ retryAfterSeconds: 5 }))).toBe(true); // a breaker that is open
+    expect(isTemporary(refused({}))).toBe(false); // a header that is not valid
+    expect(isTemporary(new TypeError("a bug"))).toBe(false);
   });
 
   it("turns a network failure or a timeout into an ApiError with status 0", async () => {

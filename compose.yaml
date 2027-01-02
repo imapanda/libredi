@@ -86,7 +86,8 @@ x-service: &service
   tmpfs: ["/tmp:noexec,nosuid,nodev"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  # Longer than the 10 s the services wait for requests in flight, so they exit by themselves.
+  # Longer than the 18 s a service takes at most to end what it has in hand, or hand it back, and
+  # close, so that it always exits by itself (docs/operations.md, "Stopping and starting").
   stop_grace_period: 20s
   mem_limit: 512m
   memswap_limit: 512m
@@ -475,6 +476,8 @@ services:
   proxy:
     build: ./infra/caddy
     restart: unless-stopped
+    # Compose stops it first: the requests under way have as long to end as the api gives them.
+    stop_grace_period: 20s
     networks: [edge-http, app]
     dns: 127.0.0.1
     environment:
@@ -539,6 +542,7 @@ services:
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
     build: ./infra/caddy
     restart: unless-stopped
+    stop_grace_period: 20s
     networks: [edge-tls, app]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:
