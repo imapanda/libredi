@@ -159,8 +159,9 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL, at volume", () => {
   /** Sends `count` jobs over `groups` groups, which can be read in `hours`. */
   const fill = (count: number, groups: number, hours: number) =>
     owner.query(
-      `INSERT INTO ${table} (vt, read_ct, headers, message)
+      `INSERT INTO ${table} (vt, read_ct, last_read_at, headers, message)
         SELECT clock_timestamp() + make_interval(hours => $3), CASE WHEN $3 > 0 THEN g % 2 ELSE 0 END,
+          CASE WHEN $3 > 0 AND g % 2 = 1 THEN now() END,
           jsonb_build_object('x-pgmq-group', 'p' || g % $2), $4::jsonb
         FROM generate_series(1, $1::int) g`,
       [count, groups, hours, JSON.stringify(job)],
@@ -218,7 +219,7 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL, at volume", () => {
       await old.query(`SELECT count(*) FROM ${table}`);
       await fill(30_000, 10, 0);
       await owner.query(
-        `UPDATE ${table} SET read_ct = 1, vt = clock_timestamp() + interval '1 ms'`,
+        `UPDATE ${table} SET read_ct = 1, last_read_at = now(), vt = clock_timestamp() + interval '1 ms'`,
       );
       await owner.query(`DELETE FROM ${table}`);
       await fill(50, 10, 0);

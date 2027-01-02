@@ -32,6 +32,7 @@ type memEntry struct {
 	enqueued  time.Time
 	visibleAt time.Time
 	attempts  int
+	claimed   bool // once at least, whatever attempts says since a Defer
 }
 
 func (m *Memory) now() time.Time {
@@ -90,12 +91,14 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 		readFirst := q.at.readFirst(now)
 		e := q.next(now, readFirst)
 		if e == nil {
-			q.at.answered(now, readFirst, false, 0, "")
+			q.at.answered(now, readFirst, false, false, "")
 			break
 		}
+		again := e.claimed
+		e.claimed = true
 		e.attempts++
 		e.visibleAt = now.Add(lease)
-		q.at.answered(now, readFirst, true, e.attempts, e.group)
+		q.at.answered(now, readFirst, true, again, e.group)
 		out = append(out, ClaimedJob{Claim: Claim{Queue: queue, ID: e.id, Attempt: e.attempts},
 			Message: slices.Clone(e.message), Group: e.group, EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt})
 	}
@@ -108,7 +111,7 @@ func (q *memQueue) next(now time.Time, readFirst bool) *memEntry {
 		// A group after the last one served comes before the others.
 		order := func(e *memEntry) (bool, string) { return e.group <= after, e.group }
 		for _, e := range q.entries {
-			if e.visibleAt.After(now) || (e.attempts > 0) != read {
+			if e.visibleAt.After(now) || e.claimed != read {
 				continue
 			}
 			if first == nil {

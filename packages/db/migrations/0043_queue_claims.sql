@@ -41,10 +41,10 @@ DECLARE
   q text := 'q_' || p_queue;
 BEGIN
   EXECUTE format($sql$CREATE INDEX IF NOT EXISTS %I
-    ON pgmq.%I ((coalesce(headers->>'x-pgmq-group', '') COLLATE "C"), vt) WHERE read_ct = 0$sql$,
+    ON pgmq.%I ((coalesce(headers->>'x-pgmq-group', '') COLLATE "C"), vt) WHERE last_read_at IS NULL$sql$,
     q || '_fresh_idx', q);
   EXECUTE format($sql$CREATE INDEX IF NOT EXISTS %I
-    ON pgmq.%I ((coalesce(headers->>'x-pgmq-group', '') COLLATE "C"), vt) WHERE read_ct > 0$sql$,
+    ON pgmq.%I ((coalesce(headers->>'x-pgmq-group', '') COLLATE "C"), vt) WHERE last_read_at IS NOT NULL$sql$,
     q || '_read_idx', q);
   EXECUTE format('DROP INDEX IF EXISTS pgmq.%I', q || '_vt_idx');
   EXECUTE format('ALTER TABLE pgmq.%I SET (autovacuum_vacuum_scale_factor = 0,
