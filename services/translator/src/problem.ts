@@ -1,6 +1,5 @@
 import type { ServerResponse } from "node:http";
-import type { CANONICAL_INVALID } from "@libredi/contracts/canonical-check";
-import type { MappingErrorCode } from "@libredi/mapping";
+import type { LimitName, MappingErrorCode } from "@libredi/mapping";
 
 /** The problem types of the contract (contracts/openapi/translator.yaml). */
 export type ProblemType =
@@ -24,7 +23,9 @@ export interface Problem {
   readonly title: string;
   readonly status: number;
   readonly detail?: string;
-  readonly code?: MappingErrorCode | typeof CANONICAL_INVALID;
+  readonly code?: MappingErrorCode;
+  /** The limit that stopped a mapping, by the name of its setting. */
+  readonly limit?: LimitName;
   readonly field?: string | null;
   readonly position?: number | null;
   readonly errors?: readonly { path: string; message: string }[];

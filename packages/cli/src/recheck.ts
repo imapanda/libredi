@@ -4,7 +4,7 @@ import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@l
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { plain, reason } from "./plain.ts";
-import { type PromotedVersion, recheckMessages } from "./recheck-messages.ts";
+import { type RunningFlow, recheckMessages } from "./recheck-messages.ts";
 import { runFixtures } from "./test-mapping.ts";
 
 /** Messages checked in each environment and state, unless the command says. */
@@ -12,22 +12,23 @@ const DEFAULT_MESSAGES = 50;
 
 const RECHECK_USAGE = `Usage: libredi recheck --api <url> [options]
 
-Runs again the fixtures of every promoted mapping version that an instance stores, and of every
-retired one (replays run them), on the engine of this release of Libredi (${MAPPING_ENGINE}). A
-promoted version is frozen, the engine is not: run it from the new release, against the instance
-about to be upgraded, before the upgrade. A version whose fixtures no longer pass would map its
-messages differently after the upgrade.
+Runs again the fixtures of the promoted and retired mapping versions that an instance stores, on
+the engine of this release of Libredi (${MAPPING_ENGINE}). A promoted version is frozen, the engine
+is not: run it from the new release, against the instance about to be upgraded, before the
+upgrade. A version whose fixtures no longer pass would map its messages differently after the
+upgrade. What decides is the versions that an enabled flow of an environment runs; the others, which
+only the replay of an old message runs, are listed as warnings.
 
-Then the documents of the messages mapped lately go through the promoted versions of their mappings
-again, up to their canonical document, which must be valid: real files take paths that fixtures do
-not. A message that fails here would fail in production after the upgrade. What is not checked is
-said.
+Then the documents of the messages mapped lately go through the versions their flow runs now, up to
+their canonical document, which must be valid: real files take paths that fixtures do not. A message
+that fails here would fail in production after the upgrade. What is not checked is said.
 
 It reads the instance through its API and changes nothing.
 
 Options:
   --api <url>           Where the API is, such as https://edi.example.com/api, or
-                        LIBREDI_API_URL. The token is read from LIBREDI_API_TOKEN (any role).
+                        LIBREDI_API_URL. The token is read from LIBREDI_API_TOKEN (any role,
+                        allowed in every environment).
   --messages <n>        How many messages to check in each environment for each state of a mapped
                         message (mapped, delivered, acknowledged), the newest first: 0 to 100.
                         Default ${DEFAULT_MESSAGES}. With 0, the fixtures only.
@@ -35,10 +36,11 @@ Options:
   -h, --help            Show this help.
 
 Exit status:
-  0  the fixtures of every promoted and retired version pass, and the messages checked
-  1  a fixture or a message fails, or a version is no longer a valid mapping
+  0  the fixtures of every version that an enabled flow runs pass, and the messages checked
+  1  a fixture of such a version fails, or a message, or the version is no longer a valid mapping
   2  the command line is wrong
-  3  the API cannot be read (wrong URL, no token, a refused token), or has no promoted version
+  3  nothing was checked: the API cannot be read (wrong URL, no token, a refused token), or no
+      enabled flow runs a promoted version
   4  something else went wrong, such as the API failing (5xx) or asking to wait (408, 429)
 `;
 
@@ -68,7 +70,6 @@ function parseArguments(
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new UsageError("--timeout must be a whole number of milliseconds");
   }
-  // A page of the API holds 100 messages at most.
   const messages = values.messages ?? String(DEFAULT_MESSAGES);
   if (!/^(0|[1-9][0-9]?|100)$/.test(messages)) {
     throw new UsageError("--messages must be a whole number from 0 to 100");
@@ -86,19 +87,7 @@ export function withoutTrailingSlashes(url: string): string {
   return url.slice(0, end);
 }
 
-/** Says why the API could not be read, and the exit status of it. Throws what is a bug: exit 4. */
-function apiFailure(error: unknown, stderr: CliContext["stderr"]): number {
-  if (!(error instanceof ApiError)) throw error;
-  const why = error.status === 0 ? "the API cannot be reached" : `the API answered ${error.status}`;
-  stderr(`libredi: ${plain(why)}\n`);
-  // A refusal or a wrong address is the caller's to fix (3); a failure of the instance, or a
-  // request to wait, is not (4).
-  return error.status >= 500 || error.status === 408 || error.status === 429
-    ? EXIT.failed
-    : EXIT.unreadable;
-}
-
-/** `libredi recheck`: the fixtures of the promoted versions an instance stores, then its last messages. */
+/** `libredi recheck`: the fixtures an instance stores, then its last messages, on this release. */
 export async function recheck(argv: readonly string[], context: CliContext): Promise<number> {
   const { stdout, stderr } = context;
   let options: ReturnType<typeof parseArguments>;
@@ -124,100 +113,194 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     timeoutMs: 30_000,
   });
 
-  // Every promoted and retired version of every mapping (a retired one is kept for replays,
-  // which run it): the versions carry their documents.
-  const promoted: {
-    mappingId: string;
-    version: number;
-    status: string;
-    document: Record<string, unknown>;
-  }[] = [];
+  const print = (line: string) => stdout(`${plain(line)}\n`);
+  const { timeoutMs, messages: most } = options;
+  let result: Tally;
+  let refused = 0;
+  let unchecked = "no message was checked (--messages 0)";
   try {
-    for (const mapping of (await api.listMappings()).items) {
-      const versions = await api.listMappingVersions({ params: { id: mapping.id } });
-      for (const version of versions.items) {
-        if (version.status !== "draft") {
-          promoted.push({
-            mappingId: mapping.id,
-            version: version.version,
-            status: version.status,
-            document: version.document,
-          });
-        }
-      }
+    const flows = await flowsOf(api);
+    await print(`Engine: ${MAPPING_ENGINE}.`);
+    const mappings = new Map<string, MappingDocument>();
+    result = await checkAll(api, flows, timeoutMs, mappings, print);
+    if (result.running > 0 && most > 0) {
+      const running = flows.enabledFlows.map(({ steps, ...flow }): RunningFlow => {
+        const chain = steps.flatMap((step) => mappings.get(step) ?? []);
+        return { ...flow, mappings: chain.length === steps.length ? chain : null };
+      });
+      const messages = await recheckMessages(api, running, { most, timeoutMs });
+      for (const line of messages.lines) await print(line);
+      refused = messages.failing;
+      unchecked = messages.documents === 0 ? "no message could be checked" : "";
     }
   } catch (error) {
-    return apiFailure(error, stderr);
+    if (!(error instanceof ApiError)) throw error; // a bug: exit 4
+    const why =
+      error.status === 0
+        ? "the API cannot be reached"
+        : error.status === 403
+          ? "the API answered 403: the token must be allowed in every environment"
+          : `the API answered ${error.status}`;
+    stderr(`libredi: ${plain(why)}\n`);
+    // A refusal or a wrong address is the caller's to fix (3); a failure of the instance, or a
+    // request to wait, is not (4).
+    return error.status >= 500 || error.status === 408 || error.status === 429
+      ? EXIT.failed
+      : EXIT.unreadable;
   }
+  const { promoted, running, failing, others, failingOthers } = result;
   // Nothing to check is no pass: the upgrade gate would say yes having read nothing.
-  if (!promoted.some((v) => v.status === "promoted")) {
-    stderr(
-      "libredi: the instance has no promoted mapping version, so nothing was checked: is it the right one?\n",
-    );
+  if (running === 0) {
+    const what =
+      promoted > 0
+        ? "no enabled flow of the instance runs a promoted mapping version"
+        : "the instance has no promoted mapping version";
+    stderr(`libredi: ${what}, so nothing was checked: is it the right one?\n`);
     return EXIT.unreadable;
   }
-
-  const retired = promoted.filter((v) => v.status === "retired").length;
-  const lines = [
-    `Engine: ${MAPPING_ENGINE}. ${promoted.length - retired} promoted and ${retired} retired mapping versions.`,
-  ];
-  let failing = 0;
-  const runnable: PromotedVersion[] = [];
-  for (const { mappingId, version, status, document } of promoted) {
-    let mapping: MappingDocument;
-    try {
-      // JSON is YAML: the document is read and checked as a mapping file would be.
-      mapping = await readMapping(JSON.stringify(document));
-      compileMapping(mapping);
-    } catch (error) {
-      failing++;
-      const detail =
-        error instanceof MappingError && error.field !== null
-          ? `${error.field}: ${error.message}`
-          : reason(error);
-      lines.push(`FAIL mapping ${mappingId} version ${version}: not a valid mapping: ${detail}`);
-      continue;
-    }
-    if (status === "promoted") runnable.push({ mappingId, version, mapping });
-    const { lines: results, passed, total } = await runFixtures(mapping, options.timeoutMs);
-    if (passed === total) {
-      lines.push(
-        `pass mapping ${mappingId} version ${version} (${mapping.name}): ${total} fixtures`,
-      );
-    } else {
-      failing++;
-      lines.push(`FAIL mapping ${mappingId} version ${version} (${mapping.name}):`);
-      lines.push(...results.map((line) => `  ${line}`));
-    }
-  }
-  let refused = 0;
-  let unchecked = "";
-  if (options.messages === 0) {
-    unchecked = "no message was checked (--messages 0): this result is of the fixtures only";
-  } else {
-    try {
-      const { messages: most, timeoutMs } = options;
-      const messages = await recheckMessages(api, runnable, { most, timeoutMs });
-      lines.push(...messages.lines);
-      refused = messages.failing;
-      if (messages.documents === 0) {
-        unchecked = "no message could be checked: this result is of the fixtures only";
-      }
-    } catch (error) {
-      return apiFailure(error, stderr);
-    }
-  }
-  lines.push(
-    failing === 0
-      ? `Result: the fixtures of every promoted and retired version pass on ${MAPPING_ENGINE}.`
-      : `Result: ${failing} of ${promoted.length} versions fail on ${MAPPING_ENGINE}: do not upgrade before they are fixed and promoted again.`,
-  );
-  if (unchecked !== "") lines.push(`Warning: ${unchecked}.`);
-  if (refused > 0) {
-    lines.push(
-      `Result: ${refused} messages mapped lately would fail on this release: do not upgrade before their mappings are corrected and promoted again.`,
+  if (others > 0) {
+    await print(
+      `Versions that no enabled flow runs, only the replay of an old message: ${others}, of which ${failingOthers} fail${failingOthers === 1 ? "s" : ""}. They do not change the result.`,
     );
   }
-  await stdout(`${lines.map(plain).join("\n")}\n`);
+  await print(
+    failing === 0
+      ? `Result: ${running === 1 ? "the version" : `the ${running} versions`} that enabled flows run ${running === 1 ? "passes" : "pass"} on ${MAPPING_ENGINE}.`
+      : `Result: ${failing} of the ${running} versions that enabled flows run ${failing === 1 ? "fails" : "fail"} on ${MAPPING_ENGINE}: do not upgrade before the flows run a version that passes.`,
+  );
+  if (unchecked !== "") await print(`Warning: ${unchecked}: this result is of the fixtures only.`);
+  if (refused > 0) {
+    await print(
+      `Result: ${refused} message${refused === 1 ? "" : "s"} mapped lately would fail on this release: do not upgrade before the flows run mappings that take them.`,
+    );
+  }
   return failing === 0 && refused === 0 ? EXIT.ok : EXIT.invalid;
+}
+
+type Api = ReturnType<typeof createApiClient>;
+
+/** How many versions were checked, and how many of them fail. */
+interface Tally {
+  /** Versions whose status is `promoted`. */
+  promoted: number;
+  /** Versions that an enabled flow runs: those that decide. */
+  running: number;
+  failing: number;
+  others: number;
+  failingOthers: number;
+}
+
+/** The mapping versions that the flows of every environment run, as `<mapping id> <version>`. */
+interface Flows {
+  readonly enabled: ReadonlySet<string>;
+  readonly disabled: ReadonlySet<string>;
+  /** The enabled flows, each with the versions it runs, in order. */
+  readonly enabledFlows: readonly (Omit<RunningFlow, "mappings"> & { readonly steps: string[] })[];
+}
+
+async function flowsOf(api: Api): Promise<Flows> {
+  const enabled = new Set<string>();
+  const disabled = new Set<string>();
+  const enabledFlows: Flows["enabledFlows"][number][] = [];
+  for (const { key } of (await api.listEnvironments()).items) {
+    for (const flow of (await api.listFlows({ params: { environment: key } })).items) {
+      const steps = flow.mappings.map((step) => `${step.mappingId} ${step.version}`);
+      for (const step of steps) (flow.enabled ? enabled : disabled).add(step);
+      const { id, name, direction } = flow;
+      if (flow.enabled) enabledFlows.push({ id, name, environment: key, direction, steps });
+    }
+  }
+  return { enabled, disabled, enabledFlows };
+}
+
+/**
+ * Checks every promoted and retired version of every mapping: one that no flow runs any more is
+ * kept for the replays, which run it. One mapping after the other, each line printed as it is
+ * known: an instance can hold hundreds of mappings, and a version carries its document. Only those
+ * that an enabled flow runs are kept, in `running`, for the messages.
+ */
+async function checkAll(
+  api: Api,
+  flows: Flows,
+  timeoutMs: number,
+  running: Map<string, MappingDocument>,
+  print: (line: string) => unknown,
+): Promise<Tally> {
+  const tally: Tally = { promoted: 0, running: 0, failing: 0, others: 0, failingOthers: 0 };
+  for (const { id } of (await api.listMappings()).items) {
+    for (const stored of (await api.listMappingVersions({ params: { id } })).items) {
+      // A draft runs in test only: it is promoted, or not, on the new release.
+      if (stored.status === "draft") continue;
+      const step = `${id} ${stored.version}`;
+      const decides = flows.enabled.has(step);
+      const checked = await checkVersion(stored.document, timeoutMs);
+      const { passes, warns, name, says, details } = checked;
+      if (decides && checked.mapping !== undefined) running.set(step, checked.mapping);
+      if (stored.status === "promoted") tally.promoted++;
+      tally[decides ? "running" : "others"]++;
+      if (!passes) tally[decides ? "failing" : "failingOthers"]++;
+      const verdict = passes && !warns ? "pass" : passes || !decides ? "warn" : "FAIL";
+      const who = decides
+        ? ""
+        : flows.disabled.has(step)
+          ? ", which only a disabled flow runs"
+          : ", which no flow runs";
+      await print(`${verdict} mapping ${id} version ${stored.version}${name}${who}: ${says}`);
+      for (const line of details) await print(`  ${line}`);
+    }
+  }
+  return tally;
+}
+
+const counted = (fixtures: number): string => `${fixtures} fixture${fixtures === 1 ? "" : "s"}`;
+
+/** What the fixtures of a version give on this engine: whether it passes, and what to say of it. */
+interface Checked {
+  readonly passes: boolean;
+  /** It passes, with something to correct. */
+  readonly warns: boolean;
+  /** The name of the mapping, in parentheses, when it can be read. */
+  readonly name: string;
+  readonly says: string;
+  readonly details: readonly string[];
+  /** The mapping, when it is a valid one. */
+  readonly mapping?: MappingDocument;
+}
+
+async function checkVersion(
+  document: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<Checked> {
+  let mapping: MappingDocument;
+  try {
+    // JSON is YAML: the document is read and checked as a mapping file would be.
+    mapping = await readMapping(JSON.stringify(document));
+    compileMapping(mapping);
+  } catch (error) {
+    const detail =
+      error instanceof MappingError && error.field !== null
+        ? `${error.field}: ${error.message}`
+        : reason(error);
+    const says = `not a valid mapping: ${detail}`;
+    return { passes: false, warns: false, name: "", says, details: [] };
+  }
+  const { lines, passed, invalid, total } = await runFixtures(mapping, timeoutMs);
+  const name = ` (${mapping.name})`;
+  if (passed === total) {
+    return { passes: true, warns: false, name, says: counted(total), details: [], mapping };
+  }
+  // A fixture that breaks a rule newer than the version is not a difference of the engine: the
+  // output is still the one it expects (#652).
+  if (passed + invalid === total) {
+    const says = `the output is the one expected (${counted(total)}), but this release refuses ${invalid} as a fixture, which the next version must correct`;
+    return { passes: true, warns: true, name, says, details: lines, mapping };
+  }
+  return {
+    passes: false,
+    warns: false,
+    name,
+    says: "the output is not the one expected",
+    details: lines,
+    mapping,
+  };
 }

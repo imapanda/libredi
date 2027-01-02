@@ -10,6 +10,7 @@ import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
   type Archive,
   type DocumentRecord,
+  type EarlierReading,
   type Flow,
   type FlowMapping,
   FlowNotConfigured,
@@ -172,15 +173,37 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   async sentTo(
-    client: unknown,
+    _client: unknown,
     environment: string,
     partner: string,
     references: readonly string[],
   ): Promise<StoredMessage[]> {
-    return (await this.awaitingAcknowledgement(client, environment)).filter(
-      (message) =>
-        message.partner === partner && references.includes(message.sent?.reference ?? ""),
-    );
+    return [...this.messages.values()]
+      .filter(
+        (message) =>
+          message.environment === environment &&
+          message.partner === partner &&
+          message.sent !== undefined &&
+          references.includes(message.sent.reference),
+      )
+      .map((message) => {
+        const code = this.transitions.get(message.id)?.at(-1)?.error?.code;
+        return code === undefined ? message : { ...message, errorCode: code };
+      });
+  }
+
+  async earlierReadings(_client: unknown, id: string): Promise<EarlierReading[]> {
+    const firstOf = (message: StoredMessage): string => {
+      const repeated = this.messages.get(message.replayOf ?? "");
+      return repeated === undefined ? message.id : firstOf(repeated);
+    };
+    const replay = this.messages.get(id);
+    if (replay === undefined) return [];
+    return [...this.messages.values()]
+      .filter((message) => message.id !== id && firstOf(message) === firstOf(replay))
+      .flatMap((message) => this.transitions.get(message.id) ?? [])
+      .filter((transition) => transition.from === "received")
+      .map(({ to, error }) => ({ to, ...(error === undefined ? {} : { errorCode: error.code }) }));
   }
 
   /** The identifiers of each partner, as a test gives them. */
@@ -190,20 +213,22 @@ export class MemoryMessageStore implements MessageStore {
     return this.identifiers.get(partner) ?? [];
   }
 
-  /** The partners of `identifiers` that could own a sender: one environment, as in the tests. */
+  /** The partners of `identifiers` that could own each sender: one environment, as in the tests. */
   async senderPartners(
     _client: unknown,
     _environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number> {
-    return [...this.identifiers.values()].filter((identifiers) =>
-      identifiers.some(
-        (identifier) =>
-          identifier.value === value &&
-          (identifier.qualifier === "" || identifier.qualifier === qualifier),
-      ),
-    ).length;
+    senders: readonly PartnerIdentifier[],
+  ): Promise<number[]> {
+    return senders.map(
+      ({ value, qualifier }) =>
+        [...this.identifiers.values()].filter((identifiers) =>
+          identifiers.some(
+            (identifier) =>
+              identifier.value === value &&
+              (identifier.qualifier === "" || identifier.qualifier === qualifier),
+          ),
+        ).length,
+    );
   }
 
   /** The mapping versions each output was recorded with. */
@@ -272,8 +297,9 @@ export class MemoryReferences implements References {
 }
 
 /**
- * The translator in the process: the same evaluator and the same check of a canonical output as the
- * service runs, on the same archive.
+ * The translator in the process, for the tests: the same evaluator and the same check of a canonical
+ * output as the service runs, on the same archive, and without its limits. A worker without the
+ * service uses `ProcessTranslator`.
  */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
