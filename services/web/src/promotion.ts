@@ -26,14 +26,7 @@ export function sameMessage(
 }
 
 export type DiffField =
-  | "name"
-  | "source"
-  | "destination"
-  | "validation"
-  | "acknowledgement"
-  | "enabled"
-  | "mappings"
-  | "settings";
+  "name" | "source" | "destination" | "acknowledgement" | "enabled" | "mappings" | "settings";
 
 export interface DiffRow {
   readonly field: DiffField;
@@ -80,7 +73,6 @@ export function compareFlows(
     name: flow.name,
     source: endpoint(endpoints, flow.sourceEndpointId),
     destination: endpoint(endpoints, flow.destinationEndpointId),
-    validation: flow.validation,
     acknowledgement: flow.acknowledgement,
     enabled: flow.enabled ? context.yes : context.no,
     mappings: chain(flow),

@@ -430,7 +430,9 @@ This command writes a flow file there, through the api, with the admin token in
   ([contracts/flow](../../contracts/flow/README.md#in-the-database)), the versions in its chain, and
   its endpoints, which must exist: `--destination` is where the worker delivers, `--source` where
   the files come from, `--acknowledgements` where the CONTRLs go. The file and the options are
-  what the flow becomes: an update replaces its settings, endpoints and acknowledgement.
+  what the flow becomes: an update replaces its settings, endpoints and acknowledgement. The
+  settings that a flow file cannot hold (`acceptTests`, `fileNames`), set through the api, stay, and
+  the command names them.
 
 Production is reached by promotion only: the api refuses an import there. The exit status is 0
 when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on

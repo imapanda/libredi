@@ -104,7 +104,6 @@ export interface FlowDraft {
   readonly messageType: string;
   readonly messageVersion: string;
   readonly associationCode: string;
-  readonly validation: Flow["validation"];
   readonly acknowledgement: Flow["acknowledgement"];
   /** The name of the endpoint the CONTRLs go to. */
   readonly acknowledgementEndpoint: string;
@@ -130,7 +129,6 @@ const EMPTY: FlowDraft = {
   messageType: "ORDERS",
   messageVersion: "D.96A",
   associationCode: "",
-  validation: "strict",
   acknowledgement: "none",
   acknowledgementEndpoint: "",
   sourceEndpointId: "",
@@ -166,7 +164,6 @@ export function flowDraft(flow: Flow | undefined): FlowDraft {
     messageType: flow.messageType,
     messageVersion: flow.messageVersion,
     associationCode: flow.associationCode,
-    validation: flow.validation,
     acknowledgement: flow.acknowledgement,
     acknowledgementEndpoint: isObject(acknowledgements) ? textOf(acknowledgements["endpoint"]) : "",
     sourceEndpointId: flow.sourceEndpointId ?? "",
@@ -268,7 +265,6 @@ type Chain = Components["schemas"]["NewFlow"]["mappings"];
 /** What both the creation and the change of a flow send, but the settings. */
 export const flowFields = (draft: FlowDraft) => ({
   name: draft.name.trim(),
-  validation: draft.validation,
   acknowledgement: draft.acknowledgement,
   sourceEndpointId: draft.sourceEndpointId === "" ? null : draft.sourceEndpointId,
   destinationEndpointId: draft.destinationEndpointId === "" ? null : draft.destinationEndpointId,

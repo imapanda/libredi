@@ -318,11 +318,6 @@ export function FlowForm({
           <input {...field("associationCode")} maxLength={35} />
         </>
       )}
-      <label htmlFor={`${id}-validation`}>{t("flows.field.validation")}</label>
-      <select {...field("validation")}>
-        <option value="strict">{t("flows.validation.strict")}</option>
-        <option value="lenient">{t("flows.validation.lenient")}</option>
-      </select>
       <label htmlFor={`${id}-acknowledgement`}>{t("flows.field.acknowledgement")}</label>
       <select {...field("acknowledgement")}>
         <option value="none">{t("flows.acknowledgement.none")}</option>
