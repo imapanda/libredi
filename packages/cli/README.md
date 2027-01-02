@@ -1,6 +1,7 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has five commands:
+The `libredi` command line program, for people who make and check flows. What an operator of an
+installation runs is in `scripts/` ([operations](../../docs/operations.md)). Its commands:
 
 | Command | What it does |
 | --- | --- |
@@ -10,6 +11,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
+| `libredi recheck` | Runs again the fixtures of the mappings that an instance runs, on the engine of this release, before an [upgrade](../../docs/upgrades.md#running-an-upgrade) ([#515](https://github.com/imapanda/libredi/pull/515)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
