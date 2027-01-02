@@ -532,9 +532,9 @@ each replica, as before.
 
 A delivery is completed in the database once its file is sent. When that statement fails
 (PostgreSQL restarting, a dropped connection), the connectors try it again with the same
-claim, every 200 ms up to every 5 s, while they keep the job's lease: the job is not taken
-again, and its file not sent again, unless the replica stops or loses the lease meanwhile.
-A stopping replica leaves such a job to its lease rather than giving it back at once. The
+claim, every 200 ms up to every 5 s, and keep renewing the job's lease: the job is not taken
+again, and its file not sent again, unless the replica stops or another one takes the job
+meanwhile. A stopping replica leaves such a job to its lease rather than giving it back at once. The
 log line `job done but not completed` says which jobs wait.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
@@ -576,7 +576,7 @@ Once the server has accepted the mail, an error that follows, such as a `QUIT` t
 The job is marked in the queue just before the end of the mail. So after a crash (a power cut, a
 process killed), or a database out of reach for longer than the lease of the job (30 s), the next
 claim of the job does not send the mail again either: the message fails as `UNCONFIRMED`, even if the
-mail server had just taken it.
+mail server had just taken it, or had not been sent the end of it yet.
 
 A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
 `REJECTED` for the rest.
@@ -804,7 +804,9 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A delivery** is bounded by the job's timeout (15 minutes), its attempt by the endpoint's
   `timeout` while idle: nothing read or written either way, for a webhook too. A mail may take
   longer: a second more for each 100 KiB, and 10 minutes for the last answer of its server
-  ([files out](#files-out)).
+  ([files out](#files-out)). A webhook that reads the file and does not confirm it gets it again,
+  under the same `Idempotency-Key`; once it has confirmed it, nothing that goes wrong on the
+  connection sends it again. A mail without that answer is not sent again.
 - **A file that takes longer than a poll** (10 minutes) goes last in the next one, so that it holds
   no other back, and is set aside after as many failures as another. SFTP downloads ask for 1 MiB at
   a time, so the distance of a server does not bound them.
@@ -816,11 +818,30 @@ service restarted; this check then reads the key the server presents and alerts 
   for its folder again. Its data connections go to the address of its control connection, whatever
   address it answers, so an endpoint the [egress policy](#outbound-destinations) allows by its name
   works (#676).
+- **PostgreSQL that stops answering** with its connections open holds nothing either:
+  - each statement of the delivery queue ends within a third of the lease of a job (10 s), and
+    the connectors take and give back jobs again once it answers;
+  - a replica that stops waits for it a second for a claim under way and five to give its jobs
+    back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
+    log line `jobs stopped` counts them (`left`). During those five seconds, a mail that waits for
+    the last answer of its server has three to end (`completing` counts those that did not);
+  - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
+    another replica may have the job by then, and runs again. One that was sent and waits for
+    its completion is not: it is completed with its claim once PostgreSQL answers. Nor is a mail
+    that waits for the last answer of its server: no other replica sends it.
+- **A file written again under the same name** while the intake records it, on a partner's
+  server or in a drop folder, is another file: it stays where it is, and is taken once stable. In
+  the marker mode, the connectors remove the marker that announced the first file, unless it was
+  written again too: the second file waits for its own marker (`scan failed` says so once). That
+  holds once the api has recorded the first file. An ERP that may export again before that, such as
+  while the api is down, removes the marker before it writes the file again (#987).
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
-download or an upload. `scripts/test-connectors-resilience.sh` does the same with real
-servers in containers.
+download or an upload. The `*fault_test.go` files serve FTP, IMAP, SMTP and webhook servers
+that cut a transfer, lie about its size or never confirm it, and `internal/jobs/stall_test.go`
+cuts the network in front of a real PostgreSQL. `scripts/test-connectors-resilience.sh` does
+the same with real partner servers in containers.
 
 ## Observability
 

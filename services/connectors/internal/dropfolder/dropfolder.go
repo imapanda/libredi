@@ -397,9 +397,13 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if err != nil {
 			continue // removed meanwhile
 		}
+		var marker fs.FileInfo // what announced the file, in the marker mode
 		if c.Pickup == PickupMarker {
 			if !names[name+c.MarkerSuffix] {
 				continue
+			}
+			if marker, err = root.Lstat(name + c.MarkerSuffix); err != nil {
+				continue // removed meanwhile
 			}
 		} else {
 			now := observation{info.Size(), info.ModTime()}
@@ -421,7 +425,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if setAside(key) {
 			continue // set aside and left in place: until released, or until it changes
 		}
-		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
+		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker)
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -519,7 +523,7 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo) (Received, error) {
 	c := w.Config
 	f, err := openRegular(root, name)
 	if err != nil {
@@ -545,8 +549,13 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 			return r, fmt.Errorf("%s left in place: %w", name, err)
 		}
 	}
+	// Delivered. A file written meanwhile under the same name is another one, which nothing took yet: it
+	// stays for the next scan, instead of going to the done folder unread (#682).
 	if _, err := moveListed(root, name, c.DoneDir, listed); errors.Is(err, errRewritten) {
-		return r, nil // delivered; the next file, written meanwhile, is the next scan's (#682)
+		if marker == nil {
+			return r, nil
+		}
+		return r, removeServed(root, name, c.MarkerSuffix, marker)
 	} else if err != nil {
 		return r, err
 	}
@@ -554,6 +563,31 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
 	return r, nil
+}
+
+// removeServed removes the marker of a file that was taken and then written again, and says so: it
+// announced the first file, and the next one may be half written. A marker written since is the next
+// file's, and stays. Its modification time does not tell: an ERP may copy the same marker each time,
+// with its times.
+func removeServed(root *os.Root, name, suffix string, served fs.FileInfo) error {
+	now, err := root.Lstat(name + suffix)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(now, served) || now.Size() != served.Size() || !now.ModTime().Equal(served.ModTime()) ||
+		!changedAt(now).Equal(changedAt(served)) {
+		return nil
+	}
+	if err := root.Remove(name + suffix); err != nil {
+		return err
+	}
+	if _, err := root.Lstat(name); err != nil {
+		return nil // the file was taken away, and no other one waits
+	}
+	return fmt.Errorf("%s changed after it was taken: left until its marker %s is written again", name, name+suffix)
 }
 
 // errNotRegular is a name of the folder that is no longer a regular file when it is opened.
