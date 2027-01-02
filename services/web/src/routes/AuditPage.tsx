@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { ENVIRONMENTS } from "../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -77,6 +78,7 @@ export function AuditPage() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const id = useId();
+  const focusNext = useFocusNext();
   const [draft, setDraft] = useState<Filters>(EMPTY);
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const entries = useInfiniteQuery({
@@ -156,7 +158,9 @@ export function AuditPage() {
         <p role="status">{t("audit.empty")}</p>
       ) : (
         <>
-          <p role="status">{t("audit.count", { count: String(items.length) })}</p>
+          <p role="status" id={`${id}-count`} tabIndex={-1}>
+            {t("audit.count", { count: items.length })}
+          </p>
           <table>
             <caption className="visually-hidden">{t("audit.title")}</caption>
             <thead>
@@ -213,13 +217,17 @@ export function AuditPage() {
             </tbody>
           </table>
           {entries.hasNextPage && (
-            <button
-              type="button"
-              disabled={entries.isFetchingNextPage}
-              onClick={() => void entries.fetchNextPage()}
+            <BusyButton
+              busy={entries.isFetchingNextPage}
+              onClick={() => {
+                // With the last page, the button goes: the focus goes to the count.
+                void entries.fetchNextPage().then((after) => {
+                  if (!after.hasNextPage) focusNext(`${id}-count`);
+                });
+              }}
             >
               {t("messages.loadMore")}
-            </button>
+            </BusyButton>
           )}
         </>
       )}

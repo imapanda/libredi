@@ -18,7 +18,7 @@ import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { usePartners } from "../partners.ts";
-import { decodeFile, splitSegments } from "../segments.ts";
+import { splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
 import { ReplayPanel } from "./ReplayPanel.tsx";
 
@@ -206,7 +206,7 @@ function MessageDetail({ id }: { id: string }) {
 
   // Kept across renders: a tab change must not split and mark 2,000 segments again.
   const segments = useMemo(
-    () => (content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1)),
+    () => (content.data === undefined ? [] : splitSegments(content.data, SHOWN + 1)),
     [content.data],
   );
   const rows = useMemo(
@@ -275,7 +275,7 @@ function MessageDetail({ id }: { id: string }) {
             {t("message.download")}
           </button>
           {segments.length > SHOWN && (
-            <p className="hint">{t("message.truncated", { count: String(SHOWN) })}</p>
+            <p className="hint">{t("message.truncated", { count: SHOWN })}</p>
           )}
           <table className="segments">
             <caption className="visually-hidden">{t("message.raw")}</caption>

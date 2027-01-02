@@ -187,7 +187,7 @@ export function PreviewPanel({
           <p className="field-error">
             {differences.length === 1
               ? mt("mappings.preview.failOne")
-              : mt("mappings.preview.fail", { count: String(differences.length) })}
+              : mt("mappings.preview.fail", { count: differences.length })}
           </p>
         )}
       </div>

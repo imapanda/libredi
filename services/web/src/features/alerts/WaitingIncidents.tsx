@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
@@ -45,6 +46,8 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
   const { api } = useSession();
   const me = useMe();
   const headingId = useId();
+  const doneId = useId();
+  const focusNext = useFocusNext();
   const [done, setDone] = useState<string | null>(null);
   const incidents = useQuery({
     queryKey: ["alert-incidents", environment],
@@ -89,14 +92,23 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
                   incident={incident}
                   may={may}
                   dates={dates}
-                  onDone={setDone}
+                  onDone={(text) => {
+                    setDone(text);
+                    focusNext(doneId);
+                  }}
                 />
               ))}
             </tbody>
           </table>
         </>
       )}
-      <div aria-live="polite">{done !== null && <p role="status">{done}</p>}</div>
+      <div aria-live="polite">
+        {done !== null && (
+          <p role="status" id={doneId} tabIndex={-1}>
+            {done}
+          </p>
+        )}
+      </div>
     </section>
   );
 }
@@ -118,6 +130,7 @@ function IncidentRow({
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  const focusNext = useFocusNext();
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
   const file = incident.fileName ?? incident.messageId;
@@ -186,17 +199,20 @@ function IncidentRow({
                     onChange={(event) => setNote(event.target.value)}
                   />
                   <div className="row">
-                    <button
+                    <BusyButton
                       type="submit"
-                      disabled={acknowledge.isPending}
+                      busy={acknowledge.isPending}
                       aria-label={t("alerts.waiting.sendLabel", { file })}
                     >
                       {t("alerts.waiting.send")}
-                    </button>
+                    </BusyButton>
                     <button
                       type="button"
                       aria-label={t("alerts.waiting.cancelLabel", { file })}
-                      onClick={() => setAsking(false)}
+                      onClick={() => {
+                        setAsking(false);
+                        focusNext(`${id}-acknowledge`);
+                      }}
                     >
                       {t("alerts.waiting.cancel")}
                     </button>
@@ -209,7 +225,11 @@ function IncidentRow({
                 <button
                   type="button"
                   aria-label={t("alerts.waiting.acknowledgeLabel", { file })}
-                  onClick={() => setAsking(true)}
+                  id={`${id}-acknowledge`}
+                  onClick={() => {
+                    setAsking(true);
+                    focusNext(`${id}-note`);
+                  }}
                 >
                   {t("alerts.waiting.acknowledge")}
                 </button>

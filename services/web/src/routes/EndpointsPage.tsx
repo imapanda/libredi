@@ -1,6 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useId, useState } from "react";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
@@ -9,6 +9,7 @@ import {
 import { EndpointForm } from "../features/endpoints/EndpointForm.tsx";
 import { useEndpointsText } from "../features/endpoints/messages.ts";
 import { looksSecret } from "../features/endpoints/settings.ts";
+import { useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -41,8 +42,9 @@ export function EndpointsPage() {
     queryFn: () => api.listPartners({ params: { environment } }),
   });
   const [editing, setEditing] = useState<Endpoint | "new" | undefined>(undefined);
-  const [notice, setNotice] = useState<{ text: string; focus: boolean } | undefined>(undefined);
-  const noticed = useRef<HTMLParagraphElement>(null);
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const id = useId();
+  const focusNext = useFocusNext();
   /** One panel at a time under the list: a connection test or the secrets. */
   const showPanel = (panel: { test?: string; secrets?: string; field?: string } = {}) => {
     setNotice(undefined);
@@ -61,25 +63,20 @@ export function EndpointsPage() {
     setEditing(undefined);
     const [field] = toStore;
     if (field === undefined) {
-      setNotice({ text: et("endpointForm.saved", { name: endpoint.name }), focus: true });
+      setNotice(et("endpointForm.saved", { name: endpoint.name }));
+      focusNext(`${id}-notice`);
       return;
     }
     // The next thing to do: store the secret its settings name. The panel opens anew, even when it
     // was open already, and takes the focus.
     showPanel({ secrets: endpoint.id, field });
-    setNotice({
-      text: et("endpointForm.savedStoreSecret", {
+    setNotice(
+      et("endpointForm.savedStoreSecret", {
         name: endpoint.name,
         fields: new Intl.ListFormat(language, { type: "conjunction" }).format(toStore),
       }),
-      focus: false,
-    });
+    );
   };
-  // Saving removes the form and its focused button: the focus goes to the notice, unless the panel
-  // of the secrets opened, which takes it.
-  useEffect(() => {
-    if (notice?.focus === true) noticed.current?.focus();
-  }, [notice]);
   const partnerName = (id: string | null) =>
     id === null ? t("endpoints.erp") : (partners.data?.items.find((p) => p.id === id)?.name ?? id);
 
@@ -98,7 +95,7 @@ export function EndpointsPage() {
       />
       <p className="hint">{t("endpoints.secretsHint")}</p>
       {admin && editing === undefined && (
-        <button type="button" onClick={() => edit("new")}>
+        <button type="button" id={`${id}-new`} onClick={() => edit("new")}>
           {t("endpoints.new")}
         </button>
       )}
@@ -108,17 +105,20 @@ export function EndpointsPage() {
           environment={environment}
           endpoint={editing === "new" ? undefined : editing}
           onSaved={saved}
-          onCancel={() => edit(undefined)}
+          onCancel={() => {
+            edit(undefined);
+            focusNext(editing === "new" ? `${id}-new` : `${id}-edit-${editing.id}`);
+          }}
         />
       )}
-      {/* Always there, so that what it says is announced even when the focus goes to the panel. */}
-      <div role="status">
-        {notice !== undefined && (
-          <p ref={noticed} tabIndex={-1}>
-            {notice.text}
-          </p>
-        )}
-      </div>
+      {/* The focus goes to what was saved, which is read then; to the panel of the secrets when it
+          opens: this region, always there, says what to do. */}
+      {notice !== undefined && sealing === undefined && (
+        <p id={`${id}-notice`} tabIndex={-1}>
+          {notice}
+        </p>
+      )}
+      <div role="status">{sealing === undefined ? null : notice && <p>{notice}</p>}</div>
       {endpoints.isPending ? (
         <p role="status">{t("endpoints.loading")}</p>
       ) : endpoints.isError ? (
@@ -172,6 +172,7 @@ export function EndpointsPage() {
                     {TESTABLE_KINDS.includes(endpoint.kind) ? (
                       <button
                         type="button"
+                        id={`${id}-test-${endpoint.id}`}
                         aria-label={t("endpoints.testLabel", { name: endpoint.name })}
                         onClick={() => showPanel({ test: endpoint.id })}
                       >
@@ -185,6 +186,7 @@ export function EndpointsPage() {
                 <td>
                   <button
                     type="button"
+                    id={`${id}-secrets-${endpoint.id}`}
                     aria-label={t("endpoints.secretsLabel", { name: endpoint.name })}
                     onClick={() => showPanel({ secrets: endpoint.id })}
                   >
@@ -195,6 +197,7 @@ export function EndpointsPage() {
                   <td>
                     <button
                       type="button"
+                      id={`${id}-edit-${endpoint.id}`}
                       aria-label={et("endpointForm.edit", { name: endpoint.name })}
                       // A form being filled is not thrown away by a click in the list.
                       disabled={editing !== undefined}
@@ -217,7 +220,10 @@ export function EndpointsPage() {
               key={endpoint.id}
               environment={environment}
               endpoint={endpoint}
-              onClose={() => showPanel()}
+              onClose={() => {
+                showPanel();
+                focusNext(`${id}-test-${endpoint.id}`);
+              }}
             />
           );
         })()}
@@ -229,7 +235,10 @@ export function EndpointsPage() {
             environment={environment}
             endpoint={endpoint}
             firstField={sealing?.field}
-            onClose={() => showPanel()}
+            onClose={() => {
+              showPanel();
+              focusNext(`${id}-secrets-${endpoint.id}`);
+            }}
           />
         );
       })()}

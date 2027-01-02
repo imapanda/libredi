@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { useSession } from "../../session.tsx";
@@ -284,17 +285,17 @@ export function AlertSettingsForm({
         {test.isSuccess && <p>{t("alerts.testSent", { channels: String(test.data.channels) })}</p>}
       </div>
       <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button
-          type="button"
-          disabled={test.isPending || savedChannels === 0}
+        <BusyButton type="submit" busy={save.isPending}>
+          {t(save.isPending ? "form.saving" : "form.save")}
+        </BusyButton>
+        <BusyButton
+          busy={test.isPending}
+          disabled={savedChannels === 0}
           aria-describedby={`${id}-test`}
           onClick={() => test.mutate()}
         >
           {t("alerts.test")}
-        </button>
+        </BusyButton>
       </div>
       <p className="hint" id={`${id}-test`}>
         {t(savedChannels === 0 ? "alerts.testNeedsSaved" : "alerts.testHint")}

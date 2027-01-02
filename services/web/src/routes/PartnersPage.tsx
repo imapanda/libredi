@@ -6,6 +6,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -45,6 +46,13 @@ export function PartnersPage() {
     queryFn: () => api.listPartners({ params: { environment } }),
   });
   const [editing, setEditing] = useState<Partner | "new" | undefined>();
+  const [saved, setSaved] = useState<string | undefined>();
+  const id = useId();
+  const focusNext = useFocusNext();
+  const edit = (what: Partner | "new") => {
+    setSaved(undefined);
+    setEditing(what);
+  };
 
   return (
     <section>
@@ -53,12 +61,13 @@ export function PartnersPage() {
         value={environment}
         onChange={(value) => {
           setEditing(undefined);
+          setSaved(undefined);
           setEnvironment(value);
         }}
       />
       <p className="hint">{t("partners.environmentHint")}</p>
       {admin && editing === undefined && (
-        <button type="button" onClick={() => setEditing("new")}>
+        <button type="button" id={`${id}-new`} onClick={() => edit("new")}>
           {t("partners.new")}
         </button>
       )}
@@ -67,8 +76,21 @@ export function PartnersPage() {
           key={editing === "new" ? "new" : editing.id}
           environment={environment}
           partner={editing === "new" ? undefined : editing}
-          onDone={() => setEditing(undefined)}
+          onSaved={(name) => {
+            setEditing(undefined);
+            setSaved(t("form.saved", { name }));
+            focusNext(`${id}-saved`);
+          }}
+          onCancel={() => {
+            setEditing(undefined);
+            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`);
+          }}
         />
+      )}
+      {saved !== undefined && (
+        <p id={`${id}-saved`} tabIndex={-1}>
+          {saved}
+        </p>
       )}
       {partners.isPending ? (
         <p role="status">{t("partners.loading")}</p>
@@ -110,8 +132,9 @@ export function PartnersPage() {
                   <td>
                     <button
                       type="button"
+                      id={`${id}-${partner.id}`}
                       aria-label={t("partners.editLabel", { name: partner.name })}
-                      onClick={() => setEditing(partner)}
+                      onClick={() => edit(partner)}
                     >
                       {t("partners.edit")}
                     </button>
@@ -129,16 +152,21 @@ export function PartnersPage() {
 function PartnerForm({
   environment,
   partner,
-  onDone,
+  onSaved,
+  onCancel,
 }: {
   environment: EnvironmentKey;
   partner: Partner | undefined;
-  onDone: () => void;
+  onSaved: (name: string) => void;
+  onCancel: () => void;
 }) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  const focusNext = useFocusNext();
+  // The form opens on its heading, so that a keyboard or screen reader user lands in it.
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const [name, setName] = useState(partner?.name ?? "");
   const [active, setActive] = useState(partner?.active ?? true);
   const [identifiers, setIdentifiers] = useState<Identifier[]>(partner?.identifiers ?? []);
@@ -152,10 +180,7 @@ function PartnerForm({
             params: { environment, id: partner.id },
             body: { name: name.trim(), active, identifiers },
           }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["partners"] });
-      onDone();
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["partners"] }),
   });
 
   const change = (index: number, patch: Partial<Identifier>) =>
@@ -167,12 +192,15 @@ function PartnerForm({
     event.preventDefault();
     const problem = identifiers.map(identifierProblem).find((found) => found !== undefined);
     setInvalid(problem);
-    if (problem === undefined) save.mutate();
+    // Given to this call: a form closed meanwhile no longer acts on the page.
+    if (problem === undefined) save.mutate(undefined, { onSuccess: (done) => onSaved(done.name) });
   };
 
   return (
     <form onSubmit={submit} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t(partner === undefined ? "partners.new" : "partners.editTitle")}</h2>
+      <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
+        {t(partner === undefined ? "partners.new" : "partners.editTitle")}
+      </h2>
       <label htmlFor={`${id}-name`}>{t("partners.column.name")}</label>
       <input
         id={`${id}-name`}
@@ -230,7 +258,10 @@ function PartnerForm({
             <button
               type="button"
               aria-label={t("partners.identifier.removeLabel", { value: identifier.value })}
-              onClick={() => setIdentifiers((current) => current.filter((_, i) => i !== index))}
+              onClick={() => {
+                setIdentifiers((current) => current.filter((_, i) => i !== index));
+                focusNext(`${id}-add`);
+              }}
             >
               {t("partners.identifier.remove")}
             </button>
@@ -238,6 +269,7 @@ function PartnerForm({
         ))}
         <button
           type="button"
+          id={`${id}-add`}
           onClick={() =>
             setIdentifiers((current) => [...current, { scheme: "gln", qualifier: "14", value: "" }])
           }
@@ -248,12 +280,13 @@ function PartnerForm({
       {invalid !== undefined && <p role="alert">{t(invalid)}</p>}
       {save.isError && <ProblemMessage error={save.error} message="partners.saveError" />}
       <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button type="button" onClick={onDone}>
+        <BusyButton type="submit" busy={save.isPending}>
+          {t(save.isPending ? "form.saving" : "form.save")}
+        </BusyButton>
+        {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
+        <BusyButton busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
-        </button>
+        </BusyButton>
       </div>
     </form>
   );

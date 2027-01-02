@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { randomId } from "../../random-id.ts";
 import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
@@ -89,14 +90,16 @@ export function BulkReplayPanel({
           ...(order.reason === "" ? {} : { reason: order.reason }),
         },
       }),
-    onSuccess: async (_result, order) => {
-      setReview(undefined);
-      setConfirmed(false);
-      setFocus("outcome");
-      onReplayed(order.messages.map((message) => message.id));
-      await queryClient.invalidateQueries({ queryKey: ["messages"] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["messages"] }),
   });
+
+  // Given to the call, which comes after the outcome is on the page, for the focus to go to it.
+  const done = (_result: unknown, order: Review) => {
+    setReview(undefined);
+    setConfirmed(false);
+    setFocus("outcome");
+    onReplayed(order.messages.map((message) => message.id));
+  };
 
   // Where the focus goes once rendered: the confirmation when it opens, the outcome when the
   // action is done, and the review button again when the confirmation is cancelled.
@@ -118,8 +121,8 @@ export function BulkReplayPanel({
       <h2 id={`${id}-title`}>{bt("bulk.title")}</h2>
       <p className="hint">{bt("bulk.intro")}</p>
       <p role="status">
-        {bt("bulk.selected", { count: String(selected.length), limit: String(BULK_LIMIT) })}
-        {capped && ` ${bt("bulk.limit", { limit: String(BULK_LIMIT) })}`}
+        {bt("bulk.selected", { count: selected.length, limit: BULK_LIMIT })}
+        {capped && ` ${bt("bulk.limit", { limit: BULK_LIMIT })}`}
       </p>
       {review === undefined ? (
         <form
@@ -186,11 +189,11 @@ export function BulkReplayPanel({
                 (redelivers && !confirmed)
               }
             >
-              {bt("bulk.review", { count: String(selected.length) })}
+              {bt("bulk.review", { count: selected.length })}
             </button>{" "}
-            <button type="button" disabled={selected.length === 0} onClick={onClear}>
+            <BusyButton busy={selected.length === 0} onClick={onClear}>
               {bt("bulk.clear")}
-            </button>
+            </BusyButton>
           </p>
         </form>
       ) : (
@@ -198,7 +201,7 @@ export function BulkReplayPanel({
           <h3 ref={confirmTitle} tabIndex={-1}>
             {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
           </h3>
-          <p>{bt("bulk.confirmCount", { count: String(review.messages.length) })}</p>
+          <p>{bt("bulk.confirmCount", { count: review.messages.length })}</p>
           <p>
             {review.mapping === undefined
               ? bt("bulk.confirmFlow")
@@ -208,9 +211,12 @@ export function BulkReplayPanel({
                 })}
           </p>
           <p className="actions">
-            <button type="button" disabled={replay.isPending} onClick={() => replay.mutate(review)}>
-              {bt("bulk.confirm", { count: String(review.messages.length) })}
-            </button>{" "}
+            <BusyButton
+              busy={replay.isPending}
+              onClick={() => replay.mutate(review, { onSuccess: done })}
+            >
+              {bt("bulk.confirm", { count: review.messages.length })}
+            </BusyButton>{" "}
             <button
               type="button"
               disabled={replay.isPending}
@@ -229,9 +235,9 @@ export function BulkReplayPanel({
         <div className="bulk-result" ref={outcome} tabIndex={-1}>
           <p>
             {bt("bulk.result", {
-              replayed: String(replay.data.replayed),
-              already: String(replay.data.alreadyReplayed),
-              refused: String(replay.data.refused),
+              replayed: replay.data.replayed,
+              already: replay.data.alreadyReplayed,
+              refused: replay.data.refused,
             })}
           </p>
           <ul>

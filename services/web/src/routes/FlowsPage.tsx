@@ -7,6 +7,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -21,6 +22,9 @@ export function FlowsPage() {
   const start = useStartEnvironment("test");
   const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const [creating, setCreating] = useState(false);
+  const [saved, setSaved] = useState<string | undefined>();
+  const id = useId();
+  const focusNext = useFocusNext();
   const flows = useQuery({
     queryKey: ["flows", environment],
     queryFn: () => api.listFlows({ params: { environment } }),
@@ -35,15 +39,45 @@ export function FlowsPage() {
   return (
     <section>
       <PageHeading title="flows.title" />
-      <EnvironmentSelect value={environment} onChange={setEnvironment} />
+      <EnvironmentSelect
+        value={environment}
+        onChange={(value) => {
+          setCreating(false);
+          setSaved(undefined);
+          setEnvironment(value);
+        }}
+      />
       {environment === "production" && <p className="hint">{t("flows.productionHint")}</p>}
       {editable && !creating && (
-        <button type="button" onClick={() => setCreating(true)}>
+        <button
+          type="button"
+          id={`${id}-new`}
+          onClick={() => {
+            setSaved(undefined);
+            setCreating(true);
+          }}
+        >
           {t("flows.new")}
         </button>
       )}
       {editable && creating && (
-        <FlowForm environment={environment} onDone={() => setCreating(false)} />
+        <FlowForm
+          environment={environment}
+          onSaved={(name) => {
+            setCreating(false);
+            setSaved(t("form.saved", { name }));
+            focusNext(`${id}-saved`);
+          }}
+          onCancel={() => {
+            setCreating(false);
+            focusNext(`${id}-new`);
+          }}
+        />
+      )}
+      {saved !== undefined && (
+        <p id={`${id}-saved`} tabIndex={-1}>
+          {saved}
+        </p>
       )}
       {flows.isPending ? (
         <p role="status">{t("flows.loading")}</p>
@@ -114,11 +148,21 @@ export function FlowsPage() {
   );
 }
 
-function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone: () => void }) {
+function FlowForm({
+  environment,
+  onSaved,
+  onCancel,
+}: {
+  environment: EnvironmentKey;
+  onSaved: (name: string) => void;
+  onCancel: () => void;
+}) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  // The form opens on its heading, so that a keyboard or screen reader user lands in it.
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const partners = useQuery({
     queryKey: ["partners", environment],
     queryFn: () => api.listPartners({ params: { environment } }),
@@ -171,15 +215,13 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
               : [{ mappingId: flow.mappingId, version: Number(flow.version) }],
         },
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["flows", environment] });
-      onDone();
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows", environment] }),
   });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    save.mutate();
+    // Given to this call: a form closed meanwhile no longer acts on the page.
+    save.mutate(undefined, { onSuccess: (done) => onSaved(done.name) });
   };
   const endpointOptions = (
     <>
@@ -195,7 +237,9 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
 
   return (
     <form onSubmit={submit} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t("flows.new")}</h2>
+      <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
+        {t("flows.new")}
+      </h2>
       <label htmlFor={`${id}-name`}>{t("flows.column.name")}</label>
       <input {...set("name")} required maxLength={200} />
       <label htmlFor={`${id}-partnerId`}>{t("flows.column.partner")}</label>
@@ -273,12 +317,13 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
       />
       {save.isError && <ProblemMessage error={save.error} message="flows.saveError" />}
       <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button type="button" onClick={onDone}>
+        <BusyButton type="submit" busy={save.isPending}>
+          {t(save.isPending ? "form.saving" : "form.save")}
+        </BusyButton>
+        {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
+        <BusyButton busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
-        </button>
+        </BusyButton>
       </div>
     </form>
   );

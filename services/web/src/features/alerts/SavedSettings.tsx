@@ -73,9 +73,7 @@ export function SavedSettings({ environment }: { environment: EnvironmentKey }) 
 function Saved({ settings, savedAt }: { settings: Settings; savedAt: string }) {
   const { t } = useI18n();
   const minutes = (value: number | null) =>
-    value === null
-      ? t("alerts.saved.never")
-      : t("alerts.saved.minutes", { minutes: String(value) });
+    value === null ? t("alerts.saved.never") : t("alerts.saved.minutes", { minutes: value });
   return (
     <>
       <p>{t("alerts.saved.at", { date: savedAt })}</p>

@@ -198,7 +198,7 @@ export function ExpressionEditor({
           <p className="visually-hidden" aria-live="polite">
             {offer === undefined
               ? ""
-              : mt("mappings.complete.count", { count: String(offer.options.length) })}
+              : mt("mappings.complete.count", { count: offer.options.length })}
           </p>
         </>
       )}

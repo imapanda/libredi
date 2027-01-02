@@ -2,6 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { identifierProblem } from "../../routes/PartnersPage.tsx";
@@ -406,7 +407,7 @@ function PartnerStep({
       <p>{t("firstRun.partner.text")}</p>
       {state === "done" && (
         <p>
-          {t("firstRun.partner.done", { count: String(count) })}{" "}
+          {t("firstRun.partner.done", { count })}{" "}
           <Link to="/partners">{t("firstRun.partner.link")}</Link>
         </p>
       )}
@@ -441,9 +442,9 @@ function PartnerStep({
             </>
           )}
           {invalid !== undefined && <p role="alert">{t(invalid)}</p>}
-          <button type="submit" disabled={save.isPending}>
+          <BusyButton type="submit" busy={save.isPending}>
             {t("firstRun.partner.create")}
-          </button>
+          </BusyButton>
         </form>
       )}
       {save.isError &&
@@ -594,7 +595,7 @@ function FlowStep({
       <p>{t("firstRun.flow.text")}</p>
       {state === "done" && (
         <p>
-          {t("firstRun.flow.done", { count: String(flowCount) })}{" "}
+          {t("firstRun.flow.done", { count: flowCount })}{" "}
           <Link to="/flows">{t("firstRun.flow.link")}</Link>
         </p>
       )}
@@ -675,17 +676,13 @@ function FlowStep({
             </p>
           )}
           <p className="hint">{t("firstRun.flow.settings")}</p>
-          <button
+          <BusyButton
             type="submit"
-            disabled={
-              create.isPending ||
-              chosenPartner === "" ||
-              destination === "" ||
-              chosenErpEndpoint === ""
-            }
+            busy={create.isPending}
+            disabled={chosenPartner === "" || destination === "" || chosenErpEndpoint === ""}
           >
             {t("firstRun.flow.create")}
-          </button>
+          </BusyButton>
         </form>
       )}
       {create.isError && <ProblemMessage error={create.error} message="flows.saveError" />}
@@ -803,9 +800,9 @@ function MessageStep({
       )}
       {state === "current" && inbound && sender !== undefined && (
         <p>
-          <button
-            type="button"
-            disabled={send.isPending || flow === undefined}
+          <BusyButton
+            busy={send.isPending}
+            disabled={flow === undefined}
             onClick={() => {
               if (flow === undefined) return;
               setStatus("");
@@ -819,7 +816,7 @@ function MessageStep({
             }}
           >
             {t("firstRun.message.send", { file: example.fixture.fileName })}
-          </button>{" "}
+          </BusyButton>{" "}
           {partner !== undefined && (
             <span className="hint">{t("firstRun.message.for", { partner: partner.name })}</span>
           )}
