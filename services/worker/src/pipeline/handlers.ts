@@ -828,7 +828,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /**
    * Whether the partner had its CONTRL from another message of the same file, for a replay. It had
-   * none when each of them was refused unanswered. When there is none left to tell (the original was
+   * none when the original was refused unanswered, and its replays were too, or were duplicates,
+   * which a replay does not say ({@link answer}). When there is none left to tell (the original was
    * removed meanwhile), it is taken to have had it: nothing is sent twice.
    *
    * Asked before the message is moved: it locks the first message of the file, then the move locks
@@ -846,7 +847,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (flow.acknowledgements === undefined) return false;
     return !(
       earlier.length > 0 &&
-      earlier.every(({ errorCode }) => errorCode !== undefined && UNANSWERED.has(errorCode))
+      // The first is the original: a message is replayed once it has left `received`.
+      earlier.every(
+        ({ to, errorCode }, i) =>
+          (i > 0 && to === "duplicate") || (errorCode !== undefined && UNANSWERED.has(errorCode)),
+      )
     );
   }
 

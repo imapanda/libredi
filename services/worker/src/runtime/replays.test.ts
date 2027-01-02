@@ -28,6 +28,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the interchanges of a replayed file",
     await pipeline.run();
     return replay;
   };
+  /** A duplicate replayed, as api.replay_message records it, which refuses one until #680. */
+  const replayedAsNew = async (id: string) => {
+    const { rows } = await pipeline.owner.query(
+      `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of)
+        SELECT environment_id, direction, partner_id, flow_id, file_sha256, 'again', id FROM api.messages WHERE id = $1
+        RETURNING id, encode(file_sha256, 'hex') AS sha256`,
+      [id],
+    );
+    const replay = String(rows[0]?.id);
+    await pipeline.send("messages", "message.parse", replay, { fileSha256: rows[0]?.sha256 });
+    await pipeline.run();
+    return replay;
+  };
   /** A file that is refused before its claim: its sender is not known yet. Known after. */
   const refused = async (bytes: Uint8Array) => {
     await pipeline.owner.query("DELETE FROM api.partner_identifiers");
@@ -134,6 +147,26 @@ describe.skipIf(TEST_DATABASE_URL === "")("the interchanges of a replayed file",
     ]).toMatchObject([[], { length: 1 }, []]);
   });
 
+  it("are answered by the replay of one that said nothing, once its orders are found to be new", async () => {
+    // The partner's references start again: this one was used by another order, long ago.
+    const old = await received(await corrected("IC000915"));
+    const first = await refused(await pipeline.order("IC000915"));
+    const silent = await replayed(first);
+    expect(await end(silent)).toEqual(["duplicate", old]);
+    const again = await replayedAsNew(silent);
+    expect(await end(again)).toEqual(["mapped", null]);
+    const outcomes = async (id: string) =>
+      (await pipeline.contrls(id)).map((contrl) => readContrl(contrl).acknowledgements[0]?.outcome);
+    expect([await outcomes(first), await outcomes(silent), await outcomes(again)]).toEqual([
+      [],
+      [],
+      ["accepted"],
+    ]);
+    // Once: the next one has an answer before it.
+    await pipeline.result(again, "delivered");
+    expect(await outcomes(await replayed(again))).toEqual([]);
+  });
+
   it("fail the replay whose file holds new ones beside one received since", async () => {
     const both = async () => {
       const [one, two] = await Promise.all(
@@ -208,17 +241,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the interchanges of a replayed file",
     const first = await received(await pipeline.order("IC000906"));
     const copy = await received(await corrected("IC000906"));
     expect(await end(copy)).toEqual(["duplicate", first]);
-    // As api.replay_message records it, which refuses a duplicate until #680.
-    const { rows } = await pipeline.owner.query(
-      `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of)
-        SELECT environment_id, direction, partner_id, flow_id, file_sha256, 'again', id FROM api.messages WHERE id = $1
-        RETURNING id, encode(file_sha256, 'hex') AS sha256`,
-      [copy],
-    );
-    const replay = String(rows[0]?.id);
-    await pipeline.send("messages", "message.parse", replay, { fileSha256: rows[0]?.sha256 });
-    await pipeline.run();
-    expect(await end(replay)).toEqual(["mapped", null]);
+    expect(await end(await replayedAsNew(copy))).toEqual(["mapped", null]);
   });
 
   it("stay as they were marked when their row changes", async () => {
