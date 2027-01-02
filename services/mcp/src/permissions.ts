@@ -28,6 +28,8 @@ export const TOOL_OPERATIONS = {
   list_partners: ["listPartners"],
   create_partner: acting("listPartners", "createPartner"),
   update_partner: acting("listPartners", "updatePartner"),
+  get_partner_numbering: ["getPartnerNumbering"],
+  set_partner_numbering: acting("getPartnerNumbering", "setPartnerNumbering"),
   list_endpoints: ["listEndpoints"],
   get_endpoint: ["listEndpoints", "listEndpointSecrets"],
   create_endpoint: acting("listEndpoints", "listPartners", "createEndpoint"),
@@ -78,6 +80,8 @@ export const TOOL_EFFECTS: Partial<Record<ToolName, string>> = {
   send_test_alert: "Sends a test alert from a test environment only",
   create_partner: "Creates a partner, in a test environment only",
   update_partner: "Changes a partner, in a test environment only",
+  set_partner_numbering:
+    "Sets the numbers of the interchanges to a partner, in a test environment only",
   create_endpoint: "Creates an endpoint, in a test environment only",
   update_endpoint: "Changes an endpoint, in a test environment only",
   test_endpoint:
