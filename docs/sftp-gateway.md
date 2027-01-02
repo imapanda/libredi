@@ -355,6 +355,18 @@ or breaks stays in `in/` cut short, and would be recorded as it is.
   does not hold back the others. The files of one user go one after the other, in the order they came;
   one that fails by itself is passed by the others. A sweep holds 50,000 files at most, shared between
   the users; when more are left, it goes on at once with the users that have them.
+- **How long it takes** is set by limits, so that what waits does not hold back what comes:
+
+  | Limit | Default | What it gives |
+  | --- | --- | --- |
+  | `LIBREDI_PARTNER_FILES_PER_MINUTE`, of each partner | 120 | 10,000 files of one partner take about an hour and a half, its new ones among them |
+  | `LIBREDI_PARTNER_FILES_PER_DAY`, of each partner | 20,000 | The rest waits for the next day (UTC) |
+  | `requestsPerMinute` of `sweep`, of the sweeper | 600 | 10,000 files of 200 partners take about 20 minutes |
+  | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`, of the connectors' token | 1,200 | What the sweeper leaves, 600, is for the files that come over SFTP and the servers that are polled |
+
+  To go faster after an outage, raise the first and the second for a partner with many files, or
+  `requestsPerMinute` and the last one together; then put them back. All are set at the start of the
+  api, or of the connectors.
 - **When the intake, the archive or SFTPGo itself fails**, the sweep stops after the files of three
   users in a row, and starts again at the next interval: it does not wait for a timeout on behalf of
   every partner. The users it failed for go last the next time.
@@ -442,9 +454,10 @@ a session to spare, `list`, `download`, `rename_files` and `create_dirs` on `/in
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
 implementation, follows the contract of `POST /messages/archived` (#273, #292).
 `scripts/sftp-gateway.sh rules` loads the rules into SFTPGo, or updates them, with the hook's
-password, through the REST API. **SFTPGo keeps them in its own database, which an upgrade of Libredi
-does not change**: run it again after an upgrade that changes them ([upgrades](upgrades.md)).
-`scripts/check-go-live.sh` says when they are not those of the version.
+password, through the REST API. **SFTPGo keeps them in its own database, which an upgrade of
+Libredi does not change**: run it again after an upgrade that changes them
+([upgrades](upgrades.md#the-sftp-gateway-of-an-earlier-version)). `scripts/check-go-live.sh` says
+when they are not those of the version.
 
 ### Files for a partner: the `out` folder
 

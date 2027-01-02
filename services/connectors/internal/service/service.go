@@ -1176,12 +1176,13 @@ func (s *Service) watchOutboxes(gateway string, api *sftpgateway.API, users map[
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
 func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *SweepConfig, api *sftpgateway.API, in sftpgateway.SweepIntake, leaser lease.Leaser, owner string) {
 	sweeper := &sftpgateway.Sweeper{
-		API:     api,
-		Users:   sweepUsers(g),
-		After:   time.Duration(sw.After),
-		Intake:  in,
-		Archive: s.archive,
-		Log:     s.log.With("component", "sftp-gateway-sweep"),
+		API:       api,
+		Users:     sweepUsers(g),
+		After:     time.Duration(sw.After),
+		Intake:    in,
+		PerMinute: sw.RequestsPerMinute,
+		Archive:   s.archive,
+		Log:       s.log.With("component", "sftp-gateway-sweep"),
 	}
 	if sw.Account == "" {
 		s.log.Warn("the sweeper of the SFTP gateway has no account of its own (sftpGateway.sweep.account), so it acts as each user: the addresses, the sessions and the logins a partner is allowed apply to it too, and can keep it from a file whose hook call failed; see docs/sftp-gateway.md, \"The sweeper's account\"")

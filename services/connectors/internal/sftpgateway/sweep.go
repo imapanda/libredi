@@ -78,13 +78,17 @@ type Sweeper struct {
 	After    time.Duration // a file this old was not handled by the hook; 10 min when zero
 	Intake   SweepIntake
 	Archive  archive.Archive
-	Known    KnownUsers   // how SFTPGo takes each user, across restarts; this process only when nil
-	MaxSize  int64        // as the hook's; 50 MiB when zero
-	MaxFiles int          // files of a user a sweep holds; the share of each of heldAtOnce when zero
-	Parallel int          // users whose files are sent at once, with an Account; 4 when zero
-	MaxTries int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
-	Log      *slog.Logger // where each file left in /in is reported
-	Now      func() time.Time
+	Known    KnownUsers // how SFTPGo takes each user, across restarts; this process only when nil
+	MaxSize  int64      // as the hook's; 50 MiB when zero
+	MaxFiles int        // files of a user a sweep holds; the share of each of heldAtOnce when zero
+	Parallel int        // users whose files are sent at once, with an Account; 4 when zero
+	// PerMinute is how many requests the sweeper makes to the api in a minute, 600 when zero: the api
+	// takes 1,200 of a token, and after an outage the files that come must not be refused for those that
+	// wait.
+	PerMinute int
+	MaxTries  int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
+	Log       *slog.Logger // where each file left in /in is reported
+	Now       func() time.Time
 
 	mu    sync.Mutex
 	tries map[string]map[string]tries // user -> file -> its failed sweeps
@@ -98,6 +102,39 @@ type Sweeper struct {
 	failed  map[string]bool    // the users whose last sweep ended with an error: they go last
 	calls   callState
 	gave    gaveIDs
+	pace    pace
+}
+
+// pace spreads requests over each minute, after a burst of paceBurst.
+type pace struct {
+	mu   sync.Mutex
+	next time.Time // of the request that comes after all those allowed so far
+}
+
+const paceBurst = 60
+
+// turn waits until a request may be made, one of perMinute.
+func (p *pace) turn(ctx context.Context, perMinute int) error {
+	each := time.Minute / time.Duration(perMinute)
+	p.mu.Lock()
+	now := time.Now()
+	if oldest := now.Add(-paceBurst * each); p.next.Before(oldest) {
+		p.next = oldest
+	}
+	p.next = p.next.Add(each)
+	wait := p.next.Sub(now)
+	p.mu.Unlock()
+	if wait <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // gaveIDs are the messages the sweeper's own calls of the intake gave, of askedBack at least, or of the
@@ -119,6 +156,9 @@ func (g *gaveIDs) add(id string, at time.Time) {
 
 // gives is Intake.Receive, and remembers the message.
 func (s *Sweeper) gives(ctx context.Context, u Upload) (string, error) {
+	if err := s.pace.turn(ctx, cmp(s.PerMinute, 600)); err != nil {
+		return "", err
+	}
 	id, err := s.Intake.Receive(ctx, u)
 	if err == nil {
 		s.mu.Lock()
@@ -1069,6 +1109,9 @@ func (s *Sweeper) record(ctx context.Context, u Upload, f left, log *slog.Logger
 	since := f.LastModified
 	if oldest := s.now().Add(-askedBack); since.Before(oldest) {
 		since = oldest
+	}
+	if err := s.pace.turn(ctx, cmp(s.PerMinute, 600)); err != nil {
+		return "", false, err
 	}
 	askCtx, cancel := context.WithTimeout(ctx, askTimeout)
 	id, err = s.Intake.Recorded(askCtx, u, since, s.given)

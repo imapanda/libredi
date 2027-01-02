@@ -344,14 +344,29 @@ user() {
   closing=""
   if [ "$state" = 0 ] || [ -n "$keys" ]; then closing="?disconnect=1"; fi
   put users "$name" "$closing"
-  # What the user holds, counted again: a file removed on the disk by hand still counts in its quota.
-  [ "$(jq -r '.quota_size // 0' "$work/body")" = 0 ] || request POST "quotas/users/$name/scan" </dev/null
+  limit=$(jq -r '.quota_size // 0' "$work/body")
+  over=""
+  if [ "$limit" != 0 ]; then
+    # What the user holds, counted again: a file removed on the disk by hand still counts in its quota,
+    # and SFTPGo counts nothing for a user that had none.
+    request POST "quotas/users/$name/scan" </dev/null
+    tries=0
+    while request GET quotas/users/scans && [ "$tries" -lt 60 ] &&
+      jq -e --arg name "$name" 'type == "array" and any(.[]; .username == $name)' "$work/answer" >/dev/null 2>&1; do
+      tries=$((tries + 1))
+      sleep 1
+    done
+    ! exists "users/$name" ||
+      over=$(jq -r 'if (.used_quota_size // 0) >= .quota_size then "\(.used_quota_size / 100000000 | ceil / 10)" else empty end' "$work/answer")
+  fi
   # Its folders, which the user may not make: with the right to list / only, it cannot.
   # shellcheck disable=SC2086 # a command and its arguments
   ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
     "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
     fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
   echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1000000000 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
+  [ -z "$over" ] ||
+    echo "$name already holds $over GB, its whole quota: its uploads are refused until it holds less. Delete the old copies (rules --keep-processed <days>, and --keep-out), which a rule does at night, or give a larger --quota."
   [ -z "$password" ] ||
     echo "$name has no public key and still logs in with its password, which can be guessed: ask it for a key, then give it with --key."
   [ -z "$acts" ] ||

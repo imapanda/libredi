@@ -254,13 +254,14 @@ func sweepSetup(t *testing.T) (*fakeSFTPGo, *recordingIntake, *Sweeper, *bytes.B
 	in := &recordingIntake{refuse: map[string]bool{"refused.edi": true}}
 	var logs bytes.Buffer
 	s := &Sweeper{
-		API:     &API{URL: srv.URL, Key: []byte("apikeyid.apikeysecret")},
-		Users:   []string{"retail", "erp"},
-		After:   10 * time.Minute,
-		Intake:  in,
-		Archive: &archive.Memory{},
-		Log:     slog.New(slog.NewJSONHandler(&logs, nil)),
-		Now:     func() time.Time { return now },
+		PerMinute: unpaced,
+		API:       &API{URL: srv.URL, Key: []byte("apikeyid.apikeysecret")},
+		Users:     []string{"retail", "erp"},
+		After:     10 * time.Minute,
+		Intake:    in,
+		Archive:   &archive.Memory{},
+		Log:       slog.New(slog.NewJSONHandler(&logs, nil)),
+		Now:       func() time.Time { return now },
 	}
 	return fake, in, s, &logs
 }

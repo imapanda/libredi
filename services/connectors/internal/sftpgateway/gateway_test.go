@@ -173,7 +173,7 @@ func (g gateway) intakeOf(in SweepIntake, users ...string) (*Hook, *Sweeper, *by
 	store := &archive.Memory{}
 	logs := &bytes.Buffer{}
 	return &Hook{Username: "sftpgo", Password: []byte("fictitious-hook-password"), Archive: store, Intake: in},
-		&Sweeper{API: &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}, Users: users, After: 10 * time.Second,
+		&Sweeper{PerMinute: unpaced, API: &API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}, Users: users, After: 10 * time.Second,
 			Intake: in, Archive: store, Log: slog.New(slog.NewJSONHandler(logs, nil))}, logs
 }
 
