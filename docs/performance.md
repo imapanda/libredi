@@ -419,7 +419,9 @@ The bursts of 2026-12-11 and 2026-12-12 above came from one partner before the l
 ### 500 partners and 2,000 flows (2027-01-02)
 
 Measured the same night, on the same saturated machine, with `E2E_SCENARIOS=0 E2E_SCALE=500
-scripts/e2e-compose.sh` (`e2e/scale.sh`).
+scripts/e2e-compose.sh` (`e2e/scale.sh`). Each partner had two flows each way; the script now makes
+one outbound and three inbound, as an endpoint of the ERP is the source of one outbound flow only
+([#1006](https://github.com/imapanda/libredi/pull/1006)).
 
 - **Made through the api** in 61 s, 8 requests at a time: 500 partners, 1,000 endpoints, 2,000 flows.
 - **The connectors** with 1,000 more endpoints, 500 of them polled every 10 s: ready in 7 s, 22 MiB,
