@@ -767,15 +767,16 @@ data is removed.
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
-| Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
+| Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 
 Until retention is applied, the database and the archive grow with the traffic: watch them with
 `scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
-production. At 100,000 orders a day, the database grows by a few GiB a month
-([performance](performance.md#end-to-end-on-the-compose-stack)).
+production. At 100,000 orders a day, the database grows by 10 to 14 GiB a month
+([performance](performance.md#end-to-end-on-the-compose-stack)). The audit log is nearly a fifth
+of it, and no retention removes it.
 
 ## Retention
 
@@ -790,7 +791,7 @@ docker compose logs worker | grep '"msg":"retention'
 ```
 
 `retention is a dry run` gives, for an environment, how many messages are past their retention
-(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+(`pastRetention`, counted up to 10,000), the oldest (`oldest`), and how many more would be without
 their legal hold (`onLegalHold`).
 
 > **Applying retention deletes business data for good**, from the database and from the archive:
@@ -807,8 +808,10 @@ What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
   interchanges, documents, outputs and acknowledgements (the CONTRL files too): 1,000 a job, each
-  job its own transaction, and a follow-up job right after while more is due (up to 100 an hour per
-  environment). A message's retention
+  job its own transaction, and a follow-up job right after, from where it stopped, while more is due
+  (up to 100 an hour per environment). A message that is replayed goes like any other: a younger
+  replay of it stays, and only loses its link to it. An original received twice waits for its copies,
+  and goes at the next hour when they went in a later job. A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.
@@ -937,8 +940,11 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5,
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
 ```
 
-More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
-about 300, give the postgres service more memory in an override file.
+More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
+([measured](performance.md#the-database-at-a-year-of-production-2027-01-01)). Before you run with more
+than about 150 in use, whatever `LIBREDI_POSTGRES_MAX_CONNECTIONS` allows, give the postgres service
+more memory (`mem_limit` and `memswap_limit`) in `compose.override.yaml`: a container out of memory
+loses one of its processes, and PostgreSQL then ends every session to start again.
 
 ### Settings
 

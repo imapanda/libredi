@@ -63,10 +63,13 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_sftp_gateway_files_left` | gauge | none | Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there. | connectors |
 | `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds` | gauge | none | When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one. | connectors |
 | `libredi_sftp_gateway_last_sweep_timestamp_seconds` | gauge | none | When a sweep last read the in folder of at least one user; when the connectors started, until the first one. | connectors |
+| `libredi_sftp_gateway_oldest_waiting_seconds` | gauge | none | Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does | connectors |
 | `libredi_sftp_gateway_sweep_errors_total` | counter | none | Sweeps of the SFTP gateway in which a file or the folder of a user failed. | connectors |
 | `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none | How often the SFTP gateway is swept, as configured. | connectors |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` | Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again). | connectors |
 | `libredi_sftp_gateway_unswept_users` | gauge | none | Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there. | connectors |
+| `libredi_sftp_gateway_uploads_total` | counter | `outcome` | Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record) | connectors |
+| `libredi_sftp_gateway_waiting_files` | gauge | none | Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep | connectors |
 
 ## In-app alerts
 
@@ -160,7 +163,7 @@ is in one (they are in the logs, with the message's id). Each has few values:
 | `state` | `received`, `parsed`, `validated`, `mapped`, `failed`, `active`, `idle`, `idle in transaction`, `idle in transaction (aborted)`, `fastpath function call`, `disabled`, `busy`, `stopping` | The step of a message in progress, from received to mapped, or failed; for libredi_postgres_connections, that of a session of PostgreSQL, from active to disabled; for libredi_translator_workers, that of a worker (busy, idle, stopping). |
 | `queue` | `messages`, `messages_dlq`, `worker_events`, `worker_events_dlq`, `connectors_deliver`, `connectors_deliver_dlq`, `worker_schedules`, `worker_schedules_dlq`, `worker_retention`, `worker_retention_dlq` | A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue. |
 | `type` | `message.parse`, `message.map`, `message.render`, `contrl.receive`, `transport.deliver`, `transport.result`, `alerts.sweep`, `retention.sweep`, `unknown` | The type of a job, one that the code declares; `unknown` for a job that could not be read. |
-| `outcome` | `succeeded`, `retried`, `deferred`, `dead_lettered`, `sent`, `failed`, `recorded`, `rejected` | What became of a job, an alert or a file, as the metric's help says. |
+| `outcome` | `succeeded`, `retried`, `deferred`, `dead_lettered`, `sent`, `failed`, `recorded`, `rejected`, `refused`, `unnamed`, `crowded`, `denied`, `invalid`, `skipped` | What became of a job, an alert or a file, as the metric's help says. |
 | `method` | 8 at most | A standard HTTP method, or `other`. |
 | `route` | 100 at most | The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends. |
 | `status` | 20 at most | The HTTP status answered, or `aborted` when the client left. |

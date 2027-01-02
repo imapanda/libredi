@@ -61,7 +61,13 @@
         "sent",
         "failed",
         "recorded",
-        "rejected"
+        "rejected",
+        "refused",
+        "unnamed",
+        "crowded",
+        "denied",
+        "invalid",
+        "skipped"
       ],
       "means": "What became of a job, an alert or a file, as the metric's help says."
     },
@@ -628,6 +634,13 @@
       "from": ["connectors"]
     },
     {
+      "name": "libredi_sftp_gateway_oldest_waiting_seconds",
+      "type": "gauge",
+      "help": "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
       "name": "libredi_sftp_gateway_sweep_errors_total",
       "type": "counter",
       "help": "Sweeps of the SFTP gateway in which a file or the folder of a user failed.",
@@ -655,6 +668,32 @@
       "name": "libredi_sftp_gateway_unswept_users",
       "type": "gauge",
       "help": "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_uploads_total",
+      "type": "counter",
+      "help": "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record)",
+      "labels": ["outcome"],
+      "values": {
+        "outcome": [
+          "recorded",
+          "refused",
+          "unnamed",
+          "failed",
+          "crowded",
+          "denied",
+          "invalid",
+          "skipped"
+        ]
+      },
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_waiting_files",
+      "type": "gauge",
+      "help": "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep",
       "labels": [],
       "from": ["connectors"]
     },
