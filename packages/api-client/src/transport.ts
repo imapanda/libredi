@@ -55,6 +55,8 @@ export class ApiError extends Error {
   /** The problem document of the response, when it sent one. */
   readonly problem: Problem | undefined;
   readonly requestId: string | undefined;
+  /** Seconds the api asked to wait before the call is made again, when it did (`Retry-After`). */
+  readonly retryAfterSeconds: number | undefined;
 
   constructor(
     message: string,
@@ -62,12 +64,31 @@ export class ApiError extends Error {
     problem?: Problem,
     requestId?: string,
     cause?: unknown,
+    retryAfterSeconds?: number,
   ) {
     super(message, { cause });
     this.status = status;
     this.problem = problem;
     this.requestId = requestId;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/** No answer, or one that says "not now": the request is not the cause. */
+const TEMPORARY = new Set([0, 408, 429, 502, 503, 504]);
+
+/**
+ * Whether the same call may work in a moment: the api did not answer, is busy, or cannot use what it
+ * needs (docs/failure-modes.md). A read can be made again at once it is; a change that got no answer
+ * may have been made all the same, and is repeated only with the same `Idempotency-Key`.
+ */
+export const isTemporary = (error: unknown): boolean =>
+  error instanceof ApiError && TEMPORARY.has(error.status);
+
+/** The seconds of a `Retry-After`; its other form, a date, is one the api does not write. */
+function retryAfter(headers: Headers): number | undefined {
+  const value = headers.get("retry-after");
+  return value !== null && /^[0-9]{1,6}$/.test(value) ? Number(value) : undefined;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -188,6 +209,8 @@ export function createTransport(options: ClientOptions): Transport {
         response.status,
         problem,
         requestId,
+        undefined,
+        retryAfter(response.headers),
       );
     },
   };

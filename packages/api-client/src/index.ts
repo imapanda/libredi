@@ -6,6 +6,7 @@ export {
   ApiError,
   type CallOptions,
   type ClientOptions,
+  isTemporary,
   type Problem,
 } from "./transport.ts";
 
