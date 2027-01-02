@@ -25,14 +25,18 @@ export interface AwaitedAcknowledgements {
   readonly oldestSeconds: number;
 }
 
-/** The messages of an environment in a step of processing (received to mapped). */
+/** The messages of an environment in one step of processing (received, parsed, validated, mapped). */
 export interface InProgress {
   readonly environment: string;
-  /** How long the oldest of them has been in its step; 0 when none is. */
+  readonly state: string;
+  /** How long the oldest of them has been in that step; 0 when none is. */
   readonly oldestSeconds: number;
 }
 
-/** The failed messages of an environment that wait for a person: none of them was replayed. */
+/**
+ * The failed messages of an environment that wait for a person: received in the last days
+ * (ALERT_WINDOW_DAYS, as the in-app alerts), not replayed, and whose alert nobody acknowledged.
+ */
 export interface FailedUnhandled {
   readonly environment: string;
   readonly count: number;
@@ -43,6 +47,8 @@ export interface MessageFigures {
   readonly failedUnhandled: readonly FailedUnhandled[];
   readonly inProgress: readonly InProgress[];
   readonly acknowledgements: readonly AwaitedAcknowledgements[];
+  /** When the next API token expires, or expired in the last days; undefined when none does. */
+  readonly nextTokenExpiry: Date | undefined;
 }
 
 /** Reads the figures from the database: PgMessageFigures of storage/postgres.ts. */
@@ -76,13 +82,13 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
   );
   const unhandled = registry.gauge(
     "libredi_messages_failed_unhandled",
-    "Failed messages that wait for a person, by environment: those that were replayed are not.",
+    "Failed messages of the last 9 days that wait for a person, by environment: not those that were replayed, nor those whose alert was acknowledged.",
     ["environment"],
   );
   const inProgress = registry.gauge(
     "libredi_message_oldest_in_progress_seconds",
-    "Seconds since the oldest message in a step of processing (received to mapped) entered its step, by environment; 0 when none is.",
-    ["environment"],
+    "Seconds since the oldest message in a step of processing entered it, by environment and step (received, parsed, validated, mapped); 0 when none is.",
+    ["environment", "state"],
   );
   const awaited = registry.gauge(
     "libredi_acknowledgements_awaited",
@@ -93,6 +99,10 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
     "libredi_acknowledgement_oldest_wait_seconds",
     "Seconds since the oldest delivered outbound message still waiting for its acknowledgement was delivered, by environment; 0 when none waits.",
     ["environment"],
+  );
+  const expiry = registry.gauge(
+    "libredi_api_token_next_expiry_timestamp_seconds",
+    "When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does.",
   );
   const updated = registry.gauge(
     "libredi_message_figures_timestamp_seconds",
@@ -118,12 +128,14 @@ export function startMessageMetrics(options: MessageMetricsOptions): MessageMetr
           unhandled.set({ environment: figure.environment }, figure.count);
         }
         for (const figure of figures.inProgress) {
-          inProgress.set({ environment: figure.environment }, figure.oldestSeconds);
+          const { environment, state } = figure;
+          inProgress.set({ environment, state }, figure.oldestSeconds);
         }
         for (const figure of figures.acknowledgements) {
           awaited.set({ environment: figure.environment }, figure.awaited);
           oldest.set({ environment: figure.environment }, figure.oldestSeconds);
         }
+        expiry.set(undefined, Math.floor((figures.nextTokenExpiry?.getTime() ?? 0) / 1000));
         updated.set(undefined, Math.floor(Date.now() / 1000));
       })
       .catch(options.onError)
