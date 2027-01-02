@@ -29,7 +29,7 @@
           "$ref": "#/$defs/duration"
         },
         "documents": {
-          "description": "By document type: order, orderResponse, despatchAdvice, invoice...",
+          "description": "By canonical document type (contracts/canonical): order, orderResponse, despatchAdvice, invoice...",
           "type": "object",
           "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,62}$" },
           "additionalProperties": { "$ref": "#/$defs/duration" }

@@ -239,9 +239,11 @@ A flow is a partner, a direction and a message (type and version), with its vali
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
+- Each flow says what its message is in words next to its code: `RECADV`, a receiving advice.
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
-  CONTRL), the endpoints, then the mapping and its version.
+  such as `ORDERS`; the form suggests those of the reference flows) and version, validation strict
+  or lenient, the acknowledgement (none or CONTRL), the endpoints, then the mapping and its
+  version.
 - **In production, flows are never edited**: they arrive by promotion from test.
 
 ### Promotion to production
