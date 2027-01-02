@@ -1,0 +1,22 @@
+{
+  "sample": "missing-envelope-segment-se.x12",
+  "kind": "invalid",
+  "description": "The transaction set has no SE.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "MISSING_ENVELOPE_SEGMENT",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 9,
+        "tag": "GE",
+        "element": null,
+        "component": null
+      },
+      "expected": "SE",
+      "found": "GE"
+    }
+  ]
+}
