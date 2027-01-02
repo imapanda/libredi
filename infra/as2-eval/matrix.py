@@ -116,11 +116,12 @@ def sha256(path):
 
 
 def new_file(name, size=0):
-    """A file of its own for each case, so that its content says which message it came from."""
+    """A file of its own for each case, so that its content says which message it came from: of this size
+    exactly when one is given, as the largest file there may be has one."""
     path = os.path.join(FILES, name)
     line = f"UNH+1+ORDERS:D:96A:UN'BGM+220+{name}+9'NAD+BY+++TEST BUYER'UNT+4+1'\n".encode()
     with open(path, "wb") as f:
-        f.write(line * 20 + os.urandom(size))
+        f.write(line * 20 + os.urandom(max(0, size - 20 * len(line))))
     return sha256(path)
 
 
@@ -259,6 +260,9 @@ def received_messages(bench):
 
     for case, size in (("an empty file", 0), ("a file of 60 MB, which Libredi would not record", 60 * MB)):
         digest = new_file("case-size.bin", size)
+        if size == 0:
+            os.truncate(os.path.join(FILES, "case-size.bin"), 0)
+            digest = sha256(os.path.join(FILES, "case-size.bin"))
         result = bench.json_line("tools", "as2send.py", "/files/case-size.bin", "--wait", "120")
         said = result.get("disposition") or f"HTTP {result.get('http')}"
         stored = len(bench.received("openssl", digest))
