@@ -220,6 +220,17 @@ func contractCommit(t *testing.T, h harness) {
 	} else if ok, err := h.q.Release(ctx, third.Claim, 0); !ok || err != nil { // without a mark to take
 		t.Fatalf("release: %v, %v", ok, err)
 	}
+	// Put off, as what may pass is when it is tried again for hours: the same.
+	fourth := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, fourth.Claim, time.Second); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Defer(ctx, fourth.Claim, 0); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	if fifth := claimOne(t, h); fifth.Committed {
+		t.Fatal("the mark is still there once the job was put off")
+	}
 }
 
 func contractRelease(t *testing.T, h harness) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -142,6 +143,7 @@ func TestSweepTakesAWaitingFileOfAnotherName(t *testing.T) {
 // reported once after a day, as in the in folder.
 func TestSweepReportsATemporaryNameThatWaits(t *testing.T) {
 	fake, in, s, logs := sweepSetup(t)
+	s.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})) // which names the file
 	quiet(fake)
 	waiting(fake, "1797048895164265382-orders.edi.filepart", "UNB+1'", now.Add(-25*time.Hour))
 	for range 2 {
@@ -149,7 +151,7 @@ func TestSweepReportsATemporaryNameThatWaits(t *testing.T) {
 			t.Fatalf("report %+v, %v", report, err)
 		}
 	}
-	if len(in.received) != 0 || strings.Count(logs.String(), "has kept a temporary name") != 1 ||
+	if len(in.received) != 0 || strings.Count(logs.String(), `"level":"WARN","msg":"a file has kept a temporary name`) != 1 ||
 		!strings.Contains(logs.String(), `"file":"/in/.waiting/1797048895164265382-orders.edi.filepart"`) {
 		t.Fatalf("%d recorded, log:\n%s", len(in.received), logs)
 	}
@@ -159,6 +161,7 @@ func TestSweepReportsATemporaryNameThatWaits(t *testing.T) {
 // once. The folders of the rules are not a partner's.
 func TestSweepReportsAFolderInTheInFolder(t *testing.T) {
 	fake, _, s, logs := sweepSetup(t)
+	s.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})) // which names the file
 	quiet(fake)
 	for _, dir := range []string{ProcessedDir, WaitingDir, RejectedDir, "/in/2027-01", WaitingDir + "/1797048895164265382-sub"} {
 		fake.files["retail"][dir] = fakeFile{dir: true}
@@ -168,8 +171,8 @@ func TestSweepReportsAFolderInTheInFolder(t *testing.T) {
 			t.Fatalf("report %+v, %v", report, err)
 		}
 	}
-	if n := strings.Count(logs.String(), "a folder in the in folder"); n != 2 || !strings.Contains(logs.String(), `"folder":"/in/2027-01"`) ||
-		!strings.Contains(logs.String(), `"folder":"/in/.waiting/1797048895164265382-sub"`) {
+	if n := strings.Count(logs.String(), `"level":"WARN","msg":"a folder in the in folder`); n != 2 || !strings.Contains(logs.String(), `"file":"/in/2027-01"`) ||
+		!strings.Contains(logs.String(), `"file":"/in/.waiting/1797048895164265382-sub"`) {
 		t.Fatalf("reported %d times, want each of the two once:\n%s", n, logs)
 	}
 }

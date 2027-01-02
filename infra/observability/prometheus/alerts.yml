@@ -202,7 +202,7 @@ groups:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointuntrusted"
 
       # An endpoint the connectors left off: its configuration cannot be used, such as a mailbox without
-      # authServId, or its polling stopped on a refusal that trying again could make worse (a password).
+      # authServId, or its server refuses them (a password), and they try again only every hour.
       # The others run, this one moves no file.
       - alert: LibrediEndpointDisabled
         expr: max by (endpoint, environment) (libredi_connector_endpoint_disabled) > 0
@@ -211,7 +211,7 @@ groups:
           severity: critical
         annotations:
           summary: "The endpoint {{ $labels.endpoint }} of {{ $labels.environment }} is off: no file goes through it"
-          description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
+          description: "The connectors' log says why (endpoint disabled, or polling paused): fix the endpoint and restart the connectors."
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
       # No poll has gone through its listing for an hour, or for three intervals of an endpoint polled

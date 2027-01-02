@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -369,7 +370,21 @@ func (s *sftpSession) Stat(p string) (Entry, error) {
 	return entryOf(fi), nil
 }
 
-func (s *sftpSession) Open(p string) (io.ReadCloser, error) { return s.c.Open(p) }
+// readAhead is how much of a file is asked for at once, in requests of 32 KiB sent together: one
+// at a time, a server 200 ms away would give 160 KB a second whatever its bandwidth, and a file of
+// 100 MiB would never end within a poll (#725).
+const readAhead = 1 << 20
+
+func (s *sftpSession) Open(p string) (io.ReadCloser, error) {
+	f, err := s.c.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{bufio.NewReaderSize(f, readAhead), f}, nil
+}
 
 // Create opens a new file exclusively: it fails if the name exists.
 func (s *sftpSession) Create(p string) (io.WriteCloser, error) {

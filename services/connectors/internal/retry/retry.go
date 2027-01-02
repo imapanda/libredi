@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -61,12 +64,22 @@ func IsPermanent(err error) bool {
 	return false
 }
 
+type onceKey struct{}
+
+// Once returns a context under which Do calls its operation once, whatever its policy: for the one
+// try that tells whether a server that was down answers again, while others wait for what it says.
+func Once(ctx context.Context) context.Context { return context.WithValue(ctx, onceKey{}, true) }
+
 // Do calls op until it succeeds, returns a permanent error, the attempts run out or ctx is
 // done. op receives the attempt number, from 1. Do returns the number of attempts made.
 // The wait before attempt n+1 is drawn uniformly in [0, min(Max, Initial*2^(n-1))].
+// A longer one that the error asks for (After) is kept, and ends Do when it is over Max.
 func Do(ctx context.Context, p Policy, op func(ctx context.Context, attempt int) error) (int, error) {
 	if err := p.Validate(); err != nil {
 		return 0, err
+	}
+	if ctx.Value(onceKey{}) != nil {
+		p.MaxAttempts = 1
 	}
 	var err error
 	for attempt := 1; ; attempt++ {
@@ -79,7 +92,14 @@ func Do(ctx context.Context, p Policy, op func(ctx context.Context, attempt int)
 		if attempt >= p.MaxAttempts {
 			return attempt, fmt.Errorf("after %d attempts: %w", attempt, err)
 		}
-		timer := time.NewTimer(Backoff(p, attempt))
+		wait := Backoff(p, attempt)
+		if asked, ok := AfterOf(err); ok {
+			if asked > p.Max {
+				return attempt, err // for who can wait that long
+			}
+			wait = max(wait, asked)
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -129,6 +149,32 @@ func AfterOf(err error) (time.Duration, bool) {
 		return l.after, true
 	}
 	return 0, false
+}
+
+// MaxAfter bounds the wait a server asks for: a day, as the daily quotas of our api end at midnight.
+const MaxAfter = 24 * time.Hour
+
+// AfterHeader reads a Retry-After header: seconds, or an HTTP date. Zero when absent or not one.
+func AfterHeader(v string, now time.Time) time.Duration {
+	if v == "" {
+		return 0
+	}
+	s, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err == nil && s <= 0:
+		return 0
+	case err == nil:
+		return min(time.Duration(min(s, int64(MaxAfter/time.Second)))*time.Second, MaxAfter)
+	case errors.Is(err, strconv.ErrRange):
+		if strings.HasPrefix(v, "-") {
+			return 0
+		}
+		return MaxAfter // more seconds than an int64 holds: the longest wait
+	}
+	if at, err := http.ParseTime(v); err == nil && at.After(now) {
+		return min(at.Sub(now), MaxAfter)
+	}
+	return 0
 }
 
 // Wait is how long to wait before the next poll of a source: its interval, or longer when the

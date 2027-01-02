@@ -141,7 +141,7 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 		return false, err
 	}
 	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3),
-		read_ct = read_ct - 1 where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
+		read_ct = read_ct - 1, headers = headers - '`+committed+`' where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
 	if err != nil {
 		return false, err
 	}

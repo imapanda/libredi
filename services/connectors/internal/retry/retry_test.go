@@ -32,6 +32,16 @@ func TestDoStopsOnPermanentErrorsAndAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// Under Once an operation is tried once, and its failure is the one it gave.
+func TestOnceTriesOnce(t *testing.T) {
+	refused := errors.New("refused")
+	calls := 0
+	n, err := Do(Once(t.Context()), Default, func(context.Context, int) error { calls++; return refused })
+	if n != 1 || calls != 1 || !errors.Is(err, refused) || IsPermanent(err) {
+		t.Errorf("%d attempts, %d calls, %v", n, calls, err)
+	}
+}
+
 func TestDoStopsWhenTheContextIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	slow := Policy{MaxAttempts: 10, Initial: time.Hour, Max: time.Hour}
@@ -96,5 +106,44 @@ func TestNotPermanentKeepsEveryErrorItHolds(t *testing.T) {
 	}
 	if !IsPermanent(errors.Join(got, Permanent(errors.New("login refused")))) {
 		t.Fatal("a permanent error beside an unmarked one is not reported")
+	}
+}
+
+// Retry-After in seconds or as a date, within a day; what cannot be read is no wait.
+func TestAfterHeader(t *testing.T) {
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	for v, want := range map[string]time.Duration{
+		"":                              0,
+		"120":                           2 * time.Minute,
+		"0":                             0,
+		"-5":                            0,
+		"999999":                        MaxAfter,
+		"99999999999999999999999":       MaxAfter, // more than an int64
+		"-99999999999999999999999":      0,
+		"Sat, 12 Dec 2026 02:30:00 GMT": 30 * time.Minute,
+		"Fri, 11 Dec 2026 02:30:00 GMT": 0, // past
+		"soon":                          0,
+	} {
+		if got := AfterHeader(v, now); got != want {
+			t.Errorf("Retry-After %q: %v, want %v", v, got, want)
+		}
+	}
+}
+
+// A wait the error asks for is kept between two tries, and ends Do when it is longer than any wait
+// of its policy: the caller then has the error, and the wait.
+func TestDoKeepsTheWaitTheErrorAsksFor(t *testing.T) {
+	p := Policy{MaxAttempts: 2, Initial: 1, Max: 50 * time.Millisecond}
+	busy := errors.New("busy")
+	start := time.Now()
+	if n, err := Do(t.Context(), p, func(context.Context, int) error { return After(busy, 30*time.Millisecond) }); n != 2 || !errors.Is(err, busy) {
+		t.Errorf("%d attempts, %v", n, err)
+	}
+	if took := time.Since(start); took < 30*time.Millisecond {
+		t.Errorf("tried again after %v", took)
+	}
+	n, err := Do(t.Context(), p, func(context.Context, int) error { return After(busy, time.Hour) })
+	if wait, _ := AfterOf(err); n != 1 || wait != time.Hour {
+		t.Errorf("%d attempts, a wait of %v: %v", n, wait, err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"sync"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -39,6 +40,38 @@ type Pusher struct {
 	Retry   retry.Policy // zero value means retry.Default
 	// AttemptTimeout bounds one attempt, connection included; ten minutes when zero.
 	AttemptTimeout time.Duration
+
+	mu sync.Mutex
+	// left are the temporary files of the tries that lost their connection: the next session removes
+	// them, or a server that goes down in the middle of each upload would fill with them for a day.
+	left []string
+}
+
+// maxLeft bounds the temporary files remembered.
+const maxLeft = 1000
+
+// leave removes a temporary file, or remembers it for the next session.
+func (p *Pusher) leave(s Session, temp string) {
+	if err := s.Remove(temp); err == nil || errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.left) < maxLeft {
+		p.left = append(p.left, temp)
+	}
+}
+
+// clear removes the temporary files earlier sessions left. Best effort, as they do no harm: what the
+// server refuses to remove is forgotten.
+func (p *Pusher) clear(s Session) {
+	p.mu.Lock()
+	left := p.left
+	p.left = nil
+	p.mu.Unlock()
+	for _, temp := range left {
+		p.leave(s, temp)
+	}
 }
 
 // Delivery is the confirmation of an upload: the file is in place under its final name.
@@ -89,14 +122,18 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 		return 0, false, err
 	}
 	defer closeSession()
+	p.clear(s)
 
 	if size, same, err := delivered(s, target, ref); err != nil || same {
 		return size, same, err
 	}
 
 	src, err := p.Archive.Get(ctx, ref)
-	if err != nil {
+	if errors.Is(err, archive.ErrNotFound) {
 		return 0, false, retry.Permanent(err)
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", archive.ErrUnavailable, err) // a disk, too many open files
 	}
 	defer func() { _ = src.Close() }()
 	temp := path.Join(path.Dir(target), "."+path.Base(target)+"."+string(ref[:16])+"."+nonce()+".part")
@@ -107,12 +144,15 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	renamed := false
 	defer func() {
 		if !renamed {
-			_ = s.Remove(temp) // best effort: never leave a temporary file behind
+			p.leave(s, temp)
 		}
 	}()
 	size, err := io.Copy(w, src)
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
+	}
+	if errors.Is(err, archive.ErrCorrupted) {
+		return 0, false, retry.Permanent(err)
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("write %s: %w", temp, err)

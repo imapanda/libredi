@@ -166,7 +166,7 @@ func (m *Memory) Defer(_ context.Context, c Claim, delay time.Duration) (bool, e
 		return false, nil
 	}
 	e.attempts--
-	e.visibleAt = m.now().Add(delay)
+	e.visibleAt, e.committed = m.now().Add(delay), false
 	return true, nil
 }
 

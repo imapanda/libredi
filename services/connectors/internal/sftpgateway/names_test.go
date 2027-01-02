@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -162,7 +163,8 @@ func TestSweepReportsATemporaryNameLeftForADay(t *testing.T) {
 	fake, in, s, logs := sweepSetup(t)
 	fake.files["retail"]["/in/report.part"] = fakeFile{body: "UNB+UNOA:3+OLD", modified: now.Add(-25 * time.Hour)}
 	fake.files["retail"]["/in/po-0104.edi.filepart"] = fakeFile{body: "UNB+UNOA:3+NEW", modified: now.Add(-time.Hour)}
-	const reported = "has kept a temporary name"
+	s.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})) // which names the file
+	const reported = `"level":"WARN","msg":"a file has kept a temporary name`
 	for range 2 {
 		if _, err := s.Sweep(t.Context()); err != nil {
 			t.Fatal(err)

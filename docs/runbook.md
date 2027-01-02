@@ -226,14 +226,14 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediEndpointDisabled
 
 - **Means**: the connectors left an endpoint off: its configuration cannot be used (such as a
-  mailbox without `authServId` while the sender check is on), or its polling stopped on a refusal
-  that trying again could make worse (a login refused, a host key that changed, a destination that
-  is not allowed). The other endpoints run; this one moves no file until the connectors restart.
-- **Confirm**: the line `endpoint disabled` or `polling stopped` of the connectors' log, with its
-  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling stopped'`.
+  mailbox without `authServId` while the sender check is on), or its server refuses them (the login,
+  a host key that changed, a destination that is not allowed), and they try again every hour only, as
+  more logins could lock the account. The other endpoints run; this one takes no file meanwhile.
+- **Confirm**: the line `endpoint disabled` or `polling paused` of the connectors' log, with its
+  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling paused'`.
 - **Do**: fix the endpoint in `connectors.json` ([files in](connectors.md#files-in) for a
   mailbox), or the account with the partner, then `docker compose restart connectors`.
-- **Resolved when**: the connectors start the endpoint
+- **Resolved when**: the connectors start the endpoint, or a poll goes through
   (`libredi_connector_endpoint_disabled` back at 0).
 
 ### LibrediIntakeRefused
