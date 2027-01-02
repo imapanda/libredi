@@ -2,10 +2,13 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -452,19 +455,26 @@ export function makeBackup(w: World, options: BackupOptions = {}): string {
 /** Every entry of a folder: type, mode, size, content (or link), so that a change shows. */
 export function snapshot(path: string, stat = false): string[] {
   const lines: string[] = [];
+  const modeOf = (info: { mode: number }): string => (info.mode & 0o777).toString(8);
   const walk = (current: string, rel: string): void => {
-    for (const name of readdirSync(current).sort()) {
-      const full = join(current, name);
-      const info = lstatSync(full);
-      const here = `${rel}/${name}`;
-      const mode = (info.mode & 0o777).toString(8);
-      if (info.isSymbolicLink()) lines.push(`l ${here} -> ${readlinkSync(full)}`);
-      else if (info.isDirectory()) {
-        lines.push(`d ${here} ${mode}`);
+    const entries = readdirSync(current, { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const full = join(current, entry.name);
+      const here = `${rel}/${entry.name}`;
+      if (entry.isSymbolicLink()) lines.push(`l ${here} -> ${readlinkSync(full)}`);
+      else if (entry.isDirectory()) {
+        lines.push(`d ${here} ${modeOf(lstatSync(full))}`);
         walk(full, here);
       } else {
-        const extra = stat ? ` ${info.ino} ${info.mtimeMs}` : "";
-        lines.push(`f ${here} ${mode} ${sha256(readFileSync(full))}${extra}`);
+        // Opened once: what is said of the file and its content are of the same one.
+        const file = openSync(full, "r");
+        try {
+          const info = fstatSync(file);
+          const extra = stat ? ` ${info.ino} ${info.mtimeMs}` : "";
+          lines.push(`f ${here} ${modeOf(info)} ${sha256(readFileSync(file))}${extra}`);
+        } finally {
+          closeSync(file);
+        }
       }
     }
   };
