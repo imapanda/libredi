@@ -467,6 +467,62 @@ describe("the pipeline of the worker", () => {
       );
     });
 
+    /** The invoice and the credit note of the reference flow, in one interchange. */
+    async function twoInvoices(change = (text: string) => text): Promise<Uint8Array> {
+      const text = async (name: string) =>
+        new TextDecoder("latin1").decode(await read(`${folder}fixtures/${name}.edi`));
+      const message = (file: string) => file.slice(file.indexOf("UNH+"), file.indexOf("UNZ+"));
+      const invoice = await text("inv-2030-0201");
+      const note = change(message(await text("cn-2030-0201")))
+        .replace("UNH+1+", "UNH+2+")
+        .replace(/(UNT\+\d+\+)1'/, "$12'");
+      const end = invoice.indexOf("UNZ+");
+      const trailer = invoice.slice(end).replace("UNZ+1+", "UNZ+2+");
+      return new TextEncoder().encode(invoice.slice(0, end) + note + trailer);
+    }
+
+    it("writes one file per invoice, each archived before the next invoice is read", async () => {
+      flow = await invoiceFlow();
+      const id = await receiveBytes(await twoInvoices());
+      const events: string[] = [];
+      const { put, get } = archive;
+      archive.put = async (bytes) => {
+        const text = new TextDecoder().decode(bytes.subarray(0, 200));
+        if (text.startsWith("<?xml"))
+          events.push(text.includes("<CreditNote") ? "note" : "invoice");
+        return put.call(archive, bytes);
+      };
+      archive.get = async (sha256) => {
+        const bytes = await get.call(archive, sha256);
+        if (events.length > 0) events.push("read");
+        return bytes;
+      };
+      await work();
+      expect(events.slice(0, 3)).toEqual(["invoice", "read", "note"]);
+      expect((await deliveries()).map((delivery) => delivery.payload["fileName"])).toEqual([
+        `invoice-1-${id}.xml`,
+        `invoice-2-${id}.xml`,
+      ]);
+    });
+
+    it("sends none of them when one cannot be written, and says which", async () => {
+      flow = await invoiceFlow();
+      const id = await receiveBytes(
+        await twoInvoices((note) => note.replace("MOA+176:4.80'", "MOA+176:4.00'")),
+      );
+      await work();
+      expect(await deliveries()).toEqual([]);
+      // Nor is the first one left in the archive, where no row would name it for its removal.
+      const texts = [...archive.objects.values()].map((file) => new TextDecoder().decode(file));
+      expect(texts.filter((text) => text.startsWith("<?xml"))).toEqual([]);
+      const last = store.transitions.get(id)?.at(-1);
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 2 });
+      expect(last?.error?.message).toContain(
+        "TOTALS_MISMATCH at documents[1].totals.taxTotal: the sum of the tax subtotals is 4.80, not the 4.00 given (BR-CO-14)",
+      );
+      expect((await store.get(db, id))?.outputs).toBeUndefined();
+    });
+
     it("sends nothing when a datum the checks ask for is missing, and lists those by code and place", async () => {
       flow = await invoiceFlow({ deliveredToBuyer: true });
       const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);

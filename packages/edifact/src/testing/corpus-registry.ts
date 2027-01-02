@@ -231,6 +231,7 @@ const codeLists: RegistryView["codeLists"] = {
     codes: {
       BY: { name: "Test buyer" },
       DP: { name: "Test delivery party" },
+      IV: { name: "Test invoicee" },
       SU: { name: "Test supplier" },
     },
   },

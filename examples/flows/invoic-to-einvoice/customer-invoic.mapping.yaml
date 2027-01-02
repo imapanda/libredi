@@ -45,7 +45,14 @@ lookups:
     C: charge
 fields:
   documentType:
-    expression: '"invoice"'
+    expression: >-
+      ($others := SG2.NAD[$not(e1 in ["SU", "BY", "IV", "DP"])].e1;
+      $exists($others)
+        ? $error("the invoice names parties this mapping does not read: " & $join($others, ", "))
+        : "invoice")
+    note: >-
+      The mapping reads the supplier, the buyer, the invoicee and the delivery party. Another one,
+      such as a payee, changes what the invoice says: it is refused, not left out.
   schemaVersion:
     expression: "1"
   invoiceKind:
@@ -103,6 +110,21 @@ fields:
               country: { expression: 'SG2.NAD[e1 = "BY"].e9' }
           identifiers:
             forEach: 'SG2[NAD.e1 = "BY"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      invoicee:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "IV"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "IV"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "IV"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "IV"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "IV"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "IV"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "IV"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
             fields:
               scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
               value: { expression: e1.c2 }
@@ -212,7 +234,7 @@ fields:
         Data element 5025, monetary amount type (79 total line items, 176 total tax, 77 invoice
         amount, 113 prepaid amount, 9 amount due)
 fixtures:
-  - name: a credit note of one line, its parties named by GLN only
+  - name: a credit note of one line, invoiced to another party than the buyer, all named by GLN only
     input:
       BGM: { e1: { c1: "381" }, e2: CN-2030-0202, e3: "9" }
       DTM: [{ e1: { c1: "137", c2: "20301030", c3: "102" } }]
@@ -223,6 +245,7 @@ fixtures:
         - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
           SG3: [{ RFF: { e1: { c1: VA, c2: FR00000000001 } } }]
         - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: IV, e2: { c1: "9520000000042", c3: "9" } }
       SG7:
         - CUX: { e1: { c1: "2", c2: EUR, c3: "4" } }
       SG25:
@@ -255,6 +278,7 @@ fixtures:
           gln: "9520000000035"
           identifiers: [{ scheme: vat, value: FR00000000001 }]
         buyer: { gln: "9520000000011" }
+        invoicee: { gln: "9520000000042" }
       references: [{ type: invoice, value: INV-2030-0201, date: "2030-10-25" }]
       lines:
         - lineNumber: 1

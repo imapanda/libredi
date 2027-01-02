@@ -245,8 +245,9 @@ export function completeInvoice(invoice: Invoice, data: EInvoiceData = {}): Comp
     ...(orderer.name && { name: orderer.name }),
     ...(orderer.address && { address: { ...orderer.address } }),
   };
+  const category = invoice.operationCategory ?? data.operationCategory;
   if (parties.shipTo === undefined) {
-    if (data.deliveredToBuyer === true && place.address !== undefined) {
+    if (data.deliveredToBuyer === true && category !== "services" && place.address !== undefined) {
       parties.shipTo = place;
       added.push({ path: "parties.shipTo", from: "data" });
     }
@@ -255,8 +256,8 @@ export function completeInvoice(invoice: Invoice, data: EInvoiceData = {}): Comp
   }
 
   const completed: Invoice = { ...invoice, parties };
-  if (completed.operationCategory === undefined && data.operationCategory !== undefined) {
-    completed.operationCategory = data.operationCategory;
+  if (completed.operationCategory === undefined && category !== undefined) {
+    completed.operationCategory = category;
     added.push({ path: "operationCategory", from: "data" });
   }
   // The option is about services: the format's says nothing of an invoice for goods.

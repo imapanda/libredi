@@ -81,8 +81,33 @@
         "value": "PO-0100"
       },
       {
+        "type": "order",
+        "value": "PO-0101"
+      },
+      {
         "type": "despatchAdvice",
         "value": "DES-0100"
+      },
+      {
+        "type": "despatchAdvice",
+        "value": "DES-0101"
+      },
+      {
+        "type": "contract",
+        "value": "CT-2030-01"
+      },
+      {
+        "type": "contract",
+        "value": "CT-2030-02"
+      },
+      {
+        "type": "orderResponse",
+        "value": "ORS-0100"
+      },
+      {
+        "type": "other",
+        "value": "X-0100",
+        "label": "Fictitious permit"
       }
     ],
     "payment": {

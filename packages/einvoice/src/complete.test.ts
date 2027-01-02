@@ -4,12 +4,15 @@ import { describe, expect, it } from "vitest";
 import {
   checkEn16931,
   completeInvoice,
+  describeProblems,
   type EInvoiceData,
   EInvoiceError,
+  type EInvoiceFile,
   EInvoiceFormatError,
   loadEInvoiceFormat,
-  renderEInvoices,
+  Problems,
   writeEInvoice,
+  writeEInvoices,
 } from "./index.ts";
 
 const canonical = new URL("../../../contracts/canonical/v1/", import.meta.url);
@@ -255,6 +258,9 @@ describe("completing an invoice", () => {
     expect(
       completeInvoice(given, { ...DATA, deliveredToBuyer: true }).invoice.parties.shipTo,
     ).toEqual({ gln: BUYER.gln, name: BUYER.name, address: BUYER.address });
+    // Services are delivered nowhere.
+    const services = { ...DATA, deliveredToBuyer: true, operationCategory: "services" as const };
+    expect(completeInvoice(given, services).invoice.parties.shipTo).toBeUndefined();
     given.parties.shipTo = { gln: BUYER.gln as string };
     expect(completeInvoice(given, DATA).invoice.parties.shipTo?.address).toEqual(BUYER.address);
   });
@@ -273,7 +279,9 @@ describe("completing an invoice", () => {
     given.parties.invoicee = { gln: "9520000000011" };
     expect(found(given)).toContainEqual(["CUSTOMER_AMBIGUOUS", "parties.invoicee"]);
     // The writers alone do not drop it either.
-    expect(checkEn16931(given).problems.map(({ code }) => code)).toContain("CUSTOMER_AMBIGUOUS");
+    const alone = new Problems();
+    checkEn16931(given, alone);
+    expect(alone.kept.map(({ code }) => code)).toContain("CUSTOMER_AMBIGUOUS");
     const { invoice } = completeInvoice(given, { ...DATA, customer: "invoicee" });
     expect(invoice.parties.buyer).toEqual(BUYER);
     expect(invoice.parties).not.toHaveProperty("invoicee");
@@ -572,38 +580,104 @@ describe("the cases scripts/en16931-validate.sh checks against the official arte
 });
 
 describe("the files of a message", () => {
-  it("are one per invoice, named without anything of the invoice", () => {
-    expect(renderEInvoices(format(), [bare()]).map(({ name }) => name)).toEqual(["invoice.xml"]);
-    expect(renderEInvoices(format(), [bare(), bare()]).map(({ name }) => name)).toEqual([
+  const files = async (documents: readonly unknown[]) => {
+    const written: EInvoiceFile[] = [];
+    for await (const file of writeEInvoices(format(), () => documents, documents.length)) {
+      written.push(file);
+    }
+    return written;
+  };
+  const problemsOf = async (documents: readonly unknown[]): Promise<EInvoiceError> => {
+    const error = await files(documents).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(EInvoiceError);
+    return error as EInvoiceError;
+  };
+  /** An invoice whose tax total is wrong: two problems. */
+  const wrong = () => {
+    const invoice = bare();
+    invoice.totals.taxTotal = "20.00";
+    return invoice;
+  };
+
+  it("are one per invoice, named without anything of the invoice", async () => {
+    expect((await files([bare()])).map(({ name }) => name)).toEqual(["invoice.xml"]);
+    expect((await files([bare(), bare()])).map(({ name }) => name)).toEqual([
       "invoice-1.xml",
       "invoice-2.xml",
     ]);
   });
 
-  it("are not written when one invoice cannot be, and the problems say which", () => {
-    const wrong = bare();
-    wrong.totals.taxTotal = "20.00";
-    const error = refusal(() => renderEInvoices(format(), [bare(), wrong]));
-    expect(error.problems.map(({ code, path }) => [code, path])).toEqual([
-      ["TOTALS_MISMATCH", "documents[1].totals.taxTotal"],
-      ["TOTALS_MISMATCH", "documents[1].totals.grossTotal"],
+  it("are handed over one by one, once every invoice was checked", async () => {
+    const events: string[] = [];
+    function* documents() {
+      for (const i of [1, 2, 3]) {
+        events.push(`read ${i}`);
+        yield bare();
+      }
+    }
+    for await (const { name } of writeEInvoices(format(), documents, 3)) events.push(name);
+    expect(events).toEqual([
+      "read 1",
+      "read 2",
+      "read 3",
+      "read 1",
+      "invoice-1.xml",
+      "read 2",
+      "invoice-2.xml",
+      "read 3",
+      "invoice-3.xml",
     ]);
   });
 
-  it("are at least one: a message without an invoice is refused", () => {
-    expect(refusal(() => renderEInvoices(format(), [])).problems).toMatchObject([
+  it("are none when one invoice cannot be written, and the problems say which", async () => {
+    const given: string[] = [];
+    const run = async () => {
+      const documents = [bare(), wrong(), bare(), wrong()];
+      for await (const { name } of writeEInvoices(format(), () => documents, 4)) given.push(name);
+    };
+    await expect(run()).rejects.toMatchObject({
+      count: 4,
+      problems: [
+        { code: "TOTALS_MISMATCH", path: "documents[1].totals.taxTotal" },
+        { code: "TOTALS_MISMATCH", path: "documents[1].totals.grossTotal" },
+        { code: "TOTALS_MISMATCH", path: "documents[3].totals.taxTotal" },
+        { code: "TOTALS_MISMATCH", path: "documents[3].totals.grossTotal" },
+      ],
+    });
+    expect(given).toEqual([]);
+  });
+
+  it("keep the first problems and count them all, however many a file has", async () => {
+    const invoice = bare();
+    const [line] = invoice.lines;
+    invoice.lines = Array.from({ length: 5000 }, (_, i) => ({
+      ...line,
+      lineNumber: i + 1,
+      lineAmount: "1.005",
+    })) as Invoice["lines"];
+    const error = await problemsOf([invoice, invoice]);
+    expect(error.problems).toHaveLength(50);
+    expect(error.count).toBe(10_000);
+    expect(describeProblems(error)).toMatch(/; and 99\d\d more$/);
+  });
+
+  it("are at least one: a message without an invoice is refused", async () => {
+    expect((await problemsOf([])).problems).toMatchObject([
       { code: "NOT_AN_INVOICE", path: "documents" },
     ]);
   });
 
-  it("refuses what is not a canonical invoice, and says where", () => {
+  it("refuses what is not a canonical invoice, and says where", async () => {
     const { lines: _lines, ...headless } = bare();
-    expect(refusal(() => renderEInvoices(format(), [headless])).problems).toMatchObject([
+    expect((await problemsOf([headless])).problems).toMatchObject([
       { code: "NOT_AN_INVOICE", path: "the document" },
     ]);
     const invoice = bare() as unknown as { lines: { tax: unknown }[] };
     (invoice.lines[2] as { tax: unknown }).tax = { category: "luxury" };
-    expect(refusal(() => renderEInvoices(format(), [invoice])).problems).toMatchObject([
+    expect((await problemsOf([invoice])).problems).toMatchObject([
       { code: "NOT_AN_INVOICE", path: "lines[2].tax.category" },
     ]);
   });

@@ -68,6 +68,8 @@ node packages/einvoice/scripts/write-examples.ts "$work/out"
 node packages/cli/scripts/write-einvoices.ts "$work/out"
 # Random invoices that the checks of the package accept: the official rules must accept them too.
 node packages/einvoice/scripts/write-random.ts "$work/out" "${EN16931_RANDOM:-150}" "${EN16931_SEED:-16931}"
+# Invoices that break one rule each: the official rules must refuse them for the same one.
+node packages/einvoice/scripts/write-broken.ts "$work/out"
 
 java() {
   docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint java \
@@ -88,8 +90,8 @@ java /scripts/XsdCheck.java "$cache/CrossIndustryInvoice_100pD16B.xsd" $(find "$
 
 # Every file of a syntax in one run, so that the rules are compiled once: Saxon writes the report of
 # <name>.xml as <name>.xml in the other folder.
-for syntax in ubl cii; do
-  upper=$(echo "$syntax" | tr '[:lower:]' '[:upper:]')
+for syntax in ubl cii broken-ubl broken-cii; do
+  upper=$(echo "${syntax#broken-}" | tr '[:lower:]' '[:upper:]')
   mkdir "$work/reports-$syntax"
   java -cp "$cache/Saxon-HE-12.9.jar:$cache/xmlresolver-5.3.3.jar:$cache/xmlresolver-5.3.3-data.jar" \
     net.sf.saxon.Transform -s:"$work/out/$syntax" -xsl:"$work/EN16931-$upper-validation.xslt" -o:"$work/reports-$syntax"

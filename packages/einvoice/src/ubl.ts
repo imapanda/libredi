@@ -12,6 +12,7 @@ import {
   number,
   rate,
   referencesOf,
+  type Totals,
   unit,
   vatOf,
 } from "./model.ts";
@@ -91,11 +92,15 @@ function adjustment(a: Adjustment, currency: string, withTax: boolean): string {
 }
 
 /**
- * The invoice as UBL 2.1 (an `Invoice`, or a `CreditNote` for a credit note), following EN 16931.
- * Checks the invoice first ({@link checkInvoice}). The XML is on one line, UTF-8.
+ * The invoice as UBL 2.1 (an `Invoice`, or a `CreditNote` for a credit note), in the syntax of
+ * EN 16931. Checks the invoice first ({@link checkInvoice}). The XML is on one line, UTF-8.
  */
 export function toUbl(invoice: Invoice, options: WriteOptions = {}): string {
-  const totals = checkInvoice(invoice);
+  return writeUbl(invoice, checkInvoice(invoice), options);
+}
+
+/** The same, for an invoice that was checked, with its totals. */
+export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions): string {
   const credit = invoice.invoiceKind === "creditNote";
   const root = credit ? "CreditNote" : "Invoice";
   const currency = invoice.currency;
@@ -253,11 +258,7 @@ export function toUbl(invoice: Invoice, options: WriteOptions = {}): string {
             subtotal.rate === undefined
               ? { category: subtotal.category }
               : { category: subtotal.category, rate: subtotal.rate },
-            exemptionReason(
-              subtotal.category,
-              subtotal.exemptionReason,
-              `taxSubtotals[${i}].exemptionReason`,
-            ),
+            exemptionReason(subtotal.category, subtotal.exemptionReason),
           ),
         ),
       ),

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { Adjustment, Invoice, Party, Tax } from "@libredi/contracts/canonical/v1";
 import fc from "fast-check";
 import { checkCii, checkEn16931, toCii, toUbl } from "../src/index.ts";
-import { amount, cents, digits, number } from "../src/model.ts";
+import { amount, cents, digits, number, Problems } from "../src/model.ts";
 
 const [folder, count = "150", seed = "16931"] = process.argv.slice(2);
 if (folder === undefined) throw new Error("usage: write-random.ts <folder> [count] [seed]");
@@ -272,14 +272,17 @@ for (const [made, change] of fc.sample(fc.tuple(invoice, mistake), {
 })) {
   if (written === wanted) break;
   change(made);
-  if (made.taxSubtotals.length === 0 || checkEn16931(made).problems.length > 0) {
+  const problems = new Problems();
+  checkEn16931(made, problems);
+  if (made.taxSubtotals.length === 0 || problems.count > 0) {
     refused++;
     continue;
   }
   written++;
   const name = `random-${String(written).padStart(4, "0")}.xml`;
   writeFileSync(join(folder, "ubl", name), toUbl(made));
-  if (checkCii(made).length === 0) writeFileSync(join(folder, "cii", name), toCii(made));
+  checkCii(made, problems);
+  if (problems.count === 0) writeFileSync(join(folder, "cii", name), toCii(made));
 }
 if (written < wanted) throw new Error(`only ${written} random invoices were accepted`);
 process.stdout.write(`${written} random invoices written (${refused} refused by the checks)\n`);

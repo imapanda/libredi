@@ -54,6 +54,25 @@ for (const syntax of ["ubl", "cii"]) {
   }
   if (random > 0) lines.push(`| ${syntax.toUpperCase()} | ${random} random invoices |  | 0 | 0 |`);
 }
+// The invoices that break one rule each, on purpose: their report must fail that rule.
+let broken = 0;
+for (const syntax of ["ubl", "cii"]) {
+  const names = readdirSync(join(folder, `broken-${syntax}`));
+  for (const name of names.filter((file) => file.endsWith(".xml"))) {
+    const rule = name.replace(/^\d+\.|\.xml$/g, "");
+    const file = join(folder, `broken-${syntax}`, name.replace(/\.xml$/, ".svrl"));
+    const ids = [
+      ...readFileSync(file, "utf8").matchAll(/<svrl:failed-assert[^>]*\bid="([^"]+)"/g),
+    ].map((match) => match[1]);
+    broken++;
+    if (ids.includes(rule)) continue;
+    fatal++;
+    lines.push(
+      `| ${syntax.toUpperCase()} | ${name} |  | fatal: breaks ${rule}, and the artefacts say ${ids.join(", ") || "nothing"} |  |`,
+    );
+  }
+}
+if (broken === 0) fatal++;
 const report = [
   "## EN 16931 validation",
   "",
@@ -61,7 +80,7 @@ const report = [
   "| --- | --- | --- | --- | --- |",
   ...lines,
   "",
-  `${checked} reports, ${fatal} errors.`,
+  `${checked} reports, ${fatal} errors. ${broken} invoices broken on purpose, each refused for its rule unless listed above.`,
   "",
 ].join("\n");
 process.stdout.write(report);

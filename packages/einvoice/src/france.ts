@@ -1,6 +1,6 @@
 import type { Invoice } from "@libredi/contracts/canonical/v1";
 import { LAW, OPERATIONS, REVERSE_CHARGE, VAT_ON_DEBITS } from "./mentions.fr.ts";
-import { dateOf, type EInvoiceErrorCode, type EInvoiceProblem, idOf } from "./model.ts";
+import { dateOf, idOf, type Problems } from "./model.ts";
 
 /*
  * The requirements `france`: the data the French tax code lists for an invoice (annexe II, article
@@ -15,12 +15,9 @@ import { dateOf, type EInvoiceErrorCode, type EInvoiceProblem, idOf } from "./mo
 /** From this day the date of the corrected invoice is asked for as well (41 septies D, II). */
 const SECOND_LIST_FROM = "2027-09-01";
 
-/** What the requirements `france` find missing in an invoice, in the order of the document. */
-export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
-  const problems: EInvoiceProblem[] = [];
-  const add = (code: EInvoiceErrorCode, path: string, message: string, rule: string) => {
-    problems.push({ code, path, message, rule });
-  };
+/** Adds to `problems` what the requirements `france` find missing, in the order of the document. */
+export function checkFrance(invoice: Invoice, problems: Problems): void {
+  const add = problems.add.bind(problems);
   const { parties } = invoice;
 
   for (const role of ["supplier", "buyer"] as const) {
@@ -104,24 +101,6 @@ export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
     );
   }
 
-  // The tax is determined in euros whatever the currency of the invoice. For services taxed when
-  // they are paid, the rate is that of the payment, which the invoice cannot know.
-  const taxedNow = category === "goods" || invoice.vatOnDebits === true;
-  const taxed = invoice.taxSubtotals.some((subtotal) => !/^-?[0.]+$/.test(subtotal.taxAmount));
-  if (
-    invoice.currency !== "EUR" &&
-    invoice.accountingTax?.currency !== "EUR" &&
-    taxed &&
-    taxedNow
-  ) {
-    add(
-      "MISSING_TAX_IN_EUROS",
-      "accountingTax",
-      "an invoice in another currency gives its total VAT in euros too",
-      LAW.taxInEuros,
-    );
-  }
-
   const corrected = (invoice.references ?? [])
     .map((reference, i) => ({ ...reference, path: `references[${i}]` }))
     .filter((reference) => reference.type === "invoice");
@@ -168,7 +147,6 @@ export function checkFrance(invoice: Invoice): EInvoiceProblem[] {
       LAW.exemption,
     );
   }
-  return problems;
 }
 
 /** The invoice with what the article asks to mention: what is invoiced, the option, the reverse charge. */

@@ -3,6 +3,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Party } from "@libredi/contracts/canonical/v1";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
@@ -235,6 +236,57 @@ describe("the electronic invoices of an INVOIC (invoic-to-einvoice)", () => {
     );
     await expect(convert(source, {})).rejects.toThrow(
       /\nMISSING_OPERATION_CATEGORY at operationCategory: .*\nMISSING_DELIVERY_ADDRESS at parties\.shipTo\.address: /,
+    );
+  });
+
+  /** The invoice with one more party after its buyer. */
+  const withParty = (nad: string) => {
+    const changed = source
+      .replace("NAD+DP+", `${nad}\nNAD+DP+`)
+      .replace(/UNT\+(\d+)\+/, (_, count) => `UNT+${Number(count) + 1}+`);
+    expect(validate(Buffer.from(changed), { registries: [...corpusRegistries] }).issues).toEqual(
+      [],
+    );
+    return changed;
+  };
+
+  it("does not drop an invoicee that is not the buyer: the format says whom the invoice is for", async () => {
+    const edifact = withParty(
+      "NAD+IV+9520000000042::9++SAMPLE PAYER SA+4 RUE FICTIVE+EXEMPLEVILLE++00000+FR'",
+    );
+    await expect(convert(edifact)).rejects.toThrow(
+      /\(1 problem\):\nCUSTOMER_AMBIGUOUS at parties\.invoicee: /,
+    );
+    const { data } = (await loadFlow(`${folder}flow.yaml`)).format as EInvoiceFormat;
+    const payer: Party = {
+      gln: "9520000000042",
+      identifiers: [{ scheme: "siren", value: "000000003" }],
+    };
+    const parties = [...(data.parties ?? []), payer];
+    const customerOf = async (customer: "buyer" | "invoicee") => {
+      const [file] = await convert(edifact, { ...data, parties, customer });
+      const xml = Buffer.from(file?.bytes ?? []).toString();
+      const [, party] = xml.split("<cac:AccountingCustomerParty>");
+      return /<cbc:RegistrationName>([^<]*)</.exec(party ?? "")?.[1];
+    };
+    expect(await customerOf("buyer")).toBe("SAMPLE RETAIL SA");
+    expect(await customerOf("invoicee")).toBe("SAMPLE PAYER SA");
+  });
+
+  it("refuses a message that names a party the mapping does not read", async () => {
+    const registries = corpusRegistries.map((registry) => ({
+      ...registry,
+      codeLists: {
+        ...registry.codeLists,
+        "3035": { closed: false, codes: registry.codeLists["3035"]?.codes ?? {} },
+      },
+    }));
+    const changed = source
+      .replace("NAD+DP+", "NAD+PE+9520000000042::9'\nNAD+DP+")
+      .replace(/UNT\+(\d+)\+/, (_, count) => `UNT+${Number(count) + 1}+`);
+    const flow = await loadFlow(`${folder}flow.yaml`);
+    await expect(convertInbound(flow, Buffer.from(changed), registries, pool)).rejects.toThrow(
+      /the invoice names parties this mapping does not read: PE/,
     );
   });
 
