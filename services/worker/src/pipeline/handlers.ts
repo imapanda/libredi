@@ -1,15 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  type Acknowledged,
   acknowledge,
   buildInterchange,
   checkParties,
   correlate,
   DocumentError,
+  type InterchangeAcknowledgement,
   type InterchangeSummary,
   ParseError,
   parseMessages,
   partyError,
+  type RegistryView,
   readContrl,
+  readingRegistry,
   readMessage,
   type SentInterchange,
   SerializeError,
@@ -39,6 +43,7 @@ import {
   deliverJobs,
   deliveryNameProblem,
   MESSAGES_QUEUE,
+  perMessage,
   pipelineJobs,
 } from "./jobs.ts";
 import {
@@ -61,15 +66,35 @@ import {
 } from "./ports.ts";
 
 /**
+ * The name of what goes to a partner (#608): `<reference>.edi` for an interchange and
+ * `<reference>.contrl.edi` for a CONTRL. References are numbered per partner and environment, so
+ * the name says what they do not: `.test` in the test environment, whose endpoint may be the
+ * folder of production's, and the id of the message (`per-message`) where the files of other
+ * partners go too.
+ */
+export function partnerFileName(
+  reference: string,
+  kind: "interchange" | "contrl",
+  message: Pick<StoredMessage, "id" | "environment">,
+  fileNames?: "per-message",
+): string {
+  const base = fileNames === "per-message" ? perMessage(reference, message.id) : reference;
+  const test = isTest(message) ? ".test" : "";
+  return `${base}${test}${kind === "contrl" ? ".contrl" : ""}.edi`;
+}
+
+/**
+ * Whether what a message sends is a test (UNB 0035): all of the test environment is, and nothing
+ * of production, whatever the flow's settings say (#604). Flows reach production by promotion,
+ * with the settings they had in test.
+ */
+const isTest = (message: Pick<StoredMessage, "environment">): boolean =>
+  message.environment !== "production";
+
+/**
  * The message a job is about. Every job of the pipeline is (its job types keep the default
  * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
  */
-/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
-export function perMessage(name: string, id: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
-}
-
 function messageIdOf(job: Job): string {
   if (job.messageId === undefined) {
     throw new PermanentError(`${job.type} is about a message, and this one names none`);
@@ -129,6 +154,20 @@ export interface PipelineDependencies {
 export const MOST_MESSAGES_PER_FILE = 10_000;
 
 /**
+ * The codes of a file that failed at `received` and whose sender got no CONTRL, though it may have
+ * asked for one: refused before it was answered, or not read at all. A replay of it answers, once.
+ * After any other outcome the partner has its answer (#606).
+ */
+const UNANSWERED: ReadonlySet<string> = new Set([
+  "FLOW_NOT_CONFIGURED",
+  "PROCESSING_STOPPED",
+  "SENDER_AMBIGUOUS",
+  "SENDER_NOT_PARTNER",
+  "TOO_MANY_MESSAGES",
+  "TOO_MANY_SENDERS",
+]);
+
+/**
  * Most distinct senders (UNB, identification and qualifier) of one file. A file comes from one
  * partner, which sends under one identifier, or a few: past this it is not one partner's, and it is
  * refused with `TOO_MANY_SENDERS` before the database is asked about any of them.
@@ -146,6 +185,70 @@ function documentReference(reference: string | undefined): { reference?: string 
 
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
 const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
+
+/**
+ * The error of a file that holds acknowledgements and other messages (#651). A file is one message
+ * of the lifecycle, which ends acknowledged, as a CONTRL does, or delivered, as an order: reading
+ * one kind would leave the other behind without a word. Undefined for a file of one kind.
+ */
+function mixed(start: Survey): { code: string; message: string } | undefined {
+  if (start.contrl === null || start.business === null) return undefined;
+  const where =
+    start.contrl === start.business
+      ? `interchange ${start.contrl + 1} of the file holds both`
+      : `interchange ${start.contrl + 1} of the file is an acknowledgement (CONTRL) and interchange ${start.business + 1} is not`;
+  return {
+    code: "CONTRL_MIXED",
+    message: `The file holds acknowledgements and other messages: ${where}. None of it is processed: no acknowledgement is applied, and its other messages are rejected. Ask the partner to send its acknowledgements in files of their own, and to send both again.`,
+  };
+}
+
+/** Whether an interchange holds only CONTRL messages, which no CONTRL answers. */
+const isAcknowledgement = (interchange: InterchangeSummary): boolean =>
+  interchange.messages.length > 0 &&
+  interchange.messages.every((message) => message.identifier[0] === "CONTRL");
+
+/** What the messages of a flow are checked against: the directories, as the partner changes them. */
+const rulesOf = (flow: Flow) => ({
+  registries: [...flow.registries],
+  overrides: [...(flow.overrides ?? [])],
+});
+
+/** The registries the messages of a flow are read into trees and built from trees with. */
+const readingRegistries = (flow: Flow): RegistryView[] =>
+  flow.registries.map((registry) => readingRegistry(registry, flow.overrides ?? []));
+
+/**
+ * The error of a file that is valid with the partner's rules, and of which the tree of the directory
+ * has no place for a part: a rule that only lowers a severity hides what would be lost. Undefined
+ * for a file that is read whole, as any is without such rules, which are then not looked for.
+ */
+function unreadMessage(
+  bytes: Uint8Array,
+  flow: InboundFlow,
+): { code: string; message: string } | undefined {
+  if ((flow.overrides ?? []).length === 0) return undefined;
+  const { type, version, release, agency } = flow.message;
+  const registries = readingRegistries(flow);
+  try {
+    for (const unit of parseMessages(bytes)) {
+      const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
+      // Of another type: refused for that, after.
+      if (id.join() !== [type, version, release, agency].join()) return undefined;
+      readMessage(unit, registries);
+    }
+  } catch (error) {
+    if (!(error instanceof DocumentError)) {
+      if (cannotBeRead(error)) return undefined;
+      throw error;
+    }
+    return {
+      code: "MESSAGE_NOT_READ",
+      message: `The file is valid with the partner's rules, but a message of it has what the directory gives no place to: ${error.message}. Change the rules of the flow (settings.overrides) to allow it, rather than to hide the error.`,
+    };
+  }
+  return undefined;
+}
 
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
@@ -166,6 +269,9 @@ const TOO_MANY_SENDERS = `The interchanges of the file name more than ${MOST_SEN
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
 
+/** The code of a message whose interchange the partner rejected, by CONTRL. */
+const CONTRL_REJECTED = "CONTRL_REJECTED";
+
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));
 const parsed = async (archive: Archive, sha256: string): Promise<unknown> =>
@@ -179,8 +285,10 @@ const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
 interface Survey {
   /** It holds more interchanges, groups and messages than that: it is read no further. */
   readonly tooMany: boolean;
-  /** The type of its first message (UNH), null when none was read. */
-  readonly firstMessage: string | null;
+  /** The first interchange that holds a CONTRL, from 0; null when none was read. */
+  readonly contrl: number | null;
+  /** The first interchange that holds a message of another type; null when none was read. */
+  readonly business: number | null;
   /** The sender (UNB) of each interchange read that names one, those without messages too. */
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
@@ -194,7 +302,8 @@ interface Survey {
  */
 function survey(bytes: Uint8Array, most: number): Survey {
   let parts = 0;
-  let firstMessage: string | null = null;
+  let contrl: number | null = null;
+  let business: number | null = null;
   let last = -1;
   const senders: { index: number; sender: string[] }[] = [];
   try {
@@ -206,18 +315,19 @@ function survey(bytes: Uint8Array, most: number): Survey {
       }
       if (item.kind === "message") {
         parts += 1;
-        firstMessage ??= item.unh.text(2, 1) ?? "";
+        if (item.unh.text(2, 1) === "CONTRL") contrl ??= index;
+        else business ??= index;
       } else {
         for (const segment of item.segments) {
           if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
         }
       }
-      if (parts > most) return { tooMany: true, firstMessage, senders };
+      if (parts > most) return { tooMany: true, contrl, business, senders };
     }
   } catch (error) {
     if (!cannotBeRead(error)) throw error;
   }
-  return { tooMany: false, firstMessage, senders };
+  return { tooMany: false, contrl, business, senders };
 }
 
 /**
@@ -513,18 +623,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
+    // A file that holds other messages too is not one (#651): it goes the way of those, and fails.
     const start = survey(bytes, mostMessages);
-    if (start.firstMessage === "CONTRL") {
+    if (start.contrl !== null && start.business === null) {
       if (start.tooMany) return tooManyMessages(client, message);
-      return receiveContrl(job, client);
+      return receiveContrl(job, client, start);
     }
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
+    const answered = await answeredBefore(client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
     // acknowledgement would answer for a sender the file did not come from.
     const checked = await checkEdifact(job, client, message, flow, bytes, start);
-    if (checked === "refused") return;
+    if (checked === "refused" || answered) return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed. A file is processed whole or not
     // at all, so a file that failed is rejected whole, its good messages too (#540): an accepted
@@ -590,10 +702,34 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
+   * Whether the partner had its CONTRL from another message of the same file, for a replay. It had
+   * none when each of them was refused unanswered. When there is none left to tell (the original was
+   * removed meanwhile), it is taken to have had it: nothing is sent twice.
+   *
+   * Asked before the message is moved: it locks the first message of the file, then the move locks
+   * this one, in the order in which retention removes an original and changes its replays.
+   */
+  async function answeredBefore(
+    client: SqlClient,
+    message: StoredMessage,
+    flow: InboundFlow,
+  ): Promise<boolean> {
+    if (message.replayOf === undefined || flow.acknowledgements === undefined) return false;
+    const earlier = await store.earlierReadings(client, message.id);
+    return !(
+      earlier.length > 0 &&
+      earlier.every(({ errorCode }) => errorCode !== undefined && UNANSWERED.has(errorCode))
+    );
+  }
+
+  /**
    * The CONTRL of each interchange of the file that asks for one (UNB 0031), written from the
    * validation with the registries of the flow, numbered, archived and sent to the flow's
    * acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed, and
    * every interchange of it is rejected, with the messages at fault.
+   *
+   * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
+   * partner, which sent it once, had its CONTRL ({@link answeredBefore}).
    */
   async function answer(
     job: Job,
@@ -605,7 +741,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     repeated?: ReadonlySet<number>,
   ) {
     if (flow.acknowledgements === undefined) return;
-    const validation = { registries: [...flow.registries] };
+    const validation = rulesOf(flow);
     // A message of another type than the flow reads is refused with 17, no agreement.
     const { type, version, release, agency } = flow.message;
     const refusedMessage = ({ identifier: id }: { identifier: readonly string[] }) =>
@@ -614,13 +750,15 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
+    const answers = (given: Acknowledged) =>
+      given.contrl !== null && !isAcknowledgement(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
       rejected,
       refusedMessage,
       refusedInterchange,
-    }).interchanges.filter((interchange) => interchange.contrl !== null);
+    }).interchanges.filter(answers);
     if (asked.length === 0) return;
     if (dependencies.references === undefined)
       throw new PermanentError("the worker has no numbering of interchanges");
@@ -630,19 +768,21 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     let given = 0;
     const answered = acknowledge(bytes, {
-      reference: () => references[given++] as string,
+      reference: (interchange) =>
+        isAcknowledgement(interchange) ? "PROVISIONAL" : (references[given++] as string),
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
+      test: isTest(message),
       rejected,
       refusedMessage,
       refusedInterchange,
     });
     let sent = 0;
     for (const interchange of answered.interchanges) {
-      if (interchange.contrl === null) continue;
+      if (interchange.contrl === null || !answers(interchange)) continue;
       const reference = references[sent++] as string;
       const output: OutputFile = {
-        name: `${reference}.contrl.edi`,
+        name: partnerFileName(reference, "contrl", message, flow.acknowledgements.fileNames),
         sha256: await archive.put(interchange.contrl),
         size: interchange.contrl.length,
       };
@@ -766,7 +906,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "refused";
     }
     // The summary of each interchange gives its sender (UNB).
-    const report = validate(bytes, { registries: [...flow.registries], summary: true });
+    const report = validate(bytes, { ...rulesOf(flow), summary: true });
     // Before anything else reads the file, even a file that cannot be read whole: that it comes
     // from the partner of its endpoint. Every interchange whose UNB names a sender is checked, so
     // that a damaged file from another sender gets no acknowledgement either.
@@ -786,6 +926,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
+    const mixture = mixed(start);
+    if (mixture !== undefined) {
+      await moved(client, message.id, "received", "parsed", { component });
+      await moved(client, message.id, "parsed", "failed", { component, error: mixture });
+      return "failed";
+    }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     // The parties the flow expects, checked before the claim: a file refused for them claims
     // nothing, as any file that fails its checks, so that the partner can send it again, corrected.
@@ -793,7 +939,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
       report.valid && flow.parties !== undefined
         ? checkParties(parseMessages(bytes), flow.parties)
         : [];
-    if (report.valid && partyProblems.length === 0) {
+    // Before the claim too: a file that is not read whole is not received (#711), and its partner
+    // sends the same interchange again, corrected.
+    const notRead = report.valid ? unreadMessage(bytes, flow) : undefined;
+    if (report.valid && notRead === undefined && partyProblems.length === 0) {
       const repeated = await repeatsAnInterchange(client, message, flow, report.interchanges);
       if (repeated !== null) return { repeated };
     }
@@ -803,6 +952,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(errors, report.errorCount),
       });
+      return "failed";
+    }
+    if (notRead !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error: notRead });
       return "failed";
     }
     const documents: string[] = [];
@@ -823,7 +976,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           });
           return "failed";
         }
-        const tree = json(readMessage(unit, [...flow.registries]));
+        const tree = json(readMessage(unit, readingRegistries(flow)));
         const sha256 = await archive.put(tree);
         documents.push(sha256);
         records.push({
@@ -1001,20 +1154,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const write = (reference: string) =>
       serializeData(
         buildInterchange(
-          { ...flow.envelope, reference, preparedAt: at },
+          { ...flow.envelope, test: isTest(message), reference, preparedAt: at },
           documents.map((document, i) => ({
             ...flow.message,
             reference: String(i + 1),
             document: document as Record<string, unknown>,
           })),
-          [...flow.registries],
+          readingRegistries(flow),
         ),
       );
     // First with a provisional reference: an interchange that cannot leave spends no number, so
     // the numbers the partner receives have no gap.
     try {
       const provisional = write("PROVISIONAL");
-      const report = validate(provisional, { registries: [...flow.registries] });
+      const report = validate(provisional, rulesOf(flow));
       if (!report.valid) {
         const errors = report.issues.filter((issue) => issue.severity === "error");
         const { code, message: text, issueCount } = validationError(errors, report.errorCount);
@@ -1046,7 +1199,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const reference = await dependencies.references.allocate(client, flow, message.environment);
     const bytes = write(reference);
     const output: OutputFile = {
-      name: `${reference}.edi`,
+      name: partnerFileName(reference, "interchange", message, flow.fileNames),
       sha256: await archive.put(bytes),
       size: bytes.length,
     };
@@ -1116,25 +1269,102 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
-   * A CONTRL from a partner: matched with the interchanges sent and delivered to that partner
-   * (by reference and parties), once its sender is known to be one of the partner's identifiers. An accepted one moves its message to `acknowledged`; a rejected
-   * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
-   * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
-   * `failed` when it names nothing that was sent.
+   * Applies what a partner says of an interchange to the message that sent it. The partner has the
+   * interchange, since it answers it: a message whose delivery result is still to come, or that
+   * failed because the connectors could not tell it had arrived, is `delivered` first (#607). The
+   * result that comes later finds its file marked, and changes nothing.
+   *
+   * An answer given twice changes nothing either. Undefined, or why the answer cannot be applied:
+   * it is the contrary of the one the message has.
    */
-  async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
+  async function applyAnswer(
+    client: SqlClient,
+    sent: StoredMessage,
+    acknowledgement: InterchangeAcknowledgement,
+  ): Promise<string | undefined> {
+    const { outcome } = acknowledgement;
+    if (outcome === "unknown") return undefined;
+    const refused = outcome === "rejected" || outcome === "partially_rejected";
+    if (sent.state === "acknowledged") {
+      return refused ? "acknowledged already, and this CONTRL rejects it" : undefined;
+    }
+    if (sent.state === "failed" && sent.errorCode === CONTRL_REJECTED) {
+      return outcome === "accepted" ? "rejected already, and this CONTRL accepts it" : undefined;
+    }
+    if (sent.state === "mapped" || sent.state === "failed") {
+      const { outputs = [] } = (await store.get(client, sent.id)) ?? {};
+      for (const output of outputs) await store.markDelivered(client, sent.id, output.sha256);
+      await moved(client, sent.id, sent.state, "delivered", { component });
+    }
+    if (outcome === "accepted") {
+      await moved(client, sent.id, "delivered", "acknowledged", { component });
+    } else if (refused) {
+      await moved(client, sent.id, "delivered", "failed", {
+        component,
+        error: { code: CONTRL_REJECTED, message: refusal(acknowledgement) },
+      });
+    }
+    return undefined;
+  }
+
+  /**
+   * A CONTRL from a partner: matched with the interchanges sent to that partner (by reference and
+   * parties), once its sender is known to be one of the partner's identifiers. An accepted one
+   * moves its message to `acknowledged`; a rejected one, wholly or in part, to `failed` with the
+   * partner's reasons in plain words; one that only says it was received, no further than
+   * `delivered`. The CONTRL itself is `acknowledged` once read, or `failed` when it names nothing
+   * that was sent, or says the contrary of an earlier one.
+   */
+  async function receiveContrl(job: Job, client: SqlClient, read?: Survey): Promise<void> {
     const contrlMessage = await store.get(client, messageIdOf(job));
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
     const bytes = await archive.get(contrlMessage.fileSha256);
+    const start = read ?? survey(bytes, mostMessages);
+    if (start.tooMany) return tooManyMessages(client, contrlMessage);
+    const mixture = mixed(start);
+    if (mixture !== undefined) {
+      await moved(client, contrlMessage.id, "received", "failed", { component, error: mixture });
+      return;
+    }
+    // Read whole or not at all, as any file (#651): cut in the middle, it may still name an
+    // interchange it accepts, and no longer the message of it that it rejects.
+    const damage = validate(bytes).issues.filter(
+      (issue) =>
+        issue.severity === "error" && (issue.layer === "tokenizer" || issue.layer === "envelope"),
+    );
+    if (damage.length > 0) {
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: validationError(damage, damage.length),
+      });
+      return;
+    }
     const reading = readContrl(bytes);
-    if (reading.acknowledgements.length === 0) {
+    if (start.contrl === null) {
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
         error: {
           code: "NOT_A_CONTRL",
           message: "The file holds no CONTRL acknowledgement that can be read.",
+        },
+      });
+      return;
+    }
+    // Applied whole or not at all: what is not understood could be a rejection.
+    const unclear = reading.acknowledgements.filter(({ outcome }) => outcome === "unknown");
+    if (unclear.length > 0 || !reading.complete) {
+      const which = unclear.slice(0, 5).map(({ reference }) => quoted(reference));
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: {
+          code: "CONTRL_NOT_UNDERSTOOD",
+          message: `The CONTRL cannot be understood: ${
+            unclear.length === 0
+              ? "a part of it names no interchange it answers (UCI)"
+              : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
+          }. Nothing of it is applied. Ask the partner what its answer is.`,
         },
       });
       return;
@@ -1215,16 +1445,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         continue;
       }
       const sent = bySent.get(correlation.sent) as StoredMessage;
-      if (acknowledgement.outcome === "accepted") {
-        await moved(client, sent.id, "delivered", "acknowledged", { component });
-      } else if (
-        acknowledgement.outcome === "rejected" ||
-        acknowledgement.outcome === "partially_rejected"
-      ) {
-        await moved(client, sent.id, "delivered", "failed", {
-          component,
-          error: { code: "CONTRL_REJECTED", message: refusal(acknowledgement) },
-        });
+      const problem = await applyAnswer(client, sent, acknowledgement);
+      if (problem !== undefined) {
+        problems.push(`interchange ${acknowledgement.reference}: ${problem}`);
       }
     }
     if (problems.length > 0) {
@@ -1233,7 +1456,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         error: {
           code: "CONTRL_NOT_MATCHED",
           message:
-            `The CONTRL names what was not sent and delivered: ${problems.join("; ")}.`.slice(
+            `The CONTRL answers what was not sent, or was answered already: ${problems.join("; ")}.`.slice(
               0,
               2000,
             ),
