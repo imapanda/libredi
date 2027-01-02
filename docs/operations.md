@@ -172,7 +172,8 @@ docker compose logs --no-log-prefix proxy-tls | grep http.log.access |
 
 Requests over the limit of their address (429) have a line of their own, with that address (`key`):
 `docker compose logs proxy-tls | grep "rate limit exceeded"`. At most 20 are written every 10
-seconds, so that a client that sends thousands does not push the other lines out.
+seconds, so that a client that sends thousands does not push the other lines out; while one does,
+the refusals of another client may be missing.
 
 An address of a client is personal data. The log is bounded by its size (5 files of 20 MB, like the
 other services'), not by time: on a quiet installation, it goes back months or years. If you must
