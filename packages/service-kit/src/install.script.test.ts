@@ -348,6 +348,39 @@ describe("scripts/install.sh", () => {
     expect(moved.out).not.toContain("backing up");
   });
 
+  it("keeps the files added to COMPOSE_FILE, shadow mode's first of all, at an upgrade", () => {
+    const dir = join(folder, "upgrade-overlays");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-1111111\nfrom=source\nstate=complete\n",
+    );
+    const upgrade = (composeFile: string, how = ["--images", "sha-2222222"]) => {
+      writeFileSync(join(dir, ".env"), `POSTGRES_PASSWORD=x\nCOMPOSE_FILE=${composeFile}\n`);
+      const args = ["--source", root, ...how, "--dir", dir, "--dry-run"];
+      const result = install([...args, "--upgrade", "--backup-plaintext"]);
+      expect([result.status, result.err]).toEqual([0, ""]);
+      return result.out;
+    };
+    const overlays = "compose.shadow.yaml:compose.monitoring.yaml";
+    // Nothing to change: the line is what this script writes.
+    const kept = upgrade(`compose.yaml:compose.images.yaml:${overlays}:compose.override.yaml`);
+    expect(kept).toContain("COMPOSE_FILE keeps compose.shadow.yaml compose.monitoring.yaml\n");
+    expect(kept).not.toContain("would set COMPOSE_FILE in .env");
+    // From a release to a build of the sources, and quoted by hand without compose.override.yaml.
+    for (const [before, how] of [
+      [`compose.yaml:compose.images.yaml:${overlays}:compose.override.yaml`, ["--build"]],
+      [`"compose.yaml:compose.images.yaml:${overlays}"`, ["--images", "sha-2222222"]],
+    ] as const) {
+      const moved = upgrade(before, [...how]);
+      expect(moved).toContain("COMPOSE_FILE keeps compose.shadow.yaml compose.monitoring.yaml\n");
+      expect(moved).toContain("would set COMPOSE_FILE in .env");
+    }
+    // None added: nothing said, and nothing to change.
+    const plain = upgrade("compose.yaml:compose.images.yaml:compose.override.yaml");
+    expect(plain).not.toContain("COMPOSE_FILE");
+  });
+
   it("refuses an older release than the one installed, unless asked", () => {
     const dir = join(folder, "downgrade");
     mkdirSync(dir);

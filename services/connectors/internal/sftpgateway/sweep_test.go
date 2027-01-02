@@ -169,7 +169,7 @@ type recordedBefore struct {
 	at                      time.Time
 }
 
-func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
+func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time, not func(string) bool) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, since)
@@ -180,7 +180,7 @@ func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time)
 		return "", errors.New("api unavailable")
 	}
 	for _, m := range r.before {
-		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) {
+		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) && !not(m.id) {
 			return m.id, nil
 		}
 	}
