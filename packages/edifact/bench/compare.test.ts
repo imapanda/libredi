@@ -322,17 +322,18 @@ describe("the harness of the measurements", () => {
       "parse.workingBytes",
       "parseInterchanges.retainedBytes",
     ]);
-    // Inside the slowed process, every timed call took four times its own work: this is what
+    // Inside the slowed process, every timed call took eight times its own work: this is what
     // `--slowdown` promises, and it does not depend on how fast the machine is.
-    const slow = measure("--slowdown=4");
-    expect(slow.settings.slowdown).toBe(4);
-    expect(slow.spent.totalMs / slow.spent.workMs).toBeGreaterThanOrEqual(3.9);
+    const slow = measure("--slowdown=8");
+    expect(slow.settings.slowdown).toBe(8);
+    expect(slow.spent.totalMs / slow.spent.workMs).toBeGreaterThanOrEqual(7.8);
     expect(plain.spent.totalMs / plain.spent.workMs).toBeLessThan(1.1);
     // What the gate reads as a regression in every metric of time, and not in memory. The two
     // runs are separate processes on a machine that others share, and the JIT finishes optimising
     // the slowed one during its waits, so its calls can be faster than the plain ones (CI
-    // measured 0.62 of the plain throughput for the tokenizer, not 0.25): the comparison is tried up to
-    // three times, and fails only if it never holds.
+    // measured 0.62 of the plain throughput for the tokenizer, not 0.25, when it was slowed four times;
+    // on two busy cores, 9 metrics of 11 then showed it, and now and then 8): hence eight times, of
+    // which 10 or 11 show. The comparison is tried up to three times, and fails only if it never holds.
     const holds = (first: typeof plain, slowed: typeof plain): string[] => {
       const problems: string[] = [];
       const verdict = compare([first, first], [slowed, slowed]);
@@ -347,7 +348,7 @@ describe("the harness of the measurements", () => {
     };
     let problems = holds(plain, slow);
     for (let attempt = 2; attempt <= 3 && problems.length > 0; attempt++) {
-      problems = holds(measure(`--engine=${engine}`), measure("--slowdown=4"));
+      problems = holds(measure(`--engine=${engine}`), measure("--slowdown=8"));
     }
     expect(problems).toEqual([]);
   }, 60_000);

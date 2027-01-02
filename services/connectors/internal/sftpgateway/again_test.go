@@ -263,3 +263,42 @@ func TestSweepTakesTheOthersBeforeTheFilesThatAreNotThere(t *testing.T) {
 		t.Fatalf("received %+v, want c.edi at the second sweep", in.received)
 	}
 }
+
+// #682: the next upload of the same name, which replaces the file while the intake answers for it,
+// is never moved away unread: it stays for its own hook call, or the next sweep.
+func TestSweepLeavesTheUploadThatReplacedAFile(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		fake, in, s, _ := sweepSetup(t)
+		fake.files["retail"] = map[string]fakeFile{"/in": {dir: true},
+			"/in/orders.edi": {body: "UNB+FIRST'", modified: now.Add(-time.Hour)}}
+		in.refuse = map[string]bool{"orders.edi": refused}
+		fake.whileRead = func(p string) {
+			fake.files["retail"][p] = fakeFile{body: "UNB+SECOND'", modified: now.Add(-20 * time.Minute)}
+			fake.whileRead = nil
+		}
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if f := fake.files["retail"]["/in/orders.edi"]; f.body != "UNB+SECOND'" {
+			t.Fatalf("refused %v: /in/orders.edi holds %q, want the second upload", refused, f.body)
+		}
+		in.refuse = nil
+		if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) {
+			t.Fatalf("refused %v: the next sweep: %+v, %v", refused, report, err)
+		}
+		if last := in.received[len(in.received)-1]; string(last.Ref) != sha256Hex("UNB+SECOND'") {
+			t.Fatalf("refused %v: the second upload was not recorded", refused)
+		}
+	}
+}
+
+// An empty upload is set aside as the intake refuses it: SFTPGo, which has no first byte of it to
+// give, does not keep it in the in folder.
+func TestSweepSetsAsideAnEmptyFile(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	fake.files["retail"] = map[string]fakeFile{"/in": {dir: true}, "/in/empty.edi": {modified: now.Add(-time.Hour)}}
+	in.refuse = map[string]bool{"empty.edi": true}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Rejected: 1}) {
+		t.Fatalf("report %+v, %v", report, err)
+	}
+}

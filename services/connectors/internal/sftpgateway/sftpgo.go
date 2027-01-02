@@ -288,6 +288,26 @@ func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, time.
 	return resp.Body, modified, nil
 }
 
+// Modified returns when a file of user was written, to the second as a listing gives it; zero when
+// SFTPGo does not say. It has no call for it: the first byte is asked for, and the answer's header
+// read.
+func (a *API) Modified(ctx context.Context, user, file string) (time.Time, error) {
+	resp, err := a.send(ctx, "stat", user, http.MethodGet, "files", url.Values{"path": {file}}, nil, "Range", "bytes=0-0")
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == http.StatusRequestedRangeNotSatisfiable {
+		return time.Time{}, nil // an empty file has no first byte
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	_ = resp.Body.Close()
+	modified, err := http.ParseTime(resp.Header.Get("Last-Modified"))
+	if err != nil {
+		return time.Time{}, nil
+	}
+	return modified, nil
+}
+
 // Mkdir creates a folder of user and its parents.
 func (a *API) Mkdir(ctx context.Context, user, dir string) error {
 	resp, err := a.call(ctx, "mkdir", user, http.MethodPost, "dirs", url.Values{"path": {dir}, "mkdir_parents": {"true"}})

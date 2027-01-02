@@ -7,6 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -39,6 +41,53 @@ type Pusher struct {
 	Retry   retry.Policy // zero value means retry.Default
 	// AttemptTimeout bounds one attempt, connection included; ten minutes when zero.
 	AttemptTimeout time.Duration
+
+	mu sync.Mutex
+	// left are the temporary files of the tries that lost their connection: the next session removes
+	// them, or a server that goes down in the middle of each upload would fill with them for a day.
+	left []leftover
+}
+
+type leftover struct {
+	temp  string
+	tries int
+}
+
+const (
+	maxLeft       = 1000 // bounds the temporary files remembered
+	maxLeftTries  = 3    // the times a server may answer that it does not remove one
+	maxLeftAtOnce = 50   // how many one session tries, before its own delivery
+)
+
+// leave removes a temporary file, or remembers it for the next sessions.
+func (p *Pusher) leave(s Session, temp string, tries int) {
+	err := s.Remove(temp)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || retry.IsPermanent(classify(err)) {
+		return // gone, or this account may not remove it: the partner does
+	}
+	if answered(err) {
+		tries++
+	}
+	if tries >= maxLeftTries {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.left) < maxLeft {
+		p.left = append(p.left, leftover{temp, tries})
+	}
+}
+
+// clear removes some of the temporary files earlier sessions left. Best effort, as they do no harm.
+func (p *Pusher) clear(s Session) {
+	p.mu.Lock()
+	n := min(len(p.left), maxLeftAtOnce)
+	left := slices.Clone(p.left[:n])
+	p.left = slices.Delete(p.left, 0, n)
+	p.mu.Unlock()
+	for _, l := range left {
+		p.leave(s, l.temp, l.tries)
+	}
 }
 
 // Delivery is the confirmation of an upload: the file is in place under its final name.
@@ -89,6 +138,7 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 		return 0, false, err
 	}
 	defer closeSession()
+	p.clear(s)
 
 	if size, same, err := delivered(s, target, ref); err != nil || same {
 		return size, same, err
@@ -110,7 +160,7 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	renamed := false
 	defer func() {
 		if !renamed {
-			_ = s.Remove(temp) // best effort: never leave a temporary file behind
+			p.leave(s, temp, 0)
 		}
 	}()
 	size, err := io.Copy(w, src)
