@@ -519,6 +519,10 @@ The state of the message of a letter:
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
 ```
 
+**Delete the letter** of a message that is `acknowledged`, or `failed` with `CONTRL_REJECTED`: the
+partner answered it, so it has the file, and would get it twice. The `pgmq.delete` of the command
+below does it, alone.
+
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
 each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
