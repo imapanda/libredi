@@ -64,6 +64,7 @@ export type { LineColumn } from "./line-index.ts";
 export {
   applyOverrides,
   type OverridesView,
+  readingRegistry,
   type SeverityRule,
   severityRules,
 } from "./overrides.ts";
