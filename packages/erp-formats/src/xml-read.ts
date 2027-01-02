@@ -1,6 +1,7 @@
 import { SaxesParser, type SaxesTagNS } from "saxes";
 import { charactersBetween, decode, type TextEncoding } from "./encoding.ts";
-import { FormatError, type Position, shown, shownName } from "./errors.ts";
+import { FormatError, type Position, shown, shownName, TooLargeError } from "./errors.ts";
+import { MAX_TEXT, MAX_XML_TEXT } from "./limits.ts";
 import type { ReadLimits } from "./records.ts";
 import {
   DocumentCollector,
@@ -10,7 +11,7 @@ import {
   type TreeField,
   wayToDocuments,
 } from "./tree.ts";
-import { type JsonObject, trimBlanks } from "./values.ts";
+import { inOnePiece, type JsonObject, trimBlanks } from "./values.ts";
 import type { DescribedXml, XmlFormat } from "./xml.ts";
 import { keyOf } from "./xml-names.ts";
 
@@ -26,6 +27,9 @@ import { keyOf } from "./xml-names.ts";
 export const MAX_DEPTH = 100;
 /** Attributes of one element. */
 export const MAX_ATTRIBUTES = 1000;
+
+/** Characters that the parser takes at a time: it must not build up a text without an end in sight. */
+const PIECE = 64 * 1024;
 
 const XSI = "http://www.w3.org/2001/XMLSchema-instance";
 const XMLNS = "http://www.w3.org/2000/xmlns/";
@@ -160,13 +164,15 @@ export function readXml(
     value: string,
     at: () => Position,
   ) => {
+    if (value.length > MAX_TEXT) throw new TooLargeError("textLength", MAX_TEXT, at());
     // Spaces around a number or a date are never part of it (XML Schema: whiteSpace collapse).
     const { column } = field;
     const exact = column.type === "string" && column.value === undefined && !format.trimValues;
-    element.item?.set(field, exact ? value : trimBlanks(value), at);
+    element.item?.set(field, inOnePiece(exact ? value : trimBlanks(value)), at);
   };
 
   parser.on("opentag", (tag) => {
+    moveOn();
     const parent = open[open.length - 1];
     const element: Open = {
       name: tag.name,
@@ -231,11 +237,28 @@ export function readXml(
     readAttributes(element, tag);
   });
 
+  /** Where the text, the tag or the comment that the parser is reading starts. */
+  let reached = 0;
+  const checkReach = () => {
+    if (parser.position - reached > MAX_XML_TEXT) {
+      throw new TooLargeError("textLength", MAX_XML_TEXT, position(reached, placeOf(open)));
+    }
+  };
+  const moveOn = () => {
+    checkReach();
+    reached = parser.position;
+  };
+
   const onText = (value: string) => {
+    moveOn();
     const element = open[open.length - 1];
     if (element?.node === undefined) return;
-    if (element.node.field) element.text += value;
-    else if (!ignores && trimBlanks(value) !== "") {
+    if (element.node.field) {
+      if (element.text.length + value.length > MAX_TEXT) {
+        throw new TooLargeError("textLength", MAX_TEXT, position(element.start, placeOf(open)));
+      }
+      element.text += value;
+    } else if (!ignores && trimBlanks(value) !== "") {
       fail(
         `holds the text ${shown(trimBlanks(value))}, which the format does not describe${leftOut}`,
         element.start,
@@ -245,8 +268,11 @@ export function readXml(
   };
   parser.on("text", onText);
   parser.on("cdata", onText);
+  parser.on("comment", moveOn);
+  parser.on("processinginstruction", moveOn);
 
   parser.on("closetag", () => {
+    moveOn();
     const element = open[open.length - 1] as Open;
     const { node, item, start } = element;
     const depth = open.length;
@@ -267,7 +293,11 @@ export function readXml(
     else if (source !== undefined) open[open.length - 1]?.item?.add(source, item.value);
   });
 
-  parser.write(text).close();
+  for (let from = 0; from < text.length; from += PIECE) {
+    parser.write(text.slice(from, from + PIECE));
+    checkReach();
+  }
+  parser.close();
   const root = () => text.indexOf("<");
   // Without it there are no documents, which would look like a file that has none.
   if (!held) fail(`has no ${format.wrapper}, where the format has its documents`, root());

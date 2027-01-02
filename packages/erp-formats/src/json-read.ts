@@ -1,6 +1,7 @@
 import { charactersBetween, decode } from "./encoding.ts";
-import { FormatError, type Position, shownName } from "./errors.ts";
+import { FormatError, type Position, shownName, TooLargeError } from "./errors.ts";
 import type { DescribedJson, JsonField, JsonFormat } from "./json.ts";
+import { MAX_NAMES, MAX_TEXT } from "./limits.ts";
 import type { ReadLimits } from "./records.ts";
 import {
   DocumentCollector,
@@ -10,7 +11,7 @@ import {
   type PlanNode,
   type PlannedField,
 } from "./tree.ts";
-import { type JsonObject, trimBlanks } from "./values.ts";
+import { inOnePiece, type JsonObject, trimBlanks } from "./values.ts";
 
 /*
  * Reads a JSON or JSON Lines file described by a format. JSON.parse is not used: it reads 12.10 as
@@ -233,6 +234,9 @@ class JsonReader {
           this.#path.push(name);
           this.#fail("comes a second time in the same object", at);
         }
+        if (names.size === MAX_NAMES) {
+          throw new TooLargeError("names", MAX_NAMES, this.#position(at));
+        }
         names.add(name);
         this.#space();
         if (!this.#take(":")) this.#fail(`is ${this.#what()} where ":" should be`);
@@ -275,13 +279,14 @@ class JsonReader {
     const first = this.#text[this.#index];
     if (first === "{") this.#object(() => this.#skip());
     else if (first === "[") this.#array(() => this.#skip());
-    else this.#scalar();
+    else this.#scalar(false);
   }
 
-  #scalar(): Scalar {
+  /** A value that is not an object nor an array. A text that is not kept is checked, and is "". */
+  #scalar(kept = true): Scalar {
     const text = this.#text;
     const start = this.#index;
-    if (text[start] === '"') return { kind: "string", text: this.#string() };
+    if (text[start] === '"') return { kind: "string", text: this.#string(kept) };
     for (const word of ["true", "false", "null"] as const) {
       if (!text.startsWith(word, start)) continue;
       this.#index += word.length;
@@ -308,14 +313,21 @@ class JsonReader {
     return { kind: "number", text: text.slice(start, this.#index) };
   }
 
-  #string(): string {
+  #string(kept = true): string {
     const text = this.#text;
     const start = this.#index++;
     let value = "";
     let from = this.#index;
-    let escaped = false;
+    // Where the second half of a character must be, after an escape that is the first half.
+    let half = -1;
+    const broken = () =>
+      this.#fail(
+        "a text holds \\u0000 or half of a character, which no other file can have",
+        start,
+      );
     for (;;) {
-      const code = text.charCodeAt(this.#index);
+      const at = this.#index;
+      const code = text.charCodeAt(at);
       if (Number.isNaN(code)) this.#fail("a text is never closed", start);
       if (code === 34) break;
       if (code < 32)
@@ -324,19 +336,27 @@ class JsonReader {
         this.#index++;
         continue;
       }
-      escaped = true;
-      value += text.slice(from, this.#index) + this.#escape();
+      const character = this.#escape();
+      const unit = character.charCodeAt(0);
+      const isSecond = unit >= 0xdc00 && unit <= 0xdfff;
+      if (unit === 0 || (half >= 0 ? half !== at || !isSecond : isSecond)) broken();
+      half = unit >= 0xd800 && unit <= 0xdbff ? this.#index : -1;
+      if (kept) {
+        value += text.slice(from, at) + character;
+        this.#checkLength(value.length, start);
+      }
       from = this.#index;
     }
-    value += text.slice(from, this.#index);
+    if (half >= 0) broken();
+    if (kept) value += text.slice(from, this.#index);
     this.#index++;
-    if (escaped && (value.includes("\0") || !value.isWellFormed())) {
-      this.#fail(
-        "a text holds \\u0000 or half of a character, which no other file can have",
-        start,
-      );
-    }
-    return value;
+    if (!kept) return "";
+    this.#checkLength(value.length, start);
+    return inOnePiece(value);
+  }
+
+  #checkLength(length: number, start: number): void {
+    if (length > MAX_TEXT) throw new TooLargeError("textLength", MAX_TEXT, this.#position(start));
   }
 
   #escape(): string {

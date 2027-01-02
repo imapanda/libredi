@@ -50,6 +50,10 @@ describe("renderJson", () => {
     holes[2] = 3;
     expect(render({ a: holes })).toThrow("document 1, a: has no item 1");
     expect(render({ a: -0 })).toThrow("a: 0 cannot be written in JSON");
+    // JSON has an escape for them, and no reader takes it, ours included.
+    expect(render({ a: ["x\0"] })).toThrow("document 1, a[0]: holds U+0000 (NUL), which utf-8");
+    expect(render({ a: "\ud83d" })).toThrow("document 1, a: holds ");
+    expect(render({ a: { "b\0": 1 } })).toThrow("document 1, a: has a name that holds U+0000");
     const cycle: Record<string, unknown> = {};
     cycle["self"] = cycle;
     expect(render(cycle)).toThrow("document 1, self: contains itself");

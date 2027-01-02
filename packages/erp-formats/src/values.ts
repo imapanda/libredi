@@ -298,3 +298,13 @@ export function trimBlanks(text: string): string {
   while (end > start && blank(text[end - 1])) end--;
   return text.slice(start, end);
 }
+
+/**
+ * The same text, kept as one piece. A parser adds up a long text from pieces, one for each escape
+ * or line end, and V8 keeps the pieces of more than 12 characters, which take many times the room of
+ * the text. Looking for a character makes it put them together.
+ */
+export function inOnePiece(text: string): string {
+  if (text.length > 12) text.includes("\0");
+  return text;
+}

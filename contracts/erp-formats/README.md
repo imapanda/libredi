@@ -188,8 +188,7 @@ was cut or edited by hand. Two options accept what some tools do on every file:
 | `shortRecords: accept` | A line that stops before its last columns, as when a tool leaves out empty values or spaces at the end. The missing columns are read as empty, so a `required` one is an error. The last line of the file may stop early only if it has a line end: without one, the file may have been cut. In fixed width, a line may not stop inside a value aligned to the right, which would have lost its last digits. |
 | `blankLines: skip` | Lines that are empty, or hold nothing but separators and spaces (a tab is a character). A record whose every value is empty cannot be written then: it would be read as a blank line. |
 
-A file may have 200,000 records, and a CSV line 10,000 values: a reader refuses more, with the line,
-rather than fill the memory of the service that reads it. Split a larger export.
+A file may have 200,000 records, and a CSV line 10,000 values: see [Limits](#limits).
 
 ### Control records
 
@@ -484,6 +483,21 @@ attributes: [lineNumber]
 JavaScript writes with an exponent (`1e21`; give it as a decimal string) and characters that
 XML 1.0 forbids are errors.
 Example: [`orders.xml.yaml`](v1/examples/orders.xml.yaml).
+
+## Limits
+
+A reader refuses a file that goes over one of these, at the place where it does, rather than fill
+the memory of the service that reads it:
+
+| | At most |
+| --- | --- |
+| Records of a file | 200,000: split a larger export |
+| Values of a CSV line | 10,000 |
+| Characters of one value, in CSV, XML and JSON | 1,048,576 |
+| XML: characters of a text, a comment or a tag that the format does not describe | 4,194,304: leave larger attachments out of the export |
+| XML: attributes of an element | 1,000 |
+| JSON: names of an object | 10,000 |
+| XML and JSON: elements, objects and arrays inside one another | 100 |
 
 ## Checked in CI
 

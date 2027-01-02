@@ -61,17 +61,27 @@ export class FormatError extends Error {
   }
 }
 
+const TOO_LARGE = {
+  maxRecords: (most: number) => `is record ${most + 1}, and a file may have ${most}: split it`,
+  maxDocuments: (most: number) => `is document ${most + 1}, and a file may have ${most}: split it`,
+  textLength: (most: number) => `is a text of more than ${most} characters, the most one may have`,
+  names: (most: number) => `has more than ${most} names, the most an object may have`,
+} as const;
+
+/** What a file has too much of: see contracts/erp-formats, "Limits". */
+export type Limit = keyof typeof TOO_LARGE;
+
 /**
- * A file that may be right, and holds more records or documents than whoever reads it takes. It is
- * an error of its own, so that a caller can tell it from a file that does not follow its format.
+ * A file that may be right, and holds more than whoever reads it takes: records, documents, the
+ * characters of one text or the names of one object. It is an error of its own, so that a caller
+ * can tell it from a file that does not follow its format.
  */
 export class TooLargeError extends FormatError {
-  readonly limit: "maxRecords" | "maxDocuments";
+  readonly limit: Limit;
   readonly most: number;
 
-  constructor(limit: "maxRecords" | "maxDocuments", most: number, position: Position) {
-    const what = limit === "maxRecords" ? "record" : "document";
-    super(`is ${what} ${most + 1}, and a file may have ${most}: split it`, position);
+  constructor(limit: Limit, most: number, position: Position) {
+    super(TOO_LARGE[limit](most), position);
     this.limit = limit;
     this.most = most;
   }

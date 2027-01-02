@@ -8,7 +8,7 @@ import {
   type TextEncoding,
   unwritableProblem,
 } from "./encoding.ts";
-import { FormatError, type Position, shown } from "./errors.ts";
+import { FormatError, type Position, shown, TooLargeError } from "./errors.ts";
 import {
   type Column,
   type ColumnConfig,
@@ -21,6 +21,7 @@ import {
   type ValueDefaults,
   validateSchema,
 } from "./layout.ts";
+import { MAX_TEXT } from "./limits.ts";
 import {
   assemble,
   fromFileText,
@@ -30,7 +31,7 @@ import {
   standsForNothing,
   toFileText,
 } from "./records.ts";
-import { type DecimalMark, isBlank, type JsonObject, trimSpaces } from "./values.ts";
+import { type DecimalMark, inOnePiece, isBlank, type JsonObject, trimSpaces } from "./values.ts";
 
 /**
  * What a text value that a spreadsheet would read as a formula becomes: `quote` (the default) puts
@@ -406,6 +407,8 @@ function* parseRows(
 ): Generator<Row> {
   const { separator } = format;
   const quote = format.quoting === "none" ? undefined : format.quote;
+  const tooLong = (start: readonly [number, number, number]) =>
+    new TooLargeError("textLength", MAX_TEXT, at(...start));
   let index = 0;
   let line = 1;
   let lineStart = 0;
@@ -433,11 +436,13 @@ function* parseRows(
             lineStart = index + i + 1;
           }
           value += chunk;
+          if (value.length > MAX_TEXT) throw tooLong(opening);
           index = next + 1;
           if (text[index] !== quote) break;
           value += quote;
           index++;
         }
+        value = inOnePiece(value);
         const after = text[index];
         if (after !== undefined && after !== separator && after !== "\r" && after !== "\n") {
           throw new FormatError(
@@ -458,6 +463,7 @@ function* parseRows(
           }
           index++;
         }
+        if (index - start > MAX_TEXT) throw tooLong([start, line, lineStart]);
         value = text.slice(start, index);
       }
       row.cells.push(value);

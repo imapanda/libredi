@@ -200,6 +200,12 @@ export function checkJsonValue(
   const fail = (reason: string) => {
     throw new FormatError(reason, { document, path: path || "the document" });
   };
+  // JSON would write it as an escape, and no reader takes it, ours included.
+  const checkText = (text: string, what = "") => {
+    const unwritable = unwritableProblem(text, "utf-8");
+    if (unwritable !== undefined) fail(`${what}${unwritable}`);
+  };
+  if (typeof value === "string") checkText(value);
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
   if (typeof value === "number") {
     if (!Number.isFinite(value) || Object.is(value, -0)) fail(`${value} cannot be written in JSON`);
@@ -218,6 +224,7 @@ export function checkJsonValue(
     const prototype = Object.getPrototypeOf(object);
     if (prototype !== Object.prototype && prototype !== null) fail("is not a plain object");
     for (const [key, item] of Object.entries(object)) {
+      checkText(key, "has a name that ");
       checkJsonValue(item, path ? `${path}.${key}` : key, document, ancestors);
     }
   }
