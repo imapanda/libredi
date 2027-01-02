@@ -67,10 +67,11 @@ func (p *Pusher) dial(ctx context.Context) (*pushSession, error) {
 	return s, nil
 }
 
-// bind closes the session once the delivery that uses it is out of time.
+// bind closes the session once the delivery that uses it is out of time, and ends the connection that it
+// may be opening for the content of a file.
 func (s *pushSession) bind(ctx context.Context) {
 	s.uses++
-	s.unbind = context.AfterFunc(ctx, func() { _ = s.Session.Close() })
+	s.unbind = context.AfterFunc(ctx, s.close)
 }
 
 // take gives the idle session used last, nil when there is none. The idle sessions are closed under the

@@ -140,6 +140,49 @@ func TestAFolderOverTheLimitOfAListingGoesDown(t *testing.T) {
 	})
 }
 
+// In a folder over the limit that also holds files of other names, a new file may be behind them for
+// ever: no poll of it is clean, so that the alerts speak, and the log says it once.
+func TestAFolderOverTheLimitWithOtherFilesIsNeverClean(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string]string{}
+		for i := range 40 {
+			files[fmt.Sprintf("/out/log-%02d.txt", i)] = "x"
+		}
+		c := &cutLists{fake: newFake(files), most: 30}
+		var delivered []Received
+		p := fakePoller(c.fake, &delivered)
+		p.Dial = func(context.Context) (Session, error) { return c, nil }
+		p.TakeUnstable, p.Pattern = false, "*.edi"
+		told, clean := 0, 0
+		p.Cut = func(int) { told++ }
+		p.Polled = func(ok bool) {
+			if ok {
+				clean++
+			}
+		}
+		for i := range 48 { // every other poll finds a new file, before the others or behind them
+			c.files[fmt.Sprintf("/out/%s-%02d.edi", []string{"a", "z"}[i/2%2], i/2)] = "UNB+UNOA:3+1'"
+			_, _ = p.PollOnce(t.Context())
+			time.Sleep(5 * time.Minute)
+		}
+		if len(delivered) != 12 || told != 1 || clean != 0 {
+			t.Errorf("%d files taken, told %d times, %d clean polls; want the 12 in sight, once, and none", len(delivered), told, clean)
+		}
+		for i := range 20 { // a person sorts the folder out
+			delete(c.files, fmt.Sprintf("/out/log-%02d.txt", i))
+		}
+		for range 5 {
+			if _, err := p.PollOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * time.Minute)
+		}
+		if len(delivered) != 24 || clean == 0 {
+			t.Errorf("once sorted out: %d files of 24 taken, %d clean polls", len(delivered), clean)
+		}
+	})
+}
+
 // cutLists gives the first entries of a folder, in the order of their names.
 type cutLists struct {
 	*fake

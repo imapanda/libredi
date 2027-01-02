@@ -77,8 +77,8 @@ type Poller struct {
 	Quarantine    *quarantine.Policy
 	QuarantineDir string
 	// Polled, when set, is told of each poll that went through its whole listing, clean when every
-	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
-	// server, the intake or the archive no longer answered.
+	// file of it was taken, or is to wait, without an error, and the listing was not cut before others
+	// (Cut). Not of one that stopped on the way: the server, the intake or the archive no longer answered.
 	Polled func(clean bool)
 	// Changing, when set, is told of each file that changed at every listing for an hour or more, so that
 	// it is never taken: once for each, with its name, and how many there are at each listing.
@@ -277,7 +277,10 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held, timeout time.Duration)
 		errs = append(errs, p.failed(ctx, s, key, e, err))
 	}
 	if p.Polled != nil && !cutShort {
-		p.Polled(len(errs) == 0)
+		// All the files read of a cut listing are taken, and others may be behind what stays: each new
+		// listing could be filled with files that are never taken, and hide them for ever.
+		hidden := p.cut && p.next == ""
+		p.Polled(len(errs) == 0 && !hidden)
 	}
 	return received, errors.Join(errs...)
 }
@@ -372,14 +375,13 @@ func (p *Poller) files(ctx context.Context, s Session) (files []Entry, errs []er
 	if p.Changing != nil {
 		p.Changing("", p.changing.Told())
 	}
-	if cut && len(files)+writing == 0 { // and it would never go down
-		p.cut = false
-		return nil, nil, errors.Join(append(errs, fmt.Errorf("list %s: %w, and none of the first %d is a file to take", p.Dir, err, len(entries)))...)
-	}
 	if cut && !p.cut && p.Cut != nil {
 		p.Cut(len(entries))
 	}
 	p.cut = cut
+	if cut && len(files)+writing == 0 { // and it would never go down
+		return nil, nil, errors.Join(append(errs, fmt.Errorf("list %s: %w, and none of the first %d is a file to take", p.Dir, err, len(entries)))...)
+	}
 	return files, errs, nil
 }
 

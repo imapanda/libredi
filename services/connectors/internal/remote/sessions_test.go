@@ -238,6 +238,32 @@ func TestADeliveryOutOfTimeClosesTheSharedSession(t *testing.T) {
 	})
 }
 
+// Nor does it wait for a connection that the session is opening, as the one for the data of an FTP server
+// whose passive ports are filtered: that connection has the context of the session.
+func TestADeliveryOutOfTimeEndsTheConnectionsOfItsSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, server, ref := sessionsPusher(t)
+		p.Dial = func(life context.Context) (Session, error) {
+			server.onStat = func(*fake, string) {
+				select {
+				case <-life.Done():
+				case <-time.After(time.Hour):
+				}
+			}
+			return server.dial(life)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		start := time.Now()
+		if _, err := p.Push(ctx, "po.edi", ref); err == nil {
+			t.Error("delivered through a connection that never opened")
+		}
+		if took := time.Since(start); took != time.Minute {
+			t.Errorf("a delivery of a minute ended after %v", took)
+		}
+	})
+}
+
 // The same with real servers, whose data connections open after the delivery that logged in has ended.
 func TestDeliveriesShareASessionOfARealServer(t *testing.T) {
 	sftpConfig, _ := startSFTP(t)

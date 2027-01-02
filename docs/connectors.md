@@ -107,9 +107,10 @@ memory:
 - 1 MiB for the reply to a command or a greeting;
 - 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. Of a
   longer one, the first files are taken, and the others as the folder goes down, a minute later for
-  each listing; the log says so once. When none of its first files is one to take, because they have
-  other names than the `pattern` or were set aside, the poll fails, and the folder needs sorting out
-  at its source.
+  each listing; the log says so once. Files that are never taken, because they have other names than
+  the `pattern` or were set aside, stay in front: new files may be behind them for ever. No poll of
+  such a folder counts as clean (alert `LibrediEndpointFilesFailing` after 3 hours), it fails when
+  none of the first files is one to take, and the folder needs sorting out at its source.
 
 The logs, and the connection test for any folder over the limit, say `ANSWER_TOO_LONG`. A mail
 whose parts are nested more than 20 deep goes to the error mailbox without being read
@@ -757,7 +758,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
-| `libredi_connector_files_changing` | gauge | `endpoint`, `environment`: files that changed at every poll for an hour or more, so that they are not taken. Each replica counts from its own polls: read the `max` of them |
+| `libredi_connector_files_changing` | gauge | `endpoint`, `environment`: files that changed at every poll for an hour or more, and ten polls, so that they are not taken. Each replica counts from its own polls: read the `max` of them |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |

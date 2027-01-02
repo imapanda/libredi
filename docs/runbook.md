@@ -133,12 +133,15 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: an endpoint answers, but at least one file has failed at every poll for three hours
   (eight intervals, when it is polled less often). The other files come in; those that fail stay at
-  their source.
+  their source. Or its folder holds more files than one listing may, and some are never taken, so
+  that new ones may be hidden behind them ([limits](connectors.md#in-compose)).
 - **Confirm**: `docker compose logs --since 4h connectors | grep '"endpoint":"<name>"'`: `poll
-  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file.
+  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file. For such a folder,
+  one line when it started: `the folder of an endpoint holds more than one listing may`.
 - **Do**: a mail the api does not take (a wrong `partner` or environment of the endpoint); a file
   delivered that cannot be removed or moved at its source (the partner's server does not let us:
-  ask for the right, or set `moveTo`).
+  ask for the right, or set `moveTo`); a folder with too many files that are not for us: move them
+  elsewhere at the source.
 - **Resolved when**: a poll ends without an error.
 
 ### LibrediSftpGatewayFailing
