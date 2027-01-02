@@ -573,7 +573,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 // bounded sets; who sent the mail and its id only go to the debug log.
 func (s *Service) mailRefused(at endpointMetrics, r email.Refusal) {
 	endpoint, reason := at.name, cmp.Or(r.Reason, notAllowed)
-	at.inc(func(m *serviceMetrics) *obs.Metric { return m.refused }, r.Code, reason)
+	at.inc(func(m *serviceMetrics) *obs.Metric { return m.refused }, reason)
 	s.log.Warn("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason)
 	s.log.Debug("mail refused", "endpoint", endpoint, "errorCode", r.Code, "reason", reason,
 		"from", r.From, "mailMessageId", r.MessageID)

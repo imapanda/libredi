@@ -440,9 +440,9 @@ bytes of UTF-8: the temporary names a file is written under add up to 36 bytes t
 255 of most file systems. The media type, when there is one, is `type/subtype` with parameters,
 of at most 255 characters; a mail attachment keeps its parameters (`charset`). The schema says
 it, the connectors check it again (the schema counts characters, not bytes), and the worker
-checks the jobs it sends against the same schema. A flow whose file names break it fails at the
-worker, before anything is sent: the message is `failed`, with a reason that says which rule the
-name breaks, never the name, and none of the files of an ERP set goes out. Files that an ERP
+checks the jobs it sends against the same schema. The worker runs no flow whose file names break it:
+its messages are `failed` with `FLOW_NOT_CONFIGURED` before they are accepted, with the one rule the
+name breaks, never the name. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
 Retries do not duplicate: the SFTP and FTP pushes and the drop
@@ -743,7 +743,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
-| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`; alert `LibrediMailsRefused` on the second), `reason` ([files in](#files-in)) |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |

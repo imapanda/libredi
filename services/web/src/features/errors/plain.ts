@@ -39,6 +39,9 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
+    MESSAGE_NOT_READ: "The message has what its directory gives no place to",
+    CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
+    CONTRL_MIXED: "The file mixes acknowledgements (CONTRL) and other messages",
     // The connectors' codes of a failed delivery (services/connectors, classify).
     HOST_KEY_MISMATCH: "Not delivered: the server's host key changed",
     TLS_UNTRUSTED: "Not delivered: the server's certificate is not trusted",
@@ -86,7 +89,9 @@ export function isFileProblem(code: string): boolean {
     isIssue(code) ||
     code === "INVALID" ||
     code === "TOO_MANY_MESSAGES" ||
-    code === "TOO_MANY_SENDERS"
+    code === "TOO_MANY_SENDERS" ||
+    code === "CONTRL_MIXED" ||
+    code === "CONTRL_NOT_UNDERSTOOD"
   );
 }
 
