@@ -28,7 +28,10 @@ export interface ClientOptions {
   readonly baseUrl: string;
   /** API token sent as a bearer token; a function is read again before each call. */
   readonly token?: string | (() => string | undefined);
-  /** Defaults to the global fetch. Tests and server-side callers pass their own. */
+  /**
+   * Defaults to the global fetch. Tests and server-side callers pass their own. An error it throws
+   * with `notSent: true` is a call that never left, which says nothing of the api.
+   */
   readonly fetch?: typeof fetch;
   /**
    * Longest time a call takes, 10 s by default: its answer is read by then, whatever the times it
@@ -281,6 +284,12 @@ export function createTransport(options: ClientOptions): Transport {
         throw unanswered(error, "refused", 0);
       }
 
+      const whyNot = (error: unknown): NoAnswer => {
+        if (call.signal?.aborted === true) return "cancelled";
+        if ((error as { notSent?: unknown } | null)?.notSent === true) return "refused";
+        return timeout.aborted ? "timeout" : "network";
+      };
+
       /** Makes the call once. */
       const once = async (attempts: number): Promise<Result> => {
         let response: Response;
@@ -289,9 +298,7 @@ export function createTransport(options: ClientOptions): Transport {
           response = await fetchImpl(url, request);
           bytes = new Uint8Array(await response.arrayBuffer());
         } catch (error) {
-          const why =
-            call.signal?.aborted === true ? "cancelled" : timeout.aborted ? "timeout" : "network";
-          throw unanswered(error, why, attempts);
+          throw unanswered(error, whyNot(error), attempts);
         }
         return resultOf<Result>(route, where, response, bytes, {
           requestId: call.requestId,

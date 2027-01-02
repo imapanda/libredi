@@ -229,6 +229,18 @@ describe("a call that is not answered", () => {
     expect(calls[1]?.signal).toBe(calls[0]?.signal);
   });
 
+  it("is not held against the api when it never left", async () => {
+    const waited = Object.assign(new Error("too many calls wait"), { notSent: true });
+    const { api, calls } = against([waited as Error]);
+    const failure = await failureOf(api.receiveMessage(file));
+    expect(failure).toMatchObject({ status: 0, noAnswer: "refused" });
+    expect([judgeApi(failure), nothingWasDone(failure), calls.length]).toEqual([
+      "unknown",
+      true,
+      1,
+    ]);
+  });
+
   it("says that its caller stopped it", async () => {
     vi.useRealTimers();
     const { api } = against(["hangs"]);

@@ -126,7 +126,9 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose logs --since 15m <service> | grep '"statusCode":5'`; each line has
   its request id.
 - **Do**: PostgreSQL slow or down (the api's `/readyz`), a full disk, a bug (the same route every
-  time: report it with the request id).
+  time: report it with the request id). No such line, and `libredi_http_requests_refused_total`
+  grows: the replica is full, and refuses what it cannot take
+  ([when more comes than a replica can handle](operations.md#when-more-comes-than-a-replica-can-handle)).
 - **Resolved when**: errors fall under 5 %.
 
 ### LibrediApiTokenExpiring
@@ -423,6 +425,17 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Means**: one message has been `delivered` for `acknowledgementWithinMinutes` without a CONTRL.
 - **Do**: as [LibrediAcknowledgementsOverdue](#librediacknowledgementsoverdue).
 - **Resolved when**: the CONTRL arrives.
+
+### In-app acknowledgement-not-delivered
+
+- **Means**: a partner's interchange was read and answered, and the connectors gave up delivering the
+  answer (its CONTRL) to the partner. The message itself goes on: only the partner does not know.
+- **Do**: read the error in the console's list of alerts, and fix the endpoint the flow sends its
+  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery
+  again from the dead-letter queue `connectors_deliver_dlq`
+  ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
+  Replaying the message does not send it again: a replay answers the partner nothing.
+- **Resolved when**: the CONTRL is delivered.
 
 ### In-app certificate-expiring
 

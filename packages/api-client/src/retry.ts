@@ -23,8 +23,8 @@ export const NO_RETRY: RetryPolicy = { ...DEFAULT_RETRY, attempts: 1 };
 
 /**
  * Why a call got no answer: the connection failed (`network`), the time limit passed (`timeout`), its
- * caller stopped it (`cancelled`), or it was not made (`refused`): the circuit breaker is open, or a
- * header of the call is not valid.
+ * caller stopped it (`cancelled`), or it was not made (`refused`): the circuit breaker is open, its
+ * service has too many under way, or a header of the call is not valid.
  */
 export type NoAnswer = "network" | "timeout" | "cancelled" | "refused";
 

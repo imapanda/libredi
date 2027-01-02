@@ -6,7 +6,12 @@ import { describe, expect, it } from "vitest";
 import { alertEmail } from "./email.ts";
 import { alertEvent, endpointLink, messageLink, testAlertEvent } from "./event.ts";
 import { endpoints, message, messages, NOW, settings } from "./fixtures.ts";
-import { type EndpointIncidentKind, endpointIncident, findIncidents } from "./incidents.ts";
+import {
+  type EndpointIncidentKind,
+  endpointIncident,
+  findIncidents,
+  undeliveredAcknowledgements,
+} from "./incidents.ts";
 
 const schema = JSON.parse(
   readFileSync(
@@ -63,6 +68,27 @@ describe("the alert event", () => {
     expect(event.link).toBe(
       "https://libredi.example.com/messages/0193a5f0-7c2e-7a41-9d52-4a3f0d9d7a11",
     );
+  });
+
+  it("says that an acknowledgement did not reach the partner, with the code of the failure only", () => {
+    const [incident] = undeliveredAcknowledgements(
+      [
+        message({
+          state: "duplicate",
+          error: { code: "REFUSED", message: "The server 203.0.113.7 refused the password." },
+        }),
+      ],
+      settings,
+    );
+    const event = alertEvent(incident as NonNullable<typeof incident>, settings);
+    expect(validate(event), JSON.stringify(validate.errors)).toBe(true);
+    expect(event.summary).toBe(
+      "Production: message ORD000042 with Example Retail: its acknowledgement (CONTRL) did not reach the partner (REFUSED).",
+    );
+    const email = alertEmail(event, ["edi-team@example.com"]);
+    expect(email.text).toMatch(/State: +duplicate; its acknowledgement failed at /);
+    expect(email.text).toContain("#in-app-acknowledgement-not-delivered");
+    expect(JSON.stringify(event) + email.text).not.toContain("203.0.113.7");
   });
 
   it("never quotes the text of an error, which can hold values of the file (#400)", () => {
