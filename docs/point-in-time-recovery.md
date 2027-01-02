@@ -174,18 +174,23 @@ that a recovery works. Once a month, where the private key is (with a clone of L
 `verify-backup.sh`), fetch the repository from the bucket and recover it for nothing:
 
 ```bash
-mkdir -m 2770 /tmp/rehearsal
-scripts/pitr-copy.sh --fetch /tmp/rehearsal --bucket ~/pitr-bucket.env
-LIBREDI_PITR_PATH=/tmp/rehearsal scripts/pitr-restore.sh --rehearse \
+mkdir -m 2770 ~/rehearsal
+scripts/pitr-copy.sh --fetch ~/rehearsal --bucket ~/pitr-bucket.env
+LIBREDI_PITR_PATH=~/rehearsal scripts/pitr-restore.sh --rehearse \
   --signer ~/backup-signing.key.pub --identity ~/libredi-backup.key --metrics /var/lib/node_exporter/textfile
-rm -r /tmp/rehearsal
+rm -r ~/rehearsal
 ```
 
 It does what a recovery does, in a container of its own with no network: the signatures, the base
 backup, the whole log since, then every row read once. It says the time of the last transaction, the
 number of messages and how long it took, and throws it all away. It touches nothing of a stack and
-needs none. On the server itself, with the key in `/dev/shm`, it works without the fetch. It fails when
-the log ends more than a day ago.
+needs none: without the image of the stack, it builds it. On the server itself, with the key in
+`/dev/shm`, it works without the fetch, and refuses to begin when that would leave the disk less than
+2 GB and 5 % free. It fails when the log ends more than a day ago.
+
+`--metrics` writes for the `node_exporter` of the machine where it runs, which Prometheus must scrape
+too, as for [`verify-backup.sh`](backup.md#verify). Otherwise, copy the file to the server's folder, or
+silence `LibrediPitrNotRehearsed` and keep the date yourself.
 
 ### When the repository is full or gone
 

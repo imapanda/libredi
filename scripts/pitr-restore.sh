@@ -108,6 +108,8 @@ if [ -n "$rehearse" ]; then
   # Options of a recovery that changes something: a rehearsal that took them would be one.
   [ -z "$yes$sign_key$forget$keep_numbering$advance$no_advance$archive$only_archive" ] ||
     fail "--rehearse changes nothing: it takes --to, --identity, --signer or --unsigned, --system, --timeline and --metrics"
+  # A past time says nothing of a log that stopped since.
+  [ -z "$to" ] || [ -z "$metrics" ] || fail "--metrics goes with a rehearsal to the end of the log, without --to"
   [ -n "$to" ] || latest=1
   forget=${to:+1}
   no_advance=1
@@ -349,6 +351,9 @@ start=$(field start_wal "$base")
 # The log from there on, file by file, in that history; and the histories themselves. A hole ends a
 # recovery there: PostgreSQL says so when it is asked for a time past it, but asked for the end of the
 # log, it would stop at the hole as if it were the end.
+# The lists that are there now, before the files: signed while the files are listed, one would name a
+# file that is not among them.
+(cd "$repository/lists" 2>/dev/null && find . -maxdepth 1 -type f -name '[0-9]*Z.sums' | sed 's|^\./||' | sort) >"$work/all" || true
 hole=""
 status=0
 histories chain "$system" "$timeline" "$start" >"$work/chain" || status=$?
@@ -400,8 +405,9 @@ if [ -n "$signer" ]; then
   # kept for ever (all of them for the files of the archive, which are older), each with its signature.
   # One that is not signed by the key is as if it were not there: what it names is missing below.
   : >"$work/lists"
-  (cd "$repository/lists" 2>/dev/null && find . -maxdepth 1 -type f -name '[0-9]*Z.sums' | sed 's|^\./||' | sort) >"$work/all" || true
-  (cd "$repository/lists" 2>/dev/null && find . -maxdepth 1 -type f -name '[0-9]*Z.sums' -exec grep -l '\.history' {} + | sed 's|^\./||') >"$work/histories" || true
+  while read -r name; do
+    if grep -q '\.history' "$repository/lists/$name"; then echo "$name"; fi
+  done <"$work/all" >"$work/histories"
   awk -v from="$base" -v all="$archive" 'reading == "histories" { history[$0]; next }
     all != "" || substr($0, 1, 16) "" >= from "" || $0 in history' reading=histories "$work/histories" reading=all "$work/all" >"$work/verify"
   while read -r name; do
@@ -418,12 +424,14 @@ if [ -n "$signer" ]; then
     $0 in hash { print hash[$0]; next }
     { print $0 >missing }' missing="$work/missing" reading=lists "$work/lists" reading=asked "$work/asked" >"$work/sums"
   if [ -n "$rehearse" ] && [ -s "$work/missing" ]; then
-    # On the server itself, the files of the last minutes may wait for their list: the recovery ends
-    # before them. An older one that no list names is a fault.
-    while read -r file; do
-      [ "$(stat -c %Y "$repository/$file" 2>/dev/null || echo 0)" -gt "$(($(date +%s) - 600))" ] || echo "$file"
-    done <"$work/missing" >"$work/old"
-    mv "$work/old" "$work/missing"
+    # The last files of the log may wait for their list, on the server or when they were copied before
+    # it: the recovery ends at the last that is signed, and says when. Any other is a fault.
+    end=$(sed -n 's/^[0-9a-f]*  .*\/wal\/\([0-9A-F]*\)\.zst\.age$/\1/p' "$work/sums" | sort | tail -n 1)
+    [ -n "$end" ] || fail "no file of the log is in a list signed by the signer's key: a recovery would refuse it. Does scripts/pitr-copy.sh run every minute, with that key?"
+    awk -v end="$end" '{ name = $0; sub(/.*\//, "", name) }
+      /\/wal\/[0-9A-F]+\./ && substr(name, 1, 24) "" > end "" { next }
+      { print }' "$work/missing" >"$work/fault"
+    mv "$work/fault" "$work/missing"
   fi
   if [ -s "$work/missing" ]; then
     fail "$(wc -l <"$work/missing" | tr -d ' ') files of the repository are in no list signed by the signer's key, $(head -n 1 "$work/missing") first: sign them on the machine that wrote them (--sign-key), or --unsigned"
@@ -500,11 +508,14 @@ rm -rf "$PGDATA".pitr-*
 mkdir -p "$(dirname "$new")"
 # Unpacks the base backup into a folder, and puts there what the data in use still has of its log.
 unpack() {
-  local folder=$1 free hashing path name saved=0
+  local folder=$1 size free need hashing path name saved=0
   mkdir -m 700 "$folder"
-  free=$(df -Pk "$folder" | awk 'NR == 2 { print $4 }')
-  ((free > copies * (bytes / 1024 + 262144))) ||
-    fail "the volume of the database has $((free / 1024)) MiB free, and the recovery needs $((copies * (bytes / 1048576 + 256))) MiB beside what it holds"
+  read -r size free < <(df -Pk "$folder" | awk 'NR == 2 { print $2, $4 }')
+  need=$((copies * (bytes / 1024 + 262144)))
+  # A rehearsal may share the disk of a PostgreSQL that runs, which stops when it is full.
+  [[ -z $rehearse ]] || need=$((need + 2097152 + size / 20))
+  ((free > need)) ||
+    fail "the volume of the database has $((free / 1024)) MiB free, and the recovery needs $((need / 1024)) MiB beside what it holds"
   copies=1
   say "unpacking the base backup..."
   # Hashed as it is read: what is unpacked is what was checked, or it is thrown away.
@@ -619,7 +630,7 @@ if [[ -n $rehearse ]]; then
   if [[ $(sql --command="SELECT to_regclass('api.messages') IS NOT NULL") == t ]]; then
     messages=$(sql --command="SELECT count(*) FROM api.messages")
   fi
-  echo "$([[ -z $end ]] || date -u -d "$end" +%s) $messages"
+  echo "$([[ -z $end ]] && echo - || date -u -d "$end" +%s) $messages"
   exit 0
 fi
 
@@ -752,10 +763,10 @@ if [ -n "$rehearse" ]; then
   read -r end messages <"$work/rehearsed" || fail "the rehearsal says nothing of what it recovered"
   case "$end" in *[!0-9]* | '') end=$(field ended "$base") ;; esac
   behind=$(($(date +%s) - end))
-  echo "Rehearsed: the database $system, from the base backup $base and $segments files of the log, in $took s. Its last transaction is of $(date -u -d "@$end" '+%Y-%m-%d %H:%M:%S') UTC, and it holds $messages messages. It is thrown away."
   # The check writes a transaction every minute: a day without one is a log that no longer comes.
   [ -n "$target" ] || [ "$behind" -lt 86400 ] ||
-    fail "the log ends $((behind / 3600)) hours ago: is the repository still written to, and copied here? (scripts/pitr-check.sh, on the server)"
+    fail "THE REHEARSAL FAILED: the log ends $((behind / 3600)) hours ago. Is the repository still written to, signed, and copied here? (scripts/pitr-check.sh, on the server)"
+  echo "Rehearsed: the database $system, from the base backup $base and $segments files of the log, in $took s. Its last transaction is of $(date -u -d "@$end" '+%Y-%m-%d %H:%M:%S') UTC, and it holds $messages messages. It is thrown away."
   if [ -n "$metrics" ]; then
     temporary=$(mktemp "$metrics/.libredi_pitr_rehearsal.prom.XXXXXX")
     cat >"$temporary" <<METRICS
