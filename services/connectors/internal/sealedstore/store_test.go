@@ -94,7 +94,7 @@ func testDatabaseWith(t *testing.T, between func(admin *pgx.Conn)) (admin *pgx.C
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 
 	var stub strings.Builder
-	for _, role := range []string{"libredi_owner", "libredi_api", "libredi_connectors"} {
+	for _, role := range []string{"libredi_owner", "libredi_api", "libredi_connectors", "libredi_worker"} {
 		stub.WriteString(`DO $$ BEGIN CREATE ROLE ` + role + ` NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;`)
 	}
 	stub.WriteString(`
@@ -106,6 +106,10 @@ func testDatabaseWith(t *testing.T, between func(admin *pgx.Conn)) (admin *pgx.C
 		CREATE TABLE api.environments (id smallint PRIMARY KEY, key text NOT NULL UNIQUE);
 		CREATE TABLE api.endpoints (id bigint PRIMARY KEY, environment_id smallint NOT NULL REFERENCES api.environments,
 			partner_id bigint, name text, kind text, settings jsonb, enabled boolean, updated_at timestamptz);
+		-- What the migration of the AS2 certificates reads or changes.
+		CREATE TABLE api.partners (id bigint PRIMARY KEY, active boolean NOT NULL DEFAULT true, updated_at timestamptz DEFAULT now());
+		CREATE TABLE api.outputs (id bigint PRIMARY KEY, message_id uuid, version int);
+		CREATE TABLE api.output_files (output_id bigint, sha256 bytea);
 		RESET ROLE;
 		INSERT INTO api.environments VALUES (1, 'test'), (2, 'production');
 		INSERT INTO api.endpoints VALUES (12, 1), (13, 1), (14, 2);`)
@@ -113,7 +117,7 @@ func testDatabaseWith(t *testing.T, between func(admin *pgx.Conn)) (admin *pgx.C
 		t.Fatal(err)
 	}
 	// Found by their names, whatever their numbers, and run in order.
-	for _, name := range []string{"endpoint_secrets", "sealed_to_public_keys"} {
+	for _, name := range []string{"endpoint_secrets", "sealed_to_public_keys", "as2"} {
 		files, err := filepath.Glob("../../../../packages/db/migrations/*_" + name + ".sql")
 		if err != nil || len(files) != 1 {
 			t.Fatalf("the %s migration: %v, %v", name, files, err)
