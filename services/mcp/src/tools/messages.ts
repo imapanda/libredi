@@ -133,7 +133,7 @@ export function registerMessageTools(tools: Toolbox): void {
     name: "get_message",
     title: "Read a message",
     description:
-      "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; the messages that replay it; and how many moves, documents and output files get_message_history has of it. Start here when a message failed; it does not say where in the file: get_message_history gives the problems with their place, and read_message_file the file.",
+      "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; the messages that replay it; `acknowledgements` (CONTRL), for a message sent to a partner whether one was asked for, since when it is awaited and the partner's last answer, for a message received our last answer and whether the partner got it; and how many moves, documents, output files and acknowledgements get_message_history has of it. Start here when a message failed; it does not say where in the file: get_message_history gives the problems with their place, and read_message_file the file.",
     input: {
       id: itemId("The message id (a UUID), from list_messages or list_incidents.", MESSAGE_EXAMPLE),
     },
@@ -169,10 +169,16 @@ export function registerMessageTools(tools: Toolbox): void {
           processedWith: history.processedWith,
           replayedWith: history.replayedWith,
           replays: history.replays,
+          acknowledgements: {
+            requested: history.acknowledgements.requested,
+            awaitedSince: history.acknowledgements.awaitedSince,
+            last: history.acknowledgements.items.at(-1) ?? null,
+          },
           history: {
             moves: history.transitions.length,
             documents: history.documents.length,
             files: history.outputs.reduce((count, output) => count + output.files.length, 0),
+            acknowledgements: history.acknowledgements.count,
           },
         },
       });
@@ -183,11 +189,11 @@ export function registerMessageTools(tools: Toolbox): void {
     name: "get_message_history",
     title: "Read what happened to a message",
     description:
-      "Gives one part of the history of a message, a page at a time: `problems`, why it failed and the first problems of its file, each with its code, the segment and element, what was expected and found, and the byte offset in the file; `moves`, every move between states with the component, the flow and the mapping versions; `documents`, the documents of the file with the SHA-256 of their EDIFACT tree and of their canonical form; `files`, the output files with their SHA-256 and when they were delivered. Use it after get_message. It gives no content: read_message_file does, by the SHA-256.",
+      "Gives one part of the history of a message, a page at a time: `problems`, why it failed and the first problems of its file, each with its code, the segment and element, what was expected and found, and the byte offset in the file; `moves`, every move between states with the component, the flow and the mapping versions; `documents`, the documents of the file with the SHA-256 of their EDIFACT tree and of their canonical form; `files`, the output files with their SHA-256 and when they were delivered; `acknowledgements`, each CONTRL we sent for it, with what became of its delivery, or that the partner sent for it, with its SHA-256. Use it after get_message. It gives no content: read_message_file does, by the SHA-256.",
     input: {
       id: itemId("The message id (a UUID).", MESSAGE_EXAMPLE),
       part: z
-        .enum(["problems", "moves", "documents", "files"])
+        .enum(["problems", "moves", "documents", "files", "acknowledgements"])
         .default("problems")
         .describe("Which part of the history, `problems` by default."),
       ...pageInput,
@@ -218,6 +224,13 @@ export function registerMessageTools(tools: Toolbox): void {
         const page = pageOf(history.documents, input, say`documents`);
         return result(say`${page.said}`, { items: page.items });
       }
+      if (input.part === "acknowledgements") {
+        const { count, items } = history.acknowledgements;
+        const page = pageOf(items, input, say`acknowledgements, oldest first`);
+        const cut =
+          count > items.length ? say` The message has ${count}: these are the last.` : NOTHING;
+        return result(say`${page.said}${cut}`, { items: page.items });
+      }
       const files = history.outputs.flatMap((output) =>
         output.files.map((file) => ({
           ...file,
@@ -233,14 +246,16 @@ export function registerMessageTools(tools: Toolbox): void {
   tools.read({
     name: "read_message_file",
     title: "Read the file of a message",
-    description: `Gives a file of a message, ${TEXT_PART} characters at a time from \`start\`: the file as it was received or, with the \`sha256\` that get_message_history gives, a document in its EDIFACT or canonical form (JSON) or an output file. As text in UTF-8 or ISO-8859-1, else in base64, whose parts are joined before they are decoded. Files over 4 MiB are not read here: a person downloads them in the console. Use it when the problems get_message_history gives are not enough, or to take an input for run_mapping. It is the partner's business data: read only what you need.`,
+    description: `Gives a file of a message, ${TEXT_PART} characters at a time from \`start\`: the file as it was received or, with the \`sha256\` that get_message_history gives, a document in its EDIFACT or canonical form (JSON), an output file or an acknowledgement (CONTRL). As text in UTF-8 or ISO-8859-1, else in base64, whose parts are joined before they are decoded. Files over 4 MiB are not read here: a person downloads them in the console. Use it when the problems get_message_history gives are not enough, or to take an input for run_mapping. It is the partner's business data: read only what you need.`,
     input: {
       id: itemId("The message id (a UUID).", MESSAGE_EXAMPLE),
       sha256: z
         .string()
         .regex(SHA256)
         .optional()
-        .describe("A document or an output file of the message; the file received by default.")
+        .describe(
+          "A document, an output file or an acknowledgement of the message; the file received by default.",
+        )
         .meta({ examples: ["ab".repeat(32)] }),
       start: startInput,
     },
@@ -254,12 +269,13 @@ export function registerMessageTools(tools: Toolbox): void {
         const known = [
           ...history.documents.flatMap((document) => [document.edifact, document.canonical]),
           ...history.outputs.flatMap((output) => output.files),
+          ...history.acknowledgements.items.map((acknowledgement) => acknowledgement.file),
         ].find((file) => file?.sha256 === input.sha256);
         if (known === undefined || known === null) {
           return refusal(
             "NOT_FOUND",
-            say`The message has no document or output file with this SHA-256.`,
-            say`get_message_history lists them (parts documents and files).`,
+            say`The message has no document, output file or acknowledgement with this SHA-256.`,
+            say`get_message_history lists them (parts documents, files and acknowledgements).`,
           );
         }
         size = known.size;
