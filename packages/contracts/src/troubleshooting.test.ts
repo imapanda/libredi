@@ -23,6 +23,8 @@ const codes = (text: string, pattern: RegExp) =>
   [...new Set([...text.matchAll(pattern)].map(([, code = ""]) => code))].sort();
 
 const connectors = "services/connectors/internal";
+/** What a server answers past what the connectors read, while they poll it or test it. */
+const tooLong = codes(sources(`${connectors}/replies`), /^const Code = "([A-Z_]+)"/gm);
 const FAMILIES: Record<string, { section: string; raised: string[] }> = {
   messages: {
     section: "A message that failed",
@@ -49,11 +51,15 @@ const FAMILIES: Record<string, { section: string; raised: string[] }> = {
       ),
       // What the api answers the connectors, by its code in their log.
       ...codes(sources(`${connectors}/intake`), /\breturn "([A-Z_]+)"/g),
+      ...tooLong,
     ],
   },
   "connection tests": {
     section: "The connection test of an endpoint",
-    raised: codes(read(`${connectors}/conntest/conntest.go`), /^\t"([A-Z_]+)": +"/gm),
+    raised: [
+      ...codes(read(`${connectors}/conntest/conntest.go`), /^\t"([A-Z_]+)": +"/gm),
+      ...tooLong,
+    ],
   },
 };
 
