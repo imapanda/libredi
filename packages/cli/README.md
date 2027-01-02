@@ -298,10 +298,6 @@ and, outbound, the envelope it names. The direction is that of the flow.
 - The output goes to standard output, or to `--output`: a file, or, for a format of several files,
   a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
   Windows-1252 stays Windows-1252.
-- An ERP that takes the files of a folder never finds half of one there: `--output` writes each file
-  whole under a hidden name (`.libredi-….tmp`), and the files take their names once all of them are
-  ready. Only what a new file would not replace well is written in its place: a device, a pipe, a
-  link, a file of another owner. A file cut by a full disk, on standard output, gives the status 4.
 
 ```bash
 # An order from a distributor to the CSV of the ERP.
@@ -319,6 +315,11 @@ libredi convert despatch.csv --flow examples/flows/csv-to-desadv/flow.yaml \
 | 2 | The command line is wrong: no input, no `--flow` or `--registry`, an outbound flow without `--reference`, the wrong number of files, several output files and no `--output` |
 | 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid, or the mappings and the format of the flow do not fit (checked when the flow is loaded: see [`contracts/flow`](../../contracts/flow/README.md#the-chain)) |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
+
+An ERP that takes the files of a folder never finds half of one there: `--output` writes each file
+whole under a hidden name (`.libredi-….tmp`), and the files take their names once all of them are
+ready. Only what a new file would not replace well is written in its place: a device, a pipe, a
+link, a file of another owner. A file cut by a full disk, on standard output, gives the status 4.
 
 The interchange reference is given each time: allocating it without gaps, per partner and
 environment, is the numbering of M3.
