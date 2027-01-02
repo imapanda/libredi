@@ -220,6 +220,7 @@ function criteriaOf(value: unknown, folder: string): Criteria {
     throw new PilotError(`${where}.partners is a list of at least one partner`);
   }
   const names: string[] = [];
+  const copies: (string | undefined)[] = [];
   return {
     start,
     busiestWeekday,
@@ -239,6 +240,14 @@ function criteriaOf(value: unknown, folder: string): Criteria {
           `${at} has inbound (the folder that the copies of its files come into) or sendsNothing (why there is none), one of them`,
         );
       }
+      const copiesIn =
+        inbound === undefined ? undefined : resolve(folder, text(inbound, `${at}.inbound`));
+      // A line that was copied and not changed: the folder of the other partner would be forgotten.
+      const same = copiesIn === undefined ? -1 : copies.indexOf(copiesIn);
+      if (same >= 0) {
+        throw new PilotError(`${at}.inbound is the folder of ${where}.partners[${same}]`);
+      }
+      copies.push(copiesIn);
       return {
         name,
         exchanges: types(partner["exchanges"], `${at}.exchanges`),
@@ -247,7 +256,7 @@ function criteriaOf(value: unknown, folder: string): Criteria {
           : { noAcknowledgements: text(without, `${at}.noAcknowledgements`) }),
         ...(inbound === undefined
           ? { sendsNothing: text(sendsNothing, `${at}.sendsNothing`) }
-          : { inbound: resolve(folder, text(inbound, `${at}.inbound`)) }),
+          : { inbound: copiesIn as string }),
       };
     }),
     ...(value["alone"] === undefined ? {} : { alone: text(value["alone"], `${where}.alone`) }),

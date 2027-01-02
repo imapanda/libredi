@@ -107,6 +107,8 @@ function complete(): { -readonly [K in keyof Recorded]: Recorded[K] } & { days: 
     unseen: [],
     aside: [],
     repeated: [],
+    before: [],
+    after: [],
     elsewhere: new Set(),
     today: "2030-11-05",
   };
@@ -321,6 +323,61 @@ describe("the exit criteria of the pilot", () => {
         };
       },
       "2030-10-08, orders: nothing to compare, and nobody said why",
+    ],
+    [
+      "a folder of a day to come, as of another year",
+      4,
+      (r) => {
+        r.unseen = [{ flow: "orders", side: "theirs", date: "2031-10-09", names: ["1.csv"] }];
+      },
+      "2031-10-09, orders, theirs: 1 file of a day to come (1.csv)",
+    ],
+    [
+      "days compared before a rule was turned off",
+      5,
+      (r) => {
+        const off = { rule: "batching off", reason: "one invoice each", option: "" };
+        r.pilot = {
+          ...pilot,
+          flows: pilot.flows.map((one) =>
+            one.name === "invoices" ? { ...one, rules: [off] } : one,
+          ),
+        };
+        r.days = r.days.map((one) =>
+          one.summary === undefined || one.date === "2030-10-08"
+            ? one
+            : withFlow("invoices", { rules: [off] })(one),
+        );
+      },
+      "1 day compared with a rule that the pilot file turned off since: to compare again (2030-10-08)",
+    ],
+    [
+      "clean days that are not those of now",
+      5,
+      (r) => {
+        for (let i = 0; i < 9; i++) {
+          const date = addDays("2030-11-04", -i);
+          if (date === "2030-10-31" || !isWorkingDay(date)) continue;
+          change(r, date, ({ date }) => ({ date, differences: [], summary: quietDay(date) }));
+        }
+        // The month end keeps its files, and two more weeks have none.
+        for (let i = 1; i <= 10; i++) {
+          const date = addDays("2030-11-04", i);
+          r.days.push({ date, differences: [], summary: quietDay(date) });
+        }
+        r.today = "2030-11-15";
+      },
+      "no file in the last 14 days: the clean days are not those of now",
+    ],
+    [
+      "later days that differ, left out by the day that was chosen",
+      5,
+      (r) => {
+        const date = "2030-11-05";
+        r.after = [{ date, differences: [], summary: { ...quietDay(date), result: "different" } }];
+        r.until = "2030-11-04";
+      },
+      "1 later day compared, and not clean (2030-11-05)",
     ],
     [
       "an interchange with the reference of another day",
@@ -581,6 +638,31 @@ describe("the exit criteria of the pilot", () => {
         "1 later day with files, not compared (2030-11-05)",
       ]),
     );
+  });
+
+  it("say what was empty and why, what is before the first day, and the weekends nobody compared", () => {
+    const recorded = complete();
+    change(recorded, "2030-10-08", (one) => {
+      const { flows } = one.summary as DaySummary;
+      const empty = flow("orders", "ORDERS", 0);
+      const now = flows.map((of) => (of.name === "orders" ? empty : of));
+      return { ...one, summary: { ...(one.summary as DaySummary), flows: now } };
+    });
+    recorded.before = ["2029-10-09", "2029-10-09"].map((date) => ({
+      ...{ flow: "orders", date },
+      side: "ours" as const,
+    }));
+    const report = evaluate(recorded);
+    expect(report.met).toBe(true);
+    const facts = report.criteria.flatMap(({ facts }) => facts.map(({ text }) => text));
+    expect(facts).toEqual(
+      expect.arrayContaining([
+        "orders: nothing to compare on 1 working day, as expected",
+        "2 files of 1 day before the first one, which nobody looks at (2029-10-09)",
+        expect.stringContaining("10 Saturdays and Sundays not compared, and no file of theirs"),
+      ]),
+    );
+    expect(reportText(report, true)).not.toMatch(/2029|orders/);
   });
 
   it("list every rule that a day used, with its days, and leave to a person what no file says", () => {
@@ -857,6 +939,14 @@ flows:
     ["pilot.yaml", PILOT.replace(", inbound: inbound", ""), "criteria.partners[0] has inbound"],
     [
       "pilot.yaml",
+      PILOT.replace(
+        "inbound: inbound }",
+        "inbound: inbound }, { name: wholesale, exchanges: [INVOIC], inbound: inbound/ }",
+      ),
+      "criteria.partners[1].inbound is the folder of criteria.partners[0]",
+    ],
+    [
+      "pilot.yaml",
       PILOT.replace("inbound: inbound", "inbound: inbound, sendsNothing: no"),
       "criteria.partners[0] has inbound",
     ],
@@ -967,6 +1057,21 @@ flows:
     expect(await compareDay()).toBe(1);
     expect(out).toContain("Result: **not confirmed**");
     expect(out).toContain("invoices (0 ours, 1 theirs)");
+  });
+
+  it("do not take a fault for fixed because its day was emptied, whoever explains it", async () => {
+    await write(
+      "pilot.yaml",
+      PILOT.replace("theirs: theirs }", "theirs: theirs, mayBeEmpty: rare }"),
+    );
+    await compareDay();
+    const before = await ids();
+    expect(before.every(({ present }) => present)).toBe(true);
+    await rm(join(root, "ours/2030-10-15/a.edi"));
+    await rm(join(root, "theirs/2030-10-15/1.edi"));
+    expect(await compareDay()).toBe(1);
+    expect(out).toContain("Result: **different**");
+    expect(await ids()).toEqual(before);
   });
 
   it("do not take a file sent again on a day that nobody compared for the one of before", async () => {

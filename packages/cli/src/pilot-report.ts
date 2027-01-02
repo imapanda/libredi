@@ -5,7 +5,7 @@ import { addDays, daysBetween, isWorkingDay, weekdayOf } from "./pilot-days.ts";
 import { type DayDifference, differencesOf } from "./pilot-differences.ts";
 import type { Criteria, Pilot } from "./pilot-file.ts";
 import { CATEGORIES, type Category, type LogEntry, missingOf } from "./pilot-log.ts";
-import type { Aside, Repeated, Unseen } from "./pilot-sources.ts";
+import type { Aside, Before, Repeated, Unseen } from "./pilot-sources.ts";
 
 /*
  * `libredi pilot report`: whether the shadow pilot may end. It computes each criterion of
@@ -22,6 +22,8 @@ export const REQUIRED = {
   /** A partner with fewer messages is listed by name. */
   messagesOfPartner: 10,
   cleanWorkingDays: 10,
+  /** The clean days are those of now: files within as many days of the last one. */
+  recentDays: 7,
 } as const;
 
 const ACKNOWLEDGEMENTS: ReadonlySet<string> = new Set(["CONTRL", "APERAK"]);
@@ -54,6 +56,10 @@ export interface Recorded {
   readonly inbound: readonly Inbound[];
   /** The files of its folders, from the first day, that no comparison has (pilot-sources.ts). */
   readonly unseen: readonly Unseen[];
+  /** The files of days before the first one, each. */
+  readonly before: readonly Before[];
+  /** The days that were compared after the last one of the report. */
+  readonly after: readonly RecordedDay[];
   /** The folders in them that are no day, which nothing reads. */
   readonly aside: readonly Aside[];
   /** The interchanges of Libredi's with a reference of another day. */
@@ -158,10 +164,13 @@ function unseenIn({ days, unseen, today }: Recorded, after: boolean): readonly U
   // What comes in today is compared tomorrow.
   return unseen.filter(({ date }) => (after ? date > last && date < today : date <= last));
 }
+/** A list of days for a person, each once. */
+const daysOf = (items: readonly { readonly date: string }[]) =>
+  [...new Set(items.map(({ date }) => date))].sort();
 
 /** 1: at least four weeks in a row, with a month end and the busiest weekday. */
 function duration(recorded: Recorded): CriterionResult {
-  const { days, criteria, today, until } = recorded;
+  const { days, criteria, today, until, after } = recorded;
   const criterion = new Criterion();
   const [first, last] = [days[0], days.at(-1)];
   if (first === undefined || last === undefined) {
@@ -171,12 +180,12 @@ function duration(recorded: Recorded): CriterionResult {
   const length = plural(days.length, "day");
   criterion.found(`from ${first.date} to ${last.date}, ${length}`, length);
   for (const day of [first, last]) criterion.evidence.add(`${day.date}/summary.json`);
-  const age = daysBetween(last.date, today);
+  const age = daysBetween((after.at(-1) ?? last).date, today);
   const ago = `the last day compared was ${plural(age, "day")} ago`;
   if (age > 0) criterion.found(ago, ago);
   const later = unseenIn(recorded, true);
   if (later.length > 0) {
-    const dates = [...new Set(later.map(({ date }) => date))].sort();
+    const dates = daysOf(later);
     const what = `${plural(dates.length, "later day")} with files, not compared`;
     const text = `${what} (${some(dates)})`;
     // Whoever chose the last day knows; whoever did not thinks that the pilot ends where it is.
@@ -194,6 +203,11 @@ function duration(recorded: Recorded): CriterionResult {
         day.summary.unfinished === true ||
         missingFlows(recorded, day).length > 0,
   );
+  const weekends = days.filter(({ date, summary }) => summary === undefined && !isWorkingDay(date));
+  if (weekends.length > 0) {
+    const what = `${plural(weekends.length, "Saturday or Sunday", "Saturdays and Sundays")} not compared, and no file of theirs`;
+    criterion.found(`${what} (${some(weekends.map(({ date }) => date))})`, what);
+  }
   if (holes.length > 0) {
     const what = `not in a row: ${plural(holes.length, "day")} not compared`;
     criterion.lacks(`${what} (${some(holes.map(({ date }) => date))})`, what);
@@ -351,6 +365,36 @@ function sameFiles(recorded: Recorded): CriterionResult {
       criterion.evidence.add(`${date}/${flow.name}.json`);
     }
   }
+  for (const { flow, side, date, names } of recorded.unseen) {
+    if (date <= recorded.today) continue;
+    // Another year than the one that was meant, for instance: its own day was compared without it.
+    const what = `${plural(names.length, "file")} of a day to come`;
+    criterion.lacks(`${date}, ${flow}, ${side}: ${what} (${some(names, 3)})`, what);
+  }
+  if (recorded.before.length > 0) {
+    const dates = daysOf(recorded.before);
+    const what = `${plural(recorded.before.length, "file")} of ${plural(dates.length, "day")} before the first one, which nobody looks at`;
+    criterion.found(`${what} (${some(dates)})`, what);
+  }
+  for (const { name } of pilot.flows) {
+    const empty = days.filter(
+      (day) =>
+        isWorkingDay(day.date) &&
+        day.summary?.flows.some((flow) => flow.name === name && flow.result === "empty"),
+    );
+    if (empty.length === 0) continue;
+    const why = new Set(
+      empty.map(({ summary }) => summary?.flows.find((flow) => flow.name === name)?.emptyBecause),
+    );
+    const what = `nothing to compare on ${plural(empty.length, "working day")}`;
+    criterion.found(
+      `${name}: ${what}, ${some(
+        [...why].map((one) => one ?? "unexplained"),
+        3,
+      )}`,
+      `a flow: ${what}`,
+    );
+  }
   for (const { flow, side, date, names } of unseenIn(recorded, false)) {
     const what = `${plural(names.length, "file")} on one side that no comparison has`;
     criterion.lacks(`${date}, ${flow}, ${side}: ${what} (${some(names, 3)})`, what);
@@ -486,6 +530,20 @@ function differences(recorded: Recorded): CriterionResult {
   }
   // What a rule that was taken back let through was compared with nothing else.
   const names = new Set(recorded.pilot.flows.map(({ name }) => name));
+  // A rule turned off since is a stricter comparison, which those days did not have.
+  const looser = days.filter(({ summary }) =>
+    recorded.pilot.flows.some(({ name, rules }) => {
+      const then = summary?.flows.find((flow) => flow.name === name)?.rules;
+      const had = new Set(then?.map(({ rule }) => rule));
+      return (
+        then !== undefined && rules.some(({ rule }) => rule.endsWith(" off") && !had.has(rule))
+      );
+    }),
+  );
+  if (looser.length > 0) {
+    const what = `${plural(looser.length, "day")} compared with a rule that the pilot file turned off since: to compare again`;
+    criterion.lacks(`${what} (${some(looser.map(({ date }) => date))})`, what);
+  }
   const gone = rulesUsed(recorded).filter(({ flow, current }) => !current && names.has(flow));
   if (gone.length > 0) {
     const count = new Set(gone.flatMap(({ days }) => days)).size;
@@ -517,6 +575,23 @@ function differences(recorded: Recorded): CriterionResult {
   else {
     const what = `${inARow}, of the ${REQUIRED.cleanWorkingDays} required`;
     criterion.lacks(before === undefined ? what : `${what} (the one before: ${before})`, what);
+  }
+  const recent = days.findLast(hasFiles);
+  const old =
+    recent === undefined ? 0 : daysBetween(recent.date, (days.at(-1) as RecordedDay).date);
+  if (old > REQUIRED.recentDays) {
+    const what = `no file in the last ${plural(old, "day")}: the clean days are not those of now`;
+    criterion.lacksCount(what);
+  }
+  // Whoever chose the last day has to be told of what was found after it.
+  const worse = recorded.after.filter(
+    ({ summary, differences }) =>
+      (summary !== undefined && summary.result !== "identical" && summary.result !== "empty") ||
+      differences.some(({ present }) => present),
+  );
+  if (worse.length > 0) {
+    const what = `${plural(worse.length, "later day")} compared, and not clean`;
+    criterion.lacks(`${what} (${some(worse.map(({ date }) => date))})`, what);
   }
   for (const day of days) {
     if (day.differences.length > 0) criterion.evidence.add(`${day.date}/differences.json`);

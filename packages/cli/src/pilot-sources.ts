@@ -19,6 +19,13 @@ export interface Unseen {
   readonly names: readonly string[];
 }
 
+/** The files of a side that are of a day before the first one of the pilot: nobody looks at them. */
+export interface Before {
+  readonly flow: string;
+  readonly side: "ours" | "theirs";
+  readonly date: string;
+}
+
 /** What is in a folder of a side that is no day, such as the files that a fix replaced. */
 export interface Aside {
   readonly flow: string;
@@ -100,8 +107,13 @@ export async function unseenOf(
   pilot: Pilot,
   days: readonly string[],
   start: string,
-): Promise<{ readonly unseen: Unseen[]; readonly aside: Aside[] }> {
+): Promise<{
+  readonly unseen: Unseen[];
+  readonly aside: Aside[];
+  readonly before: Before[];
+}> {
   const unseen: Unseen[] = [];
+  const before: Before[] = [];
   const aside: Aside[] = [];
   for (const [i, flow] of pilot.flows.entries()) {
     for (const side of ["ours", "theirs"] as const) {
@@ -113,7 +125,10 @@ export async function unseenOf(
         };
         const entries = entriesOf(flow[side], pilot.timeZone, other);
         for await (const { date, name, path, dated } of entries) {
-          if (date < start) continue;
+          if (date < start) {
+            before.push({ flow: flow.name, side, date });
+            continue;
+          }
           // The copy of its own day first: the others are for a file whose time changed since.
           const having = (copies.get(name) ?? [])
             .filter((day) => !dated || day === date)
@@ -133,7 +148,7 @@ export async function unseenOf(
       }
     }
   }
-  return { unseen, aside };
+  return { unseen, aside, before };
 }
 
 /** An interchange of Libredi's with the reference of an earlier one, on another day. */

@@ -542,9 +542,11 @@ async function compareDayAlone(
     const { summary, differences } = await compareFlow(pilot, flow, day, context);
     const because = summary.result === "empty" ? emptyBecause(flow, day) : undefined;
     flows.push(because === undefined ? summary : { ...summary, emptyBecause: because });
-    // With nothing left to compare, and nobody saying why, what was found before is not gone.
-    const settled = summary.result !== "empty" || because !== undefined;
-    if (differences !== undefined && settled) found.set(flow.name, differences);
+    // With nothing left to compare, whoever explains it, what was found before is not gone: a fault
+    // is fixed when both sides have the message, and it is right.
+    if (differences !== undefined && summary.result !== "empty") {
+      found.set(flow.name, differences);
+    }
   }
   await mkdir(folder, { recursive: true });
   const differences = await keepDifferences(pilot.reports, day, found, now.toISOString());
@@ -553,7 +555,7 @@ async function compareDayAlone(
   const unfinished = day >= dayOf(now, pilot.timeZone);
   const result: DaySummary["result"] = some("failed")
     ? "failed"
-    : some("different")
+    : some("different") || present > 0
       ? "different"
       : unfinished || !flows.every(isSettled)
         ? "unconfirmed"

@@ -129,9 +129,12 @@ export async function reportCommand(
   for (const date of withReports.filter((date) => date < start || date > last)) {
     for (const { id } of await differencesOf(pilot.reports, date)) elsewhere.add(id);
   }
+  const after = await Promise.all(
+    withReports.filter((date) => date > last).map((date) => recordedDay(pilot.reports, date)),
+  );
   const within = withReports.filter((date) => date >= start && date <= last);
   const report = evaluate({
-    ...{ pilot, criteria, log, inbound, elsewhere },
+    ...{ pilot, criteria, log, inbound, elsewhere, after },
     repeated: await repeatedOf(pilot, within),
     days: await recordedDays(pilot.reports, start, options.until),
     ...(await unseenOf(pilot, withReports, start)),

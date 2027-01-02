@@ -162,10 +162,12 @@ folder.
 
 `libredi pilot day` keeps every difference it finds in `reports/<date>/differences.json`, with an
 id, the date, the flow, the document, the place and the two values, and keeps it still when the day
-is compared again and it is gone. Each one goes in the log of differences of the private environment
-(`log` in the pilot file) the day it appears: a YAML file, whose entries name the differences they
-explain by their ids, with the category below, the reason, who wrote it and who agreed. `libredi
-pilot differences` lists those that are not settled, and writes the entries to fill in.
+is compared again and it is gone. Gone means that both sides have the message, and it is right: a
+day whose files were taken away since keeps its differences. Each one goes in the log of differences
+of the private environment (`log` in the pilot file) the day it appears: a YAML file, whose entries
+name the differences they explain by their ids, with the category below, the reason, who wrote it
+and who agreed. `libredi pilot differences` lists those that are not settled, and writes the entries
+to fill in.
 
 ```yaml
 - ids: [d-0123456789ab, d-0f1e2d3c4b5a]
@@ -218,8 +220,8 @@ of both sides again, as a file that came in after the comparison of its day is i
 | 1 | The days from `start` to the last one compared (or `--until`): at least 28, each working day compared once it was over, with every flow of the pilot file, files on the last working day of a month that ended, and on one of the busiest weekdays. Without `--until`, no later day has files that were not compared |
 | 2 | The messages that both sides have, by type: a file of the ERP counts as one message. A type with fewer than 50 is met when no message of it is on one side only |
 | 3 | For each partner, at least one message of each type of `exchanges`; those with fewer than 10 in all, acknowledgements apart, are named |
-| 4 | No day has a file or a message on one side only, one that cannot be read or compared, a file that came in since and that no comparison has, files in a folder that is no day (but `replaced/`, for what a fix made again), a type that no flow compares, or a flow with nothing to compare that nobody explained |
-| 5 | Every difference ever reported is settled (above), every entry of the log is about one of them, no day was compared with a rule that the pilot file no longer has, nor with other folders, types of messages or pairing than it has now, and the last 10 working days are identical. A day with a difference of the category "Libredi is wrong", a Saturday too, starts them again, even fixed since |
+| 4 | No day has a file or a message on one side only, one that cannot be read or compared, a file that came in since and that no comparison has, files of a day to come (another year, for instance), files in a folder that is no day (but `replaced/`, for what a fix made again), a type that no flow compares, or a flow with nothing to compare that nobody explained |
+| 5 | Every difference ever reported is settled (above), every entry of the log is about one of them, no day was compared with a rule that the pilot file no longer has, nor with other folders, types of messages or pairing than it has now, and the last 10 working days are identical. A day with a difference of the category "Libredi is wrong", a Saturday too, starts them again, even fixed since. No day was compared with a rule turned off since. The clean days are those of now, with files within 7 days of the last one, and no later day that was compared is other than clean |
 | 6 | For each partner, acknowledgements were compared (or `noAcknowledgements` says why not) and their differences are settled; no copy waits in the `inbound` folder of a partner, nor is in its `error/` (`sendsNothing` says why a partner has none); Libredi gave no reference twice to a recipient, on any two days |
 
 It is written in `reports/end/`: `report.md` and `report.json` for the private environment, and
