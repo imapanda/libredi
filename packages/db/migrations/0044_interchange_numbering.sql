@@ -62,7 +62,6 @@ BEGIN
   RETURN counter;
 END
 $$;
--- The only way in: the api's role could write a counter itself (0004), without these checks.
-REVOKE INSERT, UPDATE (prefix, width) ON api.reference_counters FROM libredi_api;
+-- The only way in for the api, whose role only reads the counters themselves (0040).
 REVOKE ALL ON FUNCTION api.set_interchange_numbering FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.set_interchange_numbering TO libredi_api;
