@@ -250,6 +250,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | Setting | Default | What it limits |
 | --- | --- | --- |
 | `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
+| `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -270,8 +272,16 @@ counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RA
 (`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
 rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+time is not cancelled: a change it asked for may still complete, so check before retrying it.
+
+A browser opens one connection, or six over HTTP/1.1, and a program as many as it sends requests at
+once: 200 leave room for an office behind one address. Behind the plain proxy, the connections come
+from your front, so it is the front that limits those of each client. Where Docker hides the address
+of the clients of the `tls` profile (IPv6 clients above, rootless Docker), they share one limit: set
+`LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS=0`, which is none, if `client` in the line below is not the
+address of a client. A proxy that closes connections says so, with the address and how many, in one
+line every 10 seconds at most: `docker compose logs proxy-tls | grep "too many connections"`. To
+raise `LIBREDI_PROXY_CONNECTIONS`, raise the memory of the proxies in `compose.override.yaml` too.
 
 ## How the containers run
 
