@@ -1,37 +1,76 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  CHARACTER_SETS,
   type CharacterSet,
   characterSetOf,
   decodeText,
+  encodeText,
   explainInvalidCharacter,
   findInvalidCharacter,
+  findUnencodable,
 } from "./charset.ts";
 import { DEFAULT_SEPARATORS } from "./index.ts";
-import { readServiceStringAdvice } from "./separators.ts";
+import { readServiceStringAdvice, type Separators } from "./separators.ts";
 import { bytesOf } from "./testing/helpers.ts";
 
-function invalidIn(set: CharacterSet, input: string | number[], separators = DEFAULT_SEPARATORS) {
+function invalidIn(
+  set: CharacterSet,
+  input: string | number[],
+  separators: Separators = DEFAULT_SEPARATORS,
+) {
   const bytes = typeof input === "string" ? bytesOf(input) : Uint8Array.from(input);
   return findInvalidCharacter(bytes, 0, bytes.length, set, separators);
 }
 
 describe("characterSetOf", () => {
-  it.each(["UNOA", "UNOB", "UNOC", "UNOW"] as const)(
-    "reads %s from the first component of S001",
-    (name) => {
-      const bytes = bytesOf(`xx${name}yy`);
-      expect(characterSetOf(bytes, 2, 6)).toBe(name);
-    },
-  );
+  it.each(CHARACTER_SETS)("reads %s from the first component of S001", (name) => {
+    const bytes = bytesOf(`xx${name}yy`);
+    expect(characterSetOf(bytes, 2, 6)).toBe(name);
+  });
 
-  it.each(["UNOD", "UNOK", "UNOX", "UNOY", "UNOZ", "unoa", "UNO", "UNOAB", "", "UNOÁ"])(
+  it.each(["UNOM", "UNOX", "UNOY", "UNOZ", "unoa", "UNO", "UNOAB", "", "UNOÁ"])(
     "does not know %j",
     (text) => {
       const bytes = bytesOf(text);
       expect(characterSetOf(bytes, 0, bytes.length)).toBeNull();
     },
   );
+});
+
+describe("the parts of ISO 8859", () => {
+  const PARTS = CHARACTER_SETS.filter((set) => set >= "UNOC" && set <= "UNOL");
+  const every = Uint8Array.from({ length: 256 }, (_unused, i) => i);
+
+  it.each(PARTS)("%s decodes every byte it has to one character, and encodes it back", (set) => {
+    const text = decodeText(every, 0, 256, set);
+    expect(text).toHaveLength(256);
+    expect(text.slice(0, 0xa0)).toBe(decodeText(every, 0, 0xa0, "UNOC"));
+    let missing = 0;
+    for (let byte = 0; byte < 256; byte++) {
+      const char = text[byte] as string;
+      const allowed = (byte >= 0x20 && byte < 0x7f) || byte >= 0xa0;
+      if (char === "\ufffd") {
+        missing++;
+        expect(invalidIn(set, [byte]), `${set} ${byte}`).toBe(0);
+        expect(findUnencodable(char, set)).toBe(0);
+      } else {
+        expect(invalidIn(set, [byte]), `${set} ${byte}`).toBe(allowed ? -1 : 0);
+        expect(findUnencodable(char, set)).toBe(-1);
+        expect([...encodeText(char, set)]).toEqual([byte]);
+      }
+    }
+    // The parts that leave bytes out, by how many.
+    const HOLES: Record<string, number> = { UNOF: 3, UNOG: 7, UNOI: 45, UNOJ: 36 };
+    expect(missing).toBe(HOLES[set] ?? 0);
+  });
+
+  it("say which character they cannot hold, a pair of surrogates included", () => {
+    expect(findUnencodable("zażółć €", "UNOD")).toBe(7);
+    expect(findUnencodable("€ œ é", "UNOL")).toBe(-1);
+    expect(findUnencodable("é\u{1F600}", "UNOL")).toBe(1);
+    expect(findUnencodable("Ω", "UNOE")).toBe(0);
+  });
 });
 
 describe("UNOA", () => {
@@ -236,9 +275,31 @@ describe("explainInvalidCharacter", () => {
       "byte 0xC9 is not a character of UNOA",
     );
     expect(explainInvalidCharacter(bytesOf("a"), 0, "UNOA")).toBe('"a" is not a character of UNOA');
-    expect(explainInvalidCharacter(Uint8Array.of(0x0a), 0, "UNOB")).toBe(
-      "byte 0x0A is not a character of UNOB",
+    expect(explainInvalidCharacter(Uint8Array.of(0x01), 0, "UNOB")).toBe(
+      "byte 0x01 is not a character of UNOB",
     );
+  });
+
+  it("says what a line break inside a value is", () => {
+    for (const set of ["UNOA", "UNOC", "UNOW"] as const) {
+      expect(explainInvalidCharacter(Uint8Array.of(0x0a), 0, set)).toBe(
+        `a line break (byte 0x0A) inside a value is not a character of ${set}; the file was probably cut into lines on its way`,
+      );
+    }
+  });
+
+  it("shows the character of UTF-8 that an invalid byte is a part of, and only then", () => {
+    const explain = (bytes: number[], at: number) =>
+      explainInvalidCharacter(Uint8Array.from(bytes), at, "UNOC");
+    const inUtf8 = (char: string) =>
+      `; the file is probably in UTF-8, where it is part of "${char}"`;
+    expect(explain([0x41, 0xc3, 0x89, 0x41], 2)).toContain(inUtf8("É"));
+    expect(explain([0xe2, 0x82, 0xac], 1)).toContain(inUtf8("€"));
+    expect(explain([0xf0, 0x9f, 0x98, 0x80], 3)).toContain(inUtf8("\u{1F600}"));
+    // A byte after a whole character, one with no lead, one that is a control character in UTF-8.
+    expect(explain([0xc3, 0xa9, 0x89], 2)).toBe("byte 0x89 is not a character of UNOC");
+    expect(explain([0x41, 0x89], 1)).toBe("byte 0x89 is not a character of UNOC");
+    expect(explain([0xc2, 0x89], 1)).toBe("byte 0x89 is not a character of UNOC");
   });
 
   it("tells what broke a UTF-8 sequence", () => {

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@libredi/api-client": "workspace:*",
+    "@libredi/mcp-text": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "@modelcontextprotocol/server": "catalog:",
     "zod": "catalog:"

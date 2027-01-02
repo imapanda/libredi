@@ -1,3 +1,4 @@
+import { isAmbiguousNumber } from "./elements.ts";
 import {
   type ElementLayout,
   type MessageLayout,
@@ -5,7 +6,7 @@ import {
   type NodeLayout,
 } from "./layout.ts";
 import type { RegistryView } from "./registry.ts";
-import type { Component, Message, Segment } from "./tree.ts";
+import type { Component, Message, MessageInterchange, Segment } from "./tree.ts";
 
 /** A message, or what it is built from, as JSON: see layout.ts and the README. */
 export type MessageDocument = Record<string, unknown>;
@@ -87,10 +88,16 @@ const NUMERIC = /^(-?)(\d*)(?:[.,](\d*))?$/;
  * `.` or `,` can be one, so a comma in a numeric value is the decimal mark. The zeros before the
  * integer part go (`012` → `12`, `02.50` → `2.50`), a mark with no digit after it goes (`24.` →
  * `24`) and one with no digit before it gets a `0` (`.5` → `0.5`, `-.5` → `-0.5`, #534); no other
- * digit changes: no trailing zero goes, nothing is rounded.
+ * digit changes: no trailing zero goes, nothing is rounded. A number that could be two
+ * (`AMBIGUOUS_NUMBER`) stays as it is written: a partner's rules may let the message through, and
+ * it is not for this function to choose.
  */
-function number(value: string | undefined, numeric: boolean | undefined): string | undefined {
-  if (!numeric || value === undefined) return value;
+function number(
+  value: string | undefined,
+  numeric: boolean | undefined,
+  interchange: MessageInterchange,
+): string | undefined {
+  if (!numeric || value === undefined || isAmbiguousNumber(value, interchange)) return value;
   const parts = NUMERIC.exec(value);
   const [, sign = "", whole = "", fraction = ""] = parts ?? [];
   // Not a number (the validator reports it): as written, with a point for a comma.
@@ -112,14 +119,22 @@ function unexpected(segment: Segment, what: string): DocumentError {
   );
 }
 
-function readValue(components: Component[], layout: ElementLayout, segment: Segment): unknown {
+function readValue(
+  components: Component[],
+  layout: ElementLayout,
+  segment: Segment,
+  interchange: MessageInterchange,
+): unknown {
   const extra = components.findIndex(
     (component, i) => i >= Math.max(1, layout.components) && !component.empty,
   );
   if (extra >= 0) throw unexpected(segment, `component ${extra + 1} of an element`);
-  if (layout.components === 0) return number(text(components[0]), layout.numeric[0]);
+  if (layout.components === 0) return number(text(components[0]), layout.numeric[0], interchange);
   const value = compact(
-    components.map((component, i) => [`c${i + 1}`, number(text(component), layout.numeric[i])]),
+    components.map((component, i) => [
+      `c${i + 1}`,
+      number(text(component), layout.numeric[i], interchange),
+    ]),
   );
   return Object.keys(value).length > 0 ? value : undefined;
 }
@@ -128,7 +143,11 @@ function readValue(components: Component[], layout: ElementLayout, segment: Segm
  * The elements of a segment as `e1`, `e2`... A value the registry has no place for is an
  * `UNEXPECTED_DATA` error rather than lost: the validator reports it first.
  */
-export function readSegment(segment: Segment, layout: MessageLayout): Record<string, unknown> {
+export function readSegment(
+  segment: Segment,
+  layout: MessageLayout,
+  interchange: MessageInterchange,
+): Record<string, unknown> {
   const elements = layout.elements(segment.tag);
   if (elements === undefined) {
     throw new DocumentError("NO_REGISTRY", "", `the registry has no ${segment.tag} segment`);
@@ -138,7 +157,9 @@ export function readSegment(segment: Segment, layout: MessageLayout): Record<str
       const position = elements[i];
       const values = element.repetitions
         .map((components) =>
-          position === undefined ? undefined : readValue(components, position, segment),
+          position === undefined
+            ? undefined
+            : readValue(components, position, segment, interchange),
         )
         .filter((value) => value !== undefined);
       if (position === undefined) {
@@ -264,7 +285,7 @@ export function readMessage(
         const node = top.nodes[found] as NodeLayout;
         top.at = found;
         top.counts[found] = (top.counts[found] as number) + 1;
-        const value = readSegment(segment, layout);
+        const value = readSegment(segment, layout, message.interchange);
         if (node.kind === "segment") {
           put(top.target, node, value, segment);
         } else {
