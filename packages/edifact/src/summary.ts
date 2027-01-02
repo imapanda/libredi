@@ -55,8 +55,8 @@ export interface InterchangeSummary {
   /** UNB asks for an acknowledgement: its element 0031 is 1. */
   readonly acknowledgementRequest: boolean;
   /**
-   * UNB says that the interchange is a test, of whatever kind: its element 0035 is there and is not
-   * 0. Its messages are not to be processed as real ones.
+   * UNB says that the interchange is a test, of whatever kind: its element 0035 is 1 to 5, or T. Its
+   * messages are not to be processed as real ones.
    */
   readonly testIndicator: boolean;
   readonly start: number;
@@ -68,6 +68,13 @@ export interface InterchangeSummary {
   readonly errorCount: number;
   readonly firstError: ErrorNote | null;
 }
+
+/**
+ * What says that an interchange is a test, in element 0035 of UNB: 1, or one of the kinds of syntax
+ * version 4 (2 to 5). A T can only mean one; another letter, such as the P of production that other
+ * standards have, does not.
+ */
+const TEST = /^[1-5T]$/;
 
 interface Counting {
   errorCount: number;
@@ -253,7 +260,7 @@ export class Summaries {
       separators: interchange.separators,
       una: interchange.una !== null,
       acknowledgementRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "1",
-      testIndicator: !["", "0"].includes(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
+      testIndicator: TEST.test(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,

@@ -105,9 +105,13 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **Files of partners** (#693, #769): a file that was accepted may be refused, with a CONTRL when
   it asks for one. Run the new version's [`libredi inspect`](../packages/cli/README.md) on a recent
   file of each partner before you upgrade. It is refused when:
-  - a control reference has more than 14 characters, an identifier of UNB or UNG more than 35, or a
-    segment of the envelope has a value that it has no place for (`VALUE_TOO_LONG`,
-    `UNEXPECTED_ELEMENT`, `UNEXPECTED_COMPONENT`, `REPETITION_NOT_ALLOWED`);
+  - a name of its envelope is too long (`VALUE_TOO_LONG`): a control reference of more than 14
+    characters, an identifier of UNB or UNG of more than 35 or its qualifier of more than 4, a
+    message type in UNH of more than 6, its version, release or agency of more than 3;
+  - a segment of the envelope has a value that it has no place for (`UNEXPECTED_ELEMENT`,
+    `UNEXPECTED_COMPONENT`, `REPETITION_NOT_ALLOWED`);
+  - the fourth component of the first element of UNB names another encoding than the character set
+    has, such as code page 850 (`UNSUPPORTED_CHARSET`);
   - it has messages both in groups and outside them (`GROUPS_AND_MESSAGES_MIXED`);
   - it has no interchange, or no UNB after its UNA string (`NO_INTERCHANGE`,
     `MISSING_ENVELOPE_SEGMENT`);

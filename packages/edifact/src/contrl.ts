@@ -247,8 +247,11 @@ function messageSegments(
 }
 
 const MAX_REFERENCE = 14;
-/** The most characters of the components of S002 and S003, in each version. */
-const MOST_OF_PARTY = { "3": [35, 4, 14], "4": [35, 4, 35, 35] } as const;
+/**
+ * The most characters of the identification and the qualifier of S002 and S003. The internal
+ * addresses after them are never cut: a network delivers the CONTRL by them.
+ */
+const MOST_OF_PARTY = [35, 4, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
 /** ... and of the first four components of S009. */
 const MOST_OF_IDENTIFIER = [6, 3, 3, 3];
 
@@ -319,9 +322,8 @@ export function contrlData(
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
-  const lengths = MOST_OF_PARTY[version];
   const party = (parts: readonly string[]): string[] =>
-    parts.slice(0, lengths.length).map((part, i) => echo(cut(part, lengths[i])));
+    parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
   // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).

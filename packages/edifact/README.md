@@ -597,8 +597,8 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   and `notAnswered` is `"not_requested"`, unless `always: true`. An interchange whose UNB does not
   say who sent it or who it is for cannot be answered either (`"no_address"`). It is `rejected`
   all the same, and its `summary` is there to log.
-- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is there
-  and is not `0`, `summary.testIndicator`) is marked too. `test: true` marks the others, for a
+- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is 1 to 5,
+  or T: `summary.testIndicator`) is marked too. `test: true` marks the others, for a
   receiver whose every file is a test, as the worker's in the test environment.
 - It takes the service characters of the interchange answered, and its character set and syntax
   version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and
