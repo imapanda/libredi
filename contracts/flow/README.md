@@ -94,13 +94,14 @@ in the file, and a promotion drops the one an earlier version stored (#604).
 | --- | --- | --- |
 | An interchange | `<reference>.edi` | `<reference>.test.edi` |
 | A CONTRL | `<reference>.contrl.edi` | `<reference>.test.contrl.edi` |
-| With `fileNames`: `per-message` | `<reference>-<message id>.edi` | `<reference>-<message id>.test.edi` |
+| Where another partner's go too | `<reference>-<message id>.edi` | `<reference>-<message id>.test.edi` |
 
-The reference is the interchange control reference (UNB 0020), numbered per partner and
-environment, so two partners reach the same number. Where the files of several partners go to one
-folder (a VAN, a hub), set `fileNames` to `per-message` on their flows, or give their counters
-prefixes of their own: otherwise the second file of a name is refused (`CONFLICT`) and its message
-fails (#608).
+The reference is the interchange control reference (UNB 0020), numbered per partner and environment,
+so two partners reach the same number. The worker adds the id of the message, by itself, when the
+files of another partner go to the same endpoint: an outbound flow of another partner has the same
+destination endpoint, or another partner's CONTRLs go to the same one. Counters whose prefixes keep
+the numbers apart (neither starts with the other) keep the short names. What the worker cannot see
+is two endpoints that reach one folder: set `fileNames` to `per-message` on their flows (#608).
 
 ## The partner's rules
 
