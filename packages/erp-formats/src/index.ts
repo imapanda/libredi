@@ -1,14 +1,22 @@
 export type { FormatValue, SeenValue } from "./check.ts";
 export { firstDifference, pathOf, SeenValues, valuesOf } from "./check.ts";
 export type {
+  Absorbed,
   CompareOptions,
+  CompareRule,
   Difference,
   FieldDifference,
   FileComparison,
   RecordDifference,
   Side,
 } from "./compare.ts";
-export { CompareOptionError, compareFiles, normalizeValue } from "./compare.ts";
+export {
+  alignSequences,
+  COMPARE_RULES,
+  CompareOptionError,
+  compareFiles,
+  normalizeValue,
+} from "./compare.ts";
 export type { CsvFile, CsvFormat, RenderedFile } from "./csv.ts";
 export {
   type FormulaGuard,

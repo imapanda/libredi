@@ -12,7 +12,9 @@ Everyone taking part in Libredi's issues, pull requests and discussions follows 
 ## Ground rules
 
 - **No real partner data, ever.** Messages, logs and samples must be anonymized: company
-  names, addresses, GLNs, prices and references. The repository is public.
+  names, addresses, GLNs, prices and references. The repository is public. Fictitious GLNs have the
+  prefix 952. If you work with real files, make the check of CI your pre-commit hook:
+  `ln -s ../../scripts/check-real-data.mjs .git/hooks/pre-commit`.
 - Security issues go through the [security policy](SECURITY.md), not public issues.
 - Repository content is written in English.
 - **Sign off every commit** with `git commit -s`. The `Signed-off-by:` line certifies the

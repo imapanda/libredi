@@ -265,6 +265,7 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
+| `scripts/check-real-data.mjs` | Check that Git tracks no file of a shadow pilot and no interchange whose parties are not fictitious; `--staged`, or as the pre-commit hook, for the files of the next commit ([pilot runbook](pilot-runbook.md#real-data-stays-off-github)). |
 | `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
 | `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |

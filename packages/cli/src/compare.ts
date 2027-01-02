@@ -2,8 +2,11 @@ import { open, readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  type Absorbed,
+  COMPARE_RULES,
   CompareOptionError,
   type CompareOptions,
+  type CompareRule,
   type CsvFormat,
   compareFiles,
   type Difference,
@@ -26,7 +29,8 @@ value is not a difference: the byte order mark, the line endings, the padding of
 columns, the decimal mark, the zeros that do not count in a number and, with --sort, the order
 of records whose order carries no meaning. The other decimal mark than the format's is read as
 one only where it cannot be a thousands separator: 1.500 against 1,500 is a difference. Reads
-CSV and fixed-width formats.
+CSV and fixed-width formats. The report says how often each rule below took two values as equal,
+and its JSON has the first 20 pairs for each column.
 
 Arguments:
   <ours> <theirs>         Two files, or two folders of files. Folders are paired file by file,
@@ -44,6 +48,9 @@ Options:
                           before comparing them, on both sides. Repeat for several record types.
   --ignore <column>       Leave a column out of the comparison: COLUMN in every record type, or
                           record.COLUMN in one. Repeat for several.
+  --no-rule <name>        Turn off a rule: numbers (the decimal mark, the zeros that do not count
+                          and the spaces around a number) or writing (the byte order mark and the
+                          line endings). Repeat for both.
   --pair-by <how>         Folders: "name" (default), or <record>.<column>, the value of that
                           column in the first record of that type of each file.
   --allow-empty           Folders: two folders without a file to compare are a success (a day
@@ -89,6 +96,7 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
       file: { type: "string" },
       sort: { type: "string", multiple: true },
       ignore: { type: "string", multiple: true },
+      "no-rule": { type: "string", multiple: true },
       "pair-by": { type: "string" },
       json: { type: "boolean" },
       limit: { type: "string" },
@@ -115,6 +123,13 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
     if (Object.hasOwn(sortKeys, record)) throw new UsageError(`--sort gives ${record} twice`);
     sortKeys[record] = (match[2] as string).split(",");
   }
+  const off = (values["no-rule"] ?? []).map((name): CompareRule => {
+    if (!Object.hasOwn(COMPARE_RULES, name)) {
+      const names = Object.keys(COMPARE_RULES).join(", ");
+      throw new UsageError(`--no-rule: no rule is named ${name}: ${names}`);
+    }
+    return name as CompareRule;
+  });
   let pairBy: Arguments["pairBy"];
   const how = values["pair-by"];
   if (how !== undefined && how !== "name") {
@@ -135,7 +150,7 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
     flow: values.flow,
     format: values.format,
     file: values.file,
-    options: { sortKeys, ignore: values.ignore ?? [] },
+    options: { sortKeys, ignore: values.ignore ?? [], off },
     pairBy,
     json: values.json ?? false,
     limit,
@@ -393,9 +408,10 @@ export async function compare(argv: readonly string[], context: CliContext): Pro
   const empty = folders && entries.length === 0;
   const different = entries.some((entry) => resultOf(entry) !== "identical");
   if (args.json) {
-    await stdout(`${JSON.stringify(jsonReport(entries, skipped, empty), null, 2)}\n`);
+    const report = jsonReport(entries, skipped, empty, args.options);
+    await stdout(`${JSON.stringify(report, null, 2)}\n`);
   } else {
-    for (const line of textReport(entries, skipped, args.limit, folders)) await stdout(line);
+    for (const line of textReport(entries, skipped, args, folders)) await stdout(line);
     if (empty) {
       await stdout(
         args.allowEmpty
@@ -508,13 +524,55 @@ async function compareFolders(
   return entries;
 }
 
+/** A file of the report, or a pair of them; the last four are there when both were compared. */
+interface ReportedFile {
+  readonly result: Result;
+  readonly file?: string;
+  readonly reference?: string;
+  readonly ours: string | null;
+  readonly theirs: string | null;
+  readonly problem?: string;
+  readonly unreadable?: Pick<
+    Extract<FileComparison, { result: "unreadable" }>,
+    "side" | "message" | "position"
+  >;
+  readonly records?: { readonly ours: number; readonly theirs: number };
+  readonly aligned?: boolean;
+  readonly differences?: readonly Difference[];
+  readonly absorbed?: readonly Absorbed[];
+}
+
+/** The rules, whether each was on, and how often it took two things as equal. */
+function rulesOf(entries: readonly Entry[], options: CompareOptions) {
+  const applied = new Map<string, number>();
+  for (const { comparison } of entries) {
+    if (comparison === undefined || comparison.result === "unreadable") continue;
+    for (const { rule, what, count } of comparison.absorbed) {
+      const key = rule === "ignore" ? `ignore ${what}` : rule;
+      applied.set(key, (applied.get(key) ?? 0) + count);
+    }
+  }
+  return {
+    rules: (Object.keys(COMPARE_RULES) as CompareRule[]).map((rule) => ({
+      rule,
+      on: !(options.off ?? []).includes(rule),
+      applied: applied.get(rule) ?? 0,
+      text: COMPARE_RULES[rule],
+    })),
+    ignore: [...applied]
+      .filter(([key]) => key.startsWith("ignore "))
+      .map(([key, count]) => ({ place: key.slice("ignore ".length), applied: count })),
+  };
+}
+
 function jsonReport(
   entries: readonly Entry[],
   skipped: readonly Skipped[],
   empty: boolean,
-): object {
+  options: CompareOptions,
+) {
   const summary = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
-  const files = entries.map((entry) => {
+  const files = entries.map((entry): ReportedFile => {
     const result = resultOf(entry);
     summary[result]++;
     const comparison = entry.comparison;
@@ -539,6 +597,7 @@ function jsonReport(
               records: comparison.records,
               aligned: comparison.aligned,
               differences: comparison.differences,
+              absorbed: comparison.absorbed,
             }),
     };
   });
@@ -547,12 +606,19 @@ function jsonReport(
     : files.every((file) => file.result === "identical")
       ? "identical"
       : "different";
-  return { result, summary: { ...summary, skipped: skipped.length }, files, skipped };
+  const counts = { ...summary, skipped: skipped.length };
+  return { result, summary: counts, ...rulesOf(entries, options), files, skipped };
 }
+
+/** The report of `libredi compare --json`. */
+export type ErpReport = ReturnType<typeof jsonReport>;
 
 const quote = (value: string) => JSON.stringify(plain(value));
 
 function differenceLine(difference: Difference): string {
+  if (difference.kind === "writing") {
+    return `  ${difference.what}: ours ${difference.ours}, theirs ${difference.theirs}\n`;
+  }
   if (difference.kind === "field") {
     const lines =
       difference.ours.line === difference.theirs.line
@@ -568,7 +634,7 @@ function differenceLine(difference: Difference): string {
 function* textReport(
   entries: readonly Entry[],
   skipped: readonly Skipped[],
-  limit: number,
+  { limit, options }: Pick<Arguments, "limit" | "options">,
   folders: boolean,
 ): Generator<string> {
   const counts = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
@@ -613,6 +679,14 @@ function* textReport(
   for (const entry of skipped) {
     yield `${plain(entry.path)}: not compared: ${entry.reason}\n`;
   }
+  const { rules, ignore } = rulesOf(entries, options);
+  const used = [
+    ...rules.filter(({ applied }) => applied > 0).map(({ rule, applied }) => `${rule} ${applied}`),
+    ...ignore.map(({ place, applied }) => `ignore ${plain(place)} ${applied}`),
+  ];
+  if (used.length > 0) yield `Taken as equal by the rules: ${used.join(", ")}.\n`;
+  const off = rules.filter(({ on }) => !on);
+  if (off.length > 0) yield `Turned off: ${off.map(({ rule }) => rule).join(", ")}.\n`;
   if (folders) {
     const notCompared = skipped.length === 0 ? "" : `, not compared: ${skipped.length}`;
     yield `Identical: ${counts.identical}, different: ${counts.different}, only in ours: ${counts.onlyOurs}, only in theirs: ${counts.onlyTheirs}, not readable: ${counts.unreadable}${notCompared}.\n`;

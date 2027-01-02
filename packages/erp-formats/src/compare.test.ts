@@ -71,6 +71,13 @@ const theirFile = (lines: readonly string[]) =>
 const compare = (theirs: readonly string[], options = {}) =>
   compareFiles(csv, "invoices.csv", ourFile(), theirFile(theirs), options);
 
+const taken = (rule: string, what: string, ...pairs: [string, string][]) => ({
+  rule,
+  what,
+  count: pairs.length,
+  examples: pairs.map(([ours, theirs]) => ({ ours, theirs })),
+});
+
 const decimal: Column = {
   name: "N",
   type: "decimal",
@@ -80,6 +87,13 @@ const decimal: Column = {
 };
 
 describe("normalizeValue", () => {
+  it("never takes a text for what it makes of another value", () => {
+    const column = { name: "TOTAL", field: "total", type: "decimal", decimalMark: "." } as Column;
+    // 1,500 is kept behind a NUL, as its comma may group thousands: a text with one is not it.
+    expect(normalizeValue(column, "\u00001,500")).not.toBe(normalizeValue(column, "1,500"));
+    expect(normalizeValue(column, "\u00001,500")).toBe(normalizeValue(column, "\u00001,500"));
+  });
+
   it.each([
     ["162,36", "162.36"],
     ["162.36", "162.36"],
@@ -193,7 +207,75 @@ describe("compareFiles", () => {
       result: "identical",
       records: { ours: 6, theirs: 6 },
       differences: [],
+      // Every value that is written in two ways, whichever rule made it equal.
+      absorbed: [
+        taken("writing", "byte order mark", ["UTF-8", "none"]),
+        taken("writing", "line ending", ["CRLF", "LF"]),
+        taken("numbers", "header.TOTAL", ["162,36", "162.3600"]),
+        taken("numbers", "line.LINE", ["1", "01"]),
+        taken("numbers", "line.QUANTITY", ["12", "12,0"], ["6", "6.00"]),
+        taken("numbers", "tax.RATE", ["5,5", "5.5"], ["20", "20,0"]),
+        taken("numbers", "tax.AMOUNT", ["3,96", "3.96"], ["14,40", "14.4"]),
+      ],
       aligned: true,
+    });
+  });
+
+  it("keeps as a difference what a rule turned off would have taken as equal", () => {
+    const other = ours.map((line) => line.replace("162,36", " 162.36 "));
+    expect(compare(other, { off: ["numbers"] })).toMatchObject({
+      result: "different",
+      differences: [{ column: "TOTAL", ours: { value: "162,36" }, theirs: { value: " 162.36 " } }],
+      absorbed: [{ rule: "writing" }, { rule: "writing" }],
+    });
+    expect(compare(other, { off: ["writing"] })).toMatchObject({
+      result: "different",
+      differences: [
+        { kind: "writing", what: "byte order mark" },
+        { kind: "writing", what: "line ending" },
+      ],
+      absorbed: [taken("numbers", "header.TOTAL", ["162,36", " 162.36 "])],
+    });
+  });
+
+  it("says which dates, empty values and line endings of UTF-16 it took as equal", () => {
+    const format = loadCsvFormat({
+      formatVersion: 1,
+      format: "csv",
+      encoding: "utf-16le",
+      files: [
+        {
+          name: "f.csv",
+          records: [
+            {
+              name: "order",
+              columns: [
+                { name: "DAY", field: "day", type: "date", datePattern: "d/M/yyyy" },
+                { name: "UNTIL", field: "until", emptyAs: "-" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const file = (text: string) => new Uint8Array(Buffer.from(text, "utf16le"));
+    const [mine, other] = [file("5/1/2030,-\r\n"), file("05/01/2030,\n")];
+    expect(compareFiles(format, "f.csv", mine, other)).toMatchObject({
+      result: "identical",
+      absorbed: [
+        taken("writing", "line ending", ["CRLF", "LF"]),
+        taken("numbers", "order.DAY", ["5/1/2030", "05/01/2030"]),
+        taken("numbers", "order.UNTIL", ["-", ""]),
+      ],
+    });
+    expect(compareFiles(format, "f.csv", mine, other, { off: ["numbers"] })).toMatchObject({
+      result: "different",
+      differences: [{ column: "DAY" }, { column: "UNTIL" }],
+    });
+    // The low byte of this letter is the one of a line feed.
+    const letters = [file("5/1/2030,\u010a\r\n"), file("5/1/2030,\u010a\n")] as const;
+    expect(compareFiles(format, "f.csv", ...letters)).toMatchObject({
+      absorbed: [taken("writing", "line ending", ["CRLF", "LF"])],
     });
   });
 
