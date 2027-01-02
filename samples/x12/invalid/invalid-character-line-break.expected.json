@@ -1,0 +1,22 @@
+{
+  "sample": "invalid-character-line-break.x12",
+  "kind": "invalid",
+  "description": "A line break inside a value, as a tool that wraps lines leaves it.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "INVALID_CHARACTER",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 6,
+        "tag": "QPT",
+        "element": 2,
+        "component": 1
+      },
+      "expected": "utf-8 text without control characters",
+      "found": "byte 0x0A"
+    }
+  ]
+}
