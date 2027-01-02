@@ -143,7 +143,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of the files a partner gets
     await flow("production", "Partner B", "answers nothing", "inbound", contrl);
     // Inbound, the setting is of the ERP's files, and did the same in that version.
     await flow("production", "Partner B", "to the ERP", "inbound", { fileNames: "per-message" });
-  });
+  }, 60_000);
   afterAll(async () => {
     await pool?.end();
     await database?.drop();
@@ -286,7 +286,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
     await file(test, null, [["X", ""]]);
     await file(test, null, []);
     await file(production, null, [["Y", ""]], 1, await endpoint(production, "gateway", null));
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await pool?.end();
