@@ -618,7 +618,20 @@ for file in first-admin-token .auth .sftpgo-auth; do
 done
 [ -z "$(setting LIBREDI_ADMIN_TOKEN)" ] ||
   note "LIBREDI_ADMIN_TOKEN, the bootstrap token, is still in .env: it stops working once an admin token exists; empty it (docs/security-operations.md#key-custody)"
-confirm "the signatures of the release's images checked before the first start (docs/ci-cd.md#verifying-an-image)"
+unchecked=""
+for image in API CONNECTORS MCP POSTGRES PROXY TRANSLATOR WEB WORKER; do
+  case "$(setting "LIBREDI_DIGEST_$image")" in @sha256:*) ;; *) unchecked="$unchecked $image" ;; esac
+done
+case ":$(setting COMPOSE_FILE):" in
+  *:compose.images.yaml:*)
+    if [ -z "$unchecked" ]; then
+      ok "the images run by the digests whose signatures install.sh checked"
+    else
+      problem "images that run by their tag, whose signatures install.sh did not check:$(echo "$unchecked" | tr '[:upper:]' '[:lower:]') (run install.sh again, without --skip-signatures: docs/install.md#signatures)"
+    fi
+    ;;
+  *) note "the images are built here, not the signed ones of a release (docs/install.md#signatures)" ;;
+esac
 
 if [ -n "$by_hand" ]; then
   section "To confirm by hand"
