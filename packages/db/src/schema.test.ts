@@ -634,7 +634,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         )
       ).rows[0]?.id,
     );
-    const identify = (environmentId: number, partnerId: number, gln = "3010000000017") =>
+    const identify = (environmentId: number, partnerId: number, gln = "9520000000042") =>
       client.query(
         "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', $3)",
         [environmentId, partnerId, gln],
