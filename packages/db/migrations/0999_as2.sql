@@ -9,9 +9,6 @@
 --   our keys again after a rotation of the sealing keys, as they do the secrets of the endpoints.
 
 SET LOCAL ROLE libredi_owner;
--- api.output_files and api.endpoints are in use: the migration gives up, and is run again, rather than
--- wait behind a long read with everybody else behind it.
-SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE api.as2_certificates (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
