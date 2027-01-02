@@ -59,6 +59,8 @@ overrides should point to a line of the guide.
 Name the documents in the flow file (`overrides: [retailer.overrides.json]`, step 6): `libredi
 convert` and the worker check with them what the partner sends and what you send it, and the CONTRL
 says what that check found ([the partner's rules](../contracts/flow/README.md#the-partners-rules)).
+`inspect` only validates: a file can be valid by these rules and still hold what no mapping can
+read, which `convert` tells ([partner overrides](partner-overrides.md)).
 
 ## 4. Write the mapping
 

@@ -330,16 +330,22 @@ export function readingRegistry(
 }
 
 /**
- * Whether a partner's rule may change the severity of a code: not of a file that cannot be read, nor
- * of one that misses a segment of its envelope, which is how a file cut short between two segments
- * looks. What came after the cut would be lost, and no one told.
+ * The codes of a file of which a part would be read by no one, and no one told: a segment of its
+ * envelope is missing, as when the file was cut between two segments; or a segment stands outside
+ * any message, as the whole of an order does when its UNH is missing.
  */
+const NOT_READ: ReadonlySet<IssueCode> = new Set([
+  "MISSING_ENVELOPE_SEGMENT",
+  "UNEXPECTED_SEGMENT",
+]);
+
+/** Whether a partner's rule may change the severity of a code: not of a file that is not read whole. */
 const canChangeSeverity = (code: IssueCode): boolean =>
-  ISSUE_CATALOGUE[code].layer !== "tokenizer" && code !== "MISSING_ENVELOPE_SEGMENT";
+  ISSUE_CATALOGUE[code].layer !== "tokenizer" && !NOT_READ.has(code);
 
 /**
  * The severities of the documents, in order, the last winning. A code the catalogue does not know,
- * and one of a file that cannot be read or was cut ({@link canChangeSeverity}), is left out: a
+ * and one of a file that cannot be read whole ({@link canChangeSeverity}), is left out: a
  * partner's rule cannot make a broken file acceptable.
  */
 export function severityRules(

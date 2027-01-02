@@ -209,6 +209,14 @@ describe("a stored flow", () => {
       'document 2, /dataElements/9999: data element "9999" does not exist in the registry',
     );
     expect(refused([null])).toContain("document 1, /: ");
+    for (const other of [
+      { ...directory, release: "01B" },
+      { ...directory, agency: "ZZ" },
+    ]) {
+      expect(
+        refused([document({}), document({ severity: { UNKNOWN_CODE: "off" } }, other)]),
+      ).toContain("document 2 is for");
+    }
   });
 
   it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {

@@ -1,9 +1,9 @@
 import { partiesProblem } from "@libredi/edifact";
-import { validateOverrides } from "@libredi/registry";
+import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
+import { MappingChecker } from "./document-checker.ts";
 import {
-  checkMappingDocument,
   documentSha256,
   type FixtureResult,
   type FixtureRunner,
@@ -174,14 +174,15 @@ function checkOverrides(flow: {
   if (!Array.isArray(overrides) || overrides.length > MOST_OVERRIDES) {
     throw refuse(` is a list of at most ${MOST_OVERRIDES} documents (contracts/overrides).`);
   }
+  const message = flow.settings?.["message"];
+  const expected = isObject(message) && message["agency"] !== undefined ? message["agency"] : "UN";
   for (const [i, document] of overrides.entries()) {
     const [first] = validateOverrides(document);
     if (first !== undefined) throw refuse(`[${i}]${first.path}: ${first.message}.`);
-    const { version, release } = (document as { directory: { version: string; release: string } })
-      .directory;
-    if (`${version}${release}` !== flow.messageVersion.replace(".", "")) {
+    const { agency, version, release } = (document as Overrides).directory;
+    if (agency !== expected || `${version}${release}` !== flow.messageVersion.replace(".", "")) {
       throw refuse(
-        `[${i}]/directory: the document is for ${version}.${release}, and the flow's messages are of ${flow.messageVersion}: it would change nothing.`,
+        `[${i}]/directory: the document is for ${version}.${release} (${agency}), and the flow's messages are of ${flow.messageVersion} (${expected}): it would change nothing.`,
       );
     }
   }
@@ -330,6 +331,7 @@ function clashingIdentifier(partner: Partner, others: readonly Partner[]): strin
 export class ConfigurationService {
   readonly #repository: ConfigurationRepository;
   readonly #fixtures: FixtureRunner;
+  readonly #checker: MappingChecker;
   readonly #environments: readonly Environment[];
   readonly #now: () => Date;
 
@@ -337,12 +339,14 @@ export class ConfigurationService {
     options: {
       repository?: ConfigurationRepository;
       fixtures?: FixtureRunner;
+      checker?: MappingChecker;
       environments?: readonly Environment[];
       now?: () => Date;
     } = {},
   ) {
     this.#repository = options.repository ?? new InMemoryConfigurationRepository();
     this.#fixtures = options.fixtures ?? new PooledFixtureRunner();
+    this.#checker = options.checker ?? new MappingChecker();
     this.#environments = options.environments ?? DEFAULT_ENVIRONMENTS;
     this.#now = options.now ?? (() => new Date());
   }
@@ -371,9 +375,14 @@ export class ConfigurationService {
     return (await this.#repository.getPartner(environment, id)) !== undefined;
   }
 
-  /** Stops the workers that run fixtures; the app calls it when it closes. */
+  /** Stops the workers that check mappings and run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
-    await this.#fixtures.close?.();
+    await Promise.all([this.#fixtures.close?.(), this.#checker.close()]);
+  }
+
+  /** The value of a mapping file in YAML, to add as a version. */
+  readMappingFile(yaml: string): Promise<unknown> {
+    return this.#checker.readYaml(yaml);
   }
 
   environments(): readonly Environment[] {
@@ -623,7 +632,7 @@ export class ConfigurationService {
 
   /** Adds a version, numbered after the last one. A version never changes once created. */
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
-    checkMappingDocument(document);
+    await this.#checker.check(document);
     return this.#repository.transaction(async () => {
       if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
       const version: MappingVersion = {
