@@ -882,7 +882,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: {
           code: "TEST_IN_PRODUCTION",
-          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, set acceptTests in the settings of the flow, and replay the message.`,
+          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it; or set acceptTests in the settings of the flow and replay the message, unless a new copy came. Never both: the order would be processed twice.`,
         },
       });
       return "failed";
