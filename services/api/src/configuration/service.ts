@@ -1,4 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
+import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
@@ -977,6 +978,7 @@ export class ConfigurationService {
         );
       }
     }
+    await this.#checkEInvoiceFormat(flow);
     const same = (await this.#repository.listFlows(flow.environment)).find(
       (other) => other.id !== flow.id && flowKey(other) === flowKey(flow),
     );
@@ -1047,6 +1049,41 @@ export class ConfigurationService {
       }
       const problem = partiesProblem(list, `settings.parties.${environment}`);
       if (problem !== undefined) throw new ConfigurationError(400, `${problem}.`);
+    }
+  }
+
+  /**
+   * An e-invoice format (`settings.format`) is one the worker can write with: its data is typed by
+   * hand, and a mistake said here is not found by the first invoice. The worker checks the formats
+   * of ERP files when it reads the flow. Such a format writes the canonical invoice itself: the flow
+   * is inbound, and has no mapping but the partner's.
+   */
+  async #checkEInvoiceFormat(flow: Flow) {
+    const format = flow.settings["format"] as { format?: unknown } | null | undefined;
+    if (format?.format !== "einvoice") return;
+    try {
+      loadEInvoiceFormat(format);
+    } catch (error) {
+      if (!(error instanceof EInvoiceFormatError)) throw error;
+      throw new ConfigurationError(
+        400,
+        `settings.format is not a valid e-invoice format: ${error.message}.`,
+      );
+    }
+    const about: unknown[] = [];
+    // The documents, which can take 5 MiB each, are read for such a flow only (#581).
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      const source = version?.document["flow"] as
+        | { canonical?: { documentType?: unknown } }
+        | undefined;
+      about.push(source?.canonical?.documentType);
+    }
+    if (flow.direction !== "inbound" || about.length > 1 || about.some((t) => t !== "invoice")) {
+      throw new ConfigurationError(
+        400,
+        "An e-invoice format writes the canonical invoice itself: the flow is inbound and has one mapping, from the partner's message to a canonical invoice.",
+      );
     }
   }
 
