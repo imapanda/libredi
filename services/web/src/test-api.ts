@@ -224,7 +224,10 @@ export function fakeApi() {
                 : `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
           };
         }
-        if (config.delivered.has(messageId) && body.deliverAgain !== true) {
+        if (
+          (original.state !== "failed" || config.delivered.has(messageId)) &&
+          body.deliverAgain !== true
+        ) {
           return {
             messageId,
             outcome: "refused" as const,

@@ -46,14 +46,20 @@ export interface Delivering extends TakenOver {
 /**
  * Why a replay of a message would deliver orders that were delivered, or are on their way, a second
  * time (#665, #686): undefined when it would not. `others` are the messages of the same file, by
- * replays, the newest first, without those the message itself replays: somebody asked for this one
- * after them.
+ * replays, the newest first. Those the message itself replays are left out, since somebody asked for
+ * this one after them, unless they were delivered later (a dead letter sent again).
  */
 export function deliversAgain(
   message: Delivering & { readonly errorCode: string | undefined },
   others: readonly Delivering[],
 ): string | undefined {
   if (message.state !== "failed") return `The message was ${message.state}.`;
+  if (message.errorCode === "CONTRL_REJECTED") {
+    return "Its file was delivered, and the partner refused it.";
+  }
+  if (message.errorCode === "UNCONFIRMED") {
+    return "The server that took its file did not say whether it kept it: it may have arrived.";
+  }
   if (message.inPart) return "Some of its files were delivered before it failed.";
   const other = others.find(({ state, inPart }) => state !== "failed" || inPart);
   if (other !== undefined) {
@@ -440,7 +446,13 @@ export class MemoryMessageRepository implements MessageRepository {
       before.add(original.id);
       root = original;
     }
-    const others = this.#after(root.id).filter(({ id }) => id !== message.id && !before.has(id));
+    const deliveredSince = ({ id }: StoredMessage) =>
+      (this.#histories.get(id)?.transitions ?? []).some(
+        ({ to, at }) => to === "delivered" && at > message.receivedAt,
+      );
+    const others = [root, ...this.#after(root.id)].filter(
+      (other) => other.id !== message.id && (!before.has(other.id) || deliveredSince(other)),
+    );
     return deliversAgain(
       { ...this.#delivering(message), errorCode: message.error?.code },
       others.sort((a, b) => (a.id < b.id ? 1 : -1)).map((other) => this.#delivering(other)),

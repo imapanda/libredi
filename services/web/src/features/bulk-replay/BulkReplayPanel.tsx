@@ -26,7 +26,7 @@ interface Review {
     | { readonly id: string; readonly name: string; readonly version: number }
     | undefined;
   readonly reason: string;
-  /** Asked for in so many words, when one of them was delivered already. */
+  /** Asked for in so many words. Otherwise the api refuses those delivered already, one by one. */
   readonly deliverAgain: boolean;
   readonly messages: readonly { readonly id: string; readonly name: string }[];
 }
@@ -183,7 +183,6 @@ export function BulkReplayPanel({
               <input
                 id={`${id}-redeliver`}
                 type="checkbox"
-                required
                 checked={confirmed}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />{" "}
@@ -195,9 +194,7 @@ export function BulkReplayPanel({
               ref={reviewButton}
               type="submit"
               disabled={
-                selected.length === 0 ||
-                (mode === "chosen" && (mappingId === "" || version === "")) ||
-                (redelivers && !confirmed)
+                selected.length === 0 || (mode === "chosen" && (mappingId === "" || version === ""))
               }
             >
               {bt("bulk.review", { count: String(selected.length) })}
@@ -213,6 +210,7 @@ export function BulkReplayPanel({
             {bt("bulk.confirmTitle", { environment: nameOfEnvironment(review.environment) })}
           </h3>
           <p>{bt("bulk.confirmCount", { count: String(review.messages.length) })}</p>
+          <p>{bt(review.deliverAgain ? "bulk.confirmAgain" : "bulk.confirmOnce")}</p>
           <p>
             {review.mapping === undefined
               ? bt("bulk.confirmFlow")

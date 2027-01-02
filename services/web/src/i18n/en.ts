@@ -79,6 +79,7 @@ export const en = {
   "messages.column.state": "State",
   "messages.column.size": "Size",
   "messages.column.id": "Message id",
+  "messages.replayed": "Replayed: {state}",
   "messages.noFileName": "(no name)",
   "messages.noPartner": "Not known yet",
   "environment.test": "Test",

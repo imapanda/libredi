@@ -116,7 +116,7 @@ test("delivered messages are replayed in bulk from the list", async ({ page }) =
 
   const bulk = page.getByRole("region", { name: "Replay the selected messages" });
   await expect(bulk.getByRole("radio", { name: "Those its flow runs now" })).toBeChecked();
-  await bulk.getByRole("checkbox", { name: /their files will be delivered again/ }).check();
+  await bulk.getByRole("checkbox", { name: /deliver their files again too/ }).check();
   await bulk.getByRole("button", { name: "Review the replay (selected: 1)" }).click();
   await expect(bulk).toContainText("Messages to replay: 1.");
   await bulk.getByRole("button", { name: "Replay now (1)" }).click();

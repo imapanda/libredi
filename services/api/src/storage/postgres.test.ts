@@ -1201,6 +1201,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       await expect(replay(wanted.id)).rejects.toMatchObject(refused);
     });
 
+    it("is refused once what the message replays was delivered after it", async () => {
+      const { original, moved, replay } = await setup();
+      const failure = { code: "DELIVERY_FAILED", message: "x" };
+      await moved(original.id, "failed", failure);
+      const second = (await replay(original.id)).message;
+      await moved(second.id, "failed", failure);
+      // An operator sends the dead letter of the first again: it arrives.
+      await owner.query(
+        "INSERT INTO api.transitions (message_id, from_state, to_state, component, at) VALUES ($1, 'failed', 'delivered', 'worker', now() + interval '1 second')",
+        [original.id],
+      );
+      await moved(original.id, "delivered");
+      await expect(replay(second.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining(`Message ${original.id}, of the same file, is delivered`),
+      });
+    });
+
     it("gives back the replay made with the same key, without asking", async () => {
       const { original, moved, replay } = await setup();
       await moved(original.id, "failed", { code: "INVALID", message: "x" });

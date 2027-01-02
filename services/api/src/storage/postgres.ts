@@ -420,6 +420,7 @@ export class PgMessageRepository implements MessageRepository {
       state: MessageState;
       errorCode: string | undefined;
       inPart: boolean;
+      deliveredSince: boolean;
     }>(
       `WITH RECURSIVE family AS (
           SELECT id FROM api.messages WHERE id = $1
@@ -428,15 +429,18 @@ export class PgMessageRepository implements MessageRepository {
         )
         SELECT m.id, m.state, m.error->>'code' AS "errorCode", EXISTS (
             SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
-              WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart"
+              WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart",
+            EXISTS (SELECT FROM api.transitions t, api.messages asked
+              WHERE t.message_id = m.id AND t.to_state = 'delivered'
+                AND asked.id = $2 AND t.at > asked.received_at) AS "deliveredSince"
           FROM family JOIN api.messages m USING (id) ORDER BY m.id DESC`,
-      [first],
+      [first, id],
     );
     const message = rows.find((row) => row.id === id);
     if (message === undefined) return undefined;
     return deliversAgain(
       message,
-      rows.filter((row) => !before.includes(row.id)),
+      rows.filter((row) => row.id !== id && (!before.includes(row.id) || row.deliveredSince)),
     );
   }
 
