@@ -825,17 +825,15 @@ EOF
       (cd "$dir" && LIBREDI_VERSION=$image_tag COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
         timeout -k 10 120 docker compose --project-name "$project_name-check" run --rm --no-deps -T connectors check-config) \
         >"$work/check-config" 2>"$work/check-config.err" </dev/null || true
-      sed 's/^/    /' "$work/check-config"
-      # By its last line: Compose ends with 1 too, when it could not ask.
-      case "$(tail -n 1 "$work/check-config")" in
-        "OK: "*) ;;
-        "The connectors would not start"*)
-          [ -n "$accept_checks" ] ||
-            fail "the connectors of the $origin would not start as they should, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#checking-a-configuration), then run this again. --accept-checks goes on all the same: partners' files then wait until it is fixed"
-          echo "    going on with what is listed above, as --accept-checks says"
-          ;;
-        *) echo "    they did not answer: $(tail -n 1 "$work/check-config.err" | cut -c1-200)" ;;
-      esac
+      sed -n 's/^./    &/p' "$work/check-config"
+      # By what they say: Compose ends with 1 too, when it could not ask.
+      if grep -q '^The connectors would not start' "$work/check-config"; then
+        [ -n "$accept_checks" ] ||
+          fail "the connectors of the $origin would not start as they should, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#checking-a-configuration), then run this again. --accept-checks goes on all the same: partners' files then wait until it is fixed"
+        echo "    going on with what is listed above, as --accept-checks says"
+      elif ! grep -q '^OK: ' "$work/check-config"; then
+        echo "    they did not answer: $(grep . "$work/check-config.err" | tail -n 1 | cut -c1-200)"
+      fi
     fi
   fi
   takers="api worker connectors"
