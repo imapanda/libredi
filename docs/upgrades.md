@@ -135,12 +135,13 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **The configuration of the connectors**: no check reads it before the upgrade. The new version
   refuses `deliver.concurrency` over 16, which 1.0.0-rc.1 took, and stops at its start: lower it
   first.
-- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
-  while the services are stopped, about a minute for two million messages; over five minutes,
+- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit
+  log while the services are stopped, about a minute for two million messages; over five minutes,
   `migrate` asks you to accept the time first ([what the start does](#what-the-start-does)). It
   needs the extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your
-  own, the role that runs the migrations must be able to create it. A message that failed without a recorded error
-  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
+  own, the role that runs the migrations must be able to create it. A message that failed without
+  a recorded error gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no
+  longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
