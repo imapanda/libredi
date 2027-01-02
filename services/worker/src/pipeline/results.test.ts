@@ -120,6 +120,7 @@ describe("the results of deliveries", () => {
     expect(history(id)?.slice(-1)).toEqual(["mapped>delivered"]);
     const last = store.transitions.get(id)?.at(-1);
     expect(last?.at.toISOString()).toBe("2030-10-15T09:05:00.000Z");
+    expect(last).not.toHaveProperty("shadow");
     expect(history(id)).toHaveLength(4);
   });
 
@@ -128,10 +129,6 @@ describe("the results of deliveries", () => {
     await result(id, { archiveSha256: csv, outcome: "delivered", shadow: true });
     await handle();
     expect(store.transitions.get(id)?.at(-1)).toMatchObject({ to: "delivered", shadow: true });
-    const other = await mapped();
-    await result(other.id, { archiveSha256: other.csv, outcome: "delivered" });
-    await handle();
-    expect(store.transitions.get(other.id)?.at(-1)).not.toHaveProperty("shadow");
   });
 
   it("fails a message whose file the connectors could not deliver, with their error", async () => {

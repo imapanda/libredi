@@ -597,9 +597,8 @@ describe("configuration over HTTP", () => {
 
   it("says of each environment whether it is in shadow mode (#806)", async () => {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const viewer = (
-      await tokens.create({ name: "viewer", role: "viewer", environments: ["test"] })
-    ).secret;
+    const viewer = (await tokens.create({ name: "viewer", role: "viewer", environments: ["test"] }))
+      .secret;
     const shadowOf = async (env: NodeJS.ProcessEnv) => {
       const configuration = new ConfigurationService({ environments: environmentsOf(env) });
       const app = buildApp({ tokens, configuration });

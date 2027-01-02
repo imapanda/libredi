@@ -1,7 +1,8 @@
 # Go-live checklist
 
 What must hold before real partner traffic reaches a Libredi installation: the partners' files,
-the ERP's, the acknowledgements. After the [shadow pilot](pilot-exit-criteria.md), on the machine
+the ERP's, the acknowledgements. After the [shadow pilot](pilot-exit-criteria.md) and before the
+[switch of the first partner](switch-over.md), on the machine
 that will carry the traffic, installed with the [install guide](install.md).
 
 Most items are checked by one command, on the machine itself, from the folder of the installation:

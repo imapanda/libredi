@@ -34,6 +34,10 @@ revoked or expired*. On a development stack, the bootstrap token is the first on
 - *Your session has ended*: the token expired or was revoked while you worked; sign in again.
 - *The API cannot be reached*: you stay signed in; *Try again* once the API is back.
 
+When *Shadow mode: nothing is sent.* is at the top of every page, this installation runs next to an
+EDI provider and sends nothing ([shadow mode](pilot.md#shadow-mode)): a message shown as delivered
+went to a folder of the machine.
+
 ## Dashboard
 
 Who you are signed in as (the name and role of the token), and whether the API is ready: when it

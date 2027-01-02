@@ -341,7 +341,10 @@ export function fakeApi() {
           ...{ key, name, isProduction, shadow: config.shadow },
         });
         return json(200, {
-          items: [environment("test", "Test", false), environment("production", "Production", true)],
+          items: [
+            environment("test", "Test", false),
+            environment("production", "Production", true),
+          ],
         });
       }
       if (path === "/mappings") return json(200, { items: config.mappings });

@@ -4018,8 +4018,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "flowId",
           "mappingVersions",
           "mappings",
-          "error",
-          "shadow"
+          "error"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4099,7 +4098,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "shadow": {
             "type": "boolean",
-            "description": "True for a move to `delivered` in shadow mode: the files were written to the shadow\nfolder, and nobody received them.\n"
+            "const": true,
+            "description": "For a move to `delivered` in shadow mode: the files were written to the shadow folder, and\nnobody received them. Absent otherwise.\n"
           }
         }
       },

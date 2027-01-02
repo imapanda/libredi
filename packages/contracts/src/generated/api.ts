@@ -951,11 +951,11 @@ export interface MessageTransition {
     message: string;
   } | null;
   /**
-   * True for a move to `delivered` in shadow mode: the files were written to the shadow
-   * folder, and nobody received them.
+   * For a move to `delivered` in shadow mode: the files were written to the shadow folder, and
+   * nobody received them. Absent otherwise.
    *
    */
-  shadow: boolean;
+  shadow?: true;
 }
 /**
  * A document of a message, in its two forms. Inbound, the EDIFACT message read from the file

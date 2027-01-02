@@ -1308,9 +1308,17 @@ export function createEventHandler(
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
     const shadow = result.shadow === true;
     if (marked === "all" && message.state === "mapped") {
-      await store.record(client, message.id, move("mapped", "delivered", { component, at, shadow }));
+      await store.record(
+        client,
+        message.id,
+        move("mapped", "delivered", { component, at, shadow }),
+      );
     } else if (marked === "all" && message.state === "failed") {
-      await store.record(client, message.id, move("failed", "delivered", { component, at, shadow }));
+      await store.record(
+        client,
+        message.id,
+        move("failed", "delivered", { component, at, shadow }),
+      );
     }
   };
 }

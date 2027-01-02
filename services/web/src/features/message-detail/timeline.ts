@@ -55,7 +55,7 @@ export function timelineOf(message: Message, history: History): TimelineEvent[] 
         component: transition.component,
         mappingVersions: versionLabels(transition.mappings, transition.mappingVersions),
         error: transition.error,
-        shadow: transition.shadow,
+        shadow: transition.shadow === true,
       }),
     ),
     ...history.outputs.flatMap((output): TimelineEvent[] => [
