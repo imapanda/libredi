@@ -40,23 +40,28 @@ const ELSEWHERE: Readonly<Record<string, string>> = {
   LIBREDI_DATABASE_URL: "made by compose.yaml from the password of each service",
   LIBREDI_MASTER_KEYS: "of an earlier version: a connection test names it only to refuse it",
   LIBREDI_API_URL: "the address of the api on the network of the stack, set by compose.yaml",
+  TRANSLATOR_URL:
+    "of the api, which is not on the network of the translator yet (docs/development.md)",
   LIBREDI_TRUSTED_FORWARDERS: "the proxies of the stack, set by compose.yaml",
 };
 
 describe("the settings of .env", () => {
-  it.each(["docs/operations.md", "docs/mcp-remote.md", "docs/sftp-gateway.md", "docs/install.md"])(
-    "that %s names reach the services that read them",
-    (page) => {
-      const documented = names(
-        read(page),
-        /\b((?:LIBREDI|MCP|CONNECTORS)_[A-Z0-9_]+|LOG_LEVEL)\b/g,
-      );
-      const forgotten = [...documented].filter(
-        (name) => readByServices.has(name) && !passed.has(name) && !(name in ELSEWHERE),
-      );
-      expect(forgotten).toEqual([]);
-    },
-  );
+  it.each([
+    "docs/operations.md",
+    "docs/mcp-remote.md",
+    "docs/sftp-gateway.md",
+    "docs/install.md",
+    "docs/translator.md",
+  ])("that %s names reach the services that read them", (page) => {
+    const documented = names(
+      read(page),
+      /\b((?:LIBREDI|MCP|CONNECTORS|TRANSLATOR)_[A-Z0-9_]+|LOG_LEVEL)\b/g,
+    );
+    const forgotten = [...documented].filter(
+      (name) => readByServices.has(name) && !passed.has(name) && !(name in ELSEWHERE),
+    );
+    expect(forgotten).toEqual([]);
+  });
 
   it("are all used by Compose, those of .env.example", () => {
     const given = names(read(".env.example"), /^([A-Z][A-Z0-9_]*)=/gm);

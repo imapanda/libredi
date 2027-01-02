@@ -162,16 +162,22 @@ path (its first 512 characters), the status, the size and the duration; the requ
 sends to HTTPS too. Never its headers, so no token, and never the query of
 its address, which can hold what someone searched for; the health checks are left out. It answers
 what the [audit log](security-operations.md#when-something-leaks) does not: who read, and who tried.
-For example, the addresses whose requests were refused (401, 403, 429), and how many:
+For example, the addresses whose requests were refused (401, 403), and how many:
 
 ```bash
 docker compose logs --no-log-prefix proxy-tls | grep http.log.access |
-  jq -r 'select(.status == 401 or .status == 403 or .status == 429) | "\(.request.client_ip) \(.status)"' |
+  jq -r 'select(.status == 401 or .status == 403) | "\(.request.client_ip) \(.status)"' |
   sort | uniq -c | sort -rn | head
 ```
 
-An address of a client is personal data: the log is rotated at 5 files of 20 MB, like the other
-services', and a collector keeps it no longer than you need it to look into an incident.
+Requests over the limit of their address (429) have a line of their own, with that address (`key`):
+`docker compose logs proxy-tls | grep "rate limit exceeded"`. At most 20 are written every 10
+seconds, so that a client that sends thousands does not push the other lines out.
+
+An address of a client is personal data. The log is bounded by its size (5 files of 20 MB, like the
+other services'), not by time: on a quiet installation, it goes back months or years. If you must
+not keep addresses that long, send the logs to a collector that forgets them in time, and lower
+`max-size` of the proxies in `compose.override.yaml`.
 
 The limits, each set in `.env` (empty: the default). A refused request gets a problem document
 (`application/problem+json`), like the api's own errors.
@@ -195,11 +201,10 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
 counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RATE_EVENTS`): its
-256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
-(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`), and the api
-each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+256 MiB hold tens of thousands of addresses at once. The proxy logs its refusals (above), and the
+api each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out
+of time is not cancelled: a change it asked for may still complete, so check before retrying it.
+What is not limited yet: the number of connections at once from one address.
 
 ## How the containers run
 

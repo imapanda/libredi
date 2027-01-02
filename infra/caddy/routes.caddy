@@ -56,8 +56,9 @@
 # What every site of both proxies does with a request, whatever it answers: writes it in the access
 # log, counts it against its client, and sends its own errors as the api does.
 (every-request) {
-	# The access log: every request, refused ones included, but the health checks below. What it
-	# keeps of each is in the global options of both Caddyfiles.
+	# The access log: every request but the health checks below and those refused for their number,
+	# which have a line of their own. What it keeps of each is in the global options of both
+	# Caddyfiles.
 	log
 
 	# Requests per client address (#396), on every path and host name, before the routes:
@@ -76,7 +77,7 @@
 		# Otherwise the module keeps metrics per key, that is per client address: memory that grows
 		# with every new client, for metrics that nothing reads (the admin endpoint is off).
 		disable_metrics
-		# Each refusal is logged with the client address it counted, not only the connection's.
+		# A refusal is logged with the client address it counted, not only the connection's.
 		log_key
 		# The addresses whose window is over are forgotten this often. Each address holds a counter
 		# of LIBREDI_PROXY_RATE_EVENTS times 24 bytes (2.4 KiB by default) until then.
@@ -86,6 +87,8 @@
 	# An error of the proxy itself (a limit, a service that does not answer) is a problem document
 	# (RFC 9457), as the api's errors are, with the same headers as any other answer.
 	handle_errors {
+		@counted expression {err.status_code} == 429
+		log_skip @counted
 		import security-headers
 		map {err.status_code} {problem_detail} {
 			429 "Too many requests from this address. Retry after the delay of the Retry-After header."

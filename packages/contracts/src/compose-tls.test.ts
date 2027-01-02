@@ -243,6 +243,20 @@ describe("the Caddyfiles", () => {
     expect(routes).toMatch(/handle \/healthz \{\n\t\t\tlog_skip$/m);
   });
 
+  it("keep the refusals of the limit apart in the log, and bound them, the same way in both", () => {
+    const refusals = /^\tlog refusals \{\n([\s\S]*?)^\t\}/m;
+    const plainLog = refusals.exec(globalOf(plainFile))?.[1] ?? "";
+    expect(plainLog).toContain("\t\tinclude http.handlers.rate_limit\n");
+    expect(plainLog).toMatch(/interval 10s\n\t*first 20\n\t*thereafter 1000000\n/);
+    expect(refusals.exec(globalOf(tlsFile))?.[1]).toBe(plainLog);
+    for (const file of [plainFile, tlsFile]) {
+      expect(globalOf(file)).toMatch(/^\tlog \{\n\t\texclude http\.handlers\.rate_limit$/m);
+    }
+    expect(routes).toMatch(
+      /@counted expression \{err\.status_code\} == 429\n\t\tlog_skip @counted$/m,
+    );
+  });
+
   it("send HTTP to HTTPS for the domain only, and answer no other name on either port", () => {
     expect(tlsFile).toMatch(
       /^http:\/\/\{\$LIBREDI_DOMAIN:localhost\} \{\n\timport every-request\n\timport security-headers\n\tredir https:\/\/\{\$LIBREDI_DOMAIN:localhost\}\{uri\} 308\n\}$/m,

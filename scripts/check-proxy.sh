@@ -217,6 +217,16 @@ jq -R -e -s 'split("\n") | map(fromjson? // empty) | map(select(.logger == "http
 ! grep -q -e check-proxy-token -e check-proxy-cookie -e check-proxy-query "$work/log" ||
   fail "the proxy logs a header or the query of a request"
 ! grep -q '"uri":"/healthz"' "$work/log" || fail "the access log has the health checks"
+# Those refused for their number are apart, with the address that was counted, and bounded: a client
+# that sends many does not push the others out of the log.
+seq 1 200 | sed 's|.*|url = '"$base"'/refused|; a output = /dev/null' >"$work/many"
+curl --silent --max-time 60 --header 'X-Forwarded-For: 203.0.113.21' --config "$work/many" || true
+docker logs "$name-proxy" >"$work/log" 2>&1
+jq -R -e -s 'split("\n") | map(fromjson? // empty)
+  | (map(select(.msg == "rate limit exceeded" and .key == "203.0.113.21")) | length | . >= 1 and . <= 40)
+    and (map(select(.logger == "http.log.access" and .status == 429)) | length == 0)
+    and (map(select(.logger == "http.log.access" and .request.uri == "/refused")) | length == 20)' \
+  "$work/log" >/dev/null || fail "the refusals of the limit are not apart in the log, or not bounded"
 
 # A replica that is gone is passed over, while the proxy still has its address (5 s) and after. The
 # names are read again by the first request here, so that the address is there when it goes.
