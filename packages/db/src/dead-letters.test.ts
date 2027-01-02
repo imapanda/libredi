@@ -226,16 +226,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     );
     await owner.query(`ANALYZE pgmq.q_${DELIVER}_dlq`);
     await owner.query("SET track_functions = 'all'");
+    // The counters of a connection keep the calls of its transactions before.
+    const calls = async () =>
+      (
+        await owner.query<{ calls: number }>(
+          `SELECT coalesce(sum(calls), 0)::int AS calls FROM pg_stat_xact_user_functions
+            WHERE schemaname = 'api' AND funcname = 'letter_fate'`,
+        )
+      ).rows[0]?.calls ?? 0;
     const judged = async (statement: string) => {
+      const before = await calls();
       await owner.query("BEGIN");
       const { rows } = await owner.query<{ n: number }>(statement, [DELIVER]);
-      const { rows: calls } = await owner.query<{ calls: number }>(
-        `SELECT calls::int FROM pg_stat_xact_user_functions
-          WHERE schemaname = 'api' AND funcname = 'letter_fate'`,
-      );
+      const after = await calls();
       await owner.query("ROLLBACK");
       expect(rows[0]?.n).toBe(50);
-      return calls[0]?.calls;
+      return after - before;
     };
     try {
       // One in two waits, the other is done.
