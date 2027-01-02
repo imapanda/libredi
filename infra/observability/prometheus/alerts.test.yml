@@ -893,3 +893,41 @@ tests:
       - eval_time: 40m
         alertname: LibrediPitrKeysReplaced
         exp_alerts: []
+
+  - name: a recovery rehearsed once, and not again for five weeks
+    interval: 1h
+    input_series:
+      - series: 'libredi_pitr_up'
+        values: '1x900'
+      - series: 'libredi_pitr_rehearsal_last_success_timestamp_seconds'
+        values: '0x900'
+    alert_rule_test:
+      - eval_time: 34d
+        alertname: LibrediPitrNotRehearsed
+        exp_alerts: []
+      - eval_time: 36d
+        alertname: LibrediPitrNotRehearsed
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotrehearsed"
+              summary: "No point-in-time recovery has been rehearsed for more than a month"
+              description: "Nothing says that the private key opens the repository, nor that a recovery ends where it should. Run scripts/pitr-restore.sh --rehearse where the key is. See docs/point-in-time-recovery.md#rehearse."
+
+  - name: point-in-time recovery turned on, and never rehearsed
+    interval: 1m
+    input_series:
+      - series: 'libredi_pitr_up'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LibrediPitrNotRehearsed
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: LibrediPitrNotRehearsed
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotrehearsed"
+              summary: "No point-in-time recovery has been rehearsed for more than a month"
+              description: "Nothing says that the private key opens the repository, nor that a recovery ends where it should. Run scripts/pitr-restore.sh --rehearse where the key is. See docs/point-in-time-recovery.md#rehearse."

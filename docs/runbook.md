@@ -446,6 +446,14 @@ For an installation that [turned it on](point-in-time-recovery.md#turn-it-on). `
   backup. Do not destroy the old private key before the older base backups are gone.
 - **Resolved when**: `scripts/pitr-check.sh` is quiet.
 
+### LibrediPitrNotRehearsed
+
+- **Means**: no recovery has been rehearsed for 35 days, or none ever. The log arrives and no file is
+  missing, but nobody knows that the private key opens it, nor how long a recovery takes now.
+- **Do**: [rehearse](point-in-time-recovery.md#rehearse) one, where the private key is. If it
+  fails, a recovery would too: what it says is what to repair, today.
+- **Resolved when**: a rehearsal succeeds with `--metrics`.
+
 ### LibrediPitrNotChecked
 
 - **Means**: nobody knows whether the recovery works: `scripts/pitr-check.sh` has not run for 10

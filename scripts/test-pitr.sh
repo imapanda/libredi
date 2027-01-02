@@ -413,6 +413,28 @@ mkdir "$shm/fetched"
 chmod 2770 "$shm/fetched"
 must scripts/pitr-copy.sh --fetch "$shm/fetched" --bucket "$work/bucket.env"
 expected=$(sql "SELECT count(*) || ' ' || min(id) || ' ' || max(id) FROM probe")
+# Rehearsed from what came back: nothing of the stack is touched, nor needed.
+rehearse() { (cd "$dir" && LIBREDI_PITR_PATH="$shm/fetched" scripts/pitr-restore.sh --rehearse "$@"); }
+volumes=$(docker volume ls --quiet | wc -l)
+# shellcheck disable=SC2086
+rehearse $signer $identity --metrics "$work" >"$work/out" 2>&1 || { cat "$work/out" >&2; die "the rehearsal"; }
+grep -q "^Rehearsed: the database $first_system, .* and it holds 0 messages" "$work/out" || { cat "$work/out" >&2; die "what the rehearsal says"; }
+grep -q '^libredi_pitr_rehearsal_last_success_timestamp_seconds [0-9]' "$work/libredi_pitr_rehearsal.prom" || die "the metrics of the rehearsal"
+expect_rows "$expected" "a rehearsal leaves the database in use alone"
+[ -z "$(docker ps --all --quiet --filter label=org.libredi.rehearse)" ] || die "the container of the rehearsal is still there"
+[ "$(docker volume ls --quiet | wc -l)" -le "$volumes" ] || echo "note: other volumes were made meanwhile on this machine"
+# shellcheck disable=SC2086
+if rehearse $signer --identity "$work/keys/wrong.txt" >"$work/out" 2>&1 || ! grep -q "THE REHEARSAL FAILED" "$work/out"; then
+  cat "$work/out" >&2
+  die "a rehearsal with the wrong private key"
+fi
+# shellcheck disable=SC2086
+if rehearse $signer $identity --yes >"$work/out" 2>&1 || ! grep -q "changes nothing" "$work/out"; then die "a rehearsal that is asked to change something"; fi
+# On the server itself, with a file that is not signed yet.
+close_log
+# shellcheck disable=SC2086
+(cd "$dir" && scripts/pitr-restore.sh --rehearse $signer $identity) >"$work/out" 2>&1 || { cat "$work/out" >&2; die "a rehearsal on the server"; }
+ok "a recovery is rehearsed from the bucket alone, and on the server; it fails with the wrong key"
 must docker compose down --volumes
 rm -rf "$dir/data/archive/objects"
 mkdir -p "$dir/data/archive/objects"

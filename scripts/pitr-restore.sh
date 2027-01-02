@@ -9,6 +9,8 @@
 #                           [--forget] [--keep-numbering | --advance-numbering <n> | --no-advance]
 #                           [--archive <archive folder>] [--system <identifier>] [--timeline <n>]
 #                           --yes
+#   scripts/pitr-restore.sh --rehearse [--to '<time>'] --identity <file> (--signer <file> | --unsigned)
+#                           [--system <identifier>] [--timeline <n>] [--metrics <folder>]
 #
 # --to        a time with its zone: '2030-10-15 14:05:00+02:00', '2030-10-15T12:05:00Z'. What was
 #             committed up to it comes back; to undo a mistake, give the second before it.
@@ -30,6 +32,12 @@
 # --advance-numbering  every counter moves <n> further: more than any partner was sent since.
 # --no-advance  nothing was sent to a partner since.
 # --keep-numbering  (with --forget) the counters go on from those of the database in use.
+# --rehearse  recovers in a container of its own, with no network, to the end of the log (or to --to),
+#             says what it holds and how long it took, and throws it away. Nothing of the stack is
+#             touched, nor needed: it can run where the private key is, on a repository fetched from
+#             the bucket (LIBREDI_PITR_PATH names the folder).
+# --metrics   with --rehearse: a folder read by the textfile collector of node_exporter, for the alerts
+#             of infra/observability.
 # --only-archive  with --archive: recover nothing, and only put those files back: after a recovery that
 #             could not.
 # --archive   adds to this archive folder the files that scripts/pitr-copy.sh --archive kept and it
@@ -56,12 +64,15 @@ advance=""
 no_advance=""
 archive=""
 only_archive=""
+rehearse=""
+metrics=""
 system=""
 timeline=""
 yes=""
 
 usage() {
   echo "Usage: scripts/pitr-restore.sh (--to '<time>' | --latest) --identity <file> (--signer <file> [--sign-key <file>] | --unsigned) [--forget] [--keep-numbering | --advance-numbering <n> | --no-advance] [--archive <archive folder>] [--system <identifier>] [--timeline <n>] --yes" >&2
+  echo "       scripts/pitr-restore.sh --rehearse [--to '<time>'] --identity <file> (--signer <file> | --unsigned) [--system <identifier>] [--timeline <n>] [--metrics <folder>]" >&2
   exit 2
 }
 fail() {
@@ -82,6 +93,8 @@ while [ $# -gt 0 ]; do
     --no-advance) no_advance=1; shift ;;
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
     --only-archive) only_archive=1; shift ;;
+    --rehearse) rehearse=1; shift ;;
+    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     --system) [ $# -ge 2 ] || usage; system=$2; shift 2 ;;
     --timeline) [ $# -ge 2 ] || usage; timeline=$2; shift 2 ;;
     --yes) yes=1; shift ;;
@@ -91,6 +104,17 @@ while [ $# -gt 0 ]; do
 done
 
 # 1. What was asked.
+if [ -n "$rehearse" ]; then
+  # Options of a recovery that changes something: a rehearsal that took them would be one.
+  [ -z "$yes$sign_key$forget$keep_numbering$advance$no_advance$archive$only_archive" ] ||
+    fail "--rehearse changes nothing: it takes --to, --identity, --signer or --unsigned, --system, --timeline and --metrics"
+  [ -n "$to" ] || latest=1
+  forget=${to:+1}
+  no_advance=1
+  [ -z "$metrics" ] || { [ -d "$metrics" ] && [ -w "$metrics" ]; } || fail "cannot write in the metrics folder $metrics"
+elif [ -n "$metrics" ]; then
+  fail "--metrics goes with --rehearse"
+fi
 target=""
 epoch=""
 if [ -n "$to" ]; then
@@ -206,36 +230,40 @@ if [ -n "$only_archive" ]; then
   exit 0
 fi
 
-# Every container that runs or may start by itself: one that restarts in a loop, or is paused, counts.
-containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer in $repo"
 in_use() { printf '%s\n' "$containers" | awk -v which="$1" '$2 != "exited" && $2 != "created" && $2 != "dead" && $1 ~ "^(" which ")$" { print $1 }' | sort -u | tr '\n' ' '; }
-busy=$(in_use 'api|worker|connectors|sftp-gateway|migrate')
-[ -z "$busy" ] || fail "services use the database ($busy): stop them first (docker compose stop api worker connectors sftp-gateway)"
-
-# 2. The database in use, when it still answers: its counters, and the last of its log, closed and
-# archived now, so that the recovery can go up to this moment.
 # Bounded: a server that hangs is as good as one that does not run.
 sql() {
   (cd "$repo" && timeout 60 docker compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet \
     --tuples-only --no-align --command="$1") </dev/null
 }
 : >"$work/counters"
-if [ -n "$(in_use postgres)" ] && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
-  closed=$(sql "SELECT pg_current_xact_id()" >/dev/null && sql "SELECT pg_walfile_name(pg_switch_wal())") || closed=""
-  tries=0
-  until [ -n "$closed" ] && [ -e "$repository/$current/wal/$closed.zst.age" ]; do
-    tries=$((tries + 1))
-    if [ "$tries" -ge 60 ]; then
-      echo "pitr-restore: the end of the log is not archived: what is on the disk of the database is used for it" >&2
-      break
-    fi
-    sleep 1
-  done
-elif [ -n "$keep_numbering" ]; then
-  fail "the database in use does not answer, so its counters cannot be kept: give --advance-numbering <n>, past what any partner was sent since"
-fi
-if [ -n "$sign_key" ]; then
-  "$repo/scripts/pitr-copy.sh" --sign-key "$sign_key" --wait || fail "the last of the log could not be signed"
+current=""
+# What the recovery changes, or needs to know of the stack: a rehearsal does neither.
+if [ -z "$rehearse" ]; then
+  # Every container that runs or may start by itself: one that restarts in a loop, or is paused, counts.
+  containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer in $repo"
+  busy=$(in_use 'api|worker|connectors|sftp-gateway|migrate')
+  [ -z "$busy" ] || fail "services use the database ($busy): stop them first (docker compose stop api worker connectors sftp-gateway)"
+
+  # 2. The database in use, when it still answers: its counters, and the last of its log, closed and
+  # archived now, so that the recovery can go up to this moment.
+  if [ -n "$(in_use postgres)" ] && current=$(sql "SELECT system_identifier FROM pg_control_system()" 2>/dev/null); then
+    closed=$(sql "SELECT pg_current_xact_id()" >/dev/null && sql "SELECT pg_walfile_name(pg_switch_wal())") || closed=""
+    tries=0
+    until [ -n "$closed" ] && [ -e "$repository/$current/wal/$closed.zst.age" ]; do
+      tries=$((tries + 1))
+      if [ "$tries" -ge 60 ]; then
+        echo "pitr-restore: the end of the log is not archived: what is on the disk of the database is used for it" >&2
+        break
+      fi
+      sleep 1
+    done
+  elif [ -n "$keep_numbering" ]; then
+    fail "the database in use does not answer, so its counters cannot be kept: give --advance-numbering <n>, past what any partner was sent since"
+  fi
+  if [ -n "$sign_key" ]; then
+    "$repo/scripts/pitr-copy.sh" --sign-key "$sign_key" --wait || fail "the last of the log could not be signed"
+  fi
 fi
 
 # 3. Which database, and which base backup: the newest that ended before the time asked for.
@@ -389,6 +417,14 @@ if [ -n "$signer" ]; then
   awk 'reading == "lists" { hash[substr($0, 67)] = $0; next }
     $0 in hash { print hash[$0]; next }
     { print $0 >missing }' missing="$work/missing" reading=lists "$work/lists" reading=asked "$work/asked" >"$work/sums"
+  if [ -n "$rehearse" ] && [ -s "$work/missing" ]; then
+    # On the server itself, the files of the last minutes may wait for their list: the recovery ends
+    # before them. An older one that no list names is a fault.
+    while read -r file; do
+      [ "$(stat -c %Y "$repository/$file" 2>/dev/null || echo 0)" -gt "$(($(date +%s) - 600))" ] || echo "$file"
+    done <"$work/missing" >"$work/old"
+    mv "$work/old" "$work/missing"
+  fi
   if [ -s "$work/missing" ]; then
     fail "$(wc -l <"$work/missing" | tr -d ' ') files of the repository are in no list signed by the signer's key, $(head -n 1 "$work/missing") first: sign them on the machine that wrote them (--sign-key), or --unsigned"
   fi
@@ -414,7 +450,7 @@ fi
 
 segments=$(wc -l <"$work/chain" | tr -d ' ')
 echo "pitr-restore: from the base backup $system/base/$base (ended $(field ended_at "$base"), $(field bytes "$base") bytes), then $segments files of the log on timeline $timeline, up to $([ -n "$target" ] && echo "$target" || echo "the end of the log")"
-if [ -z "$yes" ]; then
+if [ -z "$yes$rehearse" ]; then
   [ -z "$carry" ] || echo "pitr-restore: what the gateway received, sent and numbered since is carried over (--forget: not)" >&2
   echo "pitr-restore: nothing was changed. This REPLACES the database, which is kept beside it. Run again with --yes to do it." >&2
   exit 2
@@ -422,17 +458,19 @@ fi
 
 # 5. The recovery, in a container of PostgreSQL with the same mounts, in a folder beside the data in
 # use. Only when it ends at the time asked for, its counters moved, does it take the place.
-# Whether it answered or not: two servers on one folder would destroy it.
-compose stop postgres >/dev/null 2>&1 || fail "PostgreSQL does not stop: nothing was changed"
-containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer: nothing was changed"
-[ -z "$(in_use postgres)" ] || fail "PostgreSQL does not stop: nothing was changed"
+if [ -z "$rehearse" ]; then
+  # Whether it answered or not: two servers on one folder would destroy it.
+  compose stop postgres >/dev/null 2>&1 || fail "PostgreSQL does not stop: nothing was changed"
+  containers=$(compose ps --all --format '{{.Service}} {{.State}}' 2>/dev/null) || fail "docker compose does not answer: nothing was changed"
+  [ -z "$(in_use postgres)" ] || fail "PostgreSQL does not stop: nothing was changed"
+fi
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 recover=$(
   cat <<'RECOVER'
 set -euo pipefail
 export LC_ALL=C
 umask 077
-system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7 bytes=$8 sealed=$9 carry=${10} ahead=${11} newest=${12}
+system=$1 base=$2 start=$3 target=$4 timeline=$5 stamp=$6 numbering=$7 bytes=$8 sealed=$9 carry=${10} ahead=${11} newest=${12} rehearse=${13}
 say() { echo "pitr-restore: $*" >&2; }
 fail() { echo "pitr-restore: $*" >&2; exit 1; }
 # In memory, as /tmp is a tmpfs: the private key, the hashes that the signer vouches for (none: an
@@ -572,6 +610,18 @@ server=$started
 sql() { psql --username=libredi --dbname=libredi --quiet --tuples-only --no-align --set=ON_ERROR_STOP=1 "$@"; }
 [[ $(sql --command="SELECT pg_is_in_recovery()") == f ]] || fail "the recovery did not end"
 since=$(sql --command="SELECT pg_snapshot_xmax(pg_current_snapshot())")
+if [[ -n $rehearse ]]; then
+  # Every row is read once, as a page that is damaged only shows when it is read. Then all of it goes
+  # with the container.
+  pg_dumpall --username=libredi >/dev/null || fail "the recovered database cannot be read whole"
+  end=$(sed -n 's/.*last completed transaction was at log time \([0-9-]* [0-9:]*\).*/\1/p' "$log" | tail -n 1)
+  messages=none
+  if [[ $(sql --command="SELECT to_regclass('api.messages') IS NOT NULL") == t ]]; then
+    messages=$(sql --command="SELECT count(*) FROM api.messages")
+  fi
+  echo "$([[ -z $end ]] || date -u -d "$end" +%s) $messages"
+  exit 0
+fi
 
 # What the gateway did after that time, from the same database later: the data in use, when it starts
 # and when the time recovered is part of its history; or else the log replayed to its end.
@@ -677,6 +727,50 @@ numbering=none
 [ -z "$no_advance" ] || numbering=none
 [ -z "$keep_numbering" ] || [ -n "$carry" ] || numbering=keep
 [ -z "$advance" ] || numbering=$advance
+if [ -n "$rehearse" ]; then
+  # The image of the stack's PostgreSQL when this machine has it; elsewhere, the same one built.
+  if ! image=$( (cd "$repo" && docker compose config --images postgres) 2>/dev/null) ||
+    ! docker image inspect "$image" >/dev/null 2>&1; then
+    image=libredi-postgres:rehearse
+    docker build --quiet --tag "$image" "$repo/infra/postgres" >/dev/null || fail "the image of PostgreSQL could not be built"
+  fi
+  started=$(date +%s)
+  # Its data is in a volume of the container, which goes with it. The repository is read only.
+  for file in "$identity" "$work/signed" "$work/counters"; do
+    base64 -w 0 <"$file"
+    echo
+  done | docker run --rm --interactive --label org.libredi.rehearse=1 --network none --read-only \
+    --tmpfs /tmp:noexec,nosuid,nodev --tmpfs /var/run/postgresql:noexec,nosuid,nodev --cap-drop ALL \
+    --security-opt no-new-privileges:true --user postgres --group-add "$(stat -c %g "$repository/$system")" \
+    --pids-limit 512 --memory 1g --memory-swap 1g --cpus 2 \
+    --volume "$(absolute "$repository"):/var/lib/libredi/pitr:ro" \
+    --volume "$repo/scripts/pitr-wal.sh:/usr/local/lib/libredi/pitr-wal.sh:ro" --entrypoint bash "$image" \
+    -c "$recover" pitr-restore "$system" "$base" "$start" "${target:--}" "$timeline" "$stamp" none \
+    "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" 0 "$ahead" "$newest" 1 \
+    >"$work/rehearsed" || fail "THE REHEARSAL FAILED: a recovery would fail too"
+  took=$(($(date +%s) - started))
+  read -r end messages <"$work/rehearsed" || fail "the rehearsal says nothing of what it recovered"
+  case "$end" in *[!0-9]* | '') end=$(field ended "$base") ;; esac
+  behind=$(($(date +%s) - end))
+  echo "Rehearsed: the database $system, from the base backup $base and $segments files of the log, in $took s. Its last transaction is of $(date -u -d "@$end" '+%Y-%m-%d %H:%M:%S') UTC, and it holds $messages messages. It is thrown away."
+  # The check writes a transaction every minute: a day without one is a log that no longer comes.
+  [ -n "$target" ] || [ "$behind" -lt 86400 ] ||
+    fail "the log ends $((behind / 3600)) hours ago: is the repository still written to, and copied here? (scripts/pitr-check.sh, on the server)"
+  if [ -n "$metrics" ]; then
+    temporary=$(mktemp "$metrics/.libredi_pitr_rehearsal.prom.XXXXXX")
+    cat >"$temporary" <<METRICS
+# HELP libredi_pitr_rehearsal_last_success_timestamp_seconds When scripts/pitr-restore.sh --rehearse last recovered the database.
+# TYPE libredi_pitr_rehearsal_last_success_timestamp_seconds gauge
+libredi_pitr_rehearsal_last_success_timestamp_seconds $(date +%s)
+# HELP libredi_pitr_rehearsal_duration_seconds How long that recovery took.
+# TYPE libredi_pitr_rehearsal_duration_seconds gauge
+libredi_pitr_rehearsal_duration_seconds $took
+METRICS
+    chmod 0644 "$temporary"
+    mv "$temporary" "$metrics/libredi_pitr_rehearsal.prom"
+  fi
+  exit 0
+fi
 for file in "$identity" "$work/signed" "$work/counters"; do
   base64 -w 0 <"$file"
   echo
@@ -684,7 +778,7 @@ done | compose run --rm --no-deps --no-TTY \
   --volume "$repo/scripts/pitr-carry.sh:/usr/local/lib/libredi/pitr-carry.sh:ro" \
   --env "LIBREDI_MAX_CONNECTIONS=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}" --entrypoint bash postgres \
   -c "$recover" pitr-restore "$system" "$base" "$start" "${target:--}" "$timeline" "$stamp" "$numbering" \
-  "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" "${carry:-0}" "$ahead" "$newest" >"$work/report" ||
+  "$(field bytes "$base")" "$(sed -n 's/  base\.tar\.zst\.age$//p' "$work/bases/$base/SHA256SUMS")" "${carry:-0}" "$ahead" "$newest" "" >"$work/report" ||
   fail "the database is as it was before: start it again with docker compose up --detach --wait"
 # The only record of what was undone: kept before anything else can fail.
 report="$repo/recovery-$stamp.txt"

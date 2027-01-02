@@ -95,6 +95,8 @@ These are measured, on the [figures](#measured) below; they hold while the three
 Keep the nightly `backup.sh --archive`: the files the gateway received before the last two days are
 in it only.
 
+Then [rehearse](#rehearse) a recovery, now and every month.
+
 To turn it off, take `compose.pitr.yaml` out of `COMPOSE_FILE` and the lines out of the crontab, then
 `docker compose up --detach --wait`, and remove the figures, which would alert for ever:
 `rm data/metrics/libredi_pitr*.prom`. The repository stays until you remove it.
@@ -162,7 +164,28 @@ With `--metrics`, [Prometheus](monitoring.md) watches the same figures
 | `LibrediPitrNotCopied` (warning) | `pitr-copy.sh` has not succeeded for 15 minutes |
 | `LibrediPitrRepositoryFilling` (warning) | The repository is more than 85 % full |
 | `LibrediPitrKeysReplaced` (warning) | The recipients file changed, and PostgreSQL has the old one ([a new key](#a-new-key)) |
+| `LibrediPitrNotRehearsed` (warning) | No recovery has been [rehearsed](#rehearse) for 35 days, or none ever |
 | `LibrediPitrNotChecked` (warning) | `pitr-check.sh` has not run for 10 minutes, or PostgreSQL does not answer it |
+
+### Rehearse
+
+The check sees that the log arrives and that none of it is missing. It holds no key, so it cannot tell
+that a recovery works. Once a month, where the private key is (with a clone of Libredi, as for
+`verify-backup.sh`), fetch the repository from the bucket and recover it for nothing:
+
+```bash
+mkdir -m 2770 /tmp/rehearsal
+scripts/pitr-copy.sh --fetch /tmp/rehearsal --bucket ~/pitr-bucket.env
+LIBREDI_PITR_PATH=/tmp/rehearsal scripts/pitr-restore.sh --rehearse \
+  --signer ~/backup-signing.key.pub --identity ~/libredi-backup.key --metrics /var/lib/node_exporter/textfile
+rm -r /tmp/rehearsal
+```
+
+It does what a recovery does, in a container of its own with no network: the signatures, the base
+backup, the whole log since, then every row read once. It says the time of the last transaction, the
+number of messages and how long it took, and throws it all away. It touches nothing of a stack and
+needs none. On the server itself, with the key in `/dev/shm`, it works without the fetch. It fails when
+the log ends more than a day ago.
 
 ### When the repository is full or gone
 

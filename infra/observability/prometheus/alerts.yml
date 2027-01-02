@@ -545,6 +545,18 @@ groups:
           summary: "The log of PostgreSQL is still encrypted to the backup keys of before"
           description: "The recipients file was replaced, and the container of PostgreSQL has the old one. Without the old private key, nothing of the repository opens. See docs/point-in-time-recovery.md#a-new-key."
 
+      - alert: LibrediPitrNotRehearsed
+        expr: >-
+          time() - max(libredi_pitr_rehearsal_last_success_timestamp_seconds) > 35 * 24 * 3600
+          or (absent(libredi_pitr_rehearsal_last_success_timestamp_seconds) and on () (count(libredi_pitr_up) > 0))
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipitrnotrehearsed"
+          summary: "No point-in-time recovery has been rehearsed for more than a month"
+          description: "Nothing says that the private key opens the repository, nor that a recovery ends where it should. Run scripts/pitr-restore.sh --rehearse where the key is. See docs/point-in-time-recovery.md#rehearse."
+
       - alert: LibrediPitrNotChecked
         expr: max(libredi_pitr_up) == 0 or time() - max(libredi_pitr_checked_timestamp_seconds) > 600
         for: 5m
