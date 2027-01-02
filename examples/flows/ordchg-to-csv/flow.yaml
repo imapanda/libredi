@@ -1,0 +1,29 @@
+# A reference flow: the changes a fictitious distributor makes to its orders, in EDIFACT, to the
+# order change file of the supplier's ERP. Run it with
+#   libredi convert examples/flows/ordchg-to-csv/fixtures/poc-0100.edi \
+#     --flow examples/flows/ordchg-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Distributor order changes to the ERP
+description: >-
+  Reads the ORDCHG D.96A messages of a fictitious distributor, turns each into a canonical order
+  change (the distributor's mapping), then into the order changes of the ERP (an ERP mapping): one
+  H row per change, with the order it is about, and one L row per line that is added, changed or
+  cancelled, or per line of the order when the whole of it is replaced. A cancellation of the whole
+  order is an H row alone.
+mappings:
+  - ordchg.mapping.yaml
+  - order-change-to-erp.mapping.yaml
+format: customer-order-changes.csv.yaml
+fixtures:
+  - name: a line changed, one cancelled and one added, with a new delivery date
+    input: fixtures/poc-0100.edi
+    expected:
+      customer-order-changes.csv: fixtures/poc-0100.customer-order-changes.csv
+  - name: an order replaced by another of one line
+    input: fixtures/poc-0102.edi
+    expected:
+      customer-order-changes.csv: fixtures/poc-0102.customer-order-changes.csv
+  - name: the cancellation of a whole order
+    input: fixtures/poc-0101.edi
+    expected:
+      customer-order-changes.csv: fixtures/poc-0101.customer-order-changes.csv
