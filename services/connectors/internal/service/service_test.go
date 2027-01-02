@@ -863,8 +863,8 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 		strings.Contains(got, ".example") {
 		t.Errorf("log: %s", got)
 	}
-	none := &Service{log: s.log}
-	none.mailRefused(none.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+	silent := &Service{log: s.log}
+	silent.mailRefused(silent.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
 }
 
 // A mail server that lets in headers with its own id is counted for each mail, and said once a day.

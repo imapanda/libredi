@@ -570,4 +570,13 @@ func contractAge(t *testing.T, h harness) {
 	age("ready again a moment ago, and sent more than three seconds ago", 0)
 	h.pass()
 	age("nobody took it again", 1)
+	// Put off without counting the attempt, as a delivery that waits for a server that is down for hours.
+	j = claimOne(t, h)
+	if ok, err := h.q.Defer(ctx, j.Claim, time.Second); err != nil || !ok {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	age("put off for a second", 0)
+	h.pass()
+	h.pass()
+	age("ready again for a second, and sent long before", 1)
 }

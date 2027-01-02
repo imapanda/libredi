@@ -28,6 +28,9 @@ type JobContext struct {
 // marked with retry.Permanent for a job that will never work: it is dead-lettered at once.
 type Handler func(ctx context.Context, job ClaimedJob, jc JobContext) error
 
+// DefaultConcurrency is how many jobs a consumer runs at the same time.
+const DefaultConcurrency = 4
+
 // Options configure a Consumer. Zero values take the defaults of @libredi/jobs.
 type Options struct {
 	Queue       Queue
@@ -39,6 +42,11 @@ type Options struct {
 	Timeout     time.Duration // longest run of a job; 5 min; negative turns it off
 	Poll        time.Duration // wait when no job was ready; 500 ms
 	MaxAttempts int           // 5
+	// RetryFor, when set, is how long after it was sent a job that fails for what may pass is
+	// tried again, RetryDelay apart, its attempts not counted: an outage of some hours of what
+	// the job needs. MaxAttempts then counts the failures after that, the runs past Timeout, the
+	// panics, and the claims that never ended. A queue that does not say when a job was sent has none.
+	RetryFor time.Duration
 	// Backoff gives the delay before a failed job is tried again, from the number of the
 	// attempt that failed. Default: exponential with full jitter, up to 1 s, 2 s, ... 60 s.
 	Backoff func(attempt int) time.Duration
@@ -64,6 +72,26 @@ type jobMetrics struct {
 func ExponentialBackoff(attempt int) time.Duration {
 	ceiling := min(60*time.Second, time.Second<<min(attempt-1, 6))
 	return rand.N(ceiling + 1)
+}
+
+// maxRetryDelay is the longest a job waits for what it needs, before the random part.
+const maxRetryDelay = 5 * time.Minute
+
+// RetryDelay is how long to wait before trying again what has failed for a while: a fifth of that
+// time, 2 s at least and 5 minutes at most, and as much again at random.
+func RetryDelay(failing time.Duration) time.Duration {
+	d := min(max(failing/5, 2*time.Second), maxRetryDelay)
+	return d + rand.N(d)
+}
+
+// maxAskedDelay bounds the wait that what a job needs asks for.
+const maxAskedDelay = time.Hour
+
+// RetryDelayFor is RetryDelay, or the wait the error asks for (retry.After) when it is longer, an
+// hour at most: a receiver that answered 429 or 503 with Retry-After.
+func RetryDelayFor(err error, failing time.Duration) time.Duration {
+	asked, _ := retry.AfterOf(err)
+	return max(RetryDelay(failing), min(asked, maxAskedDelay))
 }
 
 // StopReport says how a Stop went.
@@ -174,6 +202,9 @@ var (
 	errTimeout  = errors.New("the job ran past its timeout")
 )
 
+// ErrTimeout is the cause of the end of a handler's context when the job ran past Options.Timeout.
+var ErrTimeout = errTimeout
+
 // NewConsumer validates the options and fills in the defaults.
 func NewConsumer(o Options) (*Consumer, error) {
 	if o.Queue == nil || o.Handler == nil || len(o.Queues) == 0 {
@@ -185,7 +216,7 @@ func NewConsumer(o Options) (*Consumer, error) {
 		}
 	}
 	if o.Concurrency == 0 {
-		o.Concurrency = 4
+		o.Concurrency = DefaultConcurrency
 	}
 	if o.Lease == 0 {
 		o.Lease = 30 * time.Second
@@ -421,7 +452,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	started := time.Now()
 	result := make(chan error, 1)
 	go func() {
-		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		result <- func() (err error) {
+			defer obs.Recovered(&err) // the failure of this job, not of every other one
+			return o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+		}()
 	}()
 	err := c.await(r, result)
 	if c.m != nil {
@@ -432,6 +466,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	abandoned := r.abandoned
 	if !abandoned && err == nil {
 		r.succeeded = true
+	}
+	if bug := (*obs.PanicError)(nil); r.committed && errors.As(err, &bug) {
+		// It says nothing of the step, which may have been taken: the job ends as after a crash.
+		err = retry.Permanent(fmt.Errorf("%w: %w", ErrInterrupted, err))
 	}
 	c.mu.Unlock()
 	if abandoned {
@@ -594,7 +632,6 @@ const DefaultBusyDelay = 5 * time.Second
 // times without ever finishing: it keeps stopping its worker.
 var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
 
-// fail gives a failed job back with a backoff, or dead-letters it.
 // fail gives a failed job back with a backoff, or dead-letters it. The reason stored with
 // a dead letter keeps the error's text; logs only say its kind (docs/observability.md).
 func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *slog.Logger, err error) {
@@ -612,6 +649,20 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 			log.Debug("job deferred: its handler is busy", "delayMs", delay.Milliseconds())
 		default:
 			log.Debug("job not deferred: its claim is no longer the current one", "attempt", job.Attempt)
+		}
+		return
+	}
+	var panicked *obs.PanicError
+	// A job sent by a database whose clock is ahead has just been sent.
+	if age := max(time.Since(job.EnqueuedAt), 0); o.RetryFor > 0 && !retry.IsPermanent(err) && !errors.Is(err, errTimeout) && !errors.As(err, &panicked) &&
+		!job.EnqueuedAt.IsZero() && age < o.RetryFor {
+		delay := RetryDelayFor(err, age)
+		switch ok, qerr := o.Queue.Defer(ctx, job.Claim, delay); {
+		case qerr != nil:
+			obs.LogError(ctx, log, "could not give the failed job back", qerr)
+		case ok:
+			c.count(job, kind, "retried")
+			obs.LogWarn(ctx, log, "job will be tried again", err, "sentSeconds", int(age.Seconds()), "delayMs", delay.Milliseconds())
 		}
 		return
 	}
