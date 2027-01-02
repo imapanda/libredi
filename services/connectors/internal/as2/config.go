@@ -54,7 +54,9 @@ const (
 var (
 	// An identifier goes into HTTP headers and into the gateway's XML: printable ASCII without the
 	// characters RFC 4130 makes special, nor $ and %, which the gateway's format gives a meaning.
-	identifier  = regexp.MustCompile(`^[!#&-\[\]-~]([ !#&-\[\]-~]{0,126}[!#&-\[\]-~])?$`)
+	identifier = regexp.MustCompile(`^[!#&-\[\]-~]([ !#&-\[\]-~]{0,126}[!#&-\[\]-~])?$`)
+	// address is a URL written out in full, without credentials nor a fragment, as the api takes one.
+	address     = regexp.MustCompile(`^(?i:https?)://[^\s/?#@\\]+([/?][^\s#]*)?$`)
 	contentType = regexp.MustCompile(`^[A-Za-z0-9!#&^_.+-]+/[A-Za-z0-9!#&^_.+-]+$`)
 	// jobName is the name a transport.deliver job can give (contracts/jobs).
 	jobName    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)

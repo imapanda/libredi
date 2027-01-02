@@ -226,3 +226,22 @@ func TestTheGatewayIsNotSentElsewhereByAPartner(t *testing.T) {
 		t.Errorf("%d, Location %q", w.Code, w.Header().Get("Location"))
 	}
 }
+
+// What a message asks for gives the path; the host is the one the endpoint writes.
+func TestTheAddressOfAReceiptHasTheHostOfTheEndpoint(t *testing.T) {
+	s := Settings{URL: "https://as2.acme.example/in", ReceiptURL: "https://receipts.acme.example:8443"}
+	for asked, want := range map[string]string{
+		"https://as2.acme.example/mdn?id=1&b=%2F":  "https://as2.acme.example/mdn?id=1&b=%2F",
+		"HTTPS://AS2.Acme.Example.:443/a%2Fb/../c": "https://as2.acme.example/a%2Fb/../c",
+		"https://receipts.acme.example:8443":       "https://receipts.acme.example:8443",
+		"https://user:word@as2.acme.example/mdn":   "",
+		"https://as2.acme.example/mdn#x":           "",
+		"https://as2.acme.example\\@elsewhere/":    "",
+		"https://as2.acme.example/a b":             "",
+		"//as2.acme.example/mdn":                   "",
+	} {
+		if got, ours := receiptAddress(s, asked); got != want || ours != (want != "") {
+			t.Errorf("%q: %q, %v; want %q", asked, got, ours, want)
+		}
+	}
+}

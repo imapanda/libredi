@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -108,8 +109,8 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	}
 	target, delivery := e.Settings.URL, ""
 	if kind == "receipt" {
-		target = q.URL.Query().Get("to")
-		if !sameHost(target, e.Settings.URL) && (e.Settings.ReceiptURL == "" || !sameHost(target, e.Settings.ReceiptURL)) {
+		var ours bool
+		if target, ours = receiptAddress(e.Settings, q.URL.Query().Get("to")); !ours {
 			r.Log.Warn("a receipt asked for at another host than the partner's is not sent: set the endpoint's receiptUrl if it is right",
 				"endpoint", e.Name, "environment", e.Environment)
 			http.Error(w, "not an address of the partner", http.StatusForbidden)
@@ -137,6 +138,25 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	if err != nil {
 		http.Error(w, word, http.StatusBadGateway)
 	}
+}
+
+// receiptAddress is where a receipt asked for at an address goes: to the host of the endpoint, its url's or
+// its receiptUrl's, as the endpoint writes it. What a message says gives the path only.
+func receiptAddress(s Settings, asked string) (target string, ours bool) {
+	if !address.MatchString(asked) {
+		return "", false
+	}
+	to, err := url.Parse(asked)
+	if err != nil {
+		return "", false
+	}
+	for _, known := range []string{s.URL, s.ReceiptURL} {
+		if of, err := url.Parse(known); err == nil && known != "" && sameHost(asked, known) {
+			at := url.URL{Scheme: of.Scheme, Host: of.Host, Path: to.Path, RawPath: to.RawPath, RawQuery: to.RawQuery}
+			return at.String(), true
+		}
+	}
+	return "", false
 }
 
 // say leaves the last word on the connection of a delivery.
