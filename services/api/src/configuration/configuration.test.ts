@@ -406,6 +406,10 @@ export function describeConfigurationService(
           [...overrides, document({}, "01B")],
           "settings.overrides[2]/directory: the document is for D.01B",
         ],
+        [
+          [{ ...document({}), directory: { agency: "ZZ", version: "D", release: "96A" } }],
+          "settings.overrides[0]/directory: the document is for D.96A (ZZ)",
+        ],
       ] as const) {
         await expect(
           service.updateFlow("test", flow.id, { settings: { overrides: value } }),

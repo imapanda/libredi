@@ -331,9 +331,10 @@ export async function loadFlow(path: string): Promise<Flow> {
   }
   for (const { path: file, overrides: document } of overrides) {
     const of = document.directory;
-    if (of.version !== directory || of.release !== release) {
+    const agency = flow.message?.agency ?? "UN";
+    if (of.agency !== agency || of.version !== directory || of.release !== release) {
       throw new FlowError(
-        `${file} is for ${of.version}.${of.release}, and the messages of the flow are of ${directory}.${release}: it would change nothing`,
+        `${file} is for ${of.version}.${of.release} (${of.agency}), and the messages of the flow are of ${directory}.${release} (${agency}): it would change nothing`,
       );
     }
   }

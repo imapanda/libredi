@@ -102,6 +102,10 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
   }
 }
 
+/** `D.96A (UN)`. */
+const nameOf = ({ agency, version, release }: RegistryView["directory"]) =>
+  `${version}.${release} (${agency})`;
+
 /**
  * The partner's rules of a flow (settings.overrides), each checked against the directory as the
  * ones before it leave it: a rule that would apply to nothing is a mistake to tell, not to ignore.
@@ -110,27 +114,28 @@ function erpFormat(config: Record<string, unknown>): ErpFormat {
 function overridesOf(
   value: unknown,
   registries: readonly RegistryView[],
+  directory: RegistryView["directory"],
 ): { overrides: readonly OverridesView[]; problem?: undefined } | { problem: string } {
   if (value === undefined) return { overrides: [] };
   if (!Array.isArray(value)) return { problem: "they are a list of documents" };
   const overrides: OverridesView[] = [];
   for (const [i, document] of value.entries()) {
-    const shape = validateOverrides(document);
+    const wrong = (first: { path: string; message: string }) => ({
+      problem: `document ${i + 1}, ${first.path || "/"}: ${first.message}`,
+    });
+    const [shape] = validateOverrides(document);
+    if (shape !== undefined) return wrong(shape);
     const view = document as OverridesView;
-    const registry = registries
-      .map((known) => overrides.reduce(applyOverrides, known))
-      .find(
-        ({ directory }) =>
-          directory.agency === view?.directory?.agency &&
-          directory.version === view.directory.version &&
-          directory.release === view.directory.release,
-      );
-    const [first] =
-      shape.length > 0 || registry === undefined
-        ? shape
-        : checkOverrides(document, registry as Registry);
-    if (first !== undefined) {
-      return { problem: `document ${i + 1}, ${first.path || "/"}: ${first.message}` };
+    if (nameOf(view.directory) !== nameOf(directory)) {
+      return {
+        problem: `document ${i + 1} is for ${nameOf(view.directory)}, and the flow's messages are of ${nameOf(directory)}: it would change nothing`,
+      };
+    }
+    const registry = registries.find((known) => nameOf(known.directory) === nameOf(directory));
+    if (registry !== undefined) {
+      const ruled = overrides.reduce(applyOverrides, registry) as Registry;
+      const [first] = checkOverrides(document, ruled);
+      if (first !== undefined) return wrong(first);
     }
     overrides.push(view);
   }
@@ -246,7 +251,7 @@ export function flowOfRecord(
   if (partiesProblem !== undefined) {
     throw problem(`its expected parties are not valid: ${partiesProblem}.`);
   }
-  const rules = overridesOf(settings["overrides"], registries);
+  const rules = overridesOf(settings["overrides"], registries, { agency, ...unh });
   if (rules.problem !== undefined) {
     throw problem(
       `its partner overrides (settings.overrides, contracts/overrides) cannot be used: ${rules.problem}.`,

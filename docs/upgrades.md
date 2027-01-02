@@ -73,12 +73,13 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
-  `authServId` of that server. Give it to every mailbox in the connectors' configuration before
-  you upgrade: one without it stays off after the start, with `endpoint disabled` and
+  `authServId` of that server. Give it to every mailbox in the connectors' configuration before you
+  upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
   ([connectors](connectors.md#files-in)). Check too that the server removes the
   `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
-  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on
+  both.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
@@ -88,6 +89,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Partner overrides** (#711): the worker now applies those in the settings of a flow
+  (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
+  test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
+  `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
+  api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
 - **What goes to partners** (#604, #608): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow

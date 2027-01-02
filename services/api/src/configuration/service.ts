@@ -1,5 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
-import { validateOverrides } from "@libredi/registry";
+import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
 import { MappingChecker } from "./document-checker.ts";
@@ -152,14 +152,15 @@ function checkOverrides(flow: {
   if (!Array.isArray(overrides) || overrides.length > MOST_OVERRIDES) {
     throw refuse(` is a list of at most ${MOST_OVERRIDES} documents (contracts/overrides).`);
   }
+  const message = flow.settings?.["message"];
+  const expected = isObject(message) && message["agency"] !== undefined ? message["agency"] : "UN";
   for (const [i, document] of overrides.entries()) {
     const [first] = validateOverrides(document);
     if (first !== undefined) throw refuse(`[${i}]${first.path}: ${first.message}.`);
-    const { version, release } = (document as { directory: { version: string; release: string } })
-      .directory;
-    if (`${version}${release}` !== flow.messageVersion.replace(".", "")) {
+    const { agency, version, release } = (document as Overrides).directory;
+    if (agency !== expected || `${version}${release}` !== flow.messageVersion.replace(".", "")) {
       throw refuse(
-        `[${i}]/directory: the document is for ${version}.${release}, and the flow's messages are of ${flow.messageVersion}: it would change nothing.`,
+        `[${i}]/directory: the document is for ${version}.${release} (${agency}), and the flow's messages are of ${flow.messageVersion} (${expected}): it would change nothing.`,
       );
     }
   }
