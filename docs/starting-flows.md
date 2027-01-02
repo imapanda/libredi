@@ -60,7 +60,7 @@ the version and the association assigned code of the first message (UNH), and ru
 of the partner that reads them:
 
 - the one of that association code, else the one that names none, else the only flow of the type and
-  version;
+  version (with two, both of other codes, the message keeps the flow it had at its reception);
 - when none reads it, the flow the message had at its reception, which fails it with
   `UNEXPECTED_MESSAGE` and says what it reads instead (`FLOW_NOT_CONFIGURED` when it had none). A
   file holds messages of one type: one that mixes them fails whole, the same way.

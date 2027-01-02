@@ -205,11 +205,32 @@ describe("the pipeline of the worker", () => {
     expect(asked).toEqual([
       { type: "ORDERS", version: "D96A", association: expect.stringMatching(/^[A-Z0-9]*$/) },
     ]);
-    // A UNH that no flow is for, and a file that holds none.
+    // The code of the association as the partner writes it, and the first message that is not a
+    // CONTRL: a file that begins with one goes the way of the others, and fails (#651).
     asked.length = 0;
+    const energy = text.replaceAll("IC000101", "IC000103").replace(":UN:LBR001'", ":UN:2.8e'");
+    const contrl = "UNH+1+CONTRL:D:3:UN'UCI+R1+A+B+7'UNT+3+1'";
+    const mixed = text.replaceAll("IC000101", "IC000104").replace("UNH+1+", `${contrl}UNH+2+`);
+    const both = [await given(energy), await given(mixed)];
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(asked).toMatchObject([
+      { type: "ORDERS", association: "2.8e" },
+      { type: "ORDERS", association: "LBR001" },
+    ]);
+    expect(both.map((id) => store.messages.get(id)?.flowId)).toEqual([flow.id, flow.id]);
+    expect(store.messages.get(both[1] ?? "")?.state).toBe("failed");
+
+    // A UNH that no flow is for, a file that holds none, and a replay, which keeps its flow.
+    asked.length = 0;
+    const replay = await given(text.replaceAll("IC000101", "IC000105"));
+    const message = store.messages.get(replay);
+    if (message !== undefined) store.messages.set(replay, { ...message, replayOf: id });
     const others = [
-      await given(text.replaceAll("IC000101", "IC000102").replace("+ORDERS:", "+orders:")),
+      await given(
+        text.replaceAll("IC000101", "IC000102").replace(":UN:LBR001'", `:UN:${"L".repeat(36)}'`),
+      ),
       await given("order;date\n1;2030-10-15\n"),
+      replay,
     ];
     await work(undefined, new MemoryFlows([flow, invoices]));
     expect(asked).toEqual([]);

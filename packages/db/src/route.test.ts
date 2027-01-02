@@ -156,6 +156,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flow of an inbound file", () => {
     expect(await routed(await message(shop, null), "INVOIC", "D96A", "EAN010")).toBe("");
     const any = await flow(shop, "INVOIC");
     expect(await routed(await message(shop, nine), "INVOIC", "D96A", "EAN010")).toBe(any);
+    // Written as its trade writes it: the German energy market has codes with dots and lower case.
+    const energy = await flow(shop, "UTILMD", { version: "D.11A", code: "2.8e" });
+    await flow(shop, "UTILMD", { version: "D.11A", code: "S1.1" });
+    expect(await routed(await message(shop, nine), "UTILMD", "D11A", "2.8e")).toBe(energy);
     // The only flow of a type reads it whatever its code, as before.
     const only = await flow(shop, "ORDERS", { code: "EAN008" });
     expect(await routed(await message(shop, null), "ORDERS", "D96A", "")).toBe(only);

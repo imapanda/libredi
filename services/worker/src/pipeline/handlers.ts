@@ -292,6 +292,9 @@ interface Survey {
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
 
+/** Whether a code of a UNH could be one of a flow: any text of 35 characters, such as `2.8e`. */
+const couldBe = (code: string): boolean => code.length <= 35 && !code.includes("\u0000");
+
 /**
  * Reads the start of a file, its interchanges, groups and messages counted together (UNB, UNG and
  * UNH), in the memory of one message, or of the segments between two, at a time. Past `most` of
@@ -621,8 +624,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     first: MessageRead | null,
   ): Promise<StoredMessage> {
-    // An ERP file holds no UNH, and one that no flow could be for is not asked about.
-    if (first === null || !Object.values(first).every((code) => /^[A-Z0-9]{0,9}$/.test(code))) {
+    // A replay keeps its flow, and is not locked before its original (see answeredBefore). An ERP
+    // file holds no UNH, and one whose codes are longer than any a flow has is for none.
+    if (message.replayOf !== undefined || first === null || !Object.values(first).every(couldBe)) {
       return message;
     }
     return { ...message, flowId: await store.route(client, message.id, first) };
