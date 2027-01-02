@@ -11,6 +11,12 @@ export const isFunction = (value: unknown): boolean =>
 /** A value under this weight is weighed again each time; only a heavier one is remembered. */
 const LIGHT = 1_000;
 
+/** A list of so many items is compared with those weighed before it. */
+const LONG = 32;
+
+/** How many lists are kept to compare with. */
+const KEPT = 8;
+
 /** What is known of a value: its size in characters of JSON, and how many levels it nests. */
 interface Weight {
   readonly size: number;
@@ -30,14 +36,47 @@ export class Scale {
   readonly #known = new WeakMap<object, Weight>();
   /** The levels of the value weighed last. */
   #levels = 0;
+  /** The long lists weighed last, oldest first. */
+  readonly #lists: (readonly unknown[])[] = [];
 
   constructor(limits: Limits) {
     this.#limits = limits;
   }
 
-  /** Refuses a value larger than `maxValueSize`, or nested deeper than `maxNesting`. */
-  check(value: object): void {
-    this.#weigh(value, 1);
+  /** Refuses a value larger than `maxValueSize`, or nested deeper than `maxNesting`: gives its size. */
+  check(value: object): number {
+    return this.#weigh(value, 1);
+  }
+
+  /**
+   * `$merge(objects)` as JSONata writes it, with its weight when that of the first object is known:
+   * a table built one key at a time is not read whole at each step.
+   */
+  merge(objects: readonly Readonly<Record<string, unknown>>[]): Record<string, unknown> {
+    const merged: Record<string, unknown> = Object.create(null);
+    const first = objects[0] ?? {};
+    for (const key of Object.keys(first)) merged[key] = first[key];
+    const known = this.#known.get(first);
+    let size = known?.size ?? 0;
+    let levels = known?.levels ?? 0;
+    for (let i = 1; i < objects.length; i++) {
+      const object = objects[i] as Readonly<Record<string, unknown>>;
+      for (const key of Object.keys(object)) {
+        if (size > 0) {
+          const before = key in merged ? this.#weigh(merged[key], 2) : -key.length - 4;
+          const deepest = key in merged && this.#levels + 1 === levels;
+          size += this.#weigh(object[key], 2) - before;
+          const deep = this.#levels + 1;
+          // The deepest value was replaced: how deep the others are is not known.
+          if (deepest && deep < levels) size = 0;
+          else if (deep > levels) levels = deep;
+        }
+        merged[key] = object[key];
+      }
+    }
+    if (size > this.#limits.maxValueSize) throw overLimit("maxValueSize", this.#limits);
+    if (size > LIGHT) this.#known.set(merged, { size, levels });
+    return merged;
   }
 
   /** The size of a value found `depth` levels down; its own levels are left in `#levels`. */
@@ -59,7 +98,19 @@ export class Scale {
     let levels = 0;
     // No closure and no list of keys: this runs for every list and object of every line.
     if (Array.isArray(value)) {
+      let from = 0;
+      let to = 0;
+      const inside = value.length < LONG ? undefined : this.#inside(value);
+      if (inside !== undefined) {
+        // Weighed once and not at each step, or a list built line by line takes quadratic time.
+        size = this.#weigh(inside.list, depth);
+        levels = this.#levels - 1;
+        from = inside.at;
+        to = from + inside.list.length;
+      }
       for (let i = 0; i < value.length; i++) {
+        if (i === from) i = to;
+        if (i >= value.length) break;
         size += this.#weigh(value[i], depth + 1) + 1;
         if (this.#levels > levels) levels = this.#levels;
         if (size > maxValueSize) throw overLimit("maxValueSize", this.#limits);
@@ -74,10 +125,42 @@ export class Scale {
       }
     }
     levels += 1;
-    if (size > LIGHT) this.#known.set(value, { size, levels });
+    if (size > LIGHT) {
+      this.#known.set(value, { size, levels });
+      if (Array.isArray(value) && value.length >= LONG) this.#keep(value);
+    }
     this.#levels = levels;
     return size;
   }
+
+  #keep(list: readonly unknown[]): void {
+    if (this.#lists.push(list) > KEPT) this.#lists.shift();
+  }
+
+  /**
+   * The longest list weighed before whose items are the first or the last ones of this list, as
+   * `$append($a, $line)` makes it: comparing them takes far less than weighing them.
+   */
+  #inside(value: readonly unknown[]): { list: readonly unknown[]; at: number } | undefined {
+    let found: { list: readonly unknown[]; at: number } | undefined;
+    // The newest first, which is the longest of a list that grows: the others are then not compared.
+    for (let i = this.#lists.length - 1; i >= 0; i--) {
+      const list = this.#lists[i] as readonly unknown[];
+      if (list.length > value.length || list.length <= (found?.list.length ?? 0)) continue;
+      const end = value.length - list.length;
+      if (isAt(value, list, 0)) found = { list, at: 0 };
+      else if (end > 0 && isAt(value, list, end)) found = { list, at: end };
+    }
+    return found;
+  }
+}
+
+/** Whether the items of `list` are those of `value` from `at` on: the same ones, not their like. */
+function isAt(value: readonly unknown[], list: readonly unknown[], at: number): boolean {
+  const last = list.length - 1;
+  if (value[at] !== list[0] || value[at + last] !== list[last]) return false;
+  for (let i = 1; i < last; i++) if (value[at + i] !== list[i]) return false;
+  return true;
 }
 
 /**

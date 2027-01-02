@@ -126,6 +126,16 @@ export function kindAt(signature: string, index: number): string | undefined {
   return parameters[index - 1];
 }
 
+/** Whether a value is of a kind, as {@link kindAt} says it. */
+function isOfKind(value: unknown, kind: string): boolean {
+  const type = Array.isArray(value) ? "a" : value === null ? "l" : typeof value;
+  const own = isFunction(value) ? KINDS["f"] : KINDS[type.charAt(0)];
+  return own !== undefined && kind.split(" or ").includes(own);
+}
+
+/** A function whose first argument is the current item when it is left out, such as `<s-nn?:s>`. */
+const TAKES_THE_ITEM = /^<(?:\w|\(\w+\))(?:<[^>]*>)?-/;
+
 /** How far two names are, in letters added, removed, changed or swapped: for "did you mean". */
 function distance(a: string, b: string): number {
   let before: number[] = [];
@@ -172,11 +182,20 @@ function numberHint(value: unknown, reads: string): string {
   if (value.trim() === "") {
     return `Leave the field out when there is no value: ${reads} != "" ? $number(${reads}).`;
   }
-  if (/^-?[\d\s.']*\d,\d+$/.test(value)) {
+  // Each advice gives a number when it is followed. `\s` has the no-break spaces of a spreadsheet.
+  const text = value.trim();
+  if (/^-?\d+,\d+$/.test(value)) {
     return `Turn the decimal comma into a point: $number($replace(${reads}, ",", ".")).`;
   }
-  if (/^-?\d[\d\s,.']*$/.test(value)) {
-    return `Take out what separates the thousands: $number($replace(${reads}, /[ ,']/, "")).`;
+  const thousands = "Take out what separates the thousands";
+  if (/^-?\d[\d\s.']*,\d+$/.test(text)) {
+    return `${thousands}, then turn the decimal comma into a point: $number($replace($replace(${reads}, /[\\s.']/, ""), ",", ".")).`;
+  }
+  if (/^-?\d[\d\s,']*(\.\d+)?$/.test(text)) {
+    return `${thousands}: $number($replace(${reads}, /[\\s,']/, "")).`;
+  }
+  if (/^-?\d[\d\s.']*$/.test(text)) {
+    return `${thousands}: $number($replace(${reads}, /[\\s.']/, "")).`;
   }
   return "Read another element, or guard the field for the messages that have no number there.";
 }
@@ -355,6 +374,17 @@ export function explain(failure: Failure): Explanation {
       const kind = (signature && kindAt(signature, index)) ?? "another kind of value";
       const place = applied ? " (the left of ~> is the first)" : "";
       const wanted = `${name} needs ${kind} as its argument ${index}${place}`;
+      // The first argument is of another kind: JSONata took it for the second, and so on, and blames
+      // one that is right, or the current item.
+      const blameFirst = (): Explanation => {
+        const first = kindAt(signature ?? "", 1);
+        const from = argument(1);
+        const into = first === "a number" ? "number" : first === "a text" ? "string" : undefined;
+        const turn =
+          from === null || into === undefined ? "" : ` Turn it into ${first}: $${into}(${from}).`;
+        const message = `${name} needs ${first} as its argument 1${place}, and ${from ?? "it"} is of another kind.${turn}`;
+        return say("WRONG_ARGUMENT", message, from);
+      };
       if (code === "T0411") {
         // JSONata then tried the current item in the place of the first argument, and lost which
         // one is wrong.
@@ -365,9 +395,15 @@ export function explain(failure: Failure): Explanation {
         if (given.length === 1 && !applied) {
           return say("WRONG_ARGUMENT", `${wanted}, and ${reads} is of another kind.`, reads);
         }
+        // What was given is of the kinds that follow: not of the first, unless they are the same.
+        const [first, second] = [1, 2].map((at) => kindAt(signature ?? "", at) ?? "");
+        if (!second?.split(" or ").includes(first ?? "")) return blameFirst();
         const kinds = [1, 2, 3, 4].map((at) => signature && kindAt(signature, at)).filter(Boolean);
         const message = `One of the arguments of ${name} is of another kind than it takes: ${kinds.join(", ")}${place}.`;
         return say("WRONG_ARGUMENT", message);
+      }
+      if (index > 1 && isOfKind(error.value, kind) && TAKES_THE_ITEM.test(signature ?? "")) {
+        return blameFirst();
       }
       if (error.value === undefined) {
         const extra = signature !== undefined && kindAt(signature, index) === undefined;
@@ -480,12 +516,12 @@ export function explain(failure: Failure): Explanation {
     }
   }
   // Another error of JSONata: its own words, with little of the values they quote.
-  let text = String(error.message ?? "").replace(/\s+/g, " ");
+  let text = String(error.message ?? "");
   for (const value of [error.value, error.value2]) {
     const whole = value === undefined ? undefined : JSON.stringify(value);
     if (whole !== undefined) text = text.split(whole).join(excerpt(value));
   }
-  text = cut(text, MOST_RAISED);
+  text = cut(text.replace(/\s+/g, " "), MOST_RAISED);
   return /^D3(0[89]|13|14)/.test(code) && code !== "D3140"
     ? say("WRONG_PICTURE", `The picture given to ${name} is wrong. ${text}`)
     : say("OTHER", text, null, error.value === undefined ? null : found);

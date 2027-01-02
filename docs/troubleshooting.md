@@ -51,6 +51,7 @@ not parse or calls an unavailable function; 4: anything else.
 | You see | Cause | Fix |
 | --- | --- | --- |
 | `not a valid mapping: ...` | The file does not follow `mapping.schema.json`; the message names the place | Start the file with `# yaml-language-server: $schema=...` so that your editor shows the problem as you type |
+| `INVALID_MAPPING` | A field has both an expression and fields, or neither, or a lookup table holds something else than text | The message names the field |
 | `INVALID_EXPRESSION` | An expression is not valid JSONata | The caret points at the character; a quote or a bracket is often missing |
 | `UNAVAILABLE_FUNCTION` | `$eval`, `$now`, `$millis`, `$random` or `$shuffle` | A mapping must depend on its input alone: pass a date in through the input |
 | `EXPRESSION_FAILED` | An expression failed: `$error`, `$number` of something that is not a number, a function given a wrong value | The message says what was read, what it gave and what to write instead; [each reason](validation-errors.md#errors-of-a-mapping) is explained |
@@ -82,6 +83,8 @@ not parse or calls an unavailable function; 4: anything else.
 | A service stays `unhealthy` | It cannot reach PostgreSQL, or failed to start | `docker compose logs <service>`: each service logs JSON lines with the reason |
 | A promoted flow, or a new mapping version, takes up to a minute to run | The worker does not hear the database's notifications: `LIBREDI_DATABASE_URL` goes through a pooler in transaction mode, which drops `LISTEN` | Point the worker at PostgreSQL or a pooler in session mode ([worker](../services/worker/README.md#the-flows-it-runs)); until then a change runs within a minute |
 | A message fails with `FLOW_NOT_CONFIGURED` | Its flow cannot run as stored: the message says why (no ERP format or destination endpoint, a draft or retired version in production, a disabled flow) | Fix the flow in test (`libredi flow import`), promote it, then replay the message ([operations](operations.md#a-failed-message-and-replay)) |
+| The same file uploaded again after a fix gives a message in the state `duplicate`, and nothing runs | The api has its content already: a file received again is recorded, never processed twice | Replay the first message: its page in the console, or `POST /environments/<environment>/messages/<id>/replay` ([operations](operations.md#a-failed-message-and-replay)) |
+| Files wait at their source or in a partner's `in/`, and the connectors' log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED` | The api refuses the connectors: their token expired or was revoked, or `connectors.json` names an endpoint or a partner the api does not have | [LibrediIntakeRefused](runbook.md#librediintakerefused): the files are taken once it is fixed |
 | The database password was lost | `.env` was deleted after the first start | The data volume keeps the old password: restore `.env` from the copy kept apart (it is never in a backup, [backup](backup.md)), or start again with `docker compose down --volumes` (which deletes the data) |
 
 ## Still stuck

@@ -88,7 +88,13 @@ const READ: [expression: string, reason: string, message: string, at: string][] 
   [
     "$number(amounts.us)",
     "NOT_A_NUMBER",
-    '$number() cannot read a number: amounts.us gives "1,234.50". Take out what separates the thousands: $number($replace(amounts.us, /[ ,\']/, "")).',
+    '$number() cannot read a number: amounts.us gives "1,234.50". Take out what separates the thousands: $number($replace(amounts.us, /[\\s,\']/, "")).',
+    "$number(",
+  ],
+  [
+    "$number(amounts.fr)",
+    "NOT_A_NUMBER",
+    '$number() cannot read a number: amounts.fr gives "1 234,50". Take out what separates the thousands, then turn the decimal comma into a point: $number($replace($replace(amounts.fr, /[\\s.\']/, ""), ",", ".")).',
     "$number(",
   ],
   [
@@ -268,7 +274,7 @@ describe("an error of a mapping says what was read, what it gave and what to cha
   it("follows its own advice: what it says to write works", async () => {
     for (const [expression, advice, value] of [
       ["$number(QTY[0].e1.c2)", '$number($replace(QTY[0].e1.c2, ",", "."))', 12.5],
-      ["$number(amounts.us)", '$number($replace(amounts.us, /[ ,\']/, ""))', 1234.5],
+      ["$number(amounts.us)", '$number($replace(amounts.us, /[\\s,\']/, ""))', 1234.5],
       ["LIN.e2 * 2", "$number(LIN.e2)", 7],
       ["$sum(QTY[1].e1.c2)", "QTY[1].e1.c2.$number($)", 7],
       ["$uppercase(5)", "$string(5)", "5"],
@@ -276,6 +282,11 @@ describe("an error of a mapping says what was read, what it gave and what to cha
       ["$uppercase(QTY.e1.c2)", "QTY.e1.c2.$uppercase($)", ["12,50", "7"]],
       ["$substring(QTY.e1.c2, 0, 1)", "QTY.e1.c2.$substring($, 0, 1)", ["1", "7"]],
       ["$round(LIN.e2, 1)", "$number(LIN.e2)", 7],
+      ['$formatNumber(amounts.plain, "0.00")', "$number(amounts.plain)", 12.5],
+      ['$formatInteger(LIN.e2, "000")', "$number(LIN.e2)", 7],
+      ["$pad($count(QTY), 5)", "$string($count(QTY))", "2"],
+      ["$substring($count(QTY), 0, 2)", "$string($count(QTY))", "2"],
+      ['$count(QTY) ~> $pad(-5, "0")', "$string($count(QTY))", "2"],
     ] as const) {
       expect((await failure(expression)).message, expression).toContain(advice);
       const output = await compileMapping({ fields: { f: { expression: advice } } }).run(INPUT);
@@ -287,6 +298,31 @@ describe("an error of a mapping says what was read, what it gave and what to cha
     );
     const fixed = { f: { expression: 'amounts.empty != "" ? $number(amounts.empty)' } };
     expect(await compileMapping({ fields: fixed }).run(INPUT)).toEqual({});
+  });
+
+  it("blames the first argument, and not a right one after it, for every function", async () => {
+    const wrong: [call: string, kind: string][] = [
+      ['$formatNumber(LIN.e2, "0.00")', "a number"],
+      ['$formatInteger(LIN.e2, "0")', "a number"],
+      ['$fromMillis(LIN.e2, "[Y0001]")', "a number"],
+      ["$formatBase(LIN.e2, 2)", "a number"],
+      ["$round(LIN.e2, 1)", "a number"],
+      ["$power(LIN.e2, 1)", "a number"],
+      ["$pad(5, 5)", "a text"],
+      ["$substring(5, 1, 1)", "a text"],
+      ['$substringBefore(5, "a")', "a text"],
+      ['$substringAfter(5, "a")', "a text"],
+      ['$contains(5, "a")', "a text"],
+      ['$split(5, "a")', "a text"],
+      ['$replace(5, "a", "b")', "a text"],
+      ['$toMillis(5, "[Y0001]")', "a text"],
+      ['$parseInteger(5, "0")', "a text"],
+    ];
+    for (const [call, kind] of wrong) {
+      const { message, reads } = await failure(call);
+      expect(message, call).toMatch(new RegExp(`needs ${kind} as its argument 1\\b`));
+      expect(reads, call).toBe(call.includes("LIN") ? "LIN.e2" : "5");
+    }
   });
 
   it("says which item it was in, through every forEach", async () => {
@@ -361,13 +397,17 @@ describe("an error quotes little of a partner's document (ADR 14)", () => {
     "$replace(v, /./, function($m){ 1 })",
   ];
 
-  it.each(WAYS)("%s", async (expression) => {
-    const secret = "Zx%9".repeat(50);
+  // With spaces, line ends and quotes too, which a message may write in another way.
+  const SECRETS = ["Zx%9".repeat(50), "Zx  %9".repeat(40), 'Z"x\n\n%9 \\'.repeat(30)];
+  const bare = (text: string) => text.replace(/\\n|[\s"\\?]/g, "");
+  const each = WAYS.flatMap((way) => SECRETS.map((secret) => [way, secret] as const));
+
+  it.each(each)("%s on %j", async (expression, secret) => {
     const input = { v: secret, w: { name: secret, list: [secret] } };
     for (const variant of [input, { v: { name: secret }, w: [secret, secret] }]) {
       const error = await failure(expression, variant).catch(() => undefined);
       const text = JSON.stringify(error ?? "");
-      expect(text, text.slice(0, 400)).not.toContain(secret.slice(0, 33));
+      expect(bare(text), text.slice(0, 400)).not.toContain(bare(secret).slice(0, 33));
       expect((error?.message ?? "").length).toBeLessThan(700);
     }
   });
@@ -452,6 +492,48 @@ describe("the parts of an explanation", () => {
         if (sides !== undefined) expect(source).toContain(sides.left);
       }),
       { numRuns: 2_000 },
+    );
+  });
+});
+
+describe("what it says to do about a number", () => {
+  it("gives the number when it is followed, however the number is written", async () => {
+    const written = fc.record({
+      sign: fc.constantFrom("", "-"),
+      groups: fc.tuple(
+        fc.integer({ min: 1, max: 999 }).map(String),
+        fc.array(
+          fc.integer({ min: 0, max: 999 }).map((group) => String(group).padStart(3, "0")),
+          { maxLength: 3 },
+        ),
+      ),
+      separator: fc.constantFrom("", ".", ",", " ", "'", "\u00a0", "\u202f"),
+      mark: fc.constantFrom(".", ","),
+      decimals: fc.constantFrom("", "5", "50", "125"),
+      around: fc.constantFrom("", " ", "\n"),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        written,
+        async ({ sign, groups: [first, others], separator, mark, decimals, around }) => {
+          // `1,234` and `1.234` can be two numbers: an author knows which, and the advice cannot.
+          fc.pre(separator !== mark && !(decimals === "" && others.length === 1));
+          const end = decimals === "" ? "" : mark + decimals;
+          const q = `${around}${sign}${[first, ...others].join(separator)}${end}${around}`;
+          let expression = "$number(q)";
+          try {
+            await compileMapping({ fields: { f: { expression } } }).run({ q });
+          } catch {
+            expression =
+              /: (\$number\(.*\))\.$/.exec((await failure(expression, { q })).message)?.[1] ?? "";
+            expect(expression, q).not.toBe("");
+          }
+          const number = Number(`${sign}${first}${others.join("")}${decimals && `.${decimals}`}`);
+          const { f } = await compileMapping({ fields: { f: { expression } } }).run({ q });
+          expect(f, `${JSON.stringify(q)}: ${expression}`).toBe(number);
+        },
+      ),
+      { numRuns: 500 },
     );
   });
 });

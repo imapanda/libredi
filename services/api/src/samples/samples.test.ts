@@ -213,6 +213,27 @@ describe("validating a sample in test", () => {
     expect(limited.headers["retry-after"]).toBeDefined();
   });
 
+  it("does not fail a sample for the worker of the one before it", async () => {
+    // A worker that never answers for a sample that starts with 0, as one that takes too long.
+    const worker = `import { parentPort } from "node:worker_threads";
+      parentPort.on("message", ({ id, bytes }) => {
+        if (bytes[0] !== 0) parentPort.postMessage({ id, report: { valid: true } });
+      });`;
+    const validator = new SampleValidator(EMPTY_LIBRARY, {
+      timeoutMs: 2_000,
+      workerUrl: new URL(`data:text/javascript,${encodeURIComponent(worker)}`),
+    });
+    try {
+      const slow = validator.validate(new Uint8Array([0]), []);
+      const next = validator.validate(new Uint8Array([1]), []);
+      // The first is stopped; its worker ends once the next sample has started on a new one.
+      await expect(slow).rejects.toThrow(/took more than 2 seconds/);
+      await expect(next).resolves.toEqual({ valid: true });
+    } finally {
+      await validator.close();
+    }
+  });
+
   it("stops the start-up on a document that is not a registry", async () => {
     const folder = mkdtempSync(join(tmpdir(), "libredi-registries-"));
     writeFileSync(join(folder, "broken.json"), JSON.stringify({ schemaVersion: 1 }));
@@ -242,7 +263,11 @@ describe("running a mapping version in test", () => {
           input: { documentNumber: `${"a".repeat(40)}!` },
         })
       ).json();
-      expect(stopped).toMatchObject({ ok: false, output: null, error: { code: "TIMEOUT" } });
+      expect(stopped).toMatchObject({
+        ok: false,
+        output: null,
+        error: { code: "TIMEOUT", limit: "timeoutMs" },
+      });
 
       const entries = (await audit.list({ limit: 10 })).items;
       expect(entries.map((entry) => `${entry.action} ${entry.outcome}`)).toEqual([

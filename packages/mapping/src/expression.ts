@@ -1,4 +1,5 @@
 import jsonata from "jsonata";
+import type { Allowance } from "./allowance.ts";
 import { toMillisUtc } from "./dates.ts";
 import {
   limitReached,
@@ -19,6 +20,7 @@ import {
   linearDistinct,
   linearSpread,
   nativeSort,
+  weighedMerge,
 } from "./functions.ts";
 import { LIBRARY } from "./library.ts";
 import type { Limits } from "./limits.ts";
@@ -64,8 +66,7 @@ const RUN = " run";
 
 /** One document being mapped, as the hook of its evaluations finds it, bound to {@link RUN}. */
 export interface Run {
-  /** When its time is over, as `Date.now()` gives it. */
-  readonly deadline: number;
+  readonly time: Allowance;
   readonly scale: Scale;
   /** The document has failed: what JSONata still evaluates of it must stop. */
   over: boolean;
@@ -86,7 +87,7 @@ const scaleOf = (focus: Focus): Scale => runOf(focus.environment).scale;
 /** Stops a document whose time is over, or that has failed elsewhere. */
 function checkTime(run: Run, limits: Limits): void {
   if (run.over) throw new Error("The document has already failed.");
-  if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+  if (run.time.isOver()) throw overLimit("timeoutMs", limits);
 }
 
 /** What the compiler reads in the syntax tree of an expression. */
@@ -313,6 +314,7 @@ export function functionsFor(limits: Limits): Definitions {
   for (const [name, [implementation, signature]] of Object.entries(LIBRARY)) {
     define(name, implementation, signature);
   }
+  define("merge", weighedMerge(scaleOf), "<a<o>:o>");
   const check = (focus: Focus): void => checkTime(runOf(focus.environment), limits);
   const ours = lookupIn(source);
   const builtin = lookupIn(jsonata("1"));
@@ -473,7 +475,7 @@ export function compileExpression(
       run.last = undefined;
       run.beside = 0;
       try {
-        if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+        if (run.time.isOver()) throw overLimit("timeoutMs", limits);
         return (await expression.evaluate(context, { ...bindings, [RUN]: run })) ?? undefined;
       } catch (thrown) {
         // JSONata evaluates the members of an object side by side: when one fails, the others
