@@ -119,7 +119,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | Role | Schema | May |
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
-| `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
+| `libredi_api` | `api` | Read and write configuration, record messages, read the counters, add to the audit log ([the whole list](#the-rights-the-api-uses-0040)) |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), how the SFTP gateway takes each of its users (#646), and when each of its sources is due next (`turns`) |
 
@@ -172,7 +172,8 @@ polls), never its jobs.
   gate: it inserts a message only as `received` (or `duplicate` of an original, checked by a
   trigger) through column privileges, cannot update `state` or `error`, and cannot write
   `transitions`, which only the function writes. The audit log can only be added to. Counters
-  can be set up, but their next number never moved back.
+  are read only for it: the worker moves them through a function, and an operator sets their
+  prefix, width or next number as the owner.
 
 ## Tables
 
@@ -334,8 +335,7 @@ the schema is checked by code that uses it:
 | --- | --- | --- |
 | `PgMessageStore` | the worker's `MessageStore` (services/worker, `src/pipeline/ports.ts`) | Only through functions of 0009, as `libredi_worker`, which reads and writes no table of `api`: `worker_message` (with, for a replay, the message it repeats and the mapping versions chosen), `worker_output_files`, `try_transition` (a move that answers false instead of failing, so the job's transaction goes on), `worker_record_output` (the output of a message, once; a replay is a message with outputs of its own), `worker_mark_delivered` (per file: unknown, already, some, all), `worker_record_sent` and `worker_awaiting_acknowledgement` (the interchange sent, for its CONTRL) |
 | `PgReferences` | the worker's `References` | `allocate_flow_reference`: `api.allocate_reference` for the partner and environment of the flow, locked until the transaction ends and given back if it rolls back |
-| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke (the date of the first revocation stays), nothing else |
-| `PgDuplicateStore`, `recordIntake` | the api's intake and `DuplicateStore` (#249) | The claim is the insertion: `messages_same_content` and `interchanges_same_reference` admit one original; two copies at the same moment, the second waits, violates the index, and is recorded again, under a savepoint, as the duplicate it is |
+| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke, nothing else; `revoke` keeps the date of the first revocation |
 
 Every call takes the connection it is given: the one of the job's or the request's transaction.
 
@@ -500,6 +500,27 @@ polled every five minutes is, whatever the number of replicas
 ([scaling](../../docs/scaling.md#who-polls-an-endpoint)). One row for each source, updated at each
 turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
 PostgreSQL frees with the connection of a replica that dies.
+
+### The rights the api uses ([`0040`](migrations/0040_rights_in_use.sql))
+
+The api's role keeps what its code writes, and no other right. What it no longer may:
+
+- change a message once recorded (its file, its flow, its partner), as the worker reads them at each
+  step;
+- add interchanges, documents or files of a message, which are the worker's;
+- change the id, the environment or the creation date of a partner or of a mapping;
+- create a counter of references, or change its prefix or its width: an operator does it as the
+  owner ([disaster recovery](../../docs/disaster-recovery.md));
+- change an identifier of a partner or a mapping of a flow in place: it replaces them whole;
+- choose the id or the time of an entry of the audit log, or write one in the name of a service. A
+  row-level policy refuses `actor_kind = 'service'` from the api's role, and a constraint refuses it
+  for a replay, whose author `api.replay_message` takes from its caller. The triggers and functions
+  that record the entries of the services run as the owner of the table, which the policy does not
+  bind. Who the user or the token is stays the api's word.
+
+`src/schema.test.ts` holds the whole list of what the api's role may write in the three schemas,
+with the code that needs each right, and of the functions that run as their owner for it. A grant
+that no code uses fails it, so a later migration adds its own line there.
 
 ### The certificates of the AS2 gateway ([`0053`](migrations/0053_as2.sql))
 
