@@ -1,3 +1,4 @@
+import { CODE_PAGES } from "../code-pages.ts";
 import { decode, type TextEncoding } from "../encoding.ts";
 import { FormatError } from "../errors.ts";
 import { type Choices, ProposalError } from "./choices.ts";
@@ -16,13 +17,35 @@ function declaredEncoding(bytes: Uint8Array): TextEncoding | undefined {
   const name = /^(?:\xEF\xBB\xBF)?<\?xml\s[^>]{0,100}?encoding=["']([A-Za-z0-9-]+)["']/.exec(
     start,
   )?.[1];
-  const known: readonly TextEncoding[] = ["utf-8", "windows-1252", "iso-8859-1", "iso-8859-15"];
+  const known = ["utf-8", ...Object.keys(CODE_PAGES)] as TextEncoding[];
   return known.find((encoding) => encoding === name?.toLowerCase());
 }
+
+/**
+ * How many of the special characters of a text are letters where a letter should be: in a word, and
+ * not a capital among small ones. "pr‚sent‚" has none, where the file says "présenté" in DOS.
+ */
+function fitting(text: string): number {
+  const inWords = [...text.matchAll(/(?<=\p{L})\P{ASCII}|\P{ASCII}(?=\p{L})/gu)];
+  const fit = inWords.filter(({ 0: char, index }) => {
+    const before = text[index - 1] ?? "";
+    return /\p{Ll}/u.test(before) ? /\p{Ll}/u.test(char) : /\p{Lu}|\p{Ll}/u.test(char);
+  });
+  return inWords.length === 0 ? 1 : fit.length / inWords.length;
+}
+
+/** The first special characters of a text, for its author to recognize. */
+const specialOf = (text: string): string =>
+  [...new Set([...text].filter((char) => char.charCodeAt(0) > 0x7f))].slice(0, 8).join(" ");
 
 /** Decodes a sample in the first encoding that fits its bytes, and says how sure that is. */
 export function readText(bytes: Uint8Array, choices: Choices): SampleText {
   if (bytes.length === 0) throw new ProposalError("The sample is empty.");
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    choices.add("sure", "/encoding", "UTF-16", "the sample starts with its byte order mark");
+    const { text } = decode(bytes, "utf-16le");
+    return { text, encoding: "utf-16le", bom: true, lineEnding: lineEnding(text, choices) };
+  }
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const ascii = bytes.every((byte) => byte < 0x80);
   const attempt = (encoding: TextEncoding) => {
@@ -69,26 +92,33 @@ export function readText(bytes: Uint8Array, choices: Choices): SampleText {
   } else {
     encoding = "windows-1252";
     text = attempt(encoding);
+    const dos = attempt("cp850") ?? "";
+    if (fitting(dos) > 0.9 && (text === undefined || fitting(text) < 0.5)) {
+      choices.add(
+        "likely",
+        "/encoding",
+        `cp850, the one of DOS, where its special characters are ${specialOf(dos)}`,
+        "they are letters there, in the words that hold them, and signs in windows-1252",
+        "cp437, cp852 (Central Europe) or cp858, if they are not the ones of the document",
+      );
+      return { text: dos, encoding: "cp850", bom, lineEnding: lineEnding(dos, choices) };
+    }
     if (text === undefined) {
       throw new ProposalError(
-        "The sample is not a text file in UTF-8, windows-1252 or an ISO-8859 encoding. If it is in UTF-16, export it in UTF-8.",
+        "The sample is not a text file in UTF-8, UTF-16, windows-1252 or cp850. If it is in another encoding that a format can name, such as windows-1250, export it in UTF-8 to draft from it.",
       );
     }
     const controls = bytes.some((byte) => byte >= 0x80 && byte < 0xa0);
-    const special = [...text]
-      .filter((char) => char.charCodeAt(0) > 0x7f)
-      .slice(0, 5)
-      .join(" ");
     choices.add(
       controls ? "likely" : "guess",
       "/encoding",
-      `windows-1252, where its special characters are ${special}`,
+      `windows-1252, where its special characters are ${specialOf(text)}`,
       controls
         ? "the sample is not UTF-8, and has characters that the ISO-8859 encodings do not have"
         : "the sample is not UTF-8",
       controls
-        ? "another encoding of Windows, if these characters are not the ones of the document"
-        : "iso-8859-1 or iso-8859-15, which differ by a few characters such as the euro sign",
+        ? "windows-1250 (Central Europe), windows-1251 (Cyrillic), windows-1253 (Greek), windows-1254 (Turkish) or windows-1257 (Baltic), if these characters are not the ones of the document"
+        : "iso-8859-1 or iso-8859-15, which differ by a few characters such as the euro sign; windows-1250, 1251, 1253, 1254 or 1257, if these characters are not the ones of the document",
     );
   }
   const content = text as string;

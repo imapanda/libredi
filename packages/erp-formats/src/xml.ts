@@ -1,4 +1,4 @@
-import { encode, firstUnencodable, type TextEncoding } from "./encoding.ts";
+import { encode, firstUnencodable, isUnicode, type TextEncoding } from "./encoding.ts";
 import { FormatError, type LayoutProblem, type Position } from "./errors.ts";
 import { checkJsonValue } from "./json.ts";
 import { throwIfAny, validateSchema } from "./layout.ts";
@@ -71,12 +71,19 @@ interface XmlConfig
   attributes?: string[];
 }
 
-const DECLARED: Readonly<Record<TextEncoding, string>> = {
-  "utf-8": "UTF-8",
-  "windows-1252": "windows-1252",
-  "iso-8859-1": "ISO-8859-1",
-  "iso-8859-15": "ISO-8859-15",
+const DECLARED: Readonly<Partial<Record<TextEncoding, string>>> = {
+  cp437: "IBM437",
+  cp850: "IBM850",
+  cp852: "IBM852",
+  cp858: "IBM00858",
 };
+/** The name that a declaration gives to an encoding, as IANA registers it. */
+function declaredName(encoding: TextEncoding, bom: boolean): string {
+  // UTF-16 alone promises a byte order mark.
+  if (encoding === "utf-16le") return bom ? "UTF-16" : "UTF-16LE";
+  const name = DECLARED[encoding] ?? encoding;
+  return name.startsWith("windows") ? name : name.toUpperCase();
+}
 const NAME = /^[A-Za-z_][A-Za-z0-9._-]*$/;
 // Characters XML 1.0 allows; any other one, even escaped, makes the file unreadable.
 const NOT_XML = /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/u;
@@ -107,8 +114,8 @@ export function loadXmlFormat(config: unknown): XmlFormat {
     trimValues: raw.trimValues ?? false,
   };
   const problems: LayoutProblem[] = [];
-  if (format.bom && format.encoding !== "utf-8") {
-    problems.push({ path: "/bom", message: "a byte order mark exists in UTF-8 only" });
+  if (format.bom && !isUnicode(format.encoding)) {
+    problems.push({ path: "/bom", message: "a byte order mark exists in utf-8 and utf-16le only" });
   }
   if (!format.declaration && format.encoding !== "utf-8") {
     problems.push({
@@ -412,7 +419,7 @@ export function renderXml(format: XmlFormat, documents: readonly unknown[]): Uin
     if (!isObject(document)) throw new FormatError("is not an object", { document: index + 1 });
   });
   if (format.declaration) {
-    out.push(`<?xml version="1.0" encoding="${DECLARED[format.encoding]}"?>${eol}`);
+    out.push(`<?xml version="1.0" encoding="${declaredName(format.encoding, format.bom)}"?>${eol}`);
   }
   if (format.wrapper === undefined) {
     element(format.root, documents[0], 0, { document: 1 }, xmlns);

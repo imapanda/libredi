@@ -18,12 +18,30 @@
       "maxLength": 500
     },
     "textEncoding": {
-      "description": "Character encoding of the file. utf-8 is read with or without a byte order mark (see bom).",
-      "enum": ["utf-8", "windows-1252", "iso-8859-1", "iso-8859-15"],
+      "description": "Character encoding of the file. utf-8 and utf-16le are read with or without a byte order mark (see bom). windows-1250 is the one of Central Europe, windows-1251 Cyrillic, windows-1253 Greek, windows-1254 Turkish, windows-1257 Baltic; cp437, cp850, cp852 and cp858 are those of DOS.",
+      "enum": [
+        "utf-8",
+        "utf-16le",
+        "windows-1250",
+        "windows-1251",
+        "windows-1252",
+        "windows-1253",
+        "windows-1254",
+        "windows-1257",
+        "iso-8859-1",
+        "iso-8859-2",
+        "iso-8859-7",
+        "iso-8859-9",
+        "iso-8859-15",
+        "cp437",
+        "cp850",
+        "cp852",
+        "cp858"
+      ],
       "default": "utf-8"
     },
     "bom": {
-      "description": "Write a UTF-8 byte order mark at the start of the file. Only with utf-8; a reader accepts a file with or without one.",
+      "description": "Write a byte order mark at the start of the file. Only with utf-8 and utf-16le; a reader accepts a file with or without one.",
       "type": "boolean",
       "default": false
     },

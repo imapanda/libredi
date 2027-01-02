@@ -5,6 +5,7 @@ import {
   describeCharacter,
   encode,
   firstUnencodable,
+  isUnicode,
   refuseBomLike,
   type TextEncoding,
   unwritableProblem,
@@ -116,8 +117,8 @@ export function loadFixedWidthFormat(config: unknown): FixedWidthFormat {
     (record, index) => `${starts(record)[index]}+${record.columns[index]?.width}`,
     withoutIdleMarks(raw),
   );
-  if (format.bom && format.encoding !== "utf-8") {
-    problems.push({ path: "/bom", message: "a byte order mark exists in UTF-8 only" });
+  if (format.bom && !isUnicode(format.encoding)) {
+    problems.push({ path: "/bom", message: "a byte order mark exists in utf-8 and utf-16le only" });
   }
   format.files.forEach((file, f) => {
     file.records.forEach((record, r) => {

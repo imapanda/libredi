@@ -39,12 +39,26 @@ const XMLNS = "http://www.w3.org/2000/xmlns/";
  * on Windows say ISO-8859-1 and write Windows-1252, which is the same but for 27 characters that
  * ISO-8859-1 does not have, the euro sign among them: browsers read the name so too.
  */
-const ENCODING_NAMES: Readonly<Record<TextEncoding, readonly string[]>> = {
-  "utf-8": ["utf-8", "utf8"],
-  "windows-1252": ["windows-1252", "cp1252", "iso-8859-1", "latin1"],
-  "iso-8859-1": ["iso-8859-1", "latin1"],
-  "iso-8859-15": ["iso-8859-15", "latin-9"],
+const ENCODING_NAMES: Readonly<Partial<Record<TextEncoding, readonly string[]>>> = {
+  "utf-8": ["utf8"],
+  "utf-16le": ["utf-16"],
+  "windows-1250": ["cp1250"],
+  "windows-1251": ["cp1251"],
+  "windows-1252": ["cp1252", "iso-8859-1", "latin1"],
+  "windows-1253": ["cp1253"],
+  "windows-1254": ["cp1254", "iso-8859-9", "latin5"],
+  "windows-1257": ["cp1257"],
+  "iso-8859-1": ["latin1"],
+  "iso-8859-2": ["latin2"],
+  "iso-8859-9": ["latin5"],
+  "iso-8859-15": ["latin-9"],
+  cp437: ["ibm437"],
+  cp850: ["ibm850"],
+  cp852: ["ibm852"],
+  cp858: ["ibm858", "ibm00858"],
 };
+const isNamed = (encoding: TextEncoding, name: string): boolean =>
+  name === encoding || (ENCODING_NAMES[encoding] ?? []).includes(name);
 
 /** An element that is open, and what the format says of it. */
 interface Open {
@@ -116,11 +130,7 @@ export function readXml(
     namesEncoding = encoding !== undefined;
     if (version !== undefined && version !== "1.0") fail(`is XML ${version}, not 1.0`, 0);
     const named = encoding?.toLowerCase();
-    if (
-      named !== undefined &&
-      named !== "us-ascii" &&
-      !ENCODING_NAMES[format.encoding].includes(named)
-    ) {
+    if (named !== undefined && named !== "us-ascii" && !isNamed(format.encoding, named)) {
       fail(`says its encoding is ${encoding}, and the format says ${format.encoding}`, 0);
     }
   });

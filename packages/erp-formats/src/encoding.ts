@@ -1,6 +1,13 @@
+import { CODE_PAGES } from "./code-pages.ts";
 import { FormatError, type Position } from "./errors.ts";
 
-export type TextEncoding = "utf-8" | "windows-1252" | "iso-8859-1" | "iso-8859-15";
+/** The encodings of one byte per character. */
+type SingleByte = keyof typeof CODE_PAGES;
+export type TextEncoding = "utf-8" | "utf-16le" | SingleByte;
+
+/** Whether an encoding has every character, and a byte order mark. */
+export const isUnicode = (encoding: TextEncoding): encoding is "utf-8" | "utf-16le" =>
+  encoding === "utf-8" || encoding === "utf-16le";
 
 /** Text decoded from a file, and how to find the byte of one of its characters. */
 export interface DecodedText {
@@ -11,52 +18,58 @@ export interface DecodedText {
 
 const BOM = [0xef, 0xbb, 0xbf];
 
-// Windows-1252 differs from ISO-8859-1 between 0x80 and 0x9F only. Five of those bytes are not
-// assigned; they are written here as U+FFFF and refused when read.
-const CP1252_HIGH = [
-  0x20ac, 0xffff, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039,
-  0x0152, 0xffff, 0x017d, 0xffff, 0xffff, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-  0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xffff, 0x017e, 0x0178,
-];
-// ISO-8859-15 differs from ISO-8859-1 by these eight characters, the euro sign first.
-const LATIN9: readonly (readonly [number, number])[] = [
-  [0xa4, 0x20ac],
-  [0xa6, 0x0160],
-  [0xa8, 0x0161],
-  [0xb4, 0x017d],
-  [0xb8, 0x017e],
-  [0xbc, 0x0152],
-  [0xbd, 0x0153],
-  [0xbe, 0x0178],
-];
+/** Where a byte is no character. */
+const NONE = 0xffff;
 
-type SingleByte = Exclude<TextEncoding, "utf-8">;
-
-/** The character of each byte where an encoding differs from ISO-8859-1; U+FFFF for none. */
-const DIFFERENT: Readonly<Record<SingleByte, ReadonlyMap<number, number>>> = {
-  "windows-1252": new Map(CP1252_HIGH.map((code, index) => [0x80 + index, code])),
-  "iso-8859-1": new Map(),
-  "iso-8859-15": new Map(LATIN9),
-};
+/**
+ * The character of each byte where an encoding differs from ISO-8859-1, which gives each byte the
+ * character of the same number. Few in the encodings of Western Europe, which is what makes reading
+ * them fast.
+ */
+const DIFFERENT = perPage((page) => {
+  const codes = [...page].map((char, index) => [0x80 + index, char.charCodeAt(0)] as const);
+  return new Map(codes.filter(([byte, code]) => byte !== code));
+});
 
 /** The byte of each character above U+007F, where it is not its code point. */
-const BYTES: Readonly<Record<SingleByte, ReadonlyMap<number, number>>> = {
-  "windows-1252": inverse(DIFFERENT["windows-1252"]),
-  "iso-8859-1": new Map(),
-  "iso-8859-15": inverse(DIFFERENT["iso-8859-15"]),
+const BYTES = perPage((_page, encoding) => inverse(DIFFERENT[encoding]));
+
+/** The bytes to look at: those from 0xC0 are accented letters, and the same in Western Europe. */
+const CHANGED = perPage((_page, encoding) =>
+  [...DIFFERENT[encoding].keys()].some((byte) => byte >= 0xc0)
+    ? /[\u0080-\u00ff]/g
+    : /[\u0080-\u00bf]/g,
+);
+
+function perPage<T>(make: (page: string, encoding: SingleByte) => T): Record<SingleByte, T> {
+  const pages = Object.entries(CODE_PAGES) as [SingleByte, string][];
+  return Object.fromEntries(
+    pages.map(([encoding, page]) => [encoding, make(page, encoding)]),
+  ) as Record<SingleByte, T>;
+}
+
+/** Which encoding a file is often in when it holds a byte that one of ISO does not have. */
+const INSTEAD: Partial<Record<SingleByte, string>> = {
+  "iso-8859-1": "windows-1252",
+  "iso-8859-15": "windows-1252",
+  "iso-8859-2": "windows-1250",
+  "iso-8859-7": "windows-1253",
+  "iso-8859-9": "windows-1254",
 };
 
 function inverse(table: ReadonlyMap<number, number>): Map<number, number> {
-  return new Map([...table].flatMap(([byte, code]) => (code === 0xffff ? [] : [[code, byte]])));
+  return new Map([...table].flatMap(([byte, code]) => (code === NONE ? [] : [[code, byte]])));
 }
 
 const hasBom = (bytes: Uint8Array) => BOM.every((byte, index) => bytes[index] === byte);
 
-/** FF FE or FE FF: what starts a file in UTF-16, which no format reads. */
-const hasUtf16Bom = (bytes: Uint8Array) =>
-  (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+/** What starts a file in UTF-16, with the low or the high byte of each character first. */
+const startsLow = (bytes: Uint8Array) => bytes[0] === 0xff && bytes[1] === 0xfe;
+const startsHigh = (bytes: Uint8Array) => bytes[0] === 0xfe && bytes[1] === 0xff;
 
-const NUL = "holds a NUL character, which no text file has: it may be in UTF-16";
+const NUL = "holds a NUL character, which no text file has: it may be in utf-16le";
+const HIGH_FIRST =
+  "is in UTF-16 with the high byte first (UTF-16BE): export it in utf-8, or in utf-16le";
 
 /** First byte at which `bytes` stops being valid UTF-8 (they are known not to be). */
 function firstInvalidUtf8(bytes: Uint8Array): number {
@@ -98,9 +111,11 @@ function firstInvalidUtf8(bytes: Uint8Array): number {
 /** Decodes a whole file. Refuses, with its byte offset, any byte the encoding does not define. */
 export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string): DecodedText {
   const where = (offset: number) => (file === undefined ? { offset } : { file, offset });
-  if (hasUtf16Bom(bytes)) {
+  if (startsHigh(bytes)) throw new FormatError(HIGH_FIRST, where(0));
+  if (encoding === "utf-16le") return decodeUtf16(bytes, where);
+  if (startsLow(bytes)) {
     throw new FormatError(
-      `starts with a UTF-16 byte order mark, but the format says ${encoding}: export the file in one of the encodings a format can name`,
+      `starts with the byte order mark of UTF-16, but the format says ${encoding}: it may be in utf-16le`,
       where(0),
     );
   }
@@ -140,13 +155,12 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
   const nul = latin1.indexOf("\0");
   if (nul >= 0) throw new FormatError(NUL, where(nul));
   const different = DIFFERENT[encoding];
-  const text = latin1.replace(/[\u0080-\u00bf]/g, (char, offset: number) => {
+  const text = latin1.replace(CHANGED[encoding], (char, offset: number) => {
     const byte = char.charCodeAt(0);
     const code = different.get(byte) ?? byte;
-    // The bytes 0x80 to 0x9F are control characters in the ISO encodings, which no export holds: a
-    // file that has one is in another encoding, often windows-1252, where 0x80 is the euro sign.
-    if (code === 0xffff || (code >= 0x80 && code <= 0x9f)) {
-      const hint = encoding === "windows-1252" ? "" : ": the file may be in windows-1252 or utf-8";
+    if (code === NONE) {
+      const instead = INSTEAD[encoding];
+      const hint = instead === undefined ? "" : `: the file may be in ${instead} or utf-8`;
       throw new FormatError(
         `byte 0x${byte.toString(16).toUpperCase()} is not a character in ${encoding}${hint}`,
         where(offset),
@@ -157,10 +171,37 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
   return { text, offsetOf: (index) => index };
 }
 
+/** Decodes a file in UTF-16 with the low byte first, which Windows programs call Unicode. */
+function decodeUtf16(bytes: Uint8Array, where: (offset: number) => Position): DecodedText {
+  const start = startsLow(bytes) ? 2 : 0;
+  if (bytes.length % 2 !== 0) {
+    throw new FormatError("ends in the middle of a character of UTF-16", where(bytes.length - 1));
+  }
+  // Any two bytes are a character of UTF-16. A line end, a separator or a digit has a zero byte:
+  // a file without one is in another encoding, and would be read as one long line of ideograms.
+  if (start === 0 && bytes.length > 0 && !bytes.includes(0)) {
+    throw new FormatError(
+      "is not in UTF-16: none of its characters is a letter of ASCII",
+      where(0),
+    );
+  }
+  const body = Buffer.from(bytes.buffer, bytes.byteOffset + start, bytes.byteLength - start);
+  const text = body.toString("utf16le");
+  const offsetOf = (index: number) => start + 2 * index;
+  const bad = firstUnencodable(text, "utf-16le");
+  if (bad >= 0) {
+    throw new FormatError(
+      `holds ${describeCharacter(text, bad)}, which no text file has`,
+      where(offsetOf(bad)),
+    );
+  }
+  return { text, offsetOf };
+}
+
 /** Index of the first character of `text` that `encoding` cannot write, or -1. */
 export function firstUnencodable(text: string, encoding: TextEncoding): number {
   const nul = text.indexOf("\0");
-  if (encoding === "utf-8") {
+  if (isUnicode(encoding)) {
     if (text.isWellFormed()) return nul;
     for (let index = 0; index < text.length; index++) {
       const code = text.charCodeAt(index);
@@ -221,12 +262,13 @@ export function describeCharacter(text: string, index: number): string {
 }
 
 /**
- * Refuses a file whose text starts with what a reader takes for a UTF-8 byte order mark: it
- * would strip it in UTF-8, and refuse the file in another encoding.
+ * Refuses a file whose text starts with what a reader takes for a byte order mark: it would strip
+ * it in Unicode, and refuse the file in another encoding.
  */
 export function refuseBomLike(text: string, encoding: TextEncoding, where: Position): void {
-  const marks =
-    encoding === "utf-8" ? ["\uFEFF"] : ["\u00EF\u00BB\u00BF", "\u00FF\u00FE", "\u00FE\u00FF"];
+  const marks = isUnicode(encoding)
+    ? ["\uFEFF"]
+    : ["\u00EF\u00BB\u00BF", "\u00FF\u00FE", "\u00FE\u00FF"];
   if (marks.some((mark) => text.startsWith(mark))) {
     throw new FormatError(
       "the file would start with a byte order mark, which a reader drops",
@@ -252,6 +294,8 @@ export function encode(text: string, encoding: TextEncoding, bom = false): Uint8
     bytes.set(body, BOM.length);
     return bytes;
   }
+  if (encoding === "utf-16le")
+    return new Uint8Array(Buffer.from(bom ? `\uFEFF${text}` : text, "utf16le"));
   const bytes = new Uint8Array(text.length);
   for (let index = 0; index < text.length; index++) {
     // firstUnencodable found a byte for every character.

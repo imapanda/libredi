@@ -28,15 +28,23 @@ conditions belong in the mapping.
   configuration. The schemas of version 1 live in `v1/`; a change that breaks a configuration
   needs a version 2, as for the [canonical documents](../canonical/README.md#versioning).
 - **Closed objects.** An unknown property is an error, so a misspelled option fails at once.
-- **Encoding**: `utf-8` (the default), `windows-1252`, `iso-8859-1` (Latin-1) or `iso-8859-15`
-  (Latin-9, which has the euro sign). `bom: true` writes a UTF-8 byte order mark; a reader accepts
-  UTF-8 with or without one, and refuses one in a file that the format says is in another
-  encoding. A character that the encoding cannot write is an error when writing (XML writes a
-  character reference instead). When reading, what does not match the encoding is an error with
-  its byte offset: invalid UTF-8, a byte that Windows-1252 does not define, a byte 0x80 to 0x9F in
-  an ISO encoding (often the euro sign of a file that is in Windows-1252), a NUL character or the
-  byte order mark of UTF-16. Nothing is detected: a file in Windows-1252 read as `iso-8859-15`
-  without any of these gives other characters, and only a person can see that.
+- **Encoding**: `utf-8` (the default), or the one that the ERP writes:
+
+  | | |
+  | --- | --- |
+  | Western Europe | `windows-1252`, `iso-8859-1` (Latin-1), `iso-8859-15` (Latin-9, with the euro sign) |
+  | Central Europe | `windows-1250`, `iso-8859-2` (Latin-2) |
+  | Cyrillic, Greek, Turkish, Baltic | `windows-1251`; `windows-1253`, `iso-8859-7`; `windows-1254`, `iso-8859-9`; `windows-1257` |
+  | DOS | `cp850`, `cp858` (with the euro sign), `cp437`, `cp852` (Central Europe) |
+  | What Windows programs call Unicode | `utf-16le` |
+
+  `bom: true` writes the byte order mark of `utf-8` or `utf-16le`; a reader accepts either with or
+  without one, and refuses one in a file that the format says is in another encoding. A character
+  that the encoding cannot write is an error when writing (XML writes a character reference
+  instead). When reading, what does not match the encoding is an error with its byte offset: invalid
+  UTF-8, a byte that the encoding does not define, a byte 0x80 to 0x9F in an ISO encoding (often the
+  euro sign of a file that is in Windows-1252), a NUL character. Nothing is detected: a file in
+  Windows-1252 read as `windows-1250` gives other letters, and only a person can see that.
 - **Line endings**: `crlf` or `lf`, written after every line, the last one included. Readers
   accept both.
 - **Paths** name a value in a document: property names joined by dots, such as

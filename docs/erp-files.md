@@ -34,7 +34,8 @@ without the column that it leaves out).
    - `1,500` may be one and a half or fifteen hundred;
    - a column of digits may be a code, which must keep the zeros in front, or a quantity, which may
      have decimals tomorrow;
-   - a sample without an accented letter does not show its encoding;
+   - a sample without an accented letter does not show its encoding, and one with accented letters
+     shows it to a person only: read the letters that the draft quotes;
    - in a fixed-width file, nothing shows where a column ends next to another. The draft gives the
      spaces before a number to the number, and puts those before digits in a column that must stay
      empty (`GAP_2`), so that a value longer than those of the sample is refused and not cut in two.
@@ -320,6 +321,7 @@ have the shape of the CSV example above, so the same mapping could read both.
 | `has 8 values, record type row has 7 columns` | Every line ends with the separator, or a column was added | `trailingSeparator: true`, or `columnsByName: true` with a header line |
 | `"1,250.00" is not a decimal number with "," as decimal mark` | The export follows other conventions than the sample | Ask for one export setting; a format has one way to write numbers |
 | `byte 0x80 is not a character in iso-8859-1` | The file is in Windows-1252, where that byte is the euro sign | `encoding: windows-1252` |
+| Names come out with other letters (`³osoœ` for `łosoś`) | The file is in the encoding of another region | The one of its country, such as `windows-1250` in Poland ([encodings](../contracts/erp-formats/README.md#common-rules)) |
 | `the header has "Export 2030" where the format expects "INVOICE"` | The export starts with a title or the date of the report | Take it out of the export: a format has no place for lines of prose |
 | `is missing at the end of the file, which may be incomplete` | The last record is not there: the file was sent before it was whole, or cut | Nothing in the description: find out why |
 | `is not described by the format` | An element or a property that the description does not name | Describe it, or `unknown: ignore` |
