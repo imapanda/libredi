@@ -49,6 +49,7 @@ database:
 #   LIBREDI_ADMIN_TOKEN, CONNECTORS_API_SECRET, LIBREDI_SEAL_PRIVATE_KEYS,
 #   LIBREDI_SEAL_PUBLIC_KEY                                                         optional
 #   SFTPGO_DB_PASSWORD                                                              with sftpGateway
+#   SFTPGO_ADMIN_PASSWORD                           while sftpGateway.createAdministrator is true
 #   LIBREDI_AUTOSCALER_DB_PASSWORD                   with the autoscaling of the worker or connectors
 # Each container is given the keys it needs, and no other. POSTGRES_PASSWORD is the migration job's.
 existingSecret: ""
@@ -201,6 +202,9 @@ sftpGateway:
   connectionsPerAddress: 20
   connections: 200
   passwordLogin: false
+  # Once, to create its administrator, `admin`, with the password SFTPGO_ADMIN_PASSWORD of the
+  # Secret (docs/kubernetes.md). Off again afterwards: nothing else can create one.
+  createAdministrator: false
   # Its host keys, which partners pin, and their files: claims that exist already, or two claims
   # that the chart creates and never deletes.
   keys: { existingClaim: "", storageClassName: "", size: 1Gi }

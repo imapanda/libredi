@@ -439,6 +439,26 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     ).toBe(image.replace(/:[^:@]+@/, "@"));
   });
 
+  it("creates the administrator of the SFTP gateway only when told to, and never offers to", () => {
+    const gateway = (values: object) =>
+      new Map(
+        workloads(template(["minimal.yaml", "full.yaml"], { sftpGateway: values }))
+          .find((w) => w.component === "sftp-gateway")
+          ?.pod.containers[0]?.env?.map((v) => [v.name, v.value ?? v.valueFrom?.secretKeyRef?.key]),
+      );
+    const usual = gateway({});
+    const once = gateway({ createAdministrator: true });
+    expect(usual.get("SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN")).toBe("false");
+    expect([...usual.keys()].filter((name) => name.startsWith("SFTPGO_DEFAULT_ADMIN"))).toEqual([]);
+    expect(once.get("SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN")).toBe("true");
+    expect(once.get("SFTPGO_DEFAULT_ADMIN_USERNAME")).toBe("admin");
+    expect(once.get("SFTPGO_DEFAULT_ADMIN_PASSWORD")).toBe("SFTPGO_ADMIN_PASSWORD");
+    // Its setup page makes an administrator of whoever posts it first (#611).
+    for (const env of [usual, once]) {
+      expect(env.get("SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN")).toBe("false");
+    }
+  });
+
   it("gives each secret to the services that have it in compose.yaml, and to no other", () => {
     const holders = (secret: string) =>
       workloads(objects("full"))

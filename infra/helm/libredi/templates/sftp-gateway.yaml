@@ -26,11 +26,22 @@
 - name: SFTPGO_DATA_PROVIDER__ROOT_CERT
   value: /etc/libredi/database/ca.crt
 {{- end }}
+{{- if $sftp.createAdministrator }}
+- name: SFTPGO_DEFAULT_ADMIN_USERNAME
+  value: admin
+- name: SFTPGO_DEFAULT_ADMIN_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.existingSecret }}
+      key: SFTPGO_ADMIN_PASSWORD
+{{- end }}
 {{- /* The same settings as in compose.yaml, which says what each one is for. */}}
 {{- $settings := dict
   "SFTPGO_DATA_PROVIDER__POOL_SIZE" 5
-  "SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN" false
+  "SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN" $sftp.createAdministrator
   "SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT" false
+  "SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN" false
+  "SFTPGO_HTTPD__BINDINGS__0__RENDER_OPENAPI" false
   "SFTPGO_COMMON__DEFENDER__ENABLED" true
   "SFTPGO_COMMON__DEFENDER__DRIVER" "memory"
   "SFTPGO_COMMON__DEFENDER__THRESHOLD" $sftp.banScore

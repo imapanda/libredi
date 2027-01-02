@@ -12,7 +12,8 @@ the loss of one, and workers that are added when jobs wait (#176, [ADR 2](adr/00
 > containers, by hand; what it has shown, and what it has not yet, is in
 > [#830](https://github.com/imapanda/libredi/issues/830). Nobody has run it in
 > production. The backup, restore, health and go-live scripts of this repository are for the Compose
-> stack: on a cluster, backups are yours to make ([below](#backups)).
+> stack: on a cluster, backups are yours to make ([below](#backups)). The chart has neither the
+> AS2 gateway ([AS2](as2-gateway.md)) nor the shadow mode ([pilot](pilot.md)).
 
 ## What it needs
 
@@ -156,6 +157,26 @@ the API, as with Compose. What Compose reads from its configuration folder:
 
 A change of a value restarts the pods that read it, one at a time.
 
+### The administrator of the SFTP gateway
+
+The gateway has none until you create it. SFTPGo's web admin is off, as its setup page would make one
+of whoever posts it first ([the administrator](sftp-gateway.md#the-administrator)):
+
+1. Add a random `SFTPGO_ADMIN_PASSWORD` to the Secret, and run `helm upgrade` with
+   `--set sftpGateway.createAdministrator=true`. The gateway creates `admin` when it starts.
+2. Run `helm upgrade` again without it: the administrator stays, and no pod is given its password.
+3. Reach the REST API, which is never published:
+
+   ```bash
+   kubectl --namespace libredi port-forward service/libredi-sftp-gateway 8090:8080
+   ```
+
+In a copy of the repository, `scripts/sftp-gateway.sh` then makes the rules, the account of the
+sweeper and the users, as in the [install guide](install.md#first-partner-over-sftp). Give it the
+password in `SFTPGO_ADMIN_PASSWORD`, `--hook http://libredi-connectors:8080/hooks/sftpgo/upload` for
+`rules`, and `SFTPGO_EXEC="kubectl --namespace libredi exec deploy/libredi-sftp-gateway --"` for
+`user`. The files it keeps in `config/secrets` go into the Secret of `connectors.secretFiles`.
+
 ### The owner of the archive
 
 The four services that share the archive run as the user 10001 (`archiveUser`), and Kubernetes gives
@@ -252,6 +273,10 @@ one service over three quarters of them, which is all that the migration job let
 both values true: a provider often reserves more than the 3 of PostgreSQL. The job sets these shares
 when it runs: after a change of `max_connections`, run `helm upgrade` again.
 
+A worker counts too, when it starts: with no room for its connections and the 30 it leaves to the
+other services, it says `PostgreSQL has no room for this replica`, stops, and is started again until
+there is ([the connections](scaling.md#the-connections-of-postgresql)).
+
 ## Autoscaling
 
 Off by default.
@@ -344,6 +369,10 @@ this order so that no message refers to a file that the backup lacks:
    later moment holds all that the database refers to, apart from what retention removed since;
 3. the Secret, kept apart from both: without the sealing keys, the secrets of the endpoints cannot
    be opened.
+
+After a restore of PostgreSQL to a time shortly before, leave `worker.retentionApply` off for a month:
+the archive holds files that the restored database does not know, and retention might remove those
+([retention](operations.md#retention)).
 
 `helm uninstall` leaves the claims of the archive and of the SFTP gateway, and the Secret: installed
 again under the same name in the same namespace, the chart takes them back. A claim
