@@ -59,12 +59,18 @@ describe("the settings of a flow, as its contracts have them", () => {
       },
     };
     expect(wrong(erpFormat, einvoice)).toEqual([]);
-    expect(wrong(erpFormat, { ...einvoice, syntax: "pdf" })).toEqual(["syntax: invalid_value"]);
+    // Listed by its name alone, and checked whole.
+    expect(wrong(erpFormat, { ...einvoice, syntax: "pdf" })).toEqual(["syntax: custom"]);
+    expect(wrong(erpFormat, { ...einvoice, toCome: 1 })).toEqual([": custom"]);
     const [party] = einvoice.data.parties;
     const parties = [{ ...party, gln: "952" }];
     expect(wrong(erpFormat, { ...einvoice, data: { parties } })).toEqual([
-      "data.parties.0.gln: invalid_format",
+      "data.parties.0.gln: custom",
     ]);
+    expect(wrong(flowSettings, { format: { ...einvoice, data: { parties } } })).toEqual([
+      "format.data.parties.0.gln: custom",
+    ]);
+    expect(JSON.stringify(z.toJSONSchema(erpFormat))).not.toContain("parties");
   });
 
   it("refuses, by name, what a format does not have and what it lacks", () => {
