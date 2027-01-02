@@ -780,7 +780,7 @@ func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head
 			}
 			h.raw = make([]byte, item.Literal.Size())
 			if _, err := io.ReadFull(item.Literal, h.raw); err != nil {
-				abandon(conn, fetch)
+				broken(client, conn, fetch)
 				return h, err
 			}
 		}
@@ -799,6 +799,46 @@ func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head
 func abandon(conn net.Conn, fetch *imapclient.FetchCommand) {
 	_ = conn.Close()
 	_ = fetch.Close()
+}
+
+// broken closes a connection that failed while a message was read from it. The client goes before the
+// fetch: until its reader has stopped, closing the fetch would read what is left of the message next to
+// it. (In abandon, that reader waits for a message that nobody reads: the fetch goes first.)
+func broken(client *imapclient.Client, conn net.Conn, fetch *imapclient.FetchCommand) {
+	_ = conn.Close()
+	_ = client.Close()
+	_ = fetch.Close()
+}
+
+// arriving is a message as it comes from the server. It reads nothing after the end of the message, nor
+// after a failure: the client then reads the connection itself. A message cut short, which the client
+// ends as it does a whole one, is a failure.
+type arriving struct {
+	r     io.Reader
+	left  int64
+	ended bool
+	err   error
+}
+
+func (a *arriving) Read(b []byte) (int, error) {
+	switch {
+	case a.err != nil:
+		return 0, a.err
+	case a.ended:
+		return 0, io.EOF
+	}
+	n, err := a.r.Read(b)
+	a.left -= int64(n)
+	switch {
+	case errors.Is(err, io.EOF) && a.left > 0:
+		a.err = io.ErrUnexpectedEOF
+		return n, a.err
+	case errors.Is(err, io.EOF):
+		a.ended = true
+	case err != nil:
+		a.err = err
+	}
+	return n, err
 }
 
 // connectionError is an error of reading from the server, not of what was read.
@@ -866,13 +906,13 @@ func fetchBody(client *imapclient.Client, conn net.Conn, uids imap.UIDSet, limit
 		abandon(conn, fetch)
 		return connectionError{fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)}
 	}
-	source := &failing{r: archive.AtMost(literal, limit)}
+	source := &arriving{r: archive.AtMost(literal, limit), left: literal.Size()}
 	err := read(source, literal.Size())
 	if source.err == nil {
 		_, _ = io.Copy(io.Discard, source) // what the parsers did not need
 	}
 	if source.err != nil {
-		abandon(conn, fetch)
+		broken(client, conn, fetch)
 		return connectionError{source.err}
 	}
 	if closeErr := fetch.Close(); closeErr != nil {
