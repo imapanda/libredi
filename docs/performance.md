@@ -334,6 +334,21 @@ received): the connectors hand the files of the folder over one after the other,
 2026-12-11. The next step is that intake (several files at a time, or the endpoints spread over
 several connectors), not the worker, the translator or PostgreSQL (26 % of a core on average).
 
+### Reception over SFTP
+
+Measured on 2027-01-02 with `LIBREDI_TEST_GATEWAY_LOAD=full scripts/test-sftp-intake.sh`: SFTPGo in
+one container with the limits of `compose.yaml` (1 CPU, 512 MiB), in front of the real hook and
+sweeper of the connectors, whose api is a stand-in that answers in 5 ms. The machine was shared and
+busy, so the times are an order of magnitude; the counts are checked by the test.
+
+| | Files | Taken |
+| --- | --- | --- |
+| 200 partners at once, 5 files each, while another sends 10,000, one call of the api in ten failing | 11,000 | All, once each: 9,700 to 9,900 by the hook as they came, the others by the sweeper, within 30 s |
+| After an outage in which a partner sent 10,000 files under one name and 200 others 3 each | 10,600 | All, in the order of each partner, in 40 s, with 4 calls of the api at once at most |
+
+The gateway took 309 MiB at most, and from 33 to 209 threads, one for each transfer that waits for
+the disk (`pids_limit` is 1024 for it).
+
 ### The database at a year of production (2027-01-01)
 
 What the api's queries read when the tables are large: 2.2 million messages received over a year, of
@@ -432,7 +447,8 @@ request, that a page reads a few pages of the tables.
 - A poller that hands several files over at once: the limit found on 2026-12-11.
 - Several translator replicas, and the translator alone on orders of a typical size (measured alone
   on 2026-12-12 on the fixture of 793 bytes only).
-- Reception over SFTP under load (the load here goes through a polled folder), and the outbound flows.
+- Reception over SFTP with the real api behind it (the load of the chain goes through a polled
+  folder), and the outbound flows.
 - `pg_stat_statements` (not loaded in the image of `infra/postgres`).
 - The cost for the hosted offer beyond CPU: storage, disk and network.
 - Orders of a typical size (about 10 KB, 100 lines): the fixture is 793 bytes, which sets the
