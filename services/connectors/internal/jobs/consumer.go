@@ -301,15 +301,19 @@ func (c *Consumer) takeJobs() {
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
 			if err != nil {
-				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
-				continue
+				// What was claimed before it failed is held, and runs.
+				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs))
+			} else {
+				c.claimed.Store(time.Now().UnixNano())
 			}
-			c.claimed.Store(time.Now().UnixNano())
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, as if it had not been claimed.
-					_, _ = c.o.Queue.Defer(ctx, job.Claim, 0)
+					// Handed over while stopping: straight back, unrun, its attempt not counted.
+					if _, err := c.o.Queue.Defer(ctx, job.Claim, 0); err != nil {
+						obs.LogWarn(ctx, c.o.Logger, "could not give a job back while stopping: it waits for its lease to end", err,
+							"queue", q, "jobId", job.ID)
+					}
 					continue
 				}
 				c.launch(job)

@@ -12,6 +12,7 @@ COPY packages/alerts/package.json packages/alerts/
 COPY packages/db/package.json packages/db/
 COPY packages/archive/package.json packages/archive/
 COPY packages/edifact/package.json packages/edifact/
+COPY packages/einvoice/package.json packages/einvoice/
 COPY packages/erp-formats/package.json packages/erp-formats/
 COPY packages/lifecycle/package.json packages/lifecycle/
 COPY packages/mapping/package.json packages/mapping/
@@ -31,6 +32,7 @@ COPY packages/alerts packages/alerts
 COPY packages/archive packages/archive
 COPY packages/db packages/db
 COPY packages/edifact packages/edifact
+COPY packages/einvoice packages/einvoice
 COPY packages/erp-formats packages/erp-formats
 COPY packages/lifecycle packages/lifecycle
 COPY packages/mapping packages/mapping
