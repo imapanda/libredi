@@ -197,16 +197,21 @@ the order of the properties does not count, the order of array items does.
 small.mapping.yaml: Test mapping, version 2
 FAIL missing and unexpected
   lines[1]: missing, expected {"lineNumber":2}
-  documentNumber: not expected, got "1"
+  documentNumber: not expected, got "1" (line 9)
 FAIL a bad number
-  EXPRESSION_FAILED in lines[1].lineNumber: Unable to cast value to a number: "x" (D3030)
+  EXPRESSION_FAILED in lines[1].lineNumber: $number() cannot read a number: n gives "x". Read another element, or guard the field for the messages that have no number there. (item 2 of rows)
+    line 13: $number(n)
+                    ^
 Result: 2 of 2 fixtures fail.
 ```
 
 Each difference gives the path of the value, then what was expected and what came out (`changed`),
-or only one of them (`missing`, `not expected`); the first 20 are shown for each fixture. A fixture
-that fails gives the error code of the runner and the field. A fixture that no real message
-gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
+or only one of them (`missing`, `not expected`), and the line of the expression in the file; the
+first 20 are shown for each fixture. A fixture that fails gives the code of the error, the field,
+what the expression read, what that gave (32 characters of it at most) and what to change, then the
+expression with a caret under the call that failed: [Errors of a
+mapping](../../docs/validation-errors.md#errors-of-a-mapping) explains each. A fixture that no real
+message gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
 valid canonical document (`contracts/canonical/v1`), or the input of an inbound EDIFACT mapping
 holds a number, a boolean or `null` where the reader gives text (#537). A last line, `Low
 confidence, to review before promotion: ...`, lists the fields of `low` confidence, which block
@@ -426,7 +431,9 @@ This command writes a flow file there, through the api, with the admin token in
   ([contracts/flow](../../contracts/flow/README.md#in-the-database)), the versions in its chain, and
   its endpoints, which must exist: `--destination` is where the worker delivers, `--source` where
   the files come from, `--acknowledgements` where the CONTRLs go. The file and the options are
-  what the flow becomes: an update replaces its settings, endpoints and acknowledgement.
+  what the flow becomes: an update replaces its settings, endpoints and acknowledgement. The
+  settings that a flow file cannot hold (`acceptTests`, `fileNames`), set through the api, stay, and
+  the command names them.
 
 Production is reached by promotion only: the api refuses an import there. The exit status is 0
 when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on

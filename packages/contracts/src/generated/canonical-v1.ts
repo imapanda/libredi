@@ -265,6 +265,14 @@ export interface Invoice {
   issueDate: Moment;
   deliveryDate?: CalendarDate;
   currency: CurrencyCode;
+  /**
+   * What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.
+   */
+  operationCategory?: "goods" | "services" | "mixed";
+  /**
+   * Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.
+   */
+  vatOnDebits?: boolean;
   parties: {
     supplier: Party;
     buyer: Party;
