@@ -5,6 +5,7 @@ import { EPOCH, type Simulation } from "./core/simulation.ts";
 import type { Change } from "./postgres/engine.ts";
 import {
   counters,
+  documents,
   type JobRow,
   jobsOf,
   type MessageRow,
@@ -66,6 +67,11 @@ const OF_LEASES = /^(JobTimeoutError|JobTooLongError|LeaseLostError)\b/;
  * lease of the connectors.
  */
 const RECOVERS_WITHIN_MS = 120_000;
+
+/** The code of a message whose step failed at each of its attempts. */
+const STOPPED = "PROCESSING_STOPPED";
+/** The attempts it has before, as the runbook says (docs/operations.md). */
+const STOPPED_AFTER = 16;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
@@ -146,6 +152,8 @@ export class Invariants {
   #checkTime(before: MessageRow | undefined, message: MessageRow): void {
     const started = before === undefined || IN_PROGRESS.has(before.state);
     if (!started || IN_PROGRESS.has(message.state) || this.#givenUp.has(message.id)) return;
+    // Given up after all its attempts: `settles` says that it is, and the checks at the end why.
+    if (message.error?.code === STOPPED) return;
     const { now, disturbedUntil, faults } = this.#simulation;
     const recorded = this.#recorded.get(message.id) ?? now;
     const disturbed = Math.max(0, Math.min(now, disturbedUntil) - recorded);
@@ -388,9 +396,20 @@ export class Invariants {
   }
 
   #deadLetters(): void {
+    const stopped = new Set(
+      this.#workload.businesses
+        .filter((business) => business.kind === "stopped orders")
+        .flatMap((business) => this.#messagesOf(business))
+        .filter((message) => message.state !== "duplicate")
+        .map((message) => message.id),
+    );
     for (const queue of [MESSAGES_QUEUE, DELIVER_QUEUE, EVENTS_QUEUE].map(deadLetterQueue)) {
       for (const row of this.#world.jobs(queue)) {
         const { reason, message } = row.message as { reason: string; message: Job };
+        // A document that stops its step each time is given up, and no other one with it.
+        const own =
+          queue === deadLetterQueue(MESSAGES_QUEUE) && stopped.has(message.messageId ?? "");
+        if (own) continue;
         this.#violate(
           "no-dead-letter",
           `${queue}: ${message.type} of ${message.messageId}: ${reason}`,
@@ -405,10 +424,13 @@ export class Invariants {
       `${business.kind} ${business.reference}: ${text} (${all.map((m) => `${m.state}${m.error === null ? "" : ` ${m.error.code}`}`).join(", ")})`;
     const firsts = all.filter((message) => message.state !== "duplicate");
     const replays = this.#replaysOf(business);
-    const damaged = business.kind === "damaged orders";
+    // Refused before its interchange is claimed: the next file that holds it is refused too.
+    const damaged = business.kind === "damaged orders" || business.kind === "strange orders";
     // Bytes that differ are two originals when none of them claims its interchange: a damaged file.
     const contents = new Set(business.sent.map((sent) => sent.sha256)).size;
-    if (firsts.length !== (damaged ? contents : 1)) {
+    const stopped = business.kind === "stopped orders";
+    // One given up before its interchange was claimed leaves it to the next file that holds it.
+    if (firsts.length !== (damaged || this.#unread(business, firsts) ? contents : 1)) {
       this.#violate("processed-once", say(`${firsts.length} messages are not duplicates`));
     }
     const strays = replays.filter((one) => !firsts.some((first) => first.id === one.replayOf));
@@ -419,23 +441,63 @@ export class Invariants {
     if (all.some((one) => one.duplicateOf !== null && !ids.has(one.duplicateOf))) {
       this.#violate("processed-once", say("a duplicate is not one of this file"));
     }
-    const ends = {
-      orders: "delivered",
-      "damaged orders": "failed",
-      confirmation: "acknowledged",
-      contrl: "acknowledged",
-    }[business.kind];
     for (const message of originals) {
-      if (message.state !== ends) this.#violate("processed-once", say(`it must end ${ends}`));
-      // For its own fault, not for one of ours.
-      if (damaged && message.error?.code !== DAMAGE) {
-        this.#violate("processed-once", say(`it must fail with ${DAMAGE}`));
-      }
+      // For a failure, its code too: for its own fault, not for one of ours.
+      const ends = {
+        orders: "delivered",
+        "damaged orders": `failed ${DAMAGE}`,
+        "strange orders": "failed SENDER_NOT_PARTNER",
+        // Once mended, and sent through again, it goes to its end.
+        "stopped orders": message.replayOf === null ? `failed ${STOPPED}` : "delivered",
+        confirmation: "acknowledged",
+        contrl: "acknowledged",
+      }[business.kind];
+      const end = [message.state, ...(message.error === null ? [] : [message.error.code])];
+      if (end.join(" ") !== ends) this.#violate("processed-once", say(`it must end ${ends}`));
     }
+    if (stopped) this.#checkLetters(firsts);
+    for (const message of originals) this.#checkDocuments(business, message, say);
     if (business.kind === "contrl") return;
     if (business.kind === "confirmation") this.#checkConfirmation(business, originals, say);
     else this.#checkOrders(business, originals, all, say);
     this.#checkVersions(business, originals, say);
+  }
+
+  /** What a person reads of a message that went to its end: each of its documents, in both forms. */
+  #checkDocuments(business: Business, message: MessageRow, say: (text: string) => string): void {
+    if (!["delivered", "acknowledged"].includes(message.state) || business.kind === "contrl")
+      return;
+    const own = this.#world.database.committed(documents);
+    const whole = [...own.values()].filter(
+      ({ messageId, edifact, canonical }) =>
+        messageId === message.id &&
+        [edifact, canonical].every((sha256) => this.#world.archive.objects.has(sha256 ?? "")),
+    );
+    if (whole.length === business.numbers.length) return;
+    this.#violate("history-explains", say(`${whole.length} documents can be read`));
+  }
+
+  /** A document that ended the worker before its file was said to be read, each time. */
+  #unread(business: Business, given: readonly MessageRow[]): boolean {
+    if (business.kind !== "stopped orders") return false;
+    const moves = [...this.#world.database.committed(transitions).values()];
+    return !moves.some(
+      ({ messageId, to }) => to === "validated" && given.some(({ id }) => id === messageId),
+    );
+  }
+
+  /** A message that was given up has one dead letter, which holds the job that failed. */
+  #checkLetters(stopped: readonly MessageRow[]): void {
+    const letters = this.#world
+      .jobs(deadLetterQueue(MESSAGES_QUEUE))
+      .map((row) => row.message as { message: Job; attempts: number });
+    for (const { id } of stopped) {
+      const own = letters.filter((letter) => letter.message.messageId === id);
+      const attempts = own.map((letter) => letter.attempts);
+      if (own.length === 1 && attempts.every((n) => n >= STOPPED_AFTER)) continue;
+      const text = `message ${id} was given up, and has letters of ${attempts.join(", ") || "no"} attempts`;
+      this.#violate("processed-once", text);
+    }
   }
 
   /** The orders reach the ERP in one file, and the partner gets the CONTRL it asked for. */
@@ -454,8 +516,9 @@ export class Invariants {
     }
     const given = [...files.values()].map((file) => ordersOfCsv(file.bytes).join(" "));
     // One file for the message, and one for each of its replays.
-    const expected =
-      business.kind === "orders" ? originals.map(() => business.numbers.join(" ")) : [];
+    const expected = originals
+      .filter((message) => message.state === "delivered")
+      .map(() => business.numbers.join(" "));
     if (given.join("; ") !== expected.join("; ")) {
       this.#violate("erp-gets-each-order", say(`the ERP got ${given.join("; ") || "nothing"}`));
     }
@@ -471,13 +534,16 @@ export class Invariants {
           (move) => move.messageId === message.id,
         ),
     ).length;
-    const accepted = business.kind === "orders" ? 1 : 0;
-    const due = business.acknowledge
-      ? [
-          ...Array(accepted).fill("accepted"),
-          ...Array(Math.max(0, read - accepted)).fill("rejected"),
-        ]
-      : [];
+    const accepted = business.kind === "damaged orders" ? 0 : 1;
+    const due =
+      business.acknowledge &&
+      business.kind !== "strange orders" &&
+      !this.#unread(business, originals)
+        ? [
+            ...Array(accepted).fill("accepted"),
+            ...Array(Math.max(0, read - accepted)).fill("rejected"),
+          ]
+        : [];
     if (answers.join() !== due.join()) {
       this.#violate(
         "acknowledgements",

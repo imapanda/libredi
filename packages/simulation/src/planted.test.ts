@@ -293,6 +293,24 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
   },
   {
     invariant: "no-orphan",
+    bug: "a job is given up after all its attempts, and its message is not told",
+    plant: (world) =>
+      planted(world, /api\.try_transition/, async (usual, _tx, values) =>
+        JSON.stringify(values).includes("PROCESSING_STOPPED")
+          ? { rows: [{ moved: true, try_transition: true, recorded: true }], rowCount: 1 }
+          : usual(),
+      ),
+  },
+  {
+    invariant: "history-explains",
+    bug: "the canonical documents of a message are not recorded",
+    plant: (world) =>
+      planted(world, /api\.worker_record_documents/, async (usual, _tx, [, form]) =>
+        form === "canonical" ? nothing : usual(),
+      ),
+  },
+  {
+    invariant: "no-orphan",
     bug: "the job of a step that failed is not sent",
     plant: (world) =>
       planted(world, /pgmq\.send/, async (usual, _tx, [queue, job]) => {

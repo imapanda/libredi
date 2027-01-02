@@ -67,6 +67,8 @@ export class World {
   readonly database: Database;
   readonly archive: SimArchive;
   translator: Translator;
+  /** The documents the translator fails on. */
+  readonly stopsOn: SimTranslator["stopsOn"];
   readonly partners: readonly Partner[];
   /** The folder of the ERP that receives the orders. */
   readonly erp: OutgoingFolder;
@@ -94,7 +96,9 @@ export class World {
     this.options = options;
     this.database = createDatabase(simulation);
     this.archive = new SimArchive(simulation);
-    this.translator = new SimTranslator(simulation, this.archive);
+    const translator = new SimTranslator(simulation, this.archive);
+    this.translator = translator;
+    this.stopsOn = translator.stopsOn;
     this.erp = new OutgoingFolder(simulation, "erp");
     this.destinations.set("erp-orders", this.erp);
     this.partners = GLNS.map((gln, i) => {

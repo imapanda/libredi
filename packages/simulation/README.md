@@ -46,7 +46,7 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 | PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
 | The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the watcher of a drop folder, and the SFTP gateway: its rule on uploads (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
 | The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
-| The partners and the ERP | Two partners and one ERP, which send files, some damaged, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it |
+| The partners and the ERP | Two partners and one ERP, which send files, some damaged, some that the translator fails on each time or that end the worker each time, some under the name of another partner, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it |
 | The people | One who replays messages, sometimes too early or with two clicks, with the versions of today or the first ones, and who sends a delivery that was given up again (`redrive` of `@libredi/queue`); one who promotes a second version of a mapping |
 
 ### The faults
@@ -54,10 +54,11 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 Each call that leaves a process can be struck by one fault: the process dies before it or right
 after it; the connection fails before it arrives or after it was done; it is refused, once or for
 minutes; it takes longer than a lease; the whole process is paused, asked to stop (SIGTERM), or has
-its clock moved; the clock of the database jumps; the database restarts. `src/core/faults.ts` lists
-them. A run has a few kinds of fault and eight faults at most, all in its first 20 minutes: every
-message must then come to its end. The run goes on for a minute after the last fault has ended, for
-what a paused process still does.
+its clock moved; the clock of the database jumps; the database restarts, or its disk is full for
+minutes (it refuses what adds rows, and nothing else). `src/core/faults.ts` lists them. A run has a
+few kinds of fault and eight faults at most, all in its first 20 minutes: every message must then
+come to its end. The run goes on for a minute after the last fault has ended, for what a paused
+process still does.
 
 ### The promises
 
@@ -65,7 +66,7 @@ what a paused process still does.
 | --- | --- | --- |
 | `no-orphan` | A message in progress always has a job that moves it on | each commit |
 | `lifecycle` | A message makes only the moves of `@libredi/lifecycle` | each commit |
-| `history-explains` | The state of a message changes by the moves recorded with the change; at the end they lead from its receipt to its state, and a failure has its reason | each commit, end |
+| `history-explains` | The state of a message changes by the moves recorded with the change; at the end they lead from its receipt to its state, a failure has its reason, and each document of a message that went to its end can be read, in both forms | each commit, end |
 | `delivered-means-arrived` | A message is `delivered` only once all its files are at their destination | each commit |
 | `no-unexpected-error` | Every error a service meets comes from a fault of the run, or from two transactions that met: no other is hidden by a retry or a restart | each error |
 | `settles` | Everything comes to an end: no file left, no job left | end |
@@ -77,7 +78,7 @@ what a paused process still does.
 | `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
 | `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected | end |
 | `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a minute after a promotion, and the time the faults of the run took, no message runs the version before it | end |
-| `no-dead-letter` | No job is given up but for a server that is down, and a person sends that one again | end |
+| `no-dead-letter` | No job is given up but for a server that is down, and a person sends that one again; or for a document that stops its step each time: its message fails after 16 attempts and says so, has one letter, and takes no other with it. Once mended, a replay of it goes to its end | end |
 | `no-unexplained-repeat` | The worker hands each file to the connectors once. A file is written a second time at its destination only once its receiver has taken the first, after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | each commit, end |
 
 The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is
@@ -116,6 +117,9 @@ that name.
   volume.
 - **A clock of the database that goes back hides the jobs** sent before it did, for as long as it
   went back: pgmq compares times of that clock. `recovers` allows for it.
+- **A document that ends the worker each time** is only met by a worker of one consumer: with
+  several, it takes the jobs of the others with it
+  ([#903](https://github.com/imapanda/libredi/issues/903)).
 - **The faults are those of the list.** A disk that loses what it said it wrote, a network that
   hides a dead peer for hours or a restored backup are not among them.
 

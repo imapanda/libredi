@@ -92,6 +92,9 @@ export async function runWorker(world: World, process: SimProcess): Promise<void
         onDeadLetter: createDeadLetterHandler({ store }),
       }),
     ),
-    consume(connection(), eventJobs, EVENTS_QUEUE, events, common(EVENTS_QUEUE, wakeups.events)),
+    consume(connection(), eventJobs, EVENTS_QUEUE, events, {
+      ...common(EVENTS_QUEUE, wakeups.events),
+      retry: PIPELINE_RETRY,
+    }),
   ]);
 }

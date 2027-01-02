@@ -21,6 +21,8 @@ describe("the simulation", () => {
     for (const met of [
       "lock waits",
       "messages retry",
+      "messages dead",
+      "workers ended by a document",
       "messages lost",
       "files that arrived twice",
       "messages mapped a minute after a promotion",

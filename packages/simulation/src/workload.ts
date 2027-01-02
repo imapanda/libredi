@@ -35,7 +35,13 @@ export interface Sent {
 
 /** An interchange or an ERP file, however many times it is sent. */
 export interface Business {
-  readonly kind: "orders" | "damaged orders" | "confirmation" | "contrl";
+  readonly kind:
+    | "orders"
+    | "damaged orders"
+    | "stopped orders"
+    | "strange orders"
+    | "confirmation"
+    | "contrl";
   readonly partner: Partner;
   /** The control reference; for a confirmation, its number. */
   readonly reference: string;
@@ -57,6 +63,16 @@ export interface Replay {
 /** What the connectors say of a server that refuses or closes their connections. */
 const SERVER_DOWN = /connection (refused|reset by peer)$/;
 const ENDED = new Set(["failed", "delivered", "acknowledged"]);
+
+/** What a partner sends besides orders that are right, by the draw each comes from. */
+const KINDS = [
+  [0.96, "strange orders"],
+  [0.9, "damaged orders"],
+  [0.84, "stopped orders"],
+] as const;
+
+/** The attempts of a step of a message, 16, are over within an hour (PIPELINE_RETRY). */
+const GIVEN_UP_WITHIN_MS = 4_000_000;
 
 /** A worker keeps a flow for a minute at most, and a step of a message is short of ten seconds. */
 export const PROMOTION_HEARD_MS = 70_000;
@@ -106,8 +122,17 @@ export class Workload {
       this.#send(business, folder, nameOf(""), bytes, at);
       // A replay of an interchange that asks for a CONTRL gets a second one (#606).
       const replayable = confirmation || !business.acknowledge;
-      if (replayable && dice.chance(`${item} replayed`, 0.3)) {
-        this.#later(at + dice.roll(`${item} replayed at`) * withinMs * 2, () =>
+      const stopped = business.kind === "stopped orders";
+      if (stopped) {
+        // One that ends the worker takes the jobs of its other consumers with it (#903).
+        const { workerConcurrency, workerBatch } = this.#world.options;
+        const alone = workerConcurrency === 1 && workerBatch === 1;
+        const how = alone && dice.chance(`${item} ends the worker`, 0.5) ? "end" : "error";
+        this.#world.stopsOn.set(business.numbers[0] as string, how);
+      }
+      if (replayable && dice.chance(`${item} replayed`, stopped ? 0.7 : 0.3)) {
+        const given = stopped ? GIVEN_UP_WITHIN_MS : 0;
+        this.#later(given + at + dice.roll(`${item} replayed at`) * withinMs * 2, () =>
           this.#replay(business, item),
         );
       }
@@ -142,7 +167,7 @@ export class Workload {
     }
     const orders = dice.between(`file ${i} orders`, 1, 3);
     return {
-      kind: draw > 0.9 ? "damaged orders" : "orders",
+      kind: KINDS.find(([from]) => draw > from)?.[1] ?? "orders",
       partner,
       reference: `R${partner.id}${number}`,
       numbers: Array.from({ length: orders }, (_, n) => `PO-${number}-${n + 1}`),
@@ -156,7 +181,11 @@ export class Workload {
     const { partner, reference, numbers, acknowledge } = business;
     if (business.kind === "confirmation") return confirmationFile(reference, partner.gln);
     return ordersFile({
-      sender: partner.gln,
+      // A file that says it is another partner's: of one that took the wrong account, or worse.
+      sender:
+        business.kind === "strange orders"
+          ? (this.#world.partners.find((other) => other !== partner) as Partner).gln
+          : partner.gln,
       reference,
       numbers,
       acknowledge,
@@ -225,6 +254,10 @@ export class Workload {
         const message = this.#original(business);
         const early = dice.chance(`${item} replay ${click} ${n} early`, 0.3);
         if (message?.flowId != null && (early || ENDED.has(message.state))) {
+          // A person looked at the reason, and mended what stopped it.
+          if (business.kind === "stopped orders" && message.state === "failed") {
+            this.#world.stopsOn.delete(business.numbers[0] as string);
+          }
           const replay = replays.get(message.id) ?? this.#chosen(message, `replay-${item}`);
           replays.set(message.id, replay);
           const mappings = replay.versions.map((id) => this.#mappingOf(id));

@@ -71,6 +71,8 @@ export interface Call<T> {
   readonly refusal?: () => Error;
   /** Told that the call was refused, on the other side. */
   readonly onRefused?: () => void;
+  /** What `to` is a part of: it is out while that is. */
+  readonly partOf?: string;
   /** The longest the other side is out, when the services do not promise to outlast more. */
   readonly longestOutageMs?: number;
   /** Told that the connection failed (`lost-call`, `lost-answer`), on the other side. */
@@ -199,7 +201,7 @@ export class Simulation {
   }
 
   /** An error that a fault gives to the code under test: known again when that code reports it. */
-  #inject(error: Error): Error {
+  inject(error: Error): Error {
     this.#injected.add(error.message);
     return error;
   }
@@ -340,7 +342,7 @@ export class Simulation {
     const slow = fault?.kind === "slow" ? fault.ms : 0;
     const slowThere = slow > 0 && this.dice.chance(`slow there ${address}`, 0.5);
 
-    const lost = () => this.#inject(call.lost());
+    const lost = () => this.inject(call.lost());
     return new Promise<T>((resolve, reject) => {
       let settled = false;
       const settle = (delay: number, act: () => void) => {
@@ -354,7 +356,7 @@ export class Simulation {
           () => {
             if (settled) return;
             settled = true;
-            reject(this.#inject(new Error(`${call.to}: no answer within ${call.timeoutMs} ms`)));
+            reject(this.inject(new Error(`${call.to}: no answer within ${call.timeoutMs} ms`)));
           },
           caller,
         );
@@ -381,9 +383,11 @@ export class Simulation {
           const lasts = Math.min(fault.ms, call.longestOutageMs ?? fault.ms);
           this.#outages.set(call.to, this.now + lasts);
         }
-        const out = (this.#outages.get(call.to) ?? 0) > this.now;
+        const out = [call.to, call.partOf ?? call.to].some(
+          (to) => (this.#outages.get(to) ?? 0) > this.now,
+        );
         if (call.refusal !== undefined && (fault?.kind === "refused" || out)) {
-          const error = this.#inject(call.refusal());
+          const error = this.inject(call.refusal());
           call.onRefused?.();
           settle(back, () => reject(error));
           return;
