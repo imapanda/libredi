@@ -189,6 +189,6 @@ export const MAPPING_GUIDE_FR: Record<MappingErrorCode, Guide> = {
   },
   CANONICAL_INVALID: {
     title: "Le document construit à partir de ce fichier n’est pas valide",
-    hint: "Le document canonique entre les deux côtés du flux n’a pas une valeur attendue, ou en a une que son schéma refuse : le message nomme l’endroit et la règle, et rien n’a été envoyé. Si la valeur manque dans le fichier, ou si ses montants ne tombent pas juste, demander à son émetteur un fichier corrigé, sous une nouvelle référence : le même, renvoyé, est un doublon. Si le fichier est juste, ajouter le fichier aux fixtures du mapping, corriger le champ, puis rejouer le message avec la nouvelle version.",
+    hint: "Le document canonique entre les deux côtés du flux n’a pas une valeur attendue, ou en a une que son schéma refuse : le message nomme l’endroit et la règle, et rien n’a été envoyé. Si la valeur manque dans le fichier, ou si ses montants ne tombent pas juste, demander à son émetteur un fichier corrigé, sous une nouvelle référence : le même, renvoyé, est un doublon. Si le fichier est juste, ajouter le fichier aux fixtures du mapping, corriger le champ, puis rejouer le message avec la nouvelle version.",
   },
 };
