@@ -66,6 +66,11 @@ type Config struct {
 	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
 	// unless a CIDR, an address or a host name of Allow covers them.
 	Egress *EgressConfig `json:"egress,omitempty"`
+	// Shadow says that this configuration runs in shadow mode only (shadow.go). The mode itself is
+	// turned on by ShadowVariable, and the service starts only when both say the same: an
+	// installation that loses one of them, at an upgrade or a change by hand, stops instead of
+	// sending what it holds.
+	Shadow bool `json:"shadow,omitempty"`
 	// ConnectionTest sets what POST /v1/endpoints/test may read on this host.
 	ConnectionTest *ConnectionTestConfig `json:"connectionTest,omitempty"`
 }

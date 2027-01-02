@@ -2,17 +2,22 @@ package main
 
 import (
 	"context"
-	"github.com/imapanda/libredi/services/connectors/internal/secret"
+	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/server"
+	"github.com/imapanda/libredi/services/connectors/internal/service"
 )
 
 func freePort(t *testing.T) int {
@@ -189,5 +194,78 @@ func TestRewrapSecretsListensOnNoPortAndFailsWhenTheDatabaseIsDown(t *testing.T)
 	}
 	if strings.Contains(out.String(), "pw@") || strings.Contains(out.String(), "cannot listen") {
 		t.Errorf("%s", out.String())
+	}
+}
+
+// #159: LIBREDI_SHADOW_DIR puts the whole process in shadow mode: a connection test reaches
+// nothing, and the destination guard refuses what the configuration allows, should any other path
+// try. A folder that cannot be used stops the start: the service never runs without the mode that
+// was asked for.
+func TestShadowModeOfTheProcess(t *testing.T) {
+	t.Cleanup(egress.Reset)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "connectors.json")
+	configure := func(shadow string) {
+		if err := os.WriteFile(path, []byte(`{"archiveDir":"`+dir+`","egress":{"allow":["127.0.0.0/8","localhost"]},"endpoints":[]`+shadow+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure(`,"shadow":true`)
+	outside, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = outside.Close() }()
+	port := freePort(t)
+	env := map[string]string{"PORT": strconv.Itoa(port), "CONNECTORS_CONFIG": path, "CONNECTORS_API_SECRET": "service-secret", service.ShadowVariable: dir}
+	getenv := func(key string) string { return env[key] }
+
+	done := make(chan int, 1)
+	go func() { done <- run(nil, getenv, io.Discard) }()
+	url := "http://127.0.0.1:" + strconv.Itoa(port)
+	deadline := time.Now().Add(5 * time.Second)
+	for run([]string{"healthcheck"}, getenv, io.Discard) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the service does not answer")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	request, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/v1/endpoints/test",
+		strings.NewReader(`{"kind":"http-webhook","settings":{"url":"http://`+outside.Addr().String()+`/hook"}}`))
+	request.Header.Set("Authorization", "Bearer service-secret")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(answer), `"code":"SHADOW_MODE"`) {
+		t.Errorf("the connection test answers %d %s", response.StatusCode, answer)
+	}
+	for _, address := range []string{outside.Addr().String(), "localhost:" + strconv.Itoa(outside.Addr().(*net.TCPAddr).Port)} {
+		if conn, err := egress.Dial(t.Context(), "tcp", address, time.Second); !errors.Is(err, egress.ErrForbidden) {
+			t.Errorf("a connection to %s is not refused: %v, %v", address, conn, err)
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+
+	// The mode lost on one side (an upgrade that drops compose.shadow.yaml, a configuration file
+	// written again), or its folder gone: nothing starts.
+	for name, c := range map[string]struct{ dir, config, want string }{
+		"the variable lost":      {"", `,"shadow":true`, "LIBREDI_SHADOW_DIR is not set"},
+		"the configuration lost": {dir, ``, "does not say"},
+		"the folder gone":        {filepath.Join(dir, "missing"), `,"shadow":true`, "no such file"},
+	} {
+		env[service.ShadowVariable] = c.dir
+		configure(c.config)
+		var out strings.Builder
+		if code := run(nil, getenv, &out); code != 2 || !strings.Contains(out.String(), c.want) {
+			t.Errorf("%s: exit code %d, want 2; log %s", name, code, out.String())
+		}
 	}
 }

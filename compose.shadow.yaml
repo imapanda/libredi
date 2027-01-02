@@ -1,0 +1,36 @@
+# Shadow mode: the installation processes copies of real traffic next to the EDI provider it would
+# replace, and nothing it makes reaches anyone (docs/pilot.md). Added to compose.yaml, after
+# compose.images.yaml and before your own compose.override.yaml, in .env:
+#
+#   COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.shadow.yaml:compose.override.yaml
+#   LIBREDI_SHADOW_PATH=/srv/pilot/shadow
+#
+# The connectors, the only service that sends anything out, then write every delivery (the files
+# for the ERP and for the partners, the CONTRLs, the mails, the webhooks, the alerts) into
+# ${LIBREDI_SHADOW_PATH}/<environment>/<endpoint>/, poll no partner's server and no mailbox, and
+# refuse every outbound connection (services/connectors/internal/service/shadow.go). Their network
+# towards the Internet becomes an internal one besides: what the service refuses, the network
+# cannot carry. No flow, endpoint or setting of the console can turn it off.
+#
+# connectors.json must say "shadow": true as well: the connectors start only when both say the same,
+# so that losing this file (an upgrade, another .env) stops them instead of sending. Check both with
+# scripts/check-shadow.sh. Only compose.override.yaml, which is yours and read last, could undo it.
+#
+# packages/contracts/src/compose-shadow.test.ts checks this file.
+
+networks:
+  # The connectors' way out to the partners, in compose.yaml: here, it leads nowhere.
+  egress:
+    internal: true
+
+services:
+  connectors:
+    environment:
+      LIBREDI_SHADOW_DIR: /var/lib/libredi/shadow
+    volumes:
+      # It must exist, and belong to LIBREDI_UID: Docker would otherwise create it for root.
+      - type: bind
+        source: ${LIBREDI_SHADOW_PATH:?LIBREDI_SHADOW_PATH is missing from .env, the folder that receives what would have been sent (docs/pilot.md)}
+        target: /var/lib/libredi/shadow
+        bind:
+          create_host_path: false
