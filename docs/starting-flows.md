@@ -17,6 +17,7 @@ is in the repository; build your registries on your machine with `libredi regist
 | Order changes in | [`ordchg-to-csv`](../examples/flows/ordchg-to-csv) | ORDCHG D.96A → canonical order change → CSV of the ERP |
 | Receiving advices in | [`recadv-to-csv`](../examples/flows/recadv-to-csv) | RECADV D.96A → canonical receiving advice → CSV of the customer receipts |
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
+| Invoices as electronic invoices (UBL or CII), from the INVOIC your system already sends | [`invoic-to-einvoice`](../examples/flows/invoic-to-einvoice) | INVOIC D.96A → canonical invoice, completed with what you give and checked → file in a syntax of EN 16931, for the endpoint of your choice. Libredi is not a French *plateforme agréée*: see [what it does not do](../packages/einvoice/README.md#what-this-is-not) |
 | CONTRL out, for the orders | A setting of the inbound flow | Below |
 | CONTRL in, for what you send | A setting and an endpoint | Below |
 
@@ -50,11 +51,17 @@ registry for is acknowledged as rejected.
 - **In, for the interchanges you send**: ask for it in the outbound flow's envelope
   (`acknowledgementRequest`, [flow files](../examples/README.md#flow-files)), and let the
   partner's CONTRL arrive through one of its endpoints. The worker matches it with the
-  interchanges sent and delivered to that partner (by reference and parties, once its sender is
+  interchanges sent to that partner (by reference and parties, once its sender is
   one of the partner's identifiers): accepted, the message moves to `acknowledged`; rejected, to
-  `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent fails with
-  `CONTRL_NOT_MATCHED`. An interchange left without its CONTRL raises the alert
-  `LibrediAcknowledgementsOverdue` ([operations](operations.md)).
+  `failed` with the partner's reasons in plain words. A CONTRL that names nothing sent, or says the
+  contrary of an earlier one, fails with `CONTRL_NOT_MATCHED`
+  ([every case](../services/worker/README.md#when-an-acknowledgement-goes-wrong)). An interchange
+  left without its CONTRL raises the alert `LibrediAcknowledgementsOverdue`
+  ([operations](operations.md)).
+
+A partner that answers nothing, by agreement, or answers with an APERAK, which Libredi does not
+read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
+for an answer.
 
 ## From a reference flow to yours
 

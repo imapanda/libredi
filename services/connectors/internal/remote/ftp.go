@@ -21,6 +21,7 @@ import (
 	"github.com/jlaffaye/ftp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
@@ -115,7 +116,13 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		// library leaves TLS to it, except for the AUTH TLS upgrade of the control
 		// connection, which it does itself.
 		options := []ftp.DialOption{ftp.DialWithDialFunc(func(_, address string) (net.Conn, error) {
-			conn, err := dialIdle(ctx, address, timeout)
+			// The data connections go to the address of the control connection, which the egress
+			// policy accepted, whatever the server answers.
+			dial := func() (*idleConn, error) { return dialIdle(ctx, address, timeout) }
+			if control := s.control(); control != nil {
+				dial = func() (*idleConn, error) { return dialPeer(ctx, control, address, timeout) }
+			}
+			conn, err := dial()
 			if err != nil {
 				return nil, err
 			}
@@ -167,6 +174,60 @@ type ftpSession struct {
 	conns   []*idleConn
 	done    bool
 	listing atomic.Bool // the data connection opened now is a listing's
+	// stamps are the files watched, on a server without MLST.
+	stamps map[string]stamp
+}
+
+// stamp is a file as SIZE and MDTM give it, and as the listing gave it.
+type stamp struct {
+	listed  Entry
+	size    int64
+	modTime time.Time
+}
+
+// Watch notes what a file is before it is read, so that Stat tells whether it changed since by
+// asking for this file alone. Without it, on a server without MLST (vsftpd, IIS), each Stat would
+// list the whole folder, twice for each file taken (#725). A server without SIZE or MDTM either is
+// asked for its listing, as before.
+func (s *ftpSession) Watch(p string, listed Entry) error {
+	if s.c.IsTimePreciseInList() || !s.c.IsGetTimeSupported() {
+		return nil
+	}
+	size, modTime, err := s.stamp(p)
+	if err != nil {
+		if mlstFallsBack(err) {
+			return nil // Stat lists the folder
+		}
+		return err
+	}
+	if s.stamps == nil {
+		s.stamps = map[string]stamp{}
+	}
+	clear(s.stamps) // one file is taken at a time
+	s.stamps[p] = stamp{listed, size, modTime}
+	if size != listed.Size {
+		return fmt.Errorf("%s changed since it was listed: left for the next poll", p)
+	}
+	return nil
+}
+
+func (s *ftpSession) stamp(p string) (int64, time.Time, error) {
+	size, err := s.command().FileSize(p)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	modTime, err := s.command().GetTime(p)
+	return size, modTime, err
+}
+
+// control is the control connection, nil before it is open.
+func (s *ftpSession) control() net.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.conns) == 0 {
+		return nil
+	}
+	return s.conns[0]
 }
 
 // track records a new connection and reports whether it is the first (the control one).
@@ -228,9 +289,21 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 
 // Stat asks for the one file with MLST when the server has it (it then lists with MLSD, in the
 // same format, so the two agree to the second): a poll that checks each file of a folder of
-// 10,000 does not list the folder for each. Otherwise it lists the parent directory: LIST
-// works on every server.
+// 10,000 does not list the folder for each. A file watched (Watch) is asked for with SIZE and
+// MDTM. Otherwise it lists the parent directory: LIST works on every server.
 func (s *ftpSession) Stat(p string) (Entry, error) {
+	if before, ok := s.stamps[p]; ok {
+		size, modTime, err := s.stamp(p)
+		switch {
+		case err == nil && size == before.size && modTime.Equal(before.modTime):
+			return before.listed, nil // unchanged: as it was listed
+		case err == nil:
+			return Entry{Name: path.Base(p), Size: size, ModTime: modTime}, nil
+		case !mlstFallsBack(err):
+			return Entry{}, err // the connection
+		}
+		// A 550: the file is gone, or cannot be described any more. The listing says.
+	}
 	if s.c.IsTimePreciseInList() {
 		e, err := s.command().GetEntry(p)
 		switch {
@@ -283,7 +356,10 @@ func (s *ftpSession) Create(p string) (io.WriteCloser, error) {
 	r, w := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := s.command().Stor(p, r)
+		err := func() (err error) {
+			defer obs.Recovered(&err)
+			return s.command().Stor(p, r)
+		}()
 		_ = r.CloseWithError(err) // unblocks the writer if the server failed early
 		done <- err
 	}()

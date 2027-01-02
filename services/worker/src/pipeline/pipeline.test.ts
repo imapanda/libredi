@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { PGlite } from "@electric-sql/pglite";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { loadEInvoiceFormat } from "@libredi/einvoice";
 import { loadCsvFormat } from "@libredi/erp-formats";
 import { MAPPING_ENGINE, type Mapping } from "@libredi/mapping";
 import {
@@ -450,6 +451,137 @@ describe("the pipeline of the worker", () => {
     expect(letters.rows).toEqual([]);
   });
 
+  describe("electronic invoices", () => {
+    const folder = "examples/flows/invoic-to-einvoice/";
+    /** The reference flow, with other data in its format when a test gives some. */
+    async function invoiceFlow(data?: Record<string, unknown>): Promise<InboundFlow> {
+      const format = await yaml(`${folder}einvoice.yaml`);
+      return {
+        direction: "inbound",
+        id: "invoic-to-einvoice",
+        message: { type: "INVOIC", version: "D", release: "96A", agency: "UN" },
+        registries: corpusRegistries,
+        mappings: [
+          (await yaml(
+            `${folder}customer-invoic.mapping.yaml`,
+          )) as unknown as InboundFlow["mappings"][number],
+        ],
+        format: loadEInvoiceFormat(data === undefined ? format : { ...format, data }),
+        outputName: "invoice.xml",
+        endpoint: "platform-drop",
+      };
+    }
+    beforeEach(() => {
+      // The supplier of the invoices: the company's own system sends them.
+      store.identifiers.set(DISTRIBUTOR, [{ qualifier: "14", value: "9520000000035" }]);
+    });
+
+    it("writes an INVOIC as the UBL invoice of its flow, and gives it to the connectors", async () => {
+      flow = await invoiceFlow();
+      const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
+      await work();
+      expect((await store.get(db, id))?.state).toBe("mapped");
+      const [delivery, ...others] = await deliveries();
+      expect(others).toEqual([]);
+      expect(delivery).toMatchObject({
+        type: "transport.deliver",
+        payload: {
+          endpoint: "platform-drop",
+          fileName: `invoice-${id}.xml`,
+          contentType: "application/xml",
+        },
+      });
+      const sent = await archive.get(delivery?.payload["archiveSha256"] as string);
+      expect(new TextDecoder().decode(sent)).toBe(
+        new TextDecoder().decode(await read(`${folder}fixtures/inv-2030-0201.xml`)),
+      );
+    });
+
+    /** The invoice and the credit note of the reference flow, in one interchange. */
+    async function twoInvoices(change = (text: string) => text): Promise<Uint8Array> {
+      const text = async (name: string) =>
+        new TextDecoder("latin1").decode(await read(`${folder}fixtures/${name}.edi`));
+      const message = (file: string) => file.slice(file.indexOf("UNH+"), file.indexOf("UNZ+"));
+      const invoice = await text("inv-2030-0201");
+      const note = change(message(await text("cn-2030-0201")))
+        .replace("UNH+1+", "UNH+2+")
+        .replace(/(UNT\+\d+\+)1'/, "$12'");
+      const end = invoice.indexOf("UNZ+");
+      const trailer = invoice.slice(end).replace("UNZ+1+", "UNZ+2+");
+      return new TextEncoder().encode(invoice.slice(0, end) + note + trailer);
+    }
+
+    it("writes one file per invoice, each archived before the next invoice is read", async () => {
+      flow = await invoiceFlow();
+      const id = await receiveBytes(await twoInvoices());
+      const events: string[] = [];
+      const { put, get } = archive;
+      archive.put = async (bytes) => {
+        const text = new TextDecoder().decode(bytes.subarray(0, 200));
+        if (text.startsWith("<?xml"))
+          events.push(text.includes("<CreditNote") ? "note" : "invoice");
+        return put.call(archive, bytes);
+      };
+      archive.get = async (sha256) => {
+        const bytes = await get.call(archive, sha256);
+        if (events.length > 0) events.push("read");
+        return bytes;
+      };
+      await work();
+      expect(events.slice(0, 3)).toEqual(["invoice", "read", "note"]);
+      expect((await deliveries()).map((delivery) => delivery.payload["fileName"])).toEqual([
+        `invoice-1-${id}.xml`,
+        `invoice-2-${id}.xml`,
+      ]);
+    });
+
+    it("sends none of them when one cannot be written, and says which", async () => {
+      flow = await invoiceFlow();
+      const id = await receiveBytes(
+        await twoInvoices((note) => note.replace("MOA+176:4.80'", "MOA+176:4.00'")),
+      );
+      await work();
+      expect(await deliveries()).toEqual([]);
+      // Nor is the first one left in the archive, where no row would name it for its removal.
+      const texts = [...archive.objects.values()].map((file) => new TextDecoder().decode(file));
+      expect(texts.filter((text) => text.startsWith("<?xml"))).toEqual([]);
+      const last = store.transitions.get(id)?.at(-1);
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 2 });
+      expect(last?.error?.message).toContain(
+        "TOTALS_MISMATCH at documents[1].totals.taxTotal: the sum of the tax subtotals is 4.80, not the 4.00 given (BR-CO-14)",
+      );
+      expect((await store.get(db, id))?.outputs).toBeUndefined();
+    });
+
+    it("sends nothing when a datum the checks ask for is missing, and lists those by code and place", async () => {
+      flow = await invoiceFlow({ deliveredToBuyer: true });
+      const id = await receive(`${folder}fixtures/inv-2030-0201.edi`);
+      const outcomes = await work();
+      expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+      const last = store.transitions.get(id)?.at(-1);
+      expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 9 });
+      const message = last?.error?.message ?? "";
+      expect(message).toMatch(
+        /^The electronic invoice is not written and nothing is sent\. 9 problems: /,
+      );
+      for (const problem of [
+        "MISSING_NAME at parties.supplier.name",
+        "MISSING_COUNTRY at parties.buyer.address.country",
+        "MISSING_SIREN at parties.supplier.identifiers",
+        "MISSING_ADDRESS at parties.buyer.address",
+        "MISSING_OPERATION_CATEGORY at operationCategory",
+        "MISSING_DELIVERY_ADDRESS at parties.shipTo.address",
+      ]) {
+        expect(message).toContain(problem);
+      }
+      expect(message.length).toBeLessThanOrEqual(2000);
+      expect(await deliveries()).toEqual([]);
+      const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+      expect(letters.rows).toEqual([]);
+    });
+  });
+
   it("retries when the translator does not answer, and goes on once it does", async () => {
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     const local = new LocalTranslator(archive);
@@ -821,17 +953,38 @@ describe("an interchange received again (#556)", () => {
     expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
   });
 
-  it("claims nothing for a sender matched only by an identifier recorded without a qualifier", async () => {
-    // The partner's identifier takes any qualifier: its files pass the sender check, but their
-    // references are not claimed, so that they cannot take those of a qualified identifier.
+  it("is a duplicate whatever the qualifier the partner's identifier is recorded with (#847)", async () => {
+    // Recorded without one, it takes any: no other partner can own the sender (SENDER_AMBIGUOUS).
     store.identifiers.set(DISTRIBUTOR, [{ qualifier: "", value: "9520000000011" }]);
     const original = await text();
     const first = await receiveBytes(bytes(original));
     const again = await receiveBytes(bytes(original.replace("301015:0830", "301015:0835")));
     await work(undefined, undefined, true);
     expect(states(first)).toEqual(["parsed", "validated", "mapped"]);
-    expect(states(again)).toEqual(["parsed", "validated", "mapped"]);
-    expect(store.interchanges.size).toBe(0);
+    expect(states(again)).toEqual(["duplicate"]);
+    expect((await toErp()).map((job) => job.messageId)).toEqual([first]);
+  });
+
+  it("is a duplicate whatever the length of its reference, which is claimed by its hash (#847)", async () => {
+    const original = await text();
+    const numbered = (reference: string, time = "0830") =>
+      bytes(original.replaceAll("IC000101", reference).replace("301015:0830", `301015:${time}`));
+    const long = "IC0001010000001";
+    const first = await receiveBytes(numbered(long));
+    const again = await receiveBytes(numbered(long, "0835"));
+    // Another one that begins the same is another interchange.
+    const other = await receiveBytes(numbered(`${long}2`));
+    await work(undefined, undefined, true);
+    expect([states(first)?.at(-1), states(again), states(other)?.at(-1)]).toEqual([
+      "mapped",
+      ["duplicate"],
+      "mapped",
+    ]);
+    // Within what the database takes of a reference, and never one an interchange may have.
+    for (const key of store.interchanges.keys()) {
+      const reference = (JSON.parse(key) as string[]).at(-1) as string;
+      expect(reference).toMatch(/^#[0-9A-Z]{13}$/);
+    }
   });
 
   it("fails a file that holds the same interchange twice, and claims neither", async () => {

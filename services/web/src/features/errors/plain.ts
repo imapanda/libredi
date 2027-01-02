@@ -19,12 +19,14 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
   en: {
     PROCESSING_STOPPED: "Processing stopped: the worker gave up after its retries",
     ERP_FILE_NOT_WRITTEN: "The ERP file cannot be written from this message",
+    EINVOICE_NOT_WRITTEN:
+      "The electronic invoice is not written: data is missing, or amounts do not add up",
     ERP_FILE_INVALID: "The ERP file cannot be read",
     ERP_FILE_EMPTY: "The ERP file holds no document",
     UNEXPECTED_MESSAGE: "The message is not of the type the flow reads",
     DELIVERY_FAILED: "The delivery failed",
     CONTRL_REJECTED: "The partner refused the interchange (CONTRL)",
-    CONTRL_NOT_MATCHED: "An acknowledgement that matches nothing sent",
+    CONTRL_NOT_MATCHED: "An acknowledgement that does not apply to what was sent",
     NOT_A_CONTRL: "Not an acknowledgement (CONTRL)",
     EDIFACT_NOT_WRITTEN: "The EDIFACT file cannot be written",
     DOCUMENT_NOT_EDIFACT: "The mapping gives what cannot be an EDIFACT message",
@@ -37,12 +39,29 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     CONTRL_SENDER_AMBIGUOUS:
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
+    TOO_MANY_INTERCHANGES:
+      "The file holds too many interchanges to answer (CONTRL): ask the partner to split it",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     TOO_MANY_DOCUMENTS: "The ERP file holds too many documents: write them in several files",
     TOO_MANY_SENDERS: "The file names more senders than one partner has",
+    TEST_IN_PRODUCTION: "A test interchange, sent to production",
     MESSAGE_NOT_READ: "The message has what its directory gives no place to",
     CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
     CONTRL_MIXED: "The file mixes acknowledgements (CONTRL) and other messages",
+    // The connectors' codes of a failed delivery (services/connectors, classify).
+    HOST_KEY_MISMATCH: "Not delivered: the server's host key changed",
+    TLS_UNTRUSTED: "Not delivered: the server's certificate is not trusted",
+    AUTHENTICATION_FAILED: "Not delivered: the server refused the login",
+    FOLDER_MISSING: "Not delivered: the folder does not exist there",
+    PERMISSION_DENIED: "Not delivered: the account may not write there",
+    DISK_FULL: "Not delivered: the disk there is full",
+    CONFLICT: "Not delivered: another file has that name there",
+    DESTINATION_FORBIDDEN: "Not delivered: the destination is not allowed",
+    REJECTED: "Not delivered: the destination refused the file",
+    UNAVAILABLE: "Not delivered: the destination could not take the file",
+    UNREACHABLE: "Not delivered: the destination could not be reached",
+    FILE_UNAVAILABLE: "Not delivered: the file is missing from the archive",
+    ARCHIVE_UNAVAILABLE: "Not delivered: the archive could not be read",
   },
   fr: WORKER_TITLES_FR,
 };
@@ -77,6 +96,7 @@ export function isFileProblem(code: string): boolean {
     isIssue(code) ||
     code === "INVALID" ||
     code === "TOO_MANY_MESSAGES" ||
+    code === "TOO_MANY_INTERCHANGES" ||
     code === "TOO_MANY_SENDERS" ||
     code === "CONTRL_MIXED" ||
     code === "CONTRL_NOT_UNDERSTOOD"

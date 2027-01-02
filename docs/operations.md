@@ -159,6 +159,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | Setting | Default | What it limits |
 | --- | --- | --- |
 | `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
+| `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -179,8 +181,16 @@ counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RA
 (`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
 rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+time is not cancelled: a change it asked for may still complete, so check before retrying it.
+
+A browser opens one connection, or six over HTTP/1.1, and a program as many as it sends requests at
+once: 200 leave room for an office behind one address. Behind the plain proxy, the connections come
+from your front, so it is the front that limits those of each client. Where Docker hides the address
+of the clients of the `tls` profile (IPv6 clients above, rootless Docker), they share one limit: set
+`LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS=0`, which is none, if `client` in the line below is not the
+address of a client. A proxy that closes connections says so, with the address and how many, in one
+line every 10 seconds at most: `docker compose logs proxy-tls | grep "too many connections"`. To
+raise `LIBREDI_PROXY_CONNECTIONS`, raise the memory of the proxies in `compose.override.yaml` too.
 
 ## How the containers run
 
@@ -327,7 +337,7 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
-| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its polling stopped on a refused login or host key | The line `endpoint disabled` or `polling stopped` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its server refuses the login, or has another host key | The line `endpoint disabled` or `polling paused` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
 | `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
 | `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
 | `LibrediSftpGatewayFailing` (critical) | Our SFTP gateway has given no folder to the connectors for 30 minutes | `docker compose ps sftp-gateway`, then the connectors' log (`scan failed`) |
@@ -362,6 +372,7 @@ tells no one; without a file it says so at start (`no alert settings` in
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
+| `acknowledgement-not-delivered` | The connectors gave up delivering the CONTRL of a message received: the message goes on, but the partner does not know. Told with the failed messages (`failed`); [what to do](runbook.md#in-app-acknowledgement-not-delivered) |
 | `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none). Only an interchange that asked for a CONTRL waits for one: set `acknowledgementRequest` in the envelope of the flows whose partners send them |
 
 **Set them up** per environment, in either place:
@@ -429,14 +440,15 @@ The file:
   an hour: again while messages are stuck, and for those that failed since. So a failure among many
   is told within the hour, not within the minute; the console lists them all at once. When 10 or
   fewer are left stuck, each has an alert of its own.
-- **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
-  error) is sent again after 5 minutes, then 10, 20, 40, and every hour for as long as the incident
-  lasts (#748). Once the channel answers, an alert arrives within the hour. It leaves no dead
-  letter: `reason` in `worker.alert_sends` says why it failed. The worker logs `an alert was not
-  delivered` each time, with when it is sent again, as an error from the fifth failure on: check
-  the endpoint of the channel. Each alert carries the incident's id (`Libredi-Event-Id`,
-  `Idempotency-Key`), so a receiver can drop a repeat. A channel is known by its recipients or its
-  URL: changing only its `endpoint` sends nothing again.
+- **An alert that could not be delivered**: while its server is down, the connectors try it again,
+  for a day, as any delivery. One that they give up (refused, or down for longer) is sent again by
+  the worker after 5 minutes, then 10, 20, 40, and every hour for as long as the incident lasts
+  (#748). Once the channel answers, an alert arrives within the hour. It leaves no dead letter:
+  `reason` in `worker.alert_sends` says why it failed. The worker logs `an alert was not delivered`
+  each time, with when it is sent again, as an error from the fifth failure on: check the endpoint
+  of the channel. Each alert carries the incident's id (`Libredi-Event-Id`, `Idempotency-Key`), so
+  a receiver can drop a repeat. A channel is known by its recipients or its URL: changing only its
+  `endpoint` sends nothing again.
 - **Check** what was sent:
 
   ```bash
@@ -566,6 +578,10 @@ letter of the connectors, the same in SQL as the owner, in one transaction:
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
+The CONTRL of a message received is delivered the same way, whatever the state of its message, which
+does not wait for it: always send its letter again, rather than replay the message (a replay
+answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
+
 What a delivery sent twice does depends on the endpoint:
 
 - **A webhook**: the call carries a key of the delivery as `Idempotency-Key` (the SHA-256 of the
@@ -574,6 +590,10 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+- **A mail**: the recipient gets a second mail, with the same Message-ID, which few mail servers drop.
+  When the delivery failed with `UNCONFIRMED`, the mail may have gone: ask the recipient first, and
+  send the letter again only if it did not come. If it came, there is nothing to send: the message
+  stays `failed`.
 
 A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
 their control reference) means that something else writes those names in that folder. Partners that
@@ -677,12 +697,12 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   either: a later copy from the partner is a duplicate of the first original, still.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
-  only a file that reached that endpoint can claim that partner's references, and only when the
-  sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
-  its files through, unclaimed). Keep the endpoints authenticated
+  only a file that reached that endpoint can claim that partner's references, and no other partner
+  of the environment may own the sender too (`SENDER_AMBIGUOUS`). Keep the endpoints authenticated
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
-  upgrade and sent again after it is processed again.
+  upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
+  identifier has no qualifier, and those whose reference is longer than 14 characters.
 
 ## Backups and restore
 
@@ -761,15 +781,16 @@ data is removed.
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
-| Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
+| Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 
 Until retention is applied, the database and the archive grow with the traffic: watch them with
 `scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
-production. At 100,000 orders a day, the database grows by a few GiB a month
-([performance](performance.md#end-to-end-on-the-compose-stack)).
+production. At 100,000 orders a day, the database grows by 10 to 14 GiB a month
+([performance](performance.md#end-to-end-on-the-compose-stack)). The audit log is nearly a fifth
+of it, and no retention removes it.
 
 ## Retention
 
@@ -784,7 +805,7 @@ docker compose logs worker | grep '"msg":"retention'
 ```
 
 `retention is a dry run` gives, for an environment, how many messages are past their retention
-(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+(`pastRetention`, counted up to 10,000), the oldest (`oldest`), and how many more would be without
 their legal hold (`onLegalHold`).
 
 > **Applying retention deletes business data for good**, from the database and from the archive:
@@ -800,8 +821,11 @@ the defaults.
 What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
-  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
-  job right after while more is due (up to 100 an hour per environment). A message's retention
+  interchanges, documents, outputs and acknowledgements (the CONTRL files too): 1,000 a job, each
+  job its own transaction, and a follow-up job right after, from where it stopped, while more is due
+  (up to 100 an hour per environment). A message that is replayed goes like any other: a younger
+  replay of it stays, and only loses its link to it. An original received twice waits for its copies,
+  and goes at the next hour when they went in a later job. A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.
@@ -930,8 +954,20 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5,
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
 ```
 
-More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
-about 300, give the postgres service more memory in an override file.
+More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
+([measured](performance.md#the-database-at-a-year-of-production-2027-01-01)). Before you run with more
+than about 150 in use, whatever `LIBREDI_POSTGRES_MAX_CONNECTIONS` allows, give the postgres service
+more memory (`mem_limit` and `memswap_limit`) in `compose.override.yaml`: a container out of memory
+loses one of its processes, and PostgreSQL then ends every session to start again.
+
+### Settings
+
+`compose.yaml` starts PostgreSQL with `random_page_cost=1.1` and `jit=off`, as the [measures on a
+year of messages](performance.md#the-database-at-a-year-of-production-2027-01-01) call for. They
+suppose a disk without a spindle (SSD, NVMe, the volumes of a cloud). On a hard disk, give the
+`command` of the service with `random_page_cost=4` in `compose.override.yaml`. An installation on
+a PostgreSQL of its own sets both there, and lets the role that runs the migrations create the
+extension `pg_trgm`.
 
 ## Upgrades
 

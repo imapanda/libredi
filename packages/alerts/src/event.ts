@@ -99,6 +99,8 @@ function summaryOf(incident: MessageIncident): string {
       return `${what} has been ${message.state} since ${message.since.toISOString()}.`;
     case "missing-acknowledgement":
       return `${what} was delivered at ${message.since.toISOString()} and has no acknowledgement.`;
+    case "acknowledgement-not-delivered":
+      return `${what}: its acknowledgement (CONTRL) did not reach the partner${message.error === undefined ? "" : ` (${oneLine(message.error.code, 60)})`}.`;
   }
 }
 
@@ -220,7 +222,8 @@ function messageEvent(incident: MessageIncident, settings: AlertSettings): Messa
     ...(message.reference === undefined ? {} : { reference: oneLine(message.reference, 200) }),
     // The code, never the text: an alert leaves Libredi (a mailbox, a webhook), and the text of
     // an error can quote values of the file, a price or a GLN. The console has it (#400, ADR 14).
-    ...(incident.kind === "failed" && message.error !== undefined
+    ...((incident.kind === "failed" || incident.kind === "acknowledgement-not-delivered") &&
+    message.error !== undefined
       ? {
           error: {
             code: oneLine(message.error.code, 100),

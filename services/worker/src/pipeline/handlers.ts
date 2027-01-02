@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type Acknowledged,
   acknowledge,
+  type CorrelationProblem,
   checkParties,
   correlate,
   DocumentError,
@@ -21,6 +23,7 @@ import {
   validate,
   writeInterchange,
 } from "@libredi/edifact";
+import { describeProblems, EInvoiceError, writeEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
   readCsv,
@@ -47,6 +50,8 @@ import {
 } from "./jobs.ts";
 import { packedDocuments } from "./packed-documents.ts";
 import {
+  type AcknowledgementReceived,
+  type AcknowledgementSent,
   type Archive,
   type DocumentRecord,
   type Flow,
@@ -166,6 +171,14 @@ export interface PipelineDependencies {
 export const MOST_MESSAGES_PER_FILE = 10_000;
 
 /**
+ * The most interchanges of a file that the worker answers, each with a CONTRL of its own: a number
+ * of the partner's counter, a file in the archive and a delivery. Like the limit above, it keeps the
+ * job within its time, on a slow archive too; a file that asks for more is refused before any is
+ * written.
+ */
+export const MOST_ACKNOWLEDGEMENTS_PER_FILE = 500;
+
+/**
  * A message of more documents than this does each of its steps in a job of its own: the work of a
  * few thousand documents does not fit with the rest of the message in the time limit of one job,
  * and a failure would redo all of it.
@@ -236,6 +249,7 @@ const UNANSWERED: ReadonlySet<string> = new Set([
   "PROCESSING_STOPPED",
   "SENDER_AMBIGUOUS",
   "SENDER_NOT_PARTNER",
+  "TOO_MANY_INTERCHANGES",
   "TOO_MANY_MESSAGES",
   "TOO_MANY_SENDERS",
 ]);
@@ -254,6 +268,17 @@ export const MOST_SENDERS_PER_FILE = 50;
 function documentReference(reference: string | undefined): { reference?: string } {
   const valid = reference !== undefined && reference.length >= 1 && reference.length <= 14;
   return valid ? { reference } : {};
+}
+
+/**
+ * A text as the key of an interchange holds it: itself, or, longer than the `most` characters the
+ * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). A
+ * reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
+ */
+function claimKey(text: string, most: number): string {
+  if (text.length <= most) return text;
+  const hash = createHash("sha256").update(text).digest("hex");
+  return `#${BigInt(`0x${hash}`).toString(36).toUpperCase().slice(0, 13)}`;
 }
 
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
@@ -290,6 +315,9 @@ const rulesOf = (flow: Flow) => ({
 /** The registries the messages of a flow are read into trees and built from trees with. */
 const readingRegistries = (flow: Flow): RegistryView[] =>
   flow.registries.map((registry) => readingRegistry(registry, flow.overrides ?? []));
+
+/** A qualifier is an..4. The table of the claims takes a longer one, but not its unique index. */
+const QUALIFIER = 4;
 
 /**
  * The error of a file that is valid with the partner's rules, and of which the tree of the directory
@@ -342,11 +370,25 @@ const TOO_MANY_SENDERS = `The interchanges of the file name more than ${MOST_SEN
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
 
+/** Why an answer of a CONTRL matches nothing that was sent, in plain words. */
+const UNMATCHED: Readonly<Record<CorrelationProblem, string>> = {
+  UNKNOWN_INTERCHANGE:
+    "no interchange sent to this partner has this reference (or retention removed it since)",
+  PARTIES_DIFFER: "the interchange of this reference was sent between other parties",
+  DUPLICATE_ACKNOWLEDGEMENT: "the CONTRL answers it twice",
+  // Of a matched interchange: the messages of what was sent are not kept, so these never come.
+  UNKNOWN_MESSAGE: "it names a message the interchange did not have",
+  MESSAGE_NOT_ACKNOWLEDGED: "it does not name each message of the interchange",
+};
+
 /** The code of a message whose interchange the partner rejected, by CONTRL. */
 const CONTRL_REJECTED = "CONTRL_REJECTED";
 
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));
+const decoder = new TextDecoder();
+const parsed = async (archive: Archive, sha256: string): Promise<unknown> =>
+  JSON.parse(decoder.decode(await archive.get(sha256)));
 
 /** Whether an error is the engine's, for a file that cannot be read (as opposed to a fault of ours). */
 const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
@@ -857,7 +899,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
-    const answers = (given: Acknowledged) =>
+    const answers = (given: Pick<Acknowledged, "summary" | "contrl">) =>
       given.contrl !== null && !isAcknowledgement(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
@@ -884,17 +926,26 @@ export function createPipeline(dependencies: PipelineDependencies) {
       refusedMessage,
       refusedInterchange,
     });
-    let sent = 0;
-    for (const interchange of answered.interchanges) {
-      if (interchange.contrl === null || !answers(interchange)) continue;
-      const reference = references[sent++] as string;
-      const output: OutputFile = {
+    const sent: AcknowledgementSent[] = [];
+    for (const { summary, contrl, outcome } of answered.interchanges) {
+      if (contrl === null || !answers({ summary, contrl })) continue;
+      const reference = references[sent.length] as string;
+      const output = {
         name: partnerFileName(reference, "contrl", message, flow.acknowledgements.fileNames),
-        sha256: await archive.put(interchange.contrl),
-        size: interchange.contrl.length,
+        sha256: await archive.put(contrl),
+        size: contrl.length,
       };
       await deliver(client, job, flow.acknowledgements.endpoint, output, "application/EDIFACT");
+      sent.push({
+        ...output,
+        position: summary.index + 1,
+        interchange: summary.reference ?? "",
+        outcome,
+        reference,
+      });
     }
+    // With their delivery jobs: what became of each is known, and retention removes the files.
+    await store.recordAcknowledgementsSent(client, message.id, sent);
   }
 
   /**
@@ -930,34 +981,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
       ),
     );
     const keys = interchanges.map((interchange) => ({
-      sender: interchange.sender?.[0] ?? "",
-      senderQualifier: interchange.sender?.[1] ?? "",
-      recipient: interchange.recipient?.[0] ?? "",
-      recipientQualifier: interchange.recipient?.[1] ?? "",
-      reference: interchange.reference ?? "",
+      sender: claimKey(interchange.sender?.[0] ?? "", 35),
+      senderQualifier: claimKey(interchange.sender?.[1] ?? "", QUALIFIER),
+      recipient: claimKey(interchange.recipient?.[0] ?? "", 35),
+      recipientQualifier: claimKey(interchange.recipient?.[1] ?? "", QUALIFIER),
+      reference: claimKey(interchange.reference ?? "", 14),
     }));
-    // A file that validated has a whole UNB, within the lengths of the syntax (an..35, an..14):
-    // a key that is not cannot be claimed, and the file goes on unclaimed.
-    const claimable = keys.every(
-      (key) =>
-        key.sender.length >= 1 &&
-        key.sender.length <= 35 &&
-        key.recipient.length >= 1 &&
-        key.recipient.length <= 35 &&
-        key.reference.length >= 1 &&
-        key.reference.length <= 14,
-    );
+    // A file that validated names its sender, its recipient and its reference: one that a partner's
+    // rules let go without them has no key to claim, and goes on unclaimed.
+    //
+    // The sender is this partner's alone: one that another partner could own too, through an
+    // identifier recorded without a qualifier, was refused before (SENDER_AMBIGUOUS). So its
+    // references are claimed whatever the qualifier of the identifier that let it in (#847).
+    const claimable = keys.every((key) => key.sender && key.recipient && key.reference);
     if (!read || !claimable) return null;
-    // A sender claims the references of its own identifiers only, qualifier included: one that
-    // passed the sender check through an identifier recorded without a qualifier (which takes any)
-    // would otherwise claim the references of another partner's qualified identifier, and make
-    // its orders duplicates. Such an interchange goes on unclaimed.
-    const own =
-      message.partner === undefined ? [] : await store.partnerIdentifiers(client, message.partner);
-    const exact = keys.every((key) =>
-      own.some((id) => id.value === key.sender && id.qualifier === key.senderQualifier),
-    );
-    if (!exact) return null;
     const repeated = await store.claimInterchanges(client, message.id, keys);
     const [first] = repeated;
     if (first === undefined) return null;
@@ -1022,6 +1059,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "received", "failed", { component, error: refusal });
       return "refused";
     }
+    const asked = report.interchanges.filter((interchange) => interchange.acknowledgementRequest);
+    if (flow.acknowledgements !== undefined && asked.length > MOST_ACKNOWLEDGEMENTS_PER_FILE) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: {
+          code: "TOO_MANY_INTERCHANGES",
+          message: `${asked.length} interchanges of the file ask for an acknowledgement, and the worker writes at most ${MOST_ACKNOWLEDGEMENTS_PER_FILE} for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several files.`,
+        },
+      });
+      return "refused";
+    }
     const errors = report.issues.filter((issue) => issue.severity === "error");
     const unreadable = errors.filter(
       (issue) => issue.layer === "tokenizer" || issue.layer === "envelope",
@@ -1030,6 +1078,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "received", "failed", {
         component,
         error: validationError(unreadable, unreadable.length),
+      });
+      return "failed";
+    }
+    // A test is not an order: in production it goes no further, unless the flow takes them (#848).
+    const test = report.interchanges.find((interchange) => interchange.testIndicator);
+    if (test !== undefined && !isTest(message) && flow.acceptTests !== true) {
+      await moved(client, message.id, "received", "parsed", { component });
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "TEST_IN_PRODUCTION",
+          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it; or set acceptTests in the settings of the flow and replay the message, unless a new copy came. Never both: the order would be processed twice.`,
+        },
       });
       return "failed";
     }
@@ -1380,7 +1441,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     };
     if (!(await store.setOutputs(client, message.id, [output], mappedWith(job)))) return;
     // What the partner's CONTRL will name: the reference, the parties and the messages.
-    await store.setSent(client, message.id, {
+    const sent: SentInterchange = {
       reference,
       sender: flow.envelope.sender.id,
       recipient: flow.envelope.recipient.id,
@@ -1391,8 +1452,46 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ? {}
         : { recipientQualifier: flow.envelope.recipient.qualifier }),
       messages: messages.map(({ reference: number }) => number),
-    });
+    };
+    const { acknowledgementRequest = false } = flow.envelope;
+    await store.setSent(client, message.id, sent, acknowledgementRequest);
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
+  }
+
+  /** The canonical documents of a message, read from the archive one at a time. */
+  async function* documentsOf(hashes: readonly string[]): AsyncGenerator<unknown, void, void> {
+    for (const sha256 of hashes) yield await parsed(archive, sha256);
+  }
+
+  /**
+   * The files an inbound flow makes of its documents. Electronic invoices are one file each, made
+   * one at a time, so that a file of thousands of them never has them all in memory; the other
+   * formats write one set of files of all the documents.
+   */
+  async function* filesOf(
+    flow: InboundFlow,
+    hashes: readonly string[],
+  ): AsyncGenerator<{ readonly name: string; readonly bytes: Uint8Array }, void, void> {
+    const { format } = flow;
+    if (format.format === "einvoice") {
+      yield* writeEInvoices(format, () => documentsOf(hashes), hashes.length);
+      return;
+    }
+    const documents = await packedDocuments(archive.get, hashes);
+    switch (format.format) {
+      case "csv":
+        yield* renderCsv(format, documents);
+        break;
+      case "fixed-width":
+        yield* renderFixedWidth(format, documents);
+        break;
+      case "json":
+        yield { name: flow.outputName, bytes: renderJson(format, documents) };
+        break;
+      case "xml":
+        yield { name: flow.outputName, bytes: renderXml(format, documents) };
+        break;
+    }
   }
 
   async function render(job: Job, client: SqlClient, attempt = 1): Promise<void> {
@@ -1402,19 +1501,38 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (flow === undefined) return;
     if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
-    const documents = await packedDocuments(archive.get, job.payload["outputs"] as string[]);
-    let files: { name: string; bytes: Uint8Array }[];
+    // Each file is archived as soon as it is written, and nothing is sent before the last one is.
+    const outputs: OutputFile[] = [];
     try {
-      const { format } = flow;
-      files =
-        format.format === "csv"
-          ? renderCsv(format, documents)
-          : format.format === "fixed-width"
-            ? renderFixedWidth(format, documents)
-            : format.format === "json"
-              ? [{ name: flow.outputName, bytes: renderJson(format, documents) }]
-              : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
+      for await (const file of filesOf(flow, job.payload["outputs"] as string[])) {
+        outputs.push({
+          name:
+            (flow.fileNames ?? "per-message") === "per-message"
+              ? perMessage(file.name, message.id)
+              : file.name,
+          sha256: await archive.put(file.bytes),
+          size: file.bytes.length,
+        });
+      }
     } catch (error) {
+      if (error instanceof EInvoiceError) {
+        // What the checks found missing or wrong, by code and place in the canonical invoice: the
+        // operator completes the format's data or asks for a corrected message, once.
+        const { count } = error;
+        await moved(client, message.id, "mapped", "failed", {
+          component,
+          error: {
+            code: "EINVOICE_NOT_WRITTEN",
+            message:
+              `The electronic invoice is not written and nothing is sent. ${count} ${count === 1 ? "problem" : "problems"}: ${describeProblems(error)}.`.slice(
+                0,
+                2000,
+              ),
+            issueCount: count,
+          },
+        });
+        return;
+      }
       if (!(error instanceof FormatError)) throw error;
       // The ERP format refuses what the mapping gave. The cause is usually the partner's document
       // (a value the format requires is missing), and sending the job again would fail the same
@@ -1428,18 +1546,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
-    const outputs: OutputFile[] = [];
-    for (const file of files)
-      outputs.push({
-        name:
-          (flow.fileNames ?? "per-message") === "per-message"
-            ? perMessage(file.name, message.id)
-            : file.name,
-        sha256: await archive.put(file.bytes),
-        size: file.bytes.length,
-      });
     if (!(await store.setOutputs(client, message.id, outputs, mappedWith(job)))) return;
-    for (const output of outputs) await deliver(client, job, flow.endpoint, output);
+    const contentType = flow.format.format === "einvoice" ? "application/xml" : undefined;
+    for (const output of outputs) await deliver(client, job, flow.endpoint, output, contentType);
   }
 
   /**
@@ -1449,7 +1558,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * result that comes later finds its file marked, and changes nothing.
    *
    * An answer given twice changes nothing either. Undefined, or why the answer cannot be applied:
-   * it is the contrary of the one the message has.
+   * it is the contrary of the one the message has. A person then decides, with the partner: the
+   * files of two answers can arrive in another order than they were written.
    */
   async function applyAnswer(
     client: SqlClient,
@@ -1457,7 +1567,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
     acknowledgement: InterchangeAcknowledgement,
   ): Promise<string | undefined> {
     const { outcome } = acknowledgement;
-    if (outcome === "unknown") return undefined;
     const refused = outcome === "rejected" || outcome === "partially_rejected";
     if (sent.state === "acknowledged") {
       return refused ? "acknowledged already, and this CONTRL rejects it" : undefined;
@@ -1536,7 +1645,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           code: "CONTRL_NOT_UNDERSTOOD",
           message: `The CONTRL cannot be understood: ${
             unclear.length === 0
-              ? "a part of it names no interchange it answers (UCI)"
+              ? (reading.stopped?.message ?? "a part of it names no interchange it answers (UCI)")
               : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
           }. Nothing of it is applied. Ask the partner what its answer is.`,
         },
@@ -1610,12 +1719,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];
+    const answers: AcknowledgementReceived[] = [];
     for (const correlation of correlations) {
       const { acknowledgement } = correlation;
       if (correlation.sent === null) {
-        problems.push(
-          `interchange ${acknowledgement.reference}: ${correlation.problems.join(", ") || "not sent"}`,
-        );
+        const why = correlation.problems.map((problem) => UNMATCHED[problem]).join(", ");
+        problems.push(`interchange ${acknowledgement.reference}: ${why}`);
         continue;
       }
       const sent = bySent.get(correlation.sent) as StoredMessage;
@@ -1623,6 +1732,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (problem !== undefined) {
         problems.push(`interchange ${acknowledgement.reference}: ${problem}`);
       }
+      const { outcome } = acknowledgement;
+      // One that is not understood failed the whole CONTRL, above.
+      if (outcome !== "unknown") {
+        answers.push({ messageId: sent.id, outcome, applied: problem === undefined });
+      }
+    }
+    if (answers.length > 0) {
+      await store.recordAcknowledgementsReceived(client, contrlMessage.id, answers);
     }
     if (problems.length > 0) {
       await moved(client, contrlMessage.id, "parsed", "failed", {
@@ -1668,8 +1785,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
  *   A message already `failed` whose delivery was resent by hand from the dead-letter queue moves
  *   `failed` → `delivered` the same way (ADR 12; the database writes it in the audit log);
  * - failed: `mapped` → `failed` with the connectors' error;
- * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
- *   message already past `mapped`, changes no state; a result given twice is applied once.
+ * - a result for the CONTRL sent back is kept with the record of that CONTRL, and changes no state;
+ * - a result for a file the message does not have, or for a message already past `mapped`, changes
+ *   no state; a result given twice is applied once.
  */
 /** What became of the delivery of an alert (#315): to log it, or to try the alert again. */
 export type AlertResult = (
@@ -1709,16 +1827,21 @@ export function createEventHandler(
       error?: { code: string; message: string };
     };
     const at = new Date(result.at);
+    const error = result.error ?? {
+      code: "DELIVERY_FAILED",
+      message: "The connectors could not deliver the file.",
+    };
+    if (!message.outputs?.some((file) => file.sha256 === result.archiveSha256)) {
+      // The CONTRL sent back: the message goes on without it, and its record says what became of it.
+      await store.acknowledgementResult(client, message.id, {
+        sha256: result.archiveSha256,
+        at,
+        ...(result.outcome === "failed" ? { error } : {}),
+      });
+      return;
+    }
     if (result.outcome === "failed") {
-      if (
-        message.state !== "mapped" ||
-        !message.outputs?.some((file) => file.sha256 === result.archiveSha256)
-      )
-        return;
-      const error = result.error ?? {
-        code: "DELIVERY_FAILED",
-        message: "The connectors could not deliver the file.",
-      };
+      if (message.state !== "mapped") return;
       await store.record(client, message.id, move("mapped", "failed", { component, at, error }));
       return;
     }

@@ -280,6 +280,22 @@ export const PartnerUpdate = z.strictObject({
   identifiers: Identifiers.optional(),
 });
 
+const NumberingPrefix = z.string().regex(/^[A-Z0-9]{0,8}$/);
+const NumberingWidth = z.int().min(0).max(14);
+const InterchangeNumber = z.int().min(1).max(99_999_999_999_999);
+export const InterchangeNumbering = z.strictObject({
+  prefix: NumberingPrefix,
+  width: NumberingWidth,
+  next: z.int().min(1),
+  nextReference: z.string().nullable(),
+  state: z.enum(["unset", "set", "used"]),
+});
+export const NewInterchangeNumbering = z.strictObject({
+  prefix: NumberingPrefix,
+  width: NumberingWidth,
+  next: InterchangeNumber.optional(),
+});
+
 export const EndpointKind = z.enum([
   "sftp-folder",
   "sftp-remote",
@@ -357,6 +373,8 @@ const Syntax = z.enum(["edifact", "x12"]);
 const MessageType = z.string().regex(/^[A-Z0-9]{1,6}$/);
 const MessageVersion = z.string().min(1).max(17);
 const Validation = z.enum(["strict", "lenient"]);
+/** As a request gives it: only `strict` is taken (#704). */
+const ValidationGiven = Validation.meta({ deprecated: true });
 const Acknowledgement = z.enum(["none", "contrl"]);
 const Chain = z.array(FlowMapping).max(10);
 export const Flow = z.strictObject({
@@ -390,7 +408,7 @@ export const NewFlow = z.strictObject({
   associationCode: z.string().max(35).optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -400,7 +418,7 @@ export const FlowUpdate = z.strictObject({
   name: Name.optional(),
   sourceEndpointId: z.string().nullable().optional(),
   destinationEndpointId: z.string().nullable().optional(),
-  validation: Validation.optional(),
+  validation: ValidationGiven.optional(),
   acknowledgement: Acknowledgement.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
@@ -468,7 +486,12 @@ export const AlertTestResult = z.strictObject({
   id: z.string().regex(/^[0-9a-f]{64}$/),
   channels: z.int().min(1),
 });
-export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
+export const AlertIncidentKind = z.enum([
+  "failed",
+  "stuck",
+  "missing-acknowledgement",
+  "acknowledgement-not-delivered",
+]);
 export const AlertAcknowledgement = z.strictObject({
   at: DateTime,
   tokenId: z.string(),
@@ -607,7 +630,12 @@ export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
   error: z
-    .strictObject({ code: z.string(), field: z.string().nullable(), message: z.string() })
+    .strictObject({
+      code: z.string(),
+      field: z.string().nullable(),
+      message: z.string(),
+      limit: z.string().optional(),
+    })
     .nullable(),
   durationMs: z.int().min(0),
 });
@@ -618,6 +646,7 @@ export const AuditAction = z.enum([
   "token.rotate",
   "partner.create",
   "partner.update",
+  "partner.numbering",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
@@ -715,6 +744,8 @@ export const COMPONENTS = {
   PartnerList,
   NewPartner,
   PartnerUpdate,
+  InterchangeNumbering,
+  NewInterchangeNumbering,
   EndpointKind,
   Endpoint,
   EndpointList,

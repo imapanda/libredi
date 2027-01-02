@@ -19,11 +19,12 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "kind": {
-      "description": "What happened; it says which subject the event has. For a message: failed (it moved to failed), stuck (it has stayed in a step of processing for longer than the environment allows), missing-acknowledgement (it was delivered and no acknowledgement, CONTRL or MDN, came back in time). For an endpoint: certificate-expiring (its certificate expires in 30, 7 or 1 days), certificate-expired, certificate-untrusted (its certificate is not trusted: unknown authority, wrong name, revoked), host-key-changed (the SFTP server presented a host key other than the one pinned). test: an administrator asked for a test alert; nothing needs a person.",
+      "description": "What happened; it says which subject the event has. For a message: failed (it moved to failed), stuck (it has stayed in a step of processing for longer than the environment allows), missing-acknowledgement (it was delivered and no acknowledgement, CONTRL or MDN, came back in time), acknowledgement-not-delivered (the acknowledgement Libredi wrote for it, a CONTRL, could not be delivered to the partner). For an endpoint: certificate-expiring (its certificate expires in 30, 7 or 1 days), certificate-expired, certificate-untrusted (its certificate is not trusted: unknown authority, wrong name, revoked), host-key-changed (the SFTP server presented a host key other than the one pinned). test: an administrator asked for a test alert; nothing needs a person.",
       "enum": [
         "failed",
         "stuck",
         "missing-acknowledgement",
+        "acknowledgement-not-delivered",
         "certificate-expiring",
         "certificate-expired",
         "certificate-untrusted",
@@ -35,7 +36,7 @@
       "enum": ["test", "production"]
     },
     "since": {
-      "description": "When the incident started: for a message, when it entered its state; for an endpoint, when the problem was found.",
+      "description": "When the incident started: for a message, when it entered its state, or when the delivery of its acknowledgement was given up; for an endpoint, when the problem was found.",
       "type": "string",
       "format": "date-time"
     },
@@ -59,7 +60,7 @@
       "required": ["kind", "messageId", "state"],
       "properties": {
         "kind": {
-          "enum": ["failed", "stuck", "missing-acknowledgement"]
+          "enum": ["failed", "stuck", "missing-acknowledgement", "acknowledgement-not-delivered"]
         },
         "messageId": {
           "type": "string",
@@ -67,7 +68,7 @@
         },
         "state": {
           "description": "The state of the message when the incident was found.",
-          "enum": ["received", "parsed", "validated", "mapped", "delivered", "failed"]
+          "enum": ["received", "parsed", "validated", "mapped", "delivered", "duplicate", "failed"]
         },
         "partner": {
           "description": "The name of the partner, when the message is known to come from or go to one.",
@@ -80,7 +81,7 @@
           "maxLength": 200
         },
         "error": {
-          "description": "Why it failed, for kind failed: the code, and a message that points to the console. The text of the error, which can quote values of the file (a price, a GLN), is never in an alert (ADR 14).",
+          "description": "Why it failed, for the kinds failed and acknowledgement-not-delivered: the code, and a message that points to the console. The text of the error, which can quote values of the file (a price, a GLN), is never in an alert (ADR 14).",
           "type": "object",
           "required": ["code", "message"],
           "properties": {

@@ -119,7 +119,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | Role | Schema | May |
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
-| `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
+| `libredi_api` | `api` | Read and write configuration, record messages, read the counters, add to the audit log ([the whole list](#the-rights-the-api-uses-0040)) |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), how the SFTP gateway takes each of its users (#646), and when each of its sources is due next (`turns`) |
 
@@ -130,11 +130,9 @@ and its dead-letter queue (`api.grant_queue`), and a service that only sends to 
 [`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
 `worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
 msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
-sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
-updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
-column only: no service sets the throttle interval. The column is granted on every row, so a service
-can still move when another's queue was last notified, which delays its wake-ups (its consumer also
-polls), never its jobs.
+sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer runs
+with the rights of its owner ([`0043`](migrations/0043_queue_claims.sql)): no service writes when a
+queue was last notified, nor how often it may be.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -172,7 +170,8 @@ polls), never its jobs.
   gate: it inserts a message only as `received` (or `duplicate` of an original, checked by a
   trigger) through column privileges, cannot update `state` or `error`, and cannot write
   `transitions`, which only the function writes. The audit log can only be added to. Counters
-  can be set up, but their next number never moved back.
+  are read only for it: the worker moves them through a function, and an operator sets their
+  prefix, width or next number as the owner.
 
 ## Tables
 
@@ -243,6 +242,11 @@ environment, in a transaction, with no gap on retries (#78).
   `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
   number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
   14 characters in all (an..14).
+- An administrator sets the prefix, the width and the next number of the interchanges to a partner,
+  to go on from the numbers of another EDI provider (#784), with `api.set_interchange_numbering`
+  (the api's role has no right to write the counters). `starts_at` remembers the number set: while
+  it is the next one, none was given, and any other number may still be set; after, a number before
+  the next one is refused (55000). It waits for the transaction that numbers, if there is one.
 - `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
   increments it, **in the caller's transaction**. The row stays locked until that transaction
   ends: transactions that number for one partner take turns, and one that rolls back gives its
@@ -319,6 +323,14 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
   An outbound replay numbers its interchanges anew and stays under that key.
 
+### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
+
+Two rules that only the code of the api held (#804). Triggers refuse, whoever asks:
+
+- to undo the revocation of a token, or to put it off (`api.tokens.revoked_at` only moves earlier);
+- to take the status of a mapping version backwards, or from draft to retired at once, and to change
+  the date of its promotion.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
@@ -334,8 +346,7 @@ the schema is checked by code that uses it:
 | --- | --- | --- |
 | `PgMessageStore` | the worker's `MessageStore` (services/worker, `src/pipeline/ports.ts`) | Only through functions of 0009, as `libredi_worker`, which reads and writes no table of `api`: `worker_message` (with, for a replay, the message it repeats and the mapping versions chosen), `worker_output_files`, `try_transition` (a move that answers false instead of failing, so the job's transaction goes on), `worker_record_output` (the output of a message, once; a replay is a message with outputs of its own), `worker_mark_delivered` (per file: unknown, already, some, all), `worker_record_sent` and `worker_awaiting_acknowledgement` (the interchange sent, for its CONTRL) |
 | `PgReferences` | the worker's `References` | `allocate_flow_reference`: `api.allocate_reference` for the partner and environment of the flow, locked until the transaction ends and given back if it rolls back |
-| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke (the date of the first revocation stays), nothing else |
-| `PgDuplicateStore`, `recordIntake` | the api's intake and `DuplicateStore` (#249) | The claim is the insertion: `messages_same_content` and `interchanges_same_reference` admit one original; two copies at the same moment, the second waits, violates the index, and is recorded again, under a savepoint, as the duplicate it is |
+| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke, nothing else; `revoke` keeps the date of the first revocation |
 
 Every call takes the connection it is given: the one of the job's or the request's transaction.
 
@@ -376,7 +387,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
 - `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age. Setting
   or lifting it writes an audit entry (a trigger on that column only).
 - `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
-  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
+  retention now (a dry run); `api.worker_retention_sweep(...)` (0041, before it
+  `worker_retention_apply`) removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
   message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
@@ -429,7 +441,7 @@ From the production review of `0021`:
   owner sets, each change written in the audit log (`retention.floor-set`,
   `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
   `is_production`, a day elsewhere.
-  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  `api.worker_retention_sweep` refuses a policy under it, whatever the worker passes: each
   duration must have the form of `contracts/retention` (a whole number of years, months or days)
   and keep to the floor from any day of reception (a month from the 31st is shorter than from the
   1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
@@ -440,6 +452,36 @@ From the production review of `0021`:
   says, and the role that called (`details.role`). An operator's `UPDATE` is still audited, under
   its database role.
 - A policy without a default is compared on the types it names only.
+
+### The lists of the api at volume ([`0039`](migrations/0039_lists_at_volume.sql))
+
+What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
+they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+
+- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
+  for a partner, for the failed messages and for the duplicates; and one of the groups of three
+  letters of the file names (`pg_trgm`, in the schema `extensions` unless the database had it
+  already), for a search of any part of them.
+- `api.messages_in_progress` has the messages between their reception and the end of their processing
+  (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
+  for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.
+- A failed message has an error, and only a failed one (`messages_failed_error`): the index of the
+  failed messages relies on it, since none may have `state` (below). A move to `failed` that gives no
+  error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
+  messages in a hundred.
+- `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
+
+### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
+
+- `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
+  reads the messages past their retention in the order of reception and stops at the limit, and
+  with `p_continue` goes on from where the job before stopped (`worker.retention_progress`). The
+  former stays for a worker of the version before.
+- `api.messages.replay` says that a message is a replay, for good (#683): its original may go
+  before it, and `replay_of` with it. The rule on equal contents and the one on the mapping
+  versions of a replay read this column; they read `replay_of` before, and stopped retention at
+  the first message that a younger one replays.
+- `messages_held`, a partial index, has the messages on legal hold.
 
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
@@ -483,6 +525,45 @@ polled every five minutes is, whatever the number of replicas
 turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
 PostgreSQL frees with the connection of a replica that dies.
 
+### The rights the api uses ([`0040`](migrations/0040_rights_in_use.sql))
+
+The api's role keeps what its code writes, and no other right. What it no longer may:
+
+- change a message once recorded (its file, its flow, its partner), as the worker reads them at each
+  step;
+- add interchanges, documents or files of a message, which are the worker's;
+- change the id, the environment or the creation date of a partner or of a mapping;
+- create a counter of references, or change its prefix or its width: an operator does it as the
+  owner ([disaster recovery](../../docs/disaster-recovery.md));
+- change an identifier of a partner or a mapping of a flow in place: it replaces them whole;
+- choose the id or the time of an entry of the audit log, or write one in the name of a service. A
+  row-level policy refuses `actor_kind = 'service'` from the api's role, and a constraint refuses it
+  for a replay, whose author `api.replay_message` takes from its caller. The triggers and functions
+  that record the entries of the services run as the owner of the table, which the policy does not
+  bind. Who the user or the token is stays the api's word.
+
+`src/schema.test.ts` holds the whole list of what the api's role may write in the three schemas,
+with the code that needs each right, and of the functions that run as their owner for it. A grant
+that no code uses fails it, so a later migration adds its own line there.
+
+### The queues at volume ([`0043`](migrations/0043_queue_claims.sql))
+
+- **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
+  (`packages/queue/src/claims.ts` and the connectors): two partial indexes on
+  `(group, vt)`, one for the jobs never read (`last_read_at IS NULL`) and one for the jobs read
+  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in
+  the queue. **A migration that creates a queue calls it after `pgmq.create`**, except for a
+  dead-letter queue; `src/queues.test.ts` fails otherwise. It is the migrations' alone.
+- **`api.notify_queue_listeners()`** replaces pgmq's trigger function on the queues whose consumers
+  are woken (0013). pgmq's locked the one row of the queue in `pgmq.notify_insert_throttle` from the
+  first job sent to the end of the sender's transaction: with 8 senders whose transactions went on
+  for 200 ms after the send, 4.9 transactions per second instead of 39. It now runs at the end of the
+  transaction, and skips the row when another sender is committing with it. So a job whose
+  transaction lasted is notified when it commits, not when it was sent. The table is `UNLOGGED`, and
+  a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
+  one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
+  since its snapshot fails its commit, as it failed the send before.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -490,7 +571,7 @@ schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
 | --- | --- |
-| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: three steps, three HOT updates. Failed and stuck messages are found from `transitions` (BRIN on time) |
+| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: four steps, four HOT updates. Failed messages are found by their error, and those in progress in a table of their own (0039) |
 | Commits, not CPU, are the cost: 7 write commits per message (finding 3, questions 1 to 3) | One `record_transition` call per step makes the update, the history row and the check one statement, sent with the job in the caller's transaction. How many steps are durable jobs is the worker's design |
 | The content-hash unique index is probably the costliest of `messages` (question 5) | Kept: ADR 5 asks for it and #77 for constraints. It is partial (originals only) and the hash is stored once in `archive_objects` as `bytea` (32 bytes, not 64 characters of hex). Measuring it is listed below |
 | Foreign keys cost a row lock per child insert, about 0.25 KB of WAL per message (question 6) | Kept: correctness first, at a measured small cost. `transitions` has one foreign key to `messages` and one to the moves table |
@@ -510,8 +591,14 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    and errors, more rows and transitions per file.
 2. **Partitioning.** `messages`, `transitions` and `audit_log` grow without end. Partitioning by
    month makes retention a `DROP` instead of mass deletes, but a partitioned table cannot have a
-   unique index without the partition key, which the duplicate indexes would need. Decide before
-   the first production data: changing later means rewriting the tables.
+   unique index without the partition key, which the duplicate indexes would need. Measured on a
+   year of 2 million messages, **retention does not call for it**: a job removes 1,000 messages in
+   about a second, while the lists read the same pages, and autovacuum follows
+   ([performance](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+   What is left to decide is `audit_log`: an entry for each file received, 2.5 million in the
+   year, 1.8 GB with its indexes, kept for ever by design. It has no unique index but its key, so
+   it can be partitioned by month on its own, if a retention of the entries of files received and
+   of MCP calls is wanted.
 3. **Multi-tenancy.** There is no tenant column: an instance is one customer, as the hosted offer
    (M10) was planned with row-level security later. Adding a tenant to every table later is a
    large migration; adding it now costs a column on each row.
@@ -519,8 +606,9 @@ and the numbered reference, which the fixture kept on `messages`; one more state
    `migrate` service in Compose that the others wait for (clearer rights: the services' login
    roles would then not need to create roles).
 5. **Measure before tuning**: re-run the load test on this schema (with `record_transition` and the
-   duplicate indexes) on the target PostgreSQL, then decide fillfactor, autovacuum per table, and
-   whether the content-hash index stays unique.
+   duplicate indexes) on the target PostgreSQL, then decide fillfactor and whether the content-hash
+   index stays unique. Autovacuum per table is measured: its defaults keep up with a sweep, and old
+   statistics change no plan (same page).
 6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
    and pgmq must be installable there (the load test verified it on the image only).
 
@@ -585,7 +673,7 @@ works in a database of its own, copied from a template.
   duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
-  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
+  a message that would enter beyond `received`; the HOT updates of four steps, measured; the whole
   lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
   no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
   read the tables of the api, the api cannot change a state directly, write a transition, move a
@@ -637,6 +725,22 @@ works in a database of its own, copied from a template.
   messages only, stays for the workers of the version before.
 - `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
   `received` (#606), and locks the first of them until the transaction ends.
+
+### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
+
+- **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
+  asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).
+  `acknowledgement_awaited_since` is set while its message is `delivered`, by a trigger on
+  `transitions`, and its partial index holds only what is outstanding: counting it does not read
+  the history.
+- **`acknowledgements`**: one row for each CONTRL sent (`acknowledgement-sent`, on the message
+  received) or read (`acknowledgement-received`, on the message sent), with its outcome, its file (a
+  row of `message_files`, so that retention keeps it as long as that message and removes it then)
+  and, for one sent, what became of its delivery. An interchange received has one CONTRL at most: a
+  unique index refuses a second.
+- The worker writes through `api.worker_record_acknowledgements_sent`,
+  `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
+  the messages sent to the partner of the CONTRL only. The api reads the table.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

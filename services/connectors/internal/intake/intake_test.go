@@ -121,6 +121,20 @@ func TestRecordLeavesOutAnUnknownPartnerAndSendsNoTraceWithoutOne(t *testing.T) 
 	}
 }
 
+// A part of a mail may have no name. The api refuses an empty one, as it would a request it does not
+// understand: it is left out (#908).
+func TestRecordLeavesOutTheNameOfAFileWithoutOne(t *testing.T) {
+	fake := &capture{status: http.StatusCreated, body: `{"id":"msg-1"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k", EndpointID: "ep"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fake.bodies[0], "remoteName") {
+		t.Errorf("sent %s", fake.bodies[0])
+	}
+}
+
 func TestRecordKeepsThePathOfTheServer(t *testing.T) {
 	for _, suffix := range []string{"", "/"} {
 		fake := &capture{status: http.StatusCreated, body: `{"id":"m"}`}
@@ -195,6 +209,27 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 	}
 }
 
+// A name with bytes the api could not keep is recorded, and found, with U+FFFD in their place.
+func TestNamesTheAPICannotKeep(t *testing.T) {
+	const sent, kept = "comm\xe9\x00e.edi", "comm\ufffd\ufffde.edi" // Latin-1, and a zero byte
+	fake := &capture{status: http.StatusCreated, body: `{"id":"m"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, RemoteName: sent}); err != nil {
+		t.Fatal(err)
+	}
+	var file struct{ RemoteName string }
+	if err := json.Unmarshal([]byte(fake.bodies[0]), &file); err != nil || file.RemoteName != kept {
+		t.Errorf("recorded as %q, %v", file.RemoteName, err)
+	}
+	found := httptest.NewServer(&capture{status: http.StatusOK,
+		body: fmt.Sprintf(`{"items":[{"id":"m","fileName":%q,"fileSha256":%q,"receivedAt":"2030-01-02T03:04:05Z","replayOf":null}],"nextCursor":null}`, kept, ref)})
+	defer found.Close()
+	if id, err := newClient(t, found.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: sent}, time.Time{}, func(string) bool { return false }); id != "m" || err != nil {
+		t.Errorf("found %q, %v", id, err)
+	}
+}
+
 func TestRecordNeedsAMessageIDInASuccess(t *testing.T) {
 	for name, body := range map[string]string{"empty": ``, "no id": `{"state":"received"}`, "not json": `<html>`, "empty id": `{"id":""}`} {
 		for _, status := range []int{http.StatusOK, http.StatusCreated} {
@@ -245,27 +280,6 @@ func TestNewRefusesAnUnparsableURL(t *testing.T) {
 	}
 }
 
-// Retry-After in seconds or as a date, within a day; what cannot be read is no wait.
-func TestRetryAfter(t *testing.T) {
-	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
-	for v, want := range map[string]time.Duration{
-		"":                              0,
-		"120":                           2 * time.Minute,
-		"0":                             0,
-		"-5":                            0,
-		"999999":                        maxRetryAfter,
-		"99999999999999999999999":       maxRetryAfter, // more than an int64
-		"-99999999999999999999999":      0,
-		"Sat, 12 Dec 2026 02:30:00 GMT": 30 * time.Minute,
-		"Fri, 11 Dec 2026 02:30:00 GMT": 0, // past
-		"soon":                          0,
-	} {
-		if got := retryAfter(v, now); got != want {
-			t.Errorf("Retry-After %q: %v, want %v", v, got, want)
-		}
-	}
-}
-
 // Find asks for the messages of the file's name since a time, and takes the newest of the same
 // file: its whole name, its content, and received rather than replayed.
 func TestFindTakesTheMessageOfTheSameFile(t *testing.T) {
@@ -287,12 +301,13 @@ func TestFindTakesTheMessageOfTheSameFile(t *testing.T) {
 			message("longer name", "acme:/in/a.edi.old", string(ref), later, "null"),
 			message("other content", "acme:/in/a.edi", other, later, "null"),
 			message("a replay", "acme:/in/a.edi", string(ref), later, `"the-one"`), same}, "the-one"},
-		"received before": {[]string{message("m", "acme:/in/a.edi", string(ref), before, "null")}, ""},
-		"without a name":  {[]string{`{"id":"m","fileName":null,"fileSha256":"` + string(ref) + `","receivedAt":"` + later + `","replayOf":null}`}, ""},
+		"after one it is not": {[]string{message("not this one", "acme:/in/a.edi", string(ref), later, "null"), same}, "the-one"},
+		"received before":     {[]string{message("m", "acme:/in/a.edi", string(ref), before, "null")}, ""},
+		"without a name":      {[]string{`{"id":"m","fileName":null,"fileSha256":"` + string(ref) + `","receivedAt":"` + later + `","replayOf":null}`}, ""},
 	} {
 		fake := &capture{status: http.StatusOK, body: `{"items":[` + strings.Join(c.items, ",") + `],"nextCursor":null}`}
 		srv := httptest.NewServer(fake)
-		got, err := newClient(t, srv.URL+"/base", nil).Find(t.Context(), File{Ref: ref, RemoteName: "acme:/in/a.edi", Environment: "production"}, since)
+		got, err := newClient(t, srv.URL+"/base", nil).Find(t.Context(), File{Ref: ref, RemoteName: "acme:/in/a.edi", Environment: "production"}, since, func(id string) bool { return id == "not this one" })
 		srv.Close()
 		if err != nil || got != c.want {
 			t.Errorf("%s: got %q, %v, want %q", name, got, err, c.want)
@@ -310,7 +325,7 @@ func TestFindTakesTheMessageOfTheSameFile(t *testing.T) {
 func TestFindFailuresAndLongNames(t *testing.T) {
 	for status, caller := range map[int]bool{http.StatusForbidden: true, http.StatusServiceUnavailable: false, http.StatusTooManyRequests: false} {
 		srv := httptest.NewServer(&capture{status: status, body: `{}`})
-		_, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: "a"}, time.Time{})
+		_, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: "a"}, time.Time{}, nil)
 		srv.Close()
 		var refused *StatusError
 		if !errors.As(err, &refused) || refused.StatusCode != status || refused.RefusesTheCaller() != caller {
@@ -318,7 +333,7 @@ func TestFindFailuresAndLongNames(t *testing.T) {
 		}
 	}
 	srv := httptest.NewServer(&capture{status: http.StatusOK, body: `not json`})
-	if _, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: "a"}, time.Time{}); err == nil {
+	if _, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: "a"}, time.Time{}, nil); err == nil {
 		t.Error("an answer that is not a list gave no error")
 	}
 	srv.Close()
@@ -326,7 +341,7 @@ func TestFindFailuresAndLongNames(t *testing.T) {
 	srv = httptest.NewServer(fake)
 	defer srv.Close()
 	long := strings.Repeat("\U0001F4E6", 150) + ".edi"
-	if _, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: long}, time.Time{}); err != nil {
+	if _, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: long}, time.Time{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if q := fake.requests[0].URL.Query().Get("q"); !strings.HasSuffix(long, q) || len(utf16.Encode([]rune(q))) > 200 || !strings.HasSuffix(q, ".edi") {

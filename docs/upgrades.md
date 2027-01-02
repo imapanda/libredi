@@ -113,10 +113,26 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
   After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
   counts the refused ones by reason, and the same page says what each reason asks for.
+- **Two endpoints on one source** (#783): the connectors no longer start when two `imap` endpoints
+  take the mail of the same sender in one mailbox, or two `sftp` or `ftp` endpoints the same files in
+  one folder: such a configuration started before, and each file went to whichever looked first.
+  Give each endpoint its own `allowedSenders`, or its own `pattern` or `dir`, before you upgrade. Look
+  too for the pairs that the connectors cannot see, such as two patterns that fit one file
+  ([connectors](connectors.md#files-in)).
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Two deployments of the connectors on one database** (#872), one per environment: each tells the
+  others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
+  nothing: upgrade both together, or the jobs of the other environment go on failing after
+  `deliver.foreignWait`.
+- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
+  while the services are stopped, about a minute for two million messages, and then `migrate` asks
+  you to accept that time ([what the start does](#what-the-start-does)). It needs the
+  extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
+  that runs the migrations must be able to create it. A message that failed without a recorded error
+  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **Alerts** (#748): an alert that its channel refuses is sent again until its incident ends, where
@@ -125,6 +141,19 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Lenient validation** (#704) is refused by the api, but from a flow that has it already, and
+  gone from the console: it never changed anything. What a partner may bend is said rule by rule,
+  in the `overrides` of its flow, which the worker now applies (#711, [the partner's
+  rules](../contracts/flow/README.md#the-partners-rules)).
+- **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
+  more processed there as a real order. If a partner leaves the indicator on, set `acceptTests` in
+  the settings of its flows before you upgrade
+  ([flow](../contracts/flow/README.md#in-the-database)).
+- **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
+  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  upgrade were not recorded, so a copy of one is still processed. A partner that starts its
+  references again had its new orders processed until now: they become duplicates. Ask it for
+  references of its own for each interchange, and for those orders again under new ones.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
@@ -248,6 +277,9 @@ stopped and the database unchanged. Set the variable in `.env`, then run the sam
 | Migration | Holds | Measured |
 | --- | --- | --- |
 | 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
+| 0039 | `api.messages`, for five indexes and a check | 38 s on 2,081,612 rows |
+| 0039 | `api.audit_log`, for four indexes | 26 s on 2,494,853 rows |
+| 0041 | `api.messages`, for a column, a check and two indexes | 1.2 s on 473,210 rows |
 
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
 it). Their own durations, which add to the time a table stays locked, are in the output of

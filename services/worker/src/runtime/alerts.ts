@@ -17,6 +17,7 @@ import {
   sendAlerts,
   tellTogether,
   testAlertEvent,
+  undeliveredAcknowledgements,
 } from "@libredi/alerts";
 import { ArchiveError } from "@libredi/archive";
 import { parseInterchanges } from "@libredi/edifact";
@@ -273,7 +274,29 @@ interface MessageRow extends Record<string, unknown> {
   partner: string | null;
   reference: string | null;
   error: { code?: unknown; message?: unknown } | null;
+  acknowledgement_requested?: boolean | null;
 }
+
+/** A message of a sweep. */
+export interface SweptMessage extends MessageSnapshot {
+  /** Its interchange asked for a CONTRL, as it was recorded; undefined: not known (#653). */
+  readonly acknowledgementRequested?: boolean;
+}
+
+const snapshotOf = (row: MessageRow, environment: Environment): SweptMessage => ({
+  id: row.id,
+  environment,
+  state: row.state as MessageState,
+  since: new Date(row.since),
+  ...(row.partner === null ? {} : { partner: row.partner }),
+  ...(row.reference === null ? {} : { reference: row.reference }),
+  ...(typeof row.error?.code === "string" && typeof row.error.message === "string"
+    ? { error: { code: row.error.code, message: row.error.message } }
+    : {}),
+  ...(typeof row.acknowledgement_requested === "boolean"
+    ? { acknowledgementRequested: row.acknowledgement_requested }
+    : {}),
+});
 
 /**
  * The messages of an environment that alert under its settings at `now`, as @libredi/alerts reads
@@ -283,12 +306,12 @@ export async function alertMessages(
   client: SqlClient,
   settings: AlertSettings,
   now: Date,
-): Promise<MessageSnapshot[]> {
+): Promise<SweptMessage[]> {
   const before = (minutes: number | null) =>
     minutes === null ? null : new Date(now.getTime() - minutes * 60_000);
   const environment = settings.environment;
   const { rows } = await client.query<MessageRow>(
-    "SELECT id, state, since, partner, reference, error FROM api.worker_alert_messages($1, $2, $3, $4, $5)",
+    "SELECT id, state, since, partner, reference, error, acknowledgement_requested FROM api.worker_alert_messages($1, $2, $3, $4, $5)",
     [
       environment,
       new Date(now.getTime() - WINDOW_MS),
@@ -297,17 +320,23 @@ export async function alertMessages(
       before(settings.acknowledgementWithinMinutes),
     ],
   );
-  return rows.map((row) => ({
-    id: row.id,
-    environment,
-    state: row.state as MessageState,
-    since: new Date(row.since),
-    ...(row.partner === null ? {} : { partner: row.partner }),
-    ...(row.reference === null ? {} : { reference: row.reference }),
-    ...(typeof row.error?.code === "string" && typeof row.error.message === "string"
-      ? { error: { code: row.error.code, message: row.error.message } }
-      : {}),
-  }));
+  return rows.map((row) => snapshotOf(row, environment));
+}
+
+/**
+ * The messages received whose CONTRL the connectors gave up delivering, in the same days: `since`
+ * is when they did, `error` why, and `reference` the interchange whose partner waits.
+ */
+async function undeliveredMessages(
+  client: SqlClient,
+  environment: Environment,
+  now: Date,
+): Promise<MessageSnapshot[]> {
+  const { rows } = await client.query<MessageRow>(
+    "SELECT * FROM api.worker_undelivered_acknowledgements($1, $2)",
+    [environment, new Date(now.getTime() - WINDOW_MS)],
+  );
+  return rows.map((row) => snapshotOf(row, environment));
 }
 
 /** Whether a file is an EDIFACT interchange: it starts with UNA or UNB, after a byte order mark. */
@@ -318,7 +347,8 @@ function looksLikeEdifact(bytes: Uint8Array): boolean {
 
 /**
  * Whether the interchange built for a message asks its partner for a CONTRL (UNB 0031 = 1): only
- * then is an acknowledgement waited for (#572). Read from the files of its latest output, as the
+ * then is an acknowledgement waited for (#572). For one sent before the database recorded it with
+ * the interchange (migration 0038). Read from the files of its latest output, as the
  * partner received them, so that a flow changed since does not change the answer. A file that is
  * not EDIFACT asks for nothing (an inbound message's file for the ERP). When in doubt the answer is
  * true, and the alert is kept: no output, a file that is no longer in the archive, an EDIFACT file
@@ -398,7 +428,7 @@ export interface WaitedFor {
 export async function waitedForAcknowledgement(
   client: SqlClient,
   archive: Archive,
-  messages: readonly MessageSnapshot[],
+  messages: readonly SweptMessage[],
   asked: Map<string, boolean>,
   clock: () => number = Date.now,
 ): Promise<WaitedFor> {
@@ -409,7 +439,7 @@ export async function waitedForAcknowledgement(
   let failures = 0;
   let failure: { error: unknown } | undefined;
   for (const message of messages) {
-    if (message.state !== "delivered") {
+    if (message.state !== "delivered" || message.acknowledgementRequested === true) {
       kept.push(message);
       continue;
     }
@@ -629,7 +659,10 @@ export function createAlertSweep(options: AlertSweepOptions) {
         unchecked,
       });
     }
-    const incidents = findIncidents(messages, settings, now);
+    const incidents = [
+      ...findIncidents(messages, settings, now),
+      ...undeliveredAcknowledgements(await undeliveredMessages(client, environment, now), settings),
+    ];
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
     // What each alert of these incidents became: the store claims a key never tried, or one that
