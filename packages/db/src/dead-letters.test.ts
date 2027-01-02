@@ -47,7 +47,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
    * history is not written: the triggers, which refuse a message that is not new, are off for it.
    */
   const message = async (state: string, replayOf: string | null = null): Promise<string> => {
-    const id = randomUUID().replace(/^(.{14})./, "$17");
+    const { rows } = await owner.query<{ id: string }>("SELECT uuidv7() AS id");
+    const id = rows[0]?.id as string;
     await owner.query("BEGIN");
     await owner.query("SET LOCAL session_replication_role = replica");
     await owner.query(
@@ -183,11 +184,58 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
       await bury(DELIVER, id, { group: "test/erp" });
     }
     const { rows } = await owner.query("SELECT moved::int FROM api.redrive_letters($1)", [DELIVER]);
-    expect(rows).toEqual([{ moved: 2 }]);
-    expect(await left()).toEqual([delivered, replayed]);
-    expect(await left(DELIVER)).toEqual([waits, alert]);
+    expect(rows).toEqual([{ moved: 1 }]);
+    // Nor an alert, which the worker sends again by itself.
+    expect(await left()).toEqual([delivered, replayed, alert]);
+    expect(await left(DELIVER)).toEqual([waits]);
     const sent = await owner.query(`SELECT DISTINCT headers, read_ct FROM pgmq.q_${DELIVER}`);
     expect(sent.rows).toEqual([{ headers: { "x-pgmq-group": "test/erp" }, read_ct: 0 }]);
+  });
+
+  it("sends of a file replayed more than once the delivery of the newest message only", async () => {
+    // Replayed, failed again, and replayed again from its original; then from the last one.
+    const original = await message("failed");
+    const first = await message("failed", original);
+    const second = await message("failed", original);
+    const fates = async () => Promise.all([original, first, second].map((id) => fate(DELIVER, id)));
+    expect(await fates()).toEqual(["replayed", "replayed", "waits"]);
+    const third = await message("delivered", first);
+    expect(await fates()).toEqual(["replayed", "replayed", "replayed"]);
+    // Replayed on purpose once delivered: that delivery is still to be done.
+    const fourth = await message("failed", third);
+    expect(await fate(DELIVER, fourth)).toBe("waits");
+    expect(await fate(DELIVER, third)).toBe("replayed");
+  });
+
+  it("writes in the audit log what was sent and removed, by whom", async () => {
+    await owner.query("TRUNCATE api.audit_log");
+    await bury(DELIVER, await message("failed"));
+    await bury(DELIVER, await message("failed"));
+    await bury(DELIVER, await message("delivered"), { days: 400 });
+    const ids = await owner.query<{ id: string }>(
+      `SELECT msg_id::text AS id FROM pgmq.q_${DELIVER}_dlq ORDER BY msg_id`,
+    );
+    const [first, second, third] = ids.rows.map((row) => Number(row.id));
+    for (let i = 0; i < 2; i++) await owner.query("SELECT api.redrive_letters($1)", [DELIVER]);
+    await owner.query("SELECT api.purge_letters($1, interval '90 days')", [DELIVER]);
+    const { rows } = await owner.query(
+      `SELECT actor_kind, actor = session_user AS owner, action, entity_type, entity_id, details
+        FROM api.audit_log ORDER BY id`,
+    );
+    const entry = { actor_kind: "user", owner: true, entity_type: "queue", entity_id: DELIVER };
+    // A run that found nothing says nothing.
+    expect(rows).toEqual([
+      {
+        ...entry,
+        action: "dead-letters.send",
+        details: { letters: 2, first, last: second },
+      },
+      {
+        ...entry,
+        action: "dead-letters.purge",
+        details: { letters: 1, first: third, last: third },
+      },
+    ]);
   });
 
   describe("judged by its own file", () => {
@@ -275,18 +323,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     const waits = await message("failed");
     await bury(DELIVER, unsure, { reason, days: 400 });
     await bury(DELIVER, waits);
-    const moved = async (...more: unknown[]) =>
+    const { rows } = await owner.query(`SELECT min(msg_id) AS id FROM pgmq.q_${DELIVER}_dlq`);
+    const moved = async (letter: unknown) =>
       (
-        await owner.query(
-          "SELECT moved::int FROM api.redrive_letters($1, 10, $2, NULL, NULL, 0, $3, $4)",
-          [DELIVER, ...more],
-        )
+        await owner.query("SELECT moved::int FROM api.redrive_letters($1, p_letter => $2)", [
+          DELIVER,
+          letter,
+        ])
       ).rows[0];
-    expect(await moved(0, null, false)).toEqual({ moved: 1 });
+    expect(await moved(null)).toEqual({ moved: 1 });
     expect(await left()).toEqual([unsure]);
     await owner.query("SELECT * FROM api.purge_letters($1, interval '90 days')", [DELIVER]);
     expect(await left()).toEqual([unsure]);
-    expect(await moved(0, null, true)).toEqual({ moved: 1 });
+    expect(await moved(rows[0].id)).toEqual({ moved: 1 });
     expect(await left()).toEqual([]);
   });
 
@@ -332,7 +381,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
         FROM unnest(ARRAY['libredi_api', 'libredi_worker', 'libredi_connectors']) AS role, pg_proc p
         WHERE p.pronamespace = 'api'::regnamespace
           AND p.proname IN ('letter_fate', 'letter_cause', 'letters_of', 'last_letter', 'dead_letters',
-            'redrive_letters', 'purge_letters')`,
+            'redrive_letters', 'purge_letters', 'record_letters')`,
     );
     expect(rows).toEqual([{ may: false }]);
   });
@@ -454,15 +503,33 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
         `0 letters of ${DELIVER} removed.\n`,
       );
       expect(await left()).toEqual([unsure]);
-      // Named or not, a letter whose message was replayed since stays.
+      // Named or not, a letter whose message was replayed since is not sent.
       await message("received", unsure);
       const last = await owner.query<{ id: string }>(
         `SELECT max(msg_id)::text AS id FROM pgmq.q_${DELIVER}_dlq`,
       );
-      expect(run("send", DELIVER, "--letter", last.rows[0]?.id ?? "", "--yes").out).toBe(
+      const settled = last.rows[0]?.id ?? "";
+      expect(run("send", DELIVER, "--letter", settled, "--yes").out).toBe(
         `0 letters of ${DELIVER} sent again.\n`,
       );
       expect(await left()).toEqual([unsure]);
+    });
+
+    it("removes a letter that a person settled when it is named, and no other", async () => {
+      const settled = await message("failed");
+      const waits = await message("failed");
+      await bury(DELIVER, settled);
+      await bury(DELIVER, waits);
+      const { rows } = await owner.query<{ id: string }>(
+        `SELECT min(msg_id)::text AS id FROM pgmq.q_${DELIVER}_dlq`,
+      );
+      const letter = rows[0]?.id ?? "";
+      expect(run("purge", DELIVER, "--letter", letter).out).toMatch(/waits.*\| +1 \|/);
+      expect(await left()).toEqual([settled, waits]);
+      expect(run("purge", DELIVER, "--letter", letter, "--yes").out).toBe(
+        `1 letters of ${DELIVER} removed.\n`,
+      );
+      expect(await left()).toEqual([waits]);
     });
 
     it("sends nothing of the steps whose message is to be replayed", async () => {
@@ -486,7 +553,7 @@ PGPASSWORD='${url.password}' exec psql --host='${url.hostname}' --port='${url.po
       [["send", DELIVER, "--limit", "ten"], 2],
       [["send", DELIVER, "--letter", "0"], 2],
       [["send", DELIVER, "--letter", "1; SELECT 1"], 2],
-      [["purge", DELIVER, "--letter", "1"], 2],
+      [["purge", DELIVER, "--letter", "1", "--older-than", "9"], 2],
       [["send", DELIVER, "--older-than", "3"], 2],
       [["send", DELIVER, "--limit"], 2],
     ])("refuses %j with the status %i, and changes nothing", async (args, status) => {

@@ -5,17 +5,19 @@
 #   scripts/dead-letters.sh list  <queue>
 #   scripts/dead-letters.sh send  <queue> [--limit N] [--group NAME] [--per-minute N] [--yes]
 #   scripts/dead-letters.sh send  <queue> --letter ID [--yes]
-#   scripts/dead-letters.sh purge <queue> --older-than DAYS [--yes]
+#   scripts/dead-letters.sh purge <queue> --older-than DAYS | --letter ID [--yes]
 #
 # list says how many letters there are by what may be done with them, whose they are, and why they
 # were given up (the kind of the error, never its text, which can quote a partner's document).
 #
 # send puts letters back in their queue as new jobs: only those whose job is still to be done. A
 # letter whose message was delivered or replayed stays: sending it would deliver the file twice. So
-# does a mail that may have arrived (unsure): ask its recipient, then send that letter with --letter.
+# does a mail that may have arrived (unsure): ask its recipient, then send that letter with --letter,
+# or remove it with purge --letter. The worker sends alerts again by itself.
 # Send one first (--limit 1) to see that the cause is fixed. It takes the letters there are when it
 # starts, not those that fail again meanwhile. purge removes the letters that nobody needs any more,
-# and never one whose job is still to be done. Both only show what they would take without --yes.
+# and never one whose job is still to be done, unless it is named. Both only show what they would take
+# without --yes, and write what they did in the audit log.
 #
 # Exit status: 0 done, 1 the database refused or does not answer, 2 wrong use.
 set -eu
@@ -60,7 +62,7 @@ while [ "$#" -gt 0 ]; do
   case "$action $1" in
     "send --limit") number "$1" "$2" 9999999 && limit=$2 ;;
     "send --per-minute") number "$1" "$2" 9999999 && pace=$2 ;;
-    "send --letter") letter_id "$2" && letter=$2 ;;
+    "send --letter" | "purge --letter") letter_id "$2" && letter=$2 ;;
     "send --group")
       # Nothing would mean every group.
       [ -n "$2" ] || usage "--group takes a name of the column whose of list"
@@ -71,7 +73,8 @@ while [ "$#" -gt 0 ]; do
   esac
   shift 2
 done
-[ "$action" != purge ] || [ -n "$days" ] || usage "purge needs --older-than DAYS"
+[ "$action" != purge ] || [ -n "$days$letter" ] || usage "purge needs --older-than DAYS, or --letter ID"
+[ -z "$days" ] || [ -z "$letter" ] || usage "--older-than or --letter, not both"
 
 # Every value goes to psql as a variable, quoted by psql: never into the text of a statement.
 sql() {
@@ -97,35 +100,31 @@ if [ "$yes" -eq 0 ]; then
     sql <<'SQL' || refused
 SELECT fate, whose, cause, letters, first::timestamptz(0), last::timestamptz(0)
   FROM api.dead_letters(:'queue', p_letter => nullif(:'letter', '')::bigint)
-  WHERE (fate IN ('waits', 'alert') OR fate = 'unsure' AND :'letter' <> '')
+  WHERE (fate = 'waits' OR fate IN ('unsure', 'alert') AND :'letter' <> '')
     AND (:'group' = '' OR whose = :'group');
 SQL
     echo "These would be sent again${limit:+, $limit of them at most}. Add --yes to do it."
   else
     sql <<'SQL' || refused
 SELECT fate, whose, cause, letters, first::timestamptz(0), last::timestamptz(0)
-  FROM api.dead_letters(:'queue', make_interval(days => :'days'::int))
-  WHERE fate NOT IN ('waits', 'unsure', 'replay');
+  FROM api.dead_letters(:'queue', make_interval(days => nullif(:'days', '')::int),
+    nullif(:'letter', '')::bigint)
+  WHERE fate NOT IN ('waits', 'unsure', 'replay') OR :'letter' <> '';
 SQL
     echo "These would be removed. Add --yes to do it."
   fi
   exit 0
 fi
 
-after=0
-if [ -n "$letter" ]; then
-  up_to=$letter
-  after=$((letter - 1))
-else
-  up_to=$(
-    sql --tuples-only --no-align <<'SQL'
+up_to=$(
+  sql --tuples-only --no-align <<'SQL'
 SELECT api.last_letter(:'queue');
 SQL
-  ) || refused
-fi
+) || refused
 
 # A transaction for each batch: what stops half-way has done whole batches, and can be run again.
 done_so_far=0
+after=0
 said() {
   if [ "$action" = send ]; then
     echo "$done_so_far letters of $queue sent again."
@@ -150,15 +149,15 @@ while :; do
       --set=after="$after" --set=already="$done_so_far" --set=up_to="$up_to" <<'SQL'
 SELECT moved, last_id FROM api.redrive_letters(:'queue', :'size'::int, :'after'::bigint,
   nullif(:'group', ''), nullif(:'pace', '')::int, :'already'::bigint, :'up_to'::bigint,
-  :'letter' <> '');
+  nullif(:'letter', '')::bigint);
 SQL
     ) || stopped
   else
     answer=$(
       sql --tuples-only --no-align --field-separator=' ' --set=size="$size" \
       --set=after="$after" <<'SQL'
-SELECT removed, last_id FROM api.purge_letters(:'queue', make_interval(days => :'days'::int),
-  :'size'::int, :'after'::bigint);
+SELECT removed, last_id FROM api.purge_letters(:'queue', make_interval(days => nullif(:'days', '')::int),
+  :'size'::int, :'after'::bigint, nullif(:'letter', '')::bigint);
 SQL
     ) || stopped
   fi

@@ -516,10 +516,11 @@ them. `api.letter_fate(queue, job, reason)` decides in one place what may be don
 what became of its message. `api.dead_letters` counts them by fate, group and kind of error,
 `api.redrive_letters` sends back those that wait, and `api.purge_letters` removes the old ones that
 nobody needs. Each call is one transaction of 10,000 letters at most, and says where the next one
-goes on. None sends back the job of a message delivered or replayed since, nor a mail that may have
-arrived unless it is asked to, nor removes the letter of a job still to be done. A delivery is
-judged by its own file: one of no output of the message is a CONTRL, which waits whatever became of
-the message it answers.
+goes on, with an entry in the audit log. None sends back the job of a message delivered or replayed
+since, nor, unless the letter is named, a mail that may have arrived or an alert; nor removes, unless
+it is named, the letter of a job still to be done. A delivery is judged by its own file: one of no
+output of the message is a CONTRL, which waits whatever became of the message it answers. Of a file
+replayed more than once, only the delivery of the newest message waits.
 
 ## What the load test of PR #201 changed
 

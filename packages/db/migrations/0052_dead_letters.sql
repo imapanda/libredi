@@ -10,13 +10,15 @@ SET LOCAL ROLE libredi_owner;
 -- What may be done with the letter of a job, from the message it is about, and from the reason of
 -- the letter while the worker has not yet recorded on the message what the connectors reported:
 --   waits       the job was not done: it can be sent again, and the letter is kept until then
---   alert       an alert that was not sent: it can be sent again
+--   alert       an alert that was not sent: the worker sends it again by itself while its incident
+--               lasts, so this letter goes only when it is named
 --   replay      a step of the worker whose message is failed: the message is replayed instead, since a
 --               step starts only from the state it expects; the letter keeps the whole error until
 --               then. When the message is not failed (the worker could not say so), the step waits
 --   unsure      a mail whose server did not say whether it took it (UNCONFIRMED): its recipient may
 --               have it, and is asked before this letter is sent, alone
---   replayed    the message was replayed: sending the job too would deliver its file twice
+--   replayed    the message was replayed, or the one it replays was, later: of a file, only the
+--               newest message may still deliver it
 --   done        nothing is left to do: this file was delivered, or its message was, or acknowledged,
 --               or refused by the partner, who has the file then; or it is a duplicate, or past its
 --               retention
@@ -47,7 +49,14 @@ BEGIN
   ELSIF message_id IS NULL OR message_id !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' THEN
     RETURN 'unreadable';
   END IF;
-  SELECT m.state, EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id),
+  SELECT m.state, EXISTS (
+        WITH RECURSIVE before AS (
+          SELECT m.id, m.replay_of
+          UNION SELECT b.id, b.replay_of FROM before JOIN api.messages b ON b.id = before.replay_of
+        ), family AS (
+          SELECT before.id FROM before WHERE before.replay_of IS NULL
+          UNION SELECT r.id FROM family JOIN api.messages r ON r.replay_of = family.id
+        ) SELECT FROM family WHERE family.id > m.id), -- ids of version 7 follow the time
       m.error ->> 'code' IS NOT DISTINCT FROM 'CONTRL_REJECTED'
         OR EXISTS (SELECT FROM api.transitions t WHERE t.message_id = m.id AND t.to_state = 'delivered'),
       p_queue = 'connectors_deliver' AND m.error ->> 'code' IS NOT DISTINCT FROM 'UNCONFIRMED',
@@ -153,13 +162,25 @@ END
 $$;
 REVOKE ALL ON FUNCTION api.last_letter FROM PUBLIC;
 
+-- What an operator did with letters, in the audit log: the letters are gone after it.
+CREATE FUNCTION api.record_letters(p_action text, p_queue text, p_letters bigint, p_first bigint, p_last bigint)
+RETURNS void
+LANGUAGE sql
+SET search_path = pg_catalog, pg_temp
+AS $$
+  INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id, details)
+    SELECT 'user', left(session_user::text, 200), p_action, 'queue', p_queue,
+      jsonb_build_object('letters', p_letters, 'first', p_first, 'last', p_last)
+    WHERE p_letters > 0
+$$;
+REVOKE ALL ON FUNCTION api.record_letters FROM PUBLIC;
+
 -- Sends letters back to their queue, as new jobs, in one transaction: each is back or still dead.
--- Only those that can be (waits, alert; unsure too with p_unsure, once the recipient of the mail was
--- asked), p_limit at most, after the letter p_after and up to
--- p_up_to, and of one group when p_group is given. With p_per_minute, they become ready at that pace,
--- p_already jobs of the same run having been placed before these. Returns how many, and where to go
--- on. It does not lock the messages: one replayed after its job was sent again is delivered twice, in
--- the next second as in the next hour.
+-- Only those that wait, p_limit at most, after the letter p_after and up to p_up_to, and of one group
+-- when p_group is given; or the letter p_letter alone, which may also be unsure or an alert. With
+-- p_per_minute, they become ready at that pace, p_already jobs of the same run having been placed
+-- before these. Returns how many, and where to go on. It does not lock the messages: one replayed
+-- after its job was sent again is delivered twice, in the next second as in the next hour.
 CREATE FUNCTION api.redrive_letters(
   p_queue text,
   p_limit integer DEFAULT 100,
@@ -168,22 +189,24 @@ CREATE FUNCTION api.redrive_letters(
   p_per_minute integer DEFAULT NULL,
   p_already bigint DEFAULT 0,
   p_up_to bigint DEFAULT NULL,
-  p_unsure boolean DEFAULT false
+  p_letter bigint DEFAULT NULL
 ) RETURNS TABLE (moved bigint, last_id bigint)
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  first_id bigint;
 BEGIN
   IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 10000 OR p_per_minute < 1 THEN
     RAISE EXCEPTION 'from 1 to 10000 letters at a time, at least one a minute'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  RETURN QUERY EXECUTE format($sql$
+  EXECUTE format($sql$
     WITH chosen AS (
       SELECT l.msg_id FROM %1$s l
-        WHERE l.msg_id > $3 AND ($7 IS NULL OR l.msg_id <= $7)
+        WHERE l.msg_id > $3 AND ($7 IS NULL OR l.msg_id <= $7) AND ($8 IS NULL OR l.msg_id = $8)
           AND ($4 IS NULL OR coalesce(l.headers ->> 'x-pgmq-group', '') = $4)
-          AND api.letter_fate($1, l.message -> 'message', l.message ->> 'reason') = ANY ($8)
+          AND api.letter_fate($1, l.message -> 'message', l.message ->> 'reason') = ANY ($9)
         ORDER BY l.msg_id LIMIT $2 FOR UPDATE SKIP LOCKED
     ), gone AS (
       DELETE FROM %1$s l USING chosen WHERE l.msg_id = chosen.msg_id
@@ -196,9 +219,13 @@ BEGIN
             headers, message -> 'message'
           FROM placed ORDER BY place
     )
-    SELECT count(*), max(msg_id) FROM placed$sql$, api.letters_of(p_queue), 'q_' || p_queue)
+    SELECT count(*), min(msg_id), max(msg_id) FROM placed$sql$, api.letters_of(p_queue), 'q_' || p_queue)
+    INTO moved, first_id, last_id
     USING p_queue, p_limit, coalesce(p_after, 0), p_group, p_per_minute, coalesce(p_already, 0), p_up_to,
-      ARRAY['waits', 'alert'] || CASE WHEN p_unsure THEN ARRAY['unsure'] ELSE '{}' END;
+      p_letter,
+      ARRAY['waits'] || CASE WHEN p_letter IS NULL THEN '{}' ELSE ARRAY['unsure', 'alert'] END;
+  PERFORM api.record_letters('dead-letters.send', p_queue, moved, first_id, last_id);
+  RETURN NEXT;
 END
 $$;
 REVOKE ALL ON FUNCTION api.redrive_letters FROM PUBLIC;
@@ -206,34 +233,41 @@ REVOKE ALL ON FUNCTION api.redrive_letters FROM PUBLIC;
 -- Removes the letters nobody needs, written more than p_older_than ago: done or replayed, and the
 -- alerts, the scheduled jobs and the jobs that name no message, which are only a trace by then. Never
 -- one whose job is still to be done, or may be (waits, unsure), nor the error of a message that is
--- still failed (replay).
+-- still failed (replay). Or the letter p_letter alone, whatever it is: a person settled it.
 CREATE FUNCTION api.purge_letters(
   p_queue text,
   p_older_than interval,
   p_limit integer DEFAULT 1000,
-  p_after bigint DEFAULT 0
+  p_after bigint DEFAULT 0,
+  p_letter bigint DEFAULT NULL
 ) RETURNS TABLE (removed bigint, last_id bigint)
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  first_id bigint;
 BEGIN
   IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 10000
-    OR p_older_than IS NULL OR p_older_than < interval '1 day' THEN
+    OR p_letter IS NULL AND (p_older_than IS NULL OR p_older_than < interval '1 day') THEN
     RAISE EXCEPTION 'from 1 to 10000 letters at a time, of a day or more'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  RETURN QUERY EXECUTE format($sql$
+  EXECUTE format($sql$
     WITH chosen AS (
       SELECT l.msg_id FROM %1$s l
-        WHERE l.msg_id > $3 AND l.enqueued_at < now() - $4
-          AND api.letter_fate($1, l.message -> 'message', l.message ->> 'reason')
-            NOT IN ('waits', 'unsure', 'replay')
+        WHERE l.msg_id > $3 AND CASE WHEN $5 IS NOT NULL THEN l.msg_id = $5
+          ELSE l.enqueued_at < now() - $4
+            AND api.letter_fate($1, l.message -> 'message', l.message ->> 'reason')
+              NOT IN ('waits', 'unsure', 'replay') END
         ORDER BY l.msg_id LIMIT $2 FOR UPDATE SKIP LOCKED
     ), gone AS (
       DELETE FROM %1$s l USING chosen WHERE l.msg_id = chosen.msg_id RETURNING l.msg_id
     )
-    SELECT count(*), max(msg_id) FROM gone$sql$, api.letters_of(p_queue))
-    USING p_queue, p_limit, coalesce(p_after, 0), p_older_than;
+    SELECT count(*), min(msg_id), max(msg_id) FROM gone$sql$, api.letters_of(p_queue))
+    INTO removed, first_id, last_id
+    USING p_queue, p_limit, coalesce(p_after, 0), p_older_than, p_letter;
+  PERFORM api.record_letters('dead-letters.purge', p_queue, removed, first_id, last_id);
+  RETURN NEXT;
 END
 $$;
 REVOKE ALL ON FUNCTION api.purge_letters FROM PUBLIC;

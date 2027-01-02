@@ -518,10 +518,10 @@ scripts/dead-letters.sh list connectors_deliver
 | `fate` | The letter | What to do |
 | --- | --- | --- |
 | `waits` | Its job was not done. A CONTRL for a partner waits whatever became of the message it answers | Fix the cause, then `send` |
-| `alert` | An alert that was not sent | The same; or leave it, if it is old news |
-| `unsure` | A mail whose server did not say whether it took it (`UNCONFIRMED`) | Ask its recipient. If it did not come, send that letter: `send connectors_deliver --letter <msg_id> --yes` |
+| `alert` | An alert that was not sent | Nothing: the worker sends it again by itself while its incident lasts |
+| `unsure` | A mail whose server did not say whether it took it (`UNCONFIRMED`) | Ask its recipient. If it did not come, send that letter: `send connectors_deliver --letter <msg_id> --yes`. If it did, remove it: `purge connectors_deliver --letter <msg_id> --yes` |
 | `replay` | A step of the worker whose message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |
-| `replayed` | Its message was replayed since | Nothing: sending it too would deliver the file twice |
+| `replayed` | Its message was replayed since, or the same file by another replay | Nothing: sending it too would deliver the file twice |
 | `done` | Its message was delivered or acknowledged, or refused by the partner (`CONTRL_REJECTED`), who has the file then; or it is a duplicate, or past its retention | Nothing |
 | `scheduled` | A sweep of the alerts or of the retention | Nothing to send: the next one does its work. Why it failed is in its reason |
 | `unreadable` | It names no message | Find who sent it, below |
@@ -569,8 +569,8 @@ scripts/dead-letters.sh send connectors_deliver --limit 1 --yes
 scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --per-minute 600 --yes
 ```
 
-- Only the letters that wait go: never one whose message was delivered or replayed since, nor a mail
-  that may have arrived, unless you name its letter.
+- Only the letters that wait go: never one whose message was delivered or replayed since. A mail that
+  may have arrived, or an alert, goes only when you name its letter.
 - They go by thousands, each thousand in one transaction: a letter is either back in the queue or
   still dead, and a command that was stopped can be run again.
 - Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
@@ -589,7 +589,11 @@ scripts/dead-letters.sh purge connectors_deliver --older-than 90 --yes
 It removes what is `replayed`, `done`, `scheduled`, `alert` or `unreadable`: look at what it shows
 without `--yes`, as an alert that was never sent is among them. It never removes a letter whose job
 is still to be done, or may be (`unsure`), nor one that keeps the error of a message that is still
-`failed`. Nothing removes dead letters by itself.
+`failed`. One that you settled with the partner, and that nobody is to send, goes by its name:
+`purge connectors_deliver --letter <msg_id> --yes`. Nothing removes dead letters by itself.
+
+The audit log has an entry for each batch sent or removed (`dead-letters.send`,
+`dead-letters.purge`): the queue, how many letters, the first and the last, and the database role.
 
 What a delivery sent twice does depends on the endpoint:
 
