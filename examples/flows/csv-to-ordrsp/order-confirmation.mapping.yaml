@@ -34,7 +34,11 @@ fields:
     expression: >-
       (
         $differs := ["order_number", "confirmation_date", "delivery_date", "buyer_gln", "supplier_gln"][
-          ($name := $; $count($distinct($root.rows.($lookup($, $name) ?? ""))) > 1)
+          (
+            $name := $;
+            $of := $name = "delivery_date" ? $root.rows[status_code != "R"] : $root.rows;
+            $count($distinct($of.($lookup($, $name) ?? ""))) > 1
+          )
         ];
         $exists($differs)
           ? $error("the rows of the confirmation " & rows[0].confirmation_number & " do not agree on " & $join($differs, ", "))
@@ -51,7 +55,8 @@ fields:
     confidence: medium
     note: The guide gives a status per line only; the status of the whole order is deduced from them.
   confirmedDeliveryDate:
-    expression: rows[0].delivery_date
+    expression: '(rows[status_code != "R"] ?? rows)[0].delivery_date'
+    note: The rows agree on it, but for the lines refused, which are not delivered.
     confidence: high
   parties:
     fields:

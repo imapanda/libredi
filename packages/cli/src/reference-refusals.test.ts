@@ -94,6 +94,27 @@ describe("orders-to-csv", () => {
       /is not a new one but a replacement/,
     ],
     ["a change", ["BGM+220+PO-0100+9", "BGM+220+PO-0100+4"], /is not a new one but of function 4/],
+    [
+      "a blanket order",
+      ["BGM+220+PO-0100+9", "BGM+221+PO-0100+9"],
+      /PO-0100 is a blanket order \(221\)/,
+    ],
+    ["a line taken out", ["LIN+1++", "LIN+1+2+"], /line 1 is not one to deliver \(action code 2\)/],
+    [
+      "two delivery dates",
+      ["DTM+2:20301022:102'", "DTM+2:20301022:102'\nDTM+2:20301029:102'"],
+      /PO-0100 gives several delivery dates: 20301022, 20301029/,
+    ],
+    [
+      "a price for another unit than the quantity",
+      ["PRI+AAA:1.00'", "PRI+AAA:1.00::::KGM'"],
+      /line 1: the price is for KGM, and the quantity is in PCE/,
+    ],
+    [
+      "a price of a kind it does not read",
+      ["PRI+AAA:1.00'", "PRI+AAB:1.00'"],
+      /line 1 gives a price that this mapping does not read: PRI AAB/,
+    ],
     ["lines that are missing", ["CNT+2:3", "CNT+2:5"], /announces 5 lines \(CNT\+2\) and has 3/],
     [
       "a discount on the order",
@@ -162,6 +183,17 @@ describe("orders-to-csv", () => {
     ).toBe(whole);
   });
 
+  it("passes over what orders nothing: discounts of zero, the units in the one sold (audit)", async () => {
+    expect(
+      await order(
+        ["LIN+1++", "ALC+A'\nMOA+8:0.00'\nLIN+1++"],
+        ["LIN+2++", "ALC+A'\nMOA+8:0.00'\nLIN+2++"],
+        ["QTY+21:12:PCE'", "QTY+21:12:PCE'\nQTY+59:6:PCE'"],
+        ["LIN+3++", "LIN+3+1+"],
+      ),
+    ).toBe(await order());
+  });
+
   it("reads the second half of a description, and the supplier's number wherever PIA has it", async () => {
     const whole = await order();
     expect(
@@ -204,10 +236,6 @@ describe("invoic-to-csv", () => {
   it("gives what was paid in advance its row, and what is left to pay", async () => {
     const prepaid: Change = ["MOA+9:162.36'", "MOA+113:50.00'\nMOA+9:112.36'"];
     expect(await invoice(prepaid)).toBe(`${await invoice()}P;50,00;112,36\r\n`);
-    // Without it, the amount due explains nothing.
-    await expect(invoice(["MOA+9:162.36'", "MOA+9:112.36'"])).rejects.toThrow(
-      /CANONICAL_INVALID in totals\.payableAmount: it is 112\.36/,
-    );
   });
 
   it("refuses a discount in another currency", async () => {
@@ -218,7 +246,7 @@ describe("invoic-to-csv", () => {
     );
   });
 
-  it("refuses totals that count a tax other than the VAT", async () => {
+  it("refuses totals that count a tax other than the VAT (audit)", async () => {
     await expect(
       invoice(
         ["MOA+176:18.36'", "MOA+176:19.08'"],
@@ -226,7 +254,11 @@ describe("invoic-to-csv", () => {
         ["MOA+9:162.36'", "MOA+9:163.08'"],
         ["MOA+124:14.40'", "MOA+124:14.40'\nTAX+7+ENV+++:::1+S'\nMOA+125:72.00'\nMOA+124:0.72'"],
       ),
-    ).rejects.toThrow(/CANONICAL_INVALID in totals\.taxTotal: it is 19\.08/);
+    ).rejects.toThrow(/INV-2030-0001 count a tax that is not the VAT: ENV/);
+  });
+
+  it("passes over a discount of zero, which some partners always send (audit)", async () => {
+    expect(await invoice(["LIN+1++", "ALC+A'\nMOA+8:0.00'\nLIN+1++"])).toBe(await invoice());
   });
 
   it("reads the VAT of a line that has another tax before it", async () => {
@@ -258,6 +290,16 @@ describe("invoic-to-csv", () => {
       "a price for a hundred",
       ["PRI+AAA:1.00'", "PRI+AAA:100.00:::100:PCE'"],
       /line 1: a price for 100 units/,
+    ],
+    [
+      "a price for another unit than the quantity",
+      ["PRI+AAA:1.00'", "PRI+AAA:1.00::::KGM'"],
+      /line 1: the price is for KGM, and the quantity is in PCE/,
+    ],
+    [
+      "an amount due that it does not explain",
+      ["MOA+9:162.36'", "MOA+9:100.00'"],
+      /CANONICAL_INVALID in totals\.payableAmount: it is 100\.00, and the gross total, .* makes 162\.36/,
     ],
     [
       "a discount without its amount",
@@ -483,7 +525,22 @@ describe("desadv-to-csv", () => {
     [
       "one line for two products",
       [["LIN+2++", "LIN+1++"]],
-      /line 1 is given for several products: 9520000010010, 9520000010027/,
+      /line 1 is given for several products: 9520000010010 \(EN\), 9520000010027 \(EN\)/,
+    ],
+    [
+      "one line for two products, numbered in two ways (audit)",
+      [["LIN+2++9520000010027:EN", "LIN+1++012345678905:UP"]],
+      /line 1 is given for several products: 9520000010010 \(EN\), 012345678905 \(UP\)/,
+    ],
+    [
+      "one package with the numbers of two (audit)",
+      [["GIN+BJ+395200000000000029'", "GIN+BJ+395200000000000029+395200000000000043'"]],
+      /package 1 has several SSCCs \(395200000000000029, 395200000000000043\)/,
+    ],
+    [
+      "a package inside another that has its number (audit)",
+      [["CPS+2'", "CPS+2+1'"]],
+      /package 2 is inside package 1, which has an SSCC of its own/,
     ],
     [
       "one line in two units",
@@ -523,7 +580,38 @@ describe("csv-to-ordrsp", () => {
   });
 });
 
+describe("a confirmation with a line refused", () => {
+  it("has the delivery date of the others, when that line has none (audit)", async () => {
+    const third = "ORS-1000;2030-10-16;2030-10-24;PO-1000;9520000000011;9520000000035;3;";
+    const first = third.replace(";3;", ";1;");
+    const whole = await outbound("csv-to-ordrsp", "ors-1000");
+    expect(whole).toContain("DTM+2:20301024:102'");
+    const none: Change = [third, third.replace("2030-10-24", "")];
+    expect(await outbound("csv-to-ordrsp", "ors-1000", none)).toBe(whole);
+    // The line refused may come first.
+    const change: Change[] = [
+      [`${first}9520000010010;A;12;12;`, `${first.replace("2030-10-24", "")}9520000010010;R;12;0;`],
+    ];
+    expect(await outbound("csv-to-ordrsp", "ors-1000", ...change)).toContain("DTM+2:20301024:102'");
+  });
+});
+
 describe("ordrsp-to-csv", () => {
+  it.each<[string, Change, RegExp]>([
+    [
+      "a price for another unit than the quantity",
+      ["PRI+AAA:1.00'", "PRI+AAA:1.00::::KGM'"],
+      /line 1: the price is for KGM, and the quantity is in PCE/,
+    ],
+    [
+      "an answer to two orders",
+      ["RFF+ON:PO-0100'", "RFF+ON:PO-0100'\nRFF+ON:PO-0101'"],
+      /answers several orders \(PO-0100, PO-0101\), and the file has one/,
+    ],
+  ])("refuses %s (audit)", async (_, change, says) => {
+    await expect(inbound("ordrsp-to-csv", "ors-0100", change)).rejects.toThrow(says);
+  });
+
   it("refuses a price for a hundred", async () => {
     await expect(
       inbound("ordrsp-to-csv", "ors-0100", ["PRI+AAA:1.00'", "PRI+AAA:100.00:::100:PCE'"]),

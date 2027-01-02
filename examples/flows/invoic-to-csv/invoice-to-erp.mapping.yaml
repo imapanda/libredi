@@ -71,6 +71,8 @@ fields:
     expression: >-
       totals.prepaidAmount
         ? [{"amount": totals.prepaidAmount, "payableAmount": totals.payableAmount}]
+        : $number(totals.payableAmount) != $number(totals.grossTotal)
+          ? $error(totals.payableAmount & " is due of " & totals.grossTotal & ", and the invoice " & documentNumber & " does not say what was paid in advance")
     note: One at most, when something was paid in advance.
 fixtures:
   - name: a credit note of one line

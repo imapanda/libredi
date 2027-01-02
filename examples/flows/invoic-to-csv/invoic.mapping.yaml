@@ -6,7 +6,8 @@ description: >-
   invoice or credit note: the dates, the order and despatch advice invoiced, the parties with the
   VAT number of the supplier, the lines with their amount and VAT, the discounts and charges on the
   whole invoice, the VAT per rate and the totals. Amounts are copied as they are written: nothing is
-  computed, and the check of the canonical document refuses an invoice whose amounts do not add up.
+  computed. The check of the canonical document refuses an invoice whose amounts do not add up, and
+  this mapping one whose totals count another tax.
 version: 1
 flow:
   direction: inbound
@@ -121,7 +122,15 @@ fields:
           unit: { expression: 'QTY.e1[c1 = "47"].c3' }
       unitPrice:
         fields:
-          amount: { expression: 'SG28.PRI.e1[c1 = "AAA"].c2' }
+          amount:
+            expression: >-
+              (
+                $price := SG28.PRI.e1[c1 = "AAA"];
+                $unit := QTY.e1[c1 = "47"].c3;
+                $price.c6 and $price.c6 != $unit
+                  ? $error("line " & LIN.e1 & ": the price is for " & $price.c6 & ", and the quantity is in " & ($unit ?? "no unit"))
+                  : $price.c2
+              )
           basisQuantity: { expression: 'SG28.PRI.e1[c1 = "AAA"].c5' }
       lineAmount:
         expression: >-
@@ -129,10 +138,9 @@ fields:
         note: In D.96A the amount of a line is a group of its own, SG26, which MOA opens; its price is SG28.
       tax:
         note: >-
-          The VAT of the line: an eco-tax, which some suppliers give before it, is not one. When the
-          totals count such a tax, they are not those of the VAT, and the canonical invoice is
-          refused. Some write the rate with a comma, which UNA does not change: 5278 is text in the
-          directory.
+          The VAT of the line: an eco-tax, which some suppliers give before it, is not one. An
+          invoice whose totals count such a tax is refused (taxSubtotals). Some write the rate with a
+          comma, which UNA does not change: 5278 is text in the directory.
         fields:
           category:
             expression: >-
@@ -141,9 +149,10 @@ fields:
                 ?? $error("line " & LIN.e1 & " has an unknown VAT category: " & $vat.e6))
           rate: { expression: '$replace(SG33.TAX[e2.c1 = "VAT"].e5.c4, ",", ".")' }
   adjustments:
-    forEach: SG15
+    forEach: 'SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])]'
     note: >-
-      The discounts and charges on the whole invoice, which the amounts of the lines do not count.
+      The discounts and charges on the whole invoice, which the amounts of the lines do not count. Some
+      partners always send one, of 0.00: it changes nothing, and is passed over.
     fields:
       kind:
         expression: >-
@@ -161,7 +170,11 @@ fields:
             "rate": $replace(e5.c4, ",", ".")
           }
   taxSubtotals:
-    forEach: SG50[TAX.e2.c1 = "VAT"]
+    forEach: >-
+      ($other := SG50[TAX.e2.c1 != "VAT" and $exists(MOA.e1[c1 = "124" and $number(c2) != 0])];
+      $exists($other)
+        ? $error("the totals of the invoice " & BGM.e2 & " count a tax that is not the VAT: " & $other[0].TAX.e2.c1)
+        : SG50[TAX.e2.c1 = "VAT"])
     fields:
       category:
         expression: >-
@@ -173,7 +186,7 @@ fields:
     fields:
       netTotal:
         expression: >-
-          $exists(SG15)
+          $exists(SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])])
             ? SG48.MOA.e1[c1 = "125"].c2
               ?? $error("the invoice " & BGM.e2 & " has a discount or a charge, and no net total that counts it (MOA 125)")
             : SG48.MOA.e1[c1 = "79"].c2
