@@ -367,7 +367,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 }
 
 // sessionKept is how long the session of a delivery waits for the next one. Short, as some partners
-// allow one session at a time, and a poll of the same server may need it.
+// allow an account one session at a time, which another replica may need.
 const sessionKept = 2 * time.Second
 
 // deliveryRetry is the tries of one run of a delivery: one more for a connection cut, as the job is
@@ -483,9 +483,23 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
+		pollDial := dial
+		if e.Push != nil {
+			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
+				Retry: deliveryRetry, KeepOpen: sessionKept}
+			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
+				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
+				return err
+			}
+			// Some servers allow an account one session, and say of a second one that its login is refused.
+			pollDial = func(ctx context.Context) (remote.Session, error) {
+				pusher.Close()
+				return dial(ctx)
+			}
+		}
 		if p := e.Poll; p != nil {
 			// The lease is the endpoint's in its environment: a name may be used in both.
-			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
+			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: pollDial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
 				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
 				Leases: leaser, Owner: owner, Polled: counted.polled, Changing: changing, Cut: cut, RefusedPause: refusedPause,
@@ -495,14 +509,6 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.pollers = append(s.pollers, func(ctx context.Context) {
 				_ = poller.Run(ctx, time.Duration(p.Interval), onError) // ends with ctx only
 			})
-		}
-		if e.Push != nil {
-			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
-				Retry: deliveryRetry, KeepOpen: sessionKept}
-			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
-				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
-				return err
-			}
 		}
 	case KindFolder:
 		folder := *e.Folder

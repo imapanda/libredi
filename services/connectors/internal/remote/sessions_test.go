@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
+	"net/textproto"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +17,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -25,7 +30,8 @@ type sessions struct {
 
 type countedSession struct {
 	*fake
-	closed atomic.Bool
+	closed  atomic.Bool
+	refuses error // what it answers from now on
 }
 
 var oneTry = retry.Policy{MaxAttempts: 1, Initial: 1, Max: 1}
@@ -37,6 +43,9 @@ func (c *countedSession) Close() error { c.closed.Store(true); return nil }
 func (c *countedSession) Stat(p string) (Entry, error) {
 	if c.closed.Load() {
 		return Entry{}, errClosed
+	}
+	if c.refuses != nil {
+		return Entry{}, c.refuses
 	}
 	return c.fake.Stat(p)
 }
@@ -133,6 +142,37 @@ func TestASessionClosedByTheServerIsNotAFailure(t *testing.T) {
 	})
 }
 
+// Servers say in several ways that they no longer serve an idle session. None is the failure of the
+// delivery that finds it so, and a refused login least of all, which would not be tried again.
+func TestAnIdleSessionThatIsNoLongerServedIsReplaced(t *testing.T) {
+	for name, answer := range map[string]error{
+		"a connection closed": io.EOF,
+		"421":                 &textproto.Error{Code: 421, Msg: "Timeout"},
+		"530, logged out":     &textproto.Error{Code: 530, Msg: "Please login with USER and PASS"},
+		"no permission":       fs.ErrPermission,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, server, ref := sessionsPusher(t)
+				for i := range 3 {
+					d, err := p.Push(t.Context(), fmt.Sprintf("po-%d.edi", i), ref)
+					if err != nil || d.Attempts != 1 {
+						t.Fatalf("delivery %d: %v after %d attempts", i, err, d.Attempts)
+					}
+					server.opened[i].refuses = answer
+				}
+				if n := len(server.opened); n != 3 || server.open() != 1 {
+					t.Errorf("%d sessions, %d open; want one for each, and the last one open", n, server.open())
+				}
+				p.Close()
+				if server.open() != 0 {
+					t.Errorf("%d sessions open once closed", server.open())
+				}
+			})
+		})
+	}
+}
+
 // Deliveries at once have a session each, and one that fails leaves none to the next.
 func TestASessionServesOneDeliveryAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -216,7 +256,7 @@ func TestDeliveriesShareASessionOfARealServer(t *testing.T) {
 				dials.Add(1)
 				return dial(ctx)
 			}}
-			defer p.forget()
+			defer p.Close()
 			for i := range 10 {
 				ref, _, err := a.Put(t.Context(), strings.NewReader(fmt.Sprintf("UNB+%d'", i)))
 				if err != nil {
@@ -233,5 +273,19 @@ func TestDeliveriesShareASessionOfARealServer(t *testing.T) {
 				t.Errorf("%d logins for 10 deliveries, want 1", n)
 			}
 		})
+	}
+}
+
+// An answer that comes after the time limit is not taken for that of the next request: the connection
+// is closed once one is late.
+func TestALateAnswerClosesTheConnection(t *testing.T) {
+	here, there := net.Pipe()
+	defer there.Close()
+	c := &idleConn{Conn: replies.Limit(here, replies.Unlimited), idle: 20 * time.Millisecond}
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("got %v, want the time limit", err)
+	}
+	if _, err := c.Write([]byte("NOOP\r\n")); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the next request: %v, want a closed connection", err)
 	}
 }

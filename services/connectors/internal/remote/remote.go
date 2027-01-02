@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"net"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -154,7 +155,8 @@ func remoteSHA256(s Session, p string) (string, int64, error) {
 }
 
 // idleConn bounds every read and write: a peer that stops answering (a half-open
-// connection) makes the next read or write fail after idle, instead of blocking forever.
+// connection) makes the next read or write fail after idle, instead of blocking forever. The
+// connection is closed then: an answer that came late would be read as that of the next command.
 // Until, when set, is an absolute deadline that also applies (the handshake). What the server
 // may send is bounded too, by what the session is doing: see replies.Conn.Allow.
 type idleConn struct {
@@ -173,12 +175,19 @@ func (c *idleConn) deadline() time.Time {
 
 func (c *idleConn) Read(b []byte) (int, error) {
 	_ = c.SetReadDeadline(c.deadline())
-	return c.Conn.Read(b)
+	return c.closeLate(c.Conn.Read(b))
 }
 
 func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.SetWriteDeadline(c.deadline())
-	return c.Conn.Write(b)
+	return c.closeLate(c.Conn.Write(b))
+}
+
+func (c *idleConn) closeLate(n int, err error) (int, error) {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		_ = c.Conn.Close()
+	}
+	return n, err
 }
 
 // dialPeer opens another connection to the host of conn.

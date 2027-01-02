@@ -2,11 +2,11 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // maxUses is how many deliveries share a session: some servers limit what one may do, and it holds a
@@ -28,16 +28,17 @@ func (s *pushSession) close() {
 }
 
 // look opens the session of a delivery and asks for the target in it (delivered). A session left by
-// another delivery may have been closed by the server since, which its first request tells: a new one
+// another delivery may have been closed by the server since, or be logged out, which its first request
+// tells in as many ways as there are servers: whatever it answers but the state of the target, a new one
 // takes its place, and the delivery fails for its own reasons only. No session when none opens.
 func (p *Pusher) look(ctx context.Context, target string, ref archive.Ref) (*pushSession, int64, bool, error) {
 	if s := p.take(ctx); s != nil {
 		size, same, err := delivered(s, target, ref)
-		if err == nil || retry.IsPermanent(err) || answered(err) || ctx.Err() != nil {
+		if err == nil || errors.Is(err, ErrConflict) || ctx.Err() != nil {
 			return s, size, same, err
 		}
 		p.done(s, false)
-		p.forget() // closed by the same server, as likely as not
+		p.Close() // the others are in the same state, as likely as not
 	}
 	s, err := p.dial(ctx)
 	if err != nil {
@@ -112,8 +113,9 @@ func (p *Pusher) remove(s *pushSession) {
 	}
 }
 
-// forget closes the idle sessions.
-func (p *Pusher) forget() {
+// Close closes the sessions that wait for a delivery. The pusher goes on: for a poll of the same
+// account, which the server may allow one session at a time.
+func (p *Pusher) Close() {
 	p.mu.Lock()
 	idle := p.idle
 	p.idle = nil
