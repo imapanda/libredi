@@ -116,6 +116,7 @@ const TYPES: readonly MessageType[] = [
       ["LIN+3+2+", "LIN+1+2+", /a line of the change POC-0100 .* is given more than once/],
       ["QTY+21:18:PCE", "QTY+1:18:PCE", /line 1 gives a quantity .* not read: QTY 1 /],
       ["PRI+AAA:1.00", "PRI+AAA:1.00:::1:KGM", /the price is for KGM, and the quantity is in PCE/],
+      ["QTY+18:12:PCE'", "QTY+18:12:PCE'\nDTM+63:20301030:102'", /line 1 gives a date .*: DTM 63/],
       ["CUX+2:EUR:9", "CUX+2:EUR:9+3:USD:9", /the change POC-0100 gives several currencies/],
       ["DTM+2:20301024:102", "DTM+2:203010240700:203", /is in format 203/],
       // What the ERP file could not say, and would get wrong without a word.
@@ -171,6 +172,8 @@ const TYPES: readonly MessageType[] = [
       ["PRI+AAA:12.00'", "PRI+AAA:12.00'\nALC+A'", /gives an allowance, a charge/],
       ["PRI+AAA:12.00'", "CUX+2:USD'\nPRI+AAA:12.00'", /a second currency/],
       ["PRI+AAA:12.00'", "PRI+AAA:12.00'\nCUX+2:USD'", /line 2 has a price with a currency/],
+      ["PRI+AAA:12.00'", "PRI+AAA:12.00'\nAPR+X'", /line 2 has a price with .* a multiplier/],
+      ["RNG+4+PCE:120", "RNG+4+PCE::119", /line 1 has a price that ends at a quantity/],
       ["RNG+4+PCE:120", "RNG+4+PCE:120:499", /line 1 has a price that ends at a quantity/],
       ["QTY+59:", "QTY+54:", /line 1 gives a quantity that this mapping does not read: QTY 54/],
       ["QTY+59:", "QTY+53:", /line 1 gives the same quantity more than once/],
@@ -434,6 +437,15 @@ describe.each(TYPES)("$type", (tested) => {
     if (separates) expect(issues).toContainEqual(missing);
     else expect(issues).toEqual([missing]);
     await expect(read(bytes)).rejects.toThrow(`The mandatory ${mandatory} segment is missing`);
+  });
+
+  it.each([
+    ["it does not read", "DTM+7:20301020:102'", /a date that this mapping does not read: DTM 7/],
+    ["it has already", "DTM+137:20301020:102'", /gives the same date more than once/],
+  ])("is refused with a date in its header that %s", async (_what, date, says) => {
+    const more = edi.replace(/^DTM\+137:.*'\n/m, (issued) => `${issued}${date}\n`);
+    expect(more).not.toBe(edi);
+    await expect(read(counted(more))).rejects.toThrow(says);
   });
 
   it("reads the decimal comma of a partner whose UNA declares it", async () => {

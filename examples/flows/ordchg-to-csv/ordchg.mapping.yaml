@@ -57,9 +57,17 @@ fields:
         : BGM.e2
   issueDate:
     expression: >-
-      DTM.e1[c1 = "137"].(c3 = "102"
-        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "2"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
   requestedDeliveryDate:
     expression: >-
       DTM.e1[c1 = "2"].(c3 = "102"
@@ -157,9 +165,14 @@ fields:
           basisQuantity: { expression: 'SG30.PRI.e1[c1 = "AAA"].c5' }
       requestedDeliveryDate:
         expression: >-
-          DTM.e1[c1 = "2"].(c3 = "102"
-            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-            : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
+          (
+            $unread := DTM.e1[$not(c1 = "2")];
+            $exists($unread)
+              ? $error("line " & LIN.e1 & " gives a date that this mapping does not read: DTM " & $unread[0].c1)
+              : DTM.e1.(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
+          )
       notes:
         expression: 'FTX.$join(e4.*, " ")[]'
 fixtures:

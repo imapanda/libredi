@@ -206,6 +206,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
   AJT: { name: "Test adjustment", elements: [M("4465")] },
   ALC: { name: "Test allowance or charge", elements: [M("5463")] },
   ALI: { name: "Test additional information", elements: [C("3239")] },
+  APR: { name: "Test price multiplier", elements: [C("0000")] },
   BGM: {
     name: "Test beginning of message",
     // The document number: a simple element in D.96A, a composite from D.97A on.
@@ -427,6 +428,7 @@ const messages = (release: Release): RegistryView["messages"] => {
             group(d96a ? "SG36" : "SG39", "CUX", GROUPS),
             group(d96a ? "SG37" : "SG40", "PRI", GROUPS, [
               seg("CUX", "C"),
+              seg("APR", "C"),
               seg("RNG", "C"),
               seg("DTM", "C", SEGMENTS),
             ]),

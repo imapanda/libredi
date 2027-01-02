@@ -67,19 +67,22 @@ fields:
           : BGM.e2
   issueDate:
     expression: >-
-      DTM.e1[c1 = "137"].(c3 = "102"
-        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
-  validFrom:
-    expression: >-
       (
         $unread := DTM.e1[$not(c1 in ["137", "157", "36"])];
         $exists($unread)
-          ? $error("the catalogue gives a date that this mapping does not read: DTM " & $unread[0].c1)
-          : DTM.e1[c1 = "157"].(c3 = "102"
-            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-            : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
       )
+    note: All the dates of the header are checked here, once.
+  validFrom:
+    expression: >-
+      DTM.e1[c1 = "157"].(c3 = "102"
+        ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+        : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
   validTo:
     expression: >-
       DTM.e1[c1 = "36"].(c3 = "102"
