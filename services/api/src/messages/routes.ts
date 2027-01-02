@@ -123,6 +123,7 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
       files: output.files.map((file) => ({
         ...file,
         deliveredAt: file.deliveredAt?.toISOString() ?? null,
+        receipt: file.receipt ?? null,
       })),
     })),
     replays: history.replays.map((replay) => ({

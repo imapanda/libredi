@@ -15,6 +15,7 @@ import {
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
+import type { As2CertificateRepository } from "../configuration/as2.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
 import { PartnerBusy, type PartnerUsage } from "../messages/partner-limits.ts";
@@ -37,6 +38,7 @@ import {
   type MappingVersionRef,
   type MessageFilter,
   type MessageHistory,
+  type MessageReceipt,
   type MessageRepository,
   type MessageState,
   REPLAYABLE_STATES,
@@ -68,6 +70,7 @@ import {
   PgAlertOutbox,
   PgAlertSettingsRepository,
 } from "./alerts.ts";
+import { PgAs2CertificateRepository } from "./as2-certificates.ts";
 import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
@@ -151,18 +154,22 @@ const containing = (text: string) =>
 type Db = pg.Pool | pg.PoolClient;
 
 /**
- * What a partner sent since $3 (files, and bytes of the originals) and since $4 (files), in the
- * environment $1, for the partner $2: its inbound messages but replays, by the time the database
- * recorded them, on the index messages_partner_recorded (migration 0027, #479).
+ * What the partner $2 sent today in the environment $1, files and bytes of the originals, from the
+ * row that counts its last day (migration 0054, #853), and its files since $3, counted on the index
+ * messages_partner_recorded (migration 0027, #479): its inbound messages but replays, by the time
+ * the database recorded them. Today is the day (UTC) of the database, which dates what it counts.
+ * What it reads does not grow with the day, as long as $3 is a moment ago.
  */
-export const PARTNER_USAGE_SQL = `SELECT count(*) FILTER (WHERE m.recorded_at >= $3)::text AS files,
-    coalesce(sum(a.size) FILTER (WHERE m.recorded_at >= $3 AND m.duplicate_of IS NULL), 0)::text AS bytes,
-    count(*) FILTER (WHERE m.recorded_at >= $4)::text AS recent
-  FROM api.messages m
-  LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
-  WHERE m.environment_id = (SELECT id FROM api.environments WHERE key = $1)
-    AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL AND NOT m.replay
-    AND m.recorded_at >= least($3::timestamptz, $4::timestamptz)`;
+export const PARTNER_USAGE_SQL = `SELECT coalesce(max(d.files), 0)::text AS files,
+    coalesce(max(d.bytes), 0)::text AS bytes,
+    (SELECT count(*) FROM api.messages m
+      WHERE m.environment_id = (SELECT id FROM api.environments WHERE key = $1)
+        AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL
+        AND NOT m.replay AND m.recorded_at >= $3::timestamptz)::text AS recent
+  FROM api.partner_days d
+  WHERE d.partner_id = $2::bigint
+    AND d.environment_id = (SELECT id FROM api.environments WHERE key = $1)
+    AND d.day = (clock_timestamp() AT TIME ZONE 'UTC')::date`;
 
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
 export const PARTNER_LOCK_TIMEOUT = "5s";
@@ -623,17 +630,14 @@ export class PgMessageRepository implements MessageRepository {
   async partnerUsage(
     environment: string,
     partnerId: string,
-    day: Date,
+    _day: Date,
     recent: Date,
   ): Promise<PartnerUsage> {
     if (!isRowId(partnerId)) return { files: 0, bytes: 0, recentFiles: 0 };
-    // One query for both windows, on the partner's index (migration 0027): its messages since the
-    // earlier of the two, by the time the database recorded them, whatever time the caller gave.
     const [row] = (
       await this.#pool.query<{ files: string; bytes: string; recent: string }>(PARTNER_USAGE_SQL, [
         environment,
         partnerId,
-        day,
         recent,
       ])
     ).rows;
@@ -720,9 +724,11 @@ export class PgMessageRepository implements MessageRepository {
         sha256: string;
         size: string;
         delivered_at: Date | null;
+        receipt: MessageReceipt | null;
       }>(
         `SELECT o.version, o.created_at, o.mapping_version_ids::text[] AS mapping_version_ids,
-            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at
+            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at,
+            f.receipt
           FROM api.outputs o
           JOIN api.output_files f ON f.output_id = o.id
           JOIN api.archive_objects a ON a.sha256 = f.sha256
@@ -861,6 +867,7 @@ export class PgMessageRepository implements MessageRepository {
         sha256: file.sha256,
         size: Number(file.size),
         deliveredAt: file.delivered_at === null ? null : new Date(file.delivered_at),
+        receipt: file.receipt,
       });
     }
     const archived = (sha256: string | null, size: string | null) =>
@@ -1282,6 +1289,7 @@ export interface PostgresStorage {
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly as2Certificates: As2CertificateRepository;
   readonly specifications: SpecificationRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
@@ -1350,6 +1358,7 @@ export async function postgresStorage(
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    as2Certificates: new PgAs2CertificateRepository(pool),
     specifications: new PgSpecificationRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),

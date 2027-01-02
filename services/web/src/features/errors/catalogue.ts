@@ -28,6 +28,7 @@ export const MAPPING_ERROR_CODES = [
   "TIMEOUT",
   "OUT_OF_MEMORY",
   "WORKER_FAILED",
+  "CANONICAL_INVALID",
 ] as const;
 
 export type MappingErrorCode = (typeof MAPPING_ERROR_CODES)[number];
@@ -79,6 +80,10 @@ export const MAPPING_GUIDE_EN: Record<MappingErrorCode, Guide> = {
   WORKER_FAILED: {
     title: "The translator stopped while it ran the mapping",
     hint: "This is not a problem of the message. Replay it; if it fails again, the logs of the translator say why.",
+  },
+  CANONICAL_INVALID: {
+    title: "The document made from this file is not valid",
+    hint: "The canonical document between the two sides of the flow lacks a value, or holds one its schema refuses: the message names the place and the rule, and nothing was sent. If the file lacks the value, or its amounts do not add up, ask whoever made it for a corrected file, under a new reference: the same one again is a duplicate. If the file is right, add the file to the fixtures of the mapping, correct the field, then replay the message with the new version.",
   },
 };
 

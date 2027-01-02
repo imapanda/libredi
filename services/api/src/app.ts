@@ -19,6 +19,8 @@ import { registerAuth } from "./auth/plugin.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { registerAuthRoutes } from "./auth/routes.ts";
 import { TokenService } from "./auth/service.ts";
+import { As2CertificateService } from "./configuration/as2.ts";
+import { registerAs2CertificateRoutes } from "./configuration/as2-routes.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
 import { registerEndpointSecretRoutes } from "./configuration/secret-routes.ts";
 import { EndpointSecretService } from "./configuration/secrets.ts";
@@ -112,6 +114,8 @@ export interface AppOptions {
    * default, so that storing one answers 503.
    */
   readonly endpointSecrets?: EndpointSecretService;
+  /** The certificates of the AS2 gateway (#169); in memory and without a sealing key by default. */
+  readonly as2Certificates?: As2CertificateService;
   /**
    * A partner's specifications and samples (#143), kept as given behind the roles of their
    * routes; in memory by default.
@@ -201,6 +205,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const configuration = options.configuration ?? new ConfigurationService();
   const endpointSecrets = options.endpointSecrets ?? new EndpointSecretService({ configuration });
+  const as2Certificates = options.as2Certificates ?? new As2CertificateService({ configuration });
   const specifications = options.specifications ?? new SpecificationService({ configuration });
   const alerts = options.alerts ?? new AlertSettingsService();
   const incidents = options.incidents ?? new AlertIncidentService(alerts);
@@ -228,6 +233,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);
+      registerAs2CertificateRoutes(scope, as2Certificates, audit);
       registerAlertRoutes(scope, alerts, audit, incidents);
       registerAuditRoutes(scope, audit);
       registerSampleRoutes(scope, configuration, samples, audit);

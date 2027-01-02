@@ -36,6 +36,7 @@ import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { deferralNotice, outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
+import { claimArchive } from "./orphans.ts";
 import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { admit } from "./room.ts";
@@ -54,6 +55,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
   baseDelaySeconds: 5,
   maxDelaySeconds: 300,
 };
+
+/**
+ * The retries of the results of deliveries: about three days, every 5 minutes once 5 minutes have
+ * passed. A result given up leaves a message that was delivered `mapped` for ever, as nobody else
+ * tells what became of it; and a database whose disk is full, which a night may last, refuses the
+ * dead letter too. Recording one twice changes nothing, and one that can never be recorded (a
+ * message that is not known) is given up at once (PermanentError).
+ */
+export const RESULTS_RETRY: Partial<RetryPolicy> = { ...PIPELINE_RETRY, maxAttempts: 875 };
 
 export type Log = (entry: Record<string, unknown>) => void;
 
@@ -354,12 +364,22 @@ export async function startWorker(
   for (const client of held) client.release();
   opened();
   const heartbeat = shared as unknown as SqlClient;
+  // Now, and not at the first sweep of retention only: from here on, another database that uses this
+  // archive removes none of the files that this one stores.
+  void claimArchive(heartbeat, files).catch((error: unknown) =>
+    log({
+      level: "error",
+      msg: "the archive is not this database's alone, or does not say",
+      error: String(error),
+    }),
+  );
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
   const retention = createRetentionSweep({
     ...(retentionPolicy === undefined ? {} : { policy: retentionPolicy }),
     apply: config.retentionApply,
     archive: files,
+    orphans: { archive: files },
     log,
   });
   const consumers = [
@@ -387,6 +407,7 @@ export async function startWorker(
         handBack: handBack.signal,
         batch: config.batch,
         heartbeat,
+        retry: RESULTS_RETRY,
         ...waitFor(EVENTS_QUEUE),
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),

@@ -47,6 +47,43 @@
         }
       },
       "additionalProperties": false
+    },
+    "receipt": {
+      "description": "For outcome delivered, what the partner answered when its transport has receipts: the MDN of AS2 (RFC 4130), signed by the partner, which proves that it has the file.",
+      "type": "object",
+      "required": ["kind", "messageId", "disposition", "mic", "at"],
+      "properties": {
+        "kind": {
+          "enum": ["as2-mdn"]
+        },
+        "messageId": {
+          "description": "The Message-ID of the AS2 message, which the partner has in its own log.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[ -~]+$"
+        },
+        "disposition": {
+          "description": "The disposition of the MDN, as the partner wrote it: automatic-action/MDN-sent-automatically; processed, with a warning if it gave one.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[ -~]+$"
+        },
+        "mic": {
+          "description": "The digest of the content the partner says it received, which is the one of what was sent, and its algorithm.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[ -~]+$"
+        },
+        "at": {
+          "description": "When the receipt came.",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "allOf": [
@@ -61,7 +98,8 @@
       },
       "then": {
         "properties": {
-          "error": true
+          "error": true,
+          "receipt": false
         },
         "required": ["error"]
       },

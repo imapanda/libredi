@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
 	"github.com/imapanda/libredi/services/connectors/internal/database"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
@@ -73,7 +74,8 @@ type Service struct {
 	ping         func(context.Context) error // the database, for /readyz; nil without one
 	now          func() time.Time
 	metrics      *serviceMetrics
-	hook         http.Handler // SFTPGo's upload action, when configured
+	hook         http.Handler  // SFTPGo's upload action, when configured
+	as2          *as2Endpoints // the AS2 gateway's side, when the deployment has one
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -118,6 +120,8 @@ type Options struct {
 	// Secrets opens the endpoints' stored secrets ({"stored": "<field>"}); see
 	// NewSecretStore. Needed when an endpoint has one.
 	Secrets SecretOpener
+	// AS2 is where the folders of the AS2 gateway are, when the deployment has one (AS2FromEnv).
+	AS2 *AS2Options
 	// ForeignDelay is the least a job of an environment served by another deployment waits
 	// before it is claimed again; jobs.DefaultBusyDelay when zero.
 	ForeignDelay time.Duration
@@ -211,8 +215,12 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	for _, e := range cfg.Endpoints {
 		largest = max(largest, e.MaxFile())
 	}
+	endpoints := cfg.endpoints()
+	if opt.AS2 != nil {
+		endpoints += as2.MostEndpoints // in the database, and added while the service runs
+	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints()), shadow: opt.Shadow}
+		metrics: newServiceMetrics(opt.Metrics, endpoints), shadow: opt.Shadow}
 	if opt.Metrics != nil {
 		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
 			Set(map[bool]float64{true: 1}[s.shadow != ""])
@@ -336,6 +344,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leases, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
+		}
+	}
+	if opt.AS2 != nil {
+		if err := s.addAS2(cfg, opt, getenv, in, leaser, owner); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	s.serves = map[string]bool{}
@@ -942,7 +955,15 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
-	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
+	overAS2 := false
+	if !ok && s.as2 != nil {
+		// The AS2 endpoints come from the database, and change while the service runs.
+		if send, ok = s.as2.sender(string(env.Environment), d.Endpoint, job.ID); !ok && s.as2.mayAppear(job.EnqueuedAt) {
+			return retry.After(fmt.Errorf("%w: %q may be an endpoint just added", jobs.ErrBusy, d.Endpoint), jobs.DefaultBusyDelay)
+		}
+		overAS2 = ok
+	}
+	if !ok && !s.servesNow(string(env.Environment)) && s.foreignDelay > 0 &&
 		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
@@ -953,7 +974,7 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	if !ok {
 		for _, other := range environments {
-			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
+			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere || s.as2.has(other, d.Endpoint) {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
 		}
@@ -976,6 +997,10 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		// Every delivery passes here, whatever registered its destination: in shadow mode, nothing
 		// else is called, so that no endpoint is down.
 		send = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, string(env.Environment), d) }
+	} else if overAS2 {
+		// The gateway is what tries a partner that is down, and never holds this worker. A delivery that
+		// waited for the partner would not learn what the gateway did of it, and could end as not
+		// delivered with its receipt there.
 	} else if try, err := s.waitsFor(job, string(env.Environment), d.Endpoint); err != nil {
 		return err
 	} else if try != nil {
@@ -984,8 +1009,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	counted := s.endpoint(string(env.Environment), d.Endpoint)
 	if err := send(ctx, d); err != nil {
+		// The AS2 gateway has the message, and the job waits for what it says: nothing failed.
+		if errors.Is(err, jobs.ErrBusy) {
+			return err
+		}
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
-		s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, err)
+		if overAS2 {
+			err = spaced(err, s.clock().Sub(job.EnqueuedAt))
+		} else {
+			s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, err)
+		}
 		s.refused(string(env.Environment), d.Endpoint, err)
 		return err
 	}
