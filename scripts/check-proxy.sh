@@ -3,6 +3,8 @@
 # infra/caddy and stubs in place of the services (Caddy answering as api, mcp and web):
 #   - requests per client address: 429 with Retry-After and a problem document, counted by the
 #     address the trusted front gives, read from the right of X-Forwarded-For;
+#   - requests are still answered when a replica is stopped, and after requests that their clients
+#     did not finish;
 #   - the largest bodies of /api, /mcp and the console: 413;
 #   - the security headers, without overriding the console's own policy;
 #   - slow clients cut off: headers, body, idle keep-alive connections;
@@ -30,8 +32,8 @@ cleanup() {
     docker logs --tail 30 "$name-proxy" >&2 2>&1 || true
     docker logs --tail 30 "$name-tls" >&2 2>&1 || true
   fi
-  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-mcp" "$name-web" \
-    "$name-pebble" >/dev/null 2>&1 || true
+  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-replica" "$name-mcp" \
+    "$name-web" "$name-pebble" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$status"
@@ -54,14 +56,16 @@ fi
 # public authority for the certificate of a test, whatever the configuration says.
 docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false "$name" >/dev/null
 
-# The services: api answers with the X-Forwarded-For it receives, and in Seen with what it is told of
-# the name and the scheme, and mcp with JSON, neither with a policy of its own; web sends its own, as
-# the console does (services/web/server/static.ts).
-docker run --detach --name "$name-services" --network "$name" --network-alias api \
-  --entrypoint caddy "$image" \
-  respond --listen :8080 \
-  --header 'Seen: [{http.request.header.X-Forwarded-Host}|{http.request.header.X-Forwarded-Proto}]' \
-  '{http.request.header.X-Forwarded-For}' >/dev/null
+# The services: api, with two replicas, reads the body of a request, then answers with the
+# X-Forwarded-For it receives, and in Seen with what it is told of the name and the scheme, and mcp
+# with JSON, neither with a policy of its own; web sends its own, as the console does
+# (services/web/server/static.ts).
+for replica in services replica; do
+  docker run --detach --name "$name-$replica" --network "$name" --network-alias api \
+    --entrypoint caddy "$image" respond --listen :8080 \
+    --header 'Seen: [{http.request.header.X-Forwarded-Host}|{http.request.header.X-Forwarded-Proto}]' \
+    '{http.request.header.X-Forwarded-For}{http.request.body}' >/dev/null
+done
 docker run --detach --name "$name-mcp" --network "$name" --network-alias mcp \
   --entrypoint caddy "$image" \
   respond --listen :8080 --header 'Content-Type: application/json' '{"service":"stub"}' >/dev/null
@@ -213,6 +217,26 @@ jq -R -e -s 'split("\n") | map(fromjson? // empty) | map(select(.logger == "http
 ! grep -q -e check-proxy-token -e check-proxy-cookie -e check-proxy-query "$work/log" ||
   fail "the proxy logs a header or the query of a request"
 ! grep -q '"uri":"/healthz"' "$work/log" || fail "the access log has the health checks"
+
+# A replica that is gone is passed over, while the proxy still has its address (5 s) and after. The
+# names are read again by the first request here, so that the address is there when it goes.
+sleep 6
+for n in $(seq 0 14); do
+  code=$(status --header "X-Forwarded-For: 198.51.100.3" --data-binary "@$work/512" "$base/api/messages") ||
+    code="no answer"
+  [ "$code" = 200 ] || fail "request $n after a replica was stopped got $code: the other one runs"
+  [ "$n" -ne 0 ] || docker rm --force "$name-replica" >/dev/null
+  sleep 0.3
+done
+
+# A request that its client does not finish says nothing about the service behind: the others are
+# answered as before, by the only replica left.
+for _ in 1 2 3 4 5; do
+  closes_within 10 'POST /api/messages HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 198.51.100.4\r\nContent-Length: 100\r\n\r\n0123456789' &
+done
+wait
+code=$(status --header "X-Forwarded-For: 198.51.100.5" "$base/api/healthz") || code="no answer"
+[ "$code" = 200 ] || fail "after requests that their clients did not finish, the next one got $code"
 
 # The tls profile, offline: Caddy's own authority (local_certs) instead of Let's Encrypt.
 printf 'local_certs\nskip_install_trust\n' >"$work/tls-extra.caddy"
