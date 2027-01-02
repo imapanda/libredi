@@ -93,6 +93,24 @@ const outboundEnvelope = {
   recipient: { id: "9520000000011", qualifier: "14" },
 };
 
+describe("a flow stored as lenient by an earlier version (#704)", () => {
+  it("still changes, and is promoted as what it is: strict", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { flow } = await testFlow(service);
+    await repository.saveFlow({ ...flow, validation: "lenient" });
+    // Alone, or with the flow as it was read.
+    for (const change of [{ name: "Again" }, { name: "Renamed", validation: "lenient" }] as const) {
+      expect(await service.updateFlow("test", flow.id, change)).toMatchObject({
+        name: change.name,
+        validation: "lenient",
+      });
+    }
+    const { flow: promoted } = await service.promoteFlow("test", flow.id);
+    expect(promoted).toMatchObject({ name: "Renamed", validation: "strict" });
+  });
+});
+
 describe("a flow stored with a test indicator by an earlier version (#604)", () => {
   it("is still renamed, and promoted without it", async () => {
     const repository = new InMemoryConfigurationRepository();
@@ -343,10 +361,10 @@ export function describeConfigurationService(
       expect(await service.listFlows("production")).toEqual([promoted]);
 
       // Promoting again replaces the production flow instead of adding one.
-      await service.updateFlow("test", flow.id, { validation: "lenient" });
+      await service.updateFlow("test", flow.id, { name: "Orders, renamed" });
       const again = await service.promoteFlow("test", flow.id);
       expect(again.flow.id).toBe(promoted.id);
-      expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+      expect((await service.listFlows("production"))[0]?.name).toBe("Orders, renamed");
     });
 
     it.each([
@@ -392,6 +410,32 @@ export function describeConfigurationService(
         },
       ]);
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
+    });
+
+    it("refuses lenient validation, which never did anything, and says what does (#704)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const refused = {
+        statusCode: 400,
+        message: expect.stringContaining("settings.overrides"),
+      };
+      await expect(
+        service.updateFlow("test", flow.id, { validation: "lenient" }),
+      ).rejects.toMatchObject(refused);
+      await expect(
+        service.createFlow("test", {
+          partnerId: flow.partnerId,
+          name: "Invoices",
+          direction: "inbound",
+          messageType: "INVOIC",
+          messageVersion: "D.96A",
+          validation: "lenient",
+          mappings: flow.mappings,
+        }),
+      ).rejects.toMatchObject(refused);
+      expect((await service.updateFlow("test", flow.id, { validation: "strict" })).validation).toBe(
+        "strict",
+      );
     });
 
     it("refuses a test indicator in a flow's envelope: the environment says it (#604)", async () => {
@@ -458,6 +502,20 @@ export function describeConfigurationService(
         ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
       }
       expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual({ overrides });
+    });
+
+    it("takes the setting that lets test files into production, as true or false only (#848)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const settings = { acceptTests: true };
+      await service.updateFlow("test", flow.id, { settings });
+      expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual(settings);
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { acceptTests: "yes" } }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining("settings.acceptTests is true or false"),
+      });
     });
 
     it("refuses a way to name files that the worker does not know (#608)", async () => {
