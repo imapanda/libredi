@@ -5,6 +5,8 @@
 #     address the trusted front gives, read from the right of X-Forwarded-For;
 #   - requests are still answered when a replica is stopped, and after requests that their clients
 #     did not finish;
+#   - the connections open at once, in all and per address: the next one is closed, and the health
+#     check still passes;
 #   - the largest bodies of /api, /mcp and the console: 413;
 #   - the security headers, without overriding the console's own policy;
 #   - slow clients cut off: headers, body, idle keep-alive connections;
@@ -72,6 +74,7 @@ docker run --detach --name "$name-proxy" --network "$name" --network-alias proxy
   --env LIBREDI_PROXY_RATE_EVENTS=20 --env LIBREDI_PROXY_RATE_WINDOW=1m \
   --env LIBREDI_PROXY_HEADER_TIMEOUT=2s --env LIBREDI_PROXY_BODY_TIMEOUT=3s \
   --env LIBREDI_PROXY_IDLE_TIMEOUT=2s --env LIBREDI_PROXY_API_MAX_BODY=1KiB \
+  --env LIBREDI_PROXY_CONNECTIONS=30 \
   --volume "$PWD/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
   --volume "$PWD/infra/caddy/server.caddy:/etc/caddy/server.caddy:ro" \
   --volume "$PWD/infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro" \
@@ -186,6 +189,50 @@ closes_within 6 'POST /api/messages HTTP/1.1\r\nHost: localhost\r\nContent-Lengt
 closes_within 5 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n' ||
   fail "an idle keep-alive connection stayed open (idle timeout of 2 s)"
 
+# Connections open at once. holding <port> <how many> <command...>: runs the command while that many
+# are open, none of which sends anything.
+holding() {
+  held_port=$1
+  held=$2
+  shift 2
+  rm -f "$work/held"
+  bash -c 'for _ in $(seq 1 "$2"); do exec {held}<>"/dev/tcp/127.0.0.1/$1"; done; : >"$3"; exec sleep 60' \
+    bash "$held_port" "$held" "$work/held" &
+  holder=$!
+  while [ ! -f "$work/held" ]; do sleep 0.1; done
+  sleep 0.3
+  result=0
+  "$@" || result=$?
+  kill "$holder"
+  wait "$holder" 2>/dev/null || true
+  return "$result"
+}
+plain_client() {
+  curl --silent --fail --output /dev/null --max-time 5 --header 'X-Forwarded-For: 198.51.100.6' "$base/healthz"
+}
+# The proxy closes a new connection, and passes its own health check all the same.
+full() {
+  ! plain_client && docker exec "$name-proxy" wget --quiet --spider http://127.0.0.1/healthz
+}
+# closes_at <port> <how many> <check>: whether the check passes while that many are open. Tried more
+# than once: the proxy gives up those that send nothing (2 s here), on a slow machine before the check.
+closes_at() {
+  for _ in 1 2 3 4 5; do
+    holding "$@" && return
+  done
+  return 1
+}
+holding "$port" 20 plain_client || fail "a connection under the limit of 30 in all was closed"
+closes_at "$port" 30 full || fail "the connections open at once have no limit, or stop the health check"
+docker logs "$name-proxy" 2>&1 | grep -q '"msg":"too many connections","limit":"total"' ||
+  fail "the proxy does not say that it closes connections"
+taken=no
+for _ in $(seq 1 20); do
+  plain_client && taken=yes && break
+  sleep 0.2
+done
+[ "$taken" = yes ] || fail "the proxy does not take connections again once others close"
+
 # A replica that is gone is passed over, while the proxy still has its address (5 s) and after. The
 # names are read again by the first request here, so that the address is there when it goes.
 sleep 6
@@ -215,14 +262,16 @@ tls_headers() {
   docker rm --force "$name-tls" >/dev/null 2>&1 || true
   docker run --detach --name "$name-tls" --network "$name" \
     --read-only --tmpfs /data --tmpfs /config --cap-drop ALL --cap-add NET_BIND_SERVICE \
-    --security-opt no-new-privileges:true --publish 127.0.0.1::443 \
+    --security-opt no-new-privileges:true --publish 127.0.0.1::443 --publish 127.0.0.1::80 \
     --env "LIBREDI_DOMAIN=$domain" --env "LIBREDI_HOSTS=$domain" \
+    --env LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS=10 \
     --volume "$PWD/infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro" \
     --volume "$PWD/infra/caddy/server.caddy:/etc/caddy/server.caddy:ro" \
     --volume "$PWD/infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro" \
     --volume "$work/tls-extra.caddy:/etc/caddy/tls-extra.caddy:ro" \
     "$image" caddy run --config /etc/caddy/Caddyfile.tls --adapter caddyfile >/dev/null
   tls_port=$(docker port "$name-tls" 443/tcp | head -n 1 | sed 's/.*://')
+  http_port=$(docker port "$name-tls" 80/tcp | head -n 1 | sed 's/.*://')
   rm -f "$work/tls"
   for _ in $(seq 1 50); do
     curl --silent --insecure --dump-header "$work/tls" --output /dev/null --max-time 2 \
@@ -237,5 +286,17 @@ tls_headers edi.example.org
 tls_headers localhost
 [ "$(head -n 1 "$work/tls" | cut -d ' ' -f 2)" = 200 ] || fail "the tls profile failed for localhost"
 [ -z "$(header "$work/tls" Strict-Transport-Security)" ] || fail "HSTS was sent for localhost"
+curl --silent --head --max-time 5 --output "$work/redirect" "http://localhost:$http_port/messages?a=b"
+[ "$(header "$work/redirect" Location)" = "https://localhost/messages?a=b" ] ||
+  fail "the tls profile does not send HTTP to HTTPS"
+# Here the address of a connection is the client's: it has a limit of its own, for both ports.
+tls_client() {
+  curl --silent --insecure --output /dev/null --max-time 5 "https://localhost:$tls_port/api/healthz"
+}
+refused() { ! tls_client; }
+tls_client || fail "the tls profile does not answer"
+for each in "$tls_port" "$http_port"; do
+  closes_at "$each" 10 refused || fail "the connections of one address have no limit on both ports"
+done
 
 echo "OK: the proxy limits requests per address, bodies and slow clients, and sends its headers"
