@@ -466,7 +466,7 @@ export interface ReceivingAdvice {
   issueDate: Moment;
   receivedDate?: Moment;
   /**
-   * The buyer and the supplier of the goods, where they left from (`shipFrom`) and where they arrived (`shipTo`), when these are other places.
+   * The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.
    */
   parties: {
     buyer: Party;
@@ -480,7 +480,7 @@ export interface ReceivingAdvice {
   references?: Reference[];
   notes?: Notes;
   /**
-   * What was received of each line.
+   * What was received, line by line, a line that is missing included.
    *
    * @minItems 1
    */
@@ -518,7 +518,7 @@ export interface UnsignedQuantity {
  */
 export interface ReceivingDiscrepancy {
   /**
-   * Why the quantity differs. The names are those of Libredi, which a mapping gives from the code of the partner.
+   * What differs, seen from the receiver.
    */
   reason:
     | "missing"
@@ -553,7 +553,7 @@ export interface OrderChange {
   requestedDeliveryDate?: CalendarDate;
   currency?: CurrencyCode;
   /**
-   * The parties of the order that is changed: `buyer` orders from `supplier`. `shipTo` receives the goods and `invoicee` the invoice, when they are not the buyer.
+   * The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.
    */
   parties: {
     buyer: Party;
@@ -579,7 +579,7 @@ export interface OrderChange {
 export interface OrderChangeLine {
   lineNumber: LineNumber;
   /**
-   * What happens to the line, in a `change`.
+   * What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.
    */
   action?: "added" | "changed" | "cancelled" | "unchanged";
   product: Product;

@@ -2,8 +2,8 @@ import { partiesProblem } from "@libredi/edifact";
 import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint } from "../messages/ports.ts";
+import { MappingChecker } from "./document-checker.ts";
 import {
-  checkMappingDocument,
   documentSha256,
   type FixtureResult,
   type FixtureRunner,
@@ -221,6 +221,7 @@ function clashingIdentifier(partner: Partner, others: readonly Partner[]): strin
 export class ConfigurationService {
   readonly #repository: ConfigurationRepository;
   readonly #fixtures: FixtureRunner;
+  readonly #checker: MappingChecker;
   readonly #environments: readonly Environment[];
   readonly #now: () => Date;
 
@@ -228,12 +229,14 @@ export class ConfigurationService {
     options: {
       repository?: ConfigurationRepository;
       fixtures?: FixtureRunner;
+      checker?: MappingChecker;
       environments?: readonly Environment[];
       now?: () => Date;
     } = {},
   ) {
     this.#repository = options.repository ?? new InMemoryConfigurationRepository();
     this.#fixtures = options.fixtures ?? new PooledFixtureRunner();
+    this.#checker = options.checker ?? new MappingChecker();
     this.#environments = options.environments ?? DEFAULT_ENVIRONMENTS;
     this.#now = options.now ?? (() => new Date());
   }
@@ -262,9 +265,14 @@ export class ConfigurationService {
     return (await this.#repository.getPartner(environment, id)) !== undefined;
   }
 
-  /** Stops the workers that run fixtures; the app calls it when it closes. */
+  /** Stops the workers that check mappings and run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
-    await this.#fixtures.close?.();
+    await Promise.all([this.#fixtures.close?.(), this.#checker.close()]);
+  }
+
+  /** The value of a mapping file in YAML, to add as a version. */
+  readMappingFile(yaml: string): Promise<unknown> {
+    return this.#checker.readYaml(yaml);
   }
 
   environments(): readonly Environment[] {
@@ -514,7 +522,7 @@ export class ConfigurationService {
 
   /** Adds a version, numbered after the last one. A version never changes once created. */
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
-    checkMappingDocument(document);
+    await this.#checker.check(document);
     return this.#repository.transaction(async () => {
       if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
       const version: MappingVersion = {

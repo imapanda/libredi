@@ -1037,7 +1037,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/moment"
         },
         "parties": {
-          "description": "The buyer and the supplier of the goods, where they left from (`shipFrom`) and where they arrived (`shipTo`), when these are other places.",
+          "description": "The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.",
           "type": "object",
           "properties": {
             "buyer": {
@@ -1070,7 +1070,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
-          "description": "What was received of each line.",
+          "description": "What was received, line by line, a line that is missing included.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1175,7 +1175,7 @@ export const canonicalSchemas: {
           "type": "object",
           "properties": {
             "reason": {
-              "description": "Why the quantity differs. The names are those of Libredi, which a mapping gives from the code of the partner.",
+              "description": "What differs, seen from the receiver.",
               "enum": [
                 "missing",
                 "excess",
@@ -1237,7 +1237,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/currency"
         },
         "parties": {
-          "description": "The parties of the order that is changed: `buyer` orders from `supplier`. `shipTo` receives the goods and `invoicee` the invoice, when they are not the buyer.",
+          "description": "The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.",
           "type": "object",
           "properties": {
             "buyer": {
@@ -1366,7 +1366,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/lineNumber"
             },
             "action": {
-              "description": "What happens to the line, in a `change`.",
+              "description": "What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.",
               "enum": [
                 "added",
                 "changed",

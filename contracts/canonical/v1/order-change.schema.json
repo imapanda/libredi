@@ -16,7 +16,7 @@
     "requestedDeliveryDate": { "$ref": "common.schema.json#/$defs/date" },
     "currency": { "$ref": "common.schema.json#/$defs/currency" },
     "parties": {
-      "description": "The parties of the order that is changed: `buyer` orders from `supplier`. `shipTo` receives the goods and `invoicee` the invoice, when they are not the buyer.",
+      "description": "The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.",
       "type": "object",
       "properties": {
         "buyer": { "$ref": "common.schema.json#/$defs/party" },
@@ -93,7 +93,7 @@
       "properties": {
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
         "action": {
-          "description": "What happens to the line, in a `change`.",
+          "description": "What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.",
           "enum": ["added", "changed", "cancelled", "unchanged"]
         },
         "product": { "$ref": "common.schema.json#/$defs/product" },
