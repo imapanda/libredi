@@ -41,8 +41,8 @@ At the end: `rm .auth`.
 
 ## Rotate an API token
 
-In the console: *API tokens*, *Replace*, which leaves 24 hours to the old one and gives the new one as
-many days as it had. By command, you choose both.
+In the console: *API tokens*, *Replace*, which leaves 24 hours to the old one and gives the new one
+as many days as it had. By command, you choose both.
 
 The new token has the name, the role and the environments of the old one, and a secret and **an end
 of its own**: `expiresInDays` from today (3650 at most), and 90 days when you do not give it, however
