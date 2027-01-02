@@ -134,7 +134,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the day of a partner", () => {
         `SELECT n_tup_upd::int AS updated, n_tup_hot_upd::int AS "inPage"
           FROM pg_stat_xact_user_tables WHERE relid = 'api.partner_days'::regclass`,
       );
-      expect(rows[0]).toEqual({ updated: 50, inPage: 50 });
+      // With what this connection did before, when it is not told to the statistics yet.
+      expect(rows[0].updated).toBeGreaterThanOrEqual(50);
+      expect(rows[0].inPage).toBe(rows[0].updated);
       await client.query("COMMIT");
     } finally {
       client.release();

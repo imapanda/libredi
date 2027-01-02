@@ -737,24 +737,33 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         ).rows[0].id,
       );
       let sent = 0;
-      /** Files of the partner, and nine times as many of others. */
+      /** Files of the partner, each in its transaction, and nine times as many of others. */
       const send = async (files: number) => {
+        const [first, last] = [sent + 1, sent + files];
         await owner.query(
           `INSERT INTO api.archive_objects (sha256, size)
-            SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series($1::int + 1, $2::int) n`,
-          [sent, sent + files],
+            SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series($1::int, $2::int) n`,
+          [first, last],
         );
         await owner.query(
           `WITH others AS (
             INSERT INTO api.partners (environment_id, name)
-            SELECT $1, 'Bulk ' || $3 || ' ' || o FROM generate_series(1, 9) o RETURNING id)
+            SELECT $1, 'Bulk ' || $2 || ' ' || o FROM generate_series(1, 9) o RETURNING id)
           INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
-            SELECT $1, 'inbound', p.id, sha256(('bulk ' || n)::bytea)
-            FROM generate_series($3::int + 1, $4::int) n
-            CROSS JOIN (SELECT $2::bigint AS id UNION ALL SELECT id FROM others) p`,
-          [count, bulk, sent, sent + files],
+            SELECT $1, 'inbound', others.id, sha256(('bulk ' || n)::bytea)
+            FROM generate_series($2::int, $3::int) n CROSS JOIN others`,
+          [count, first, last],
         );
-        sent += files;
+        await owner.query(
+          `DO $$ BEGIN
+            FOR n IN ${first}..${last} LOOP
+              INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+                VALUES (${count}, 'inbound', ${bulk}, sha256(('bulk ' || n)::bytea));
+              COMMIT;
+            END LOOP;
+          END $$`,
+        );
+        sent = last;
         await owner.query("ANALYZE api.messages, api.partner_days");
       };
       /** The rows that each step of a plan went through, those it left out included. */
