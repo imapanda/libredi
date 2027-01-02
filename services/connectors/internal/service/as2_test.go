@@ -364,3 +364,40 @@ func newTestAS2(t *testing.T) (*as2.Gateway, error) {
 				Settings: as2.Settings{URL: "https://as2.acme.example/", AS2From: "LIBREDI", AS2To: "ACME"}}}}}}
 	return g, g.Refresh(t.Context())
 }
+
+// In shadow mode, what an AS2 partner would get is in the shadow folder, and the gateway is given nothing.
+// Its endpoints come from the database, not from the configuration that addShadowEndpoint reads.
+func TestShadowModeHoldsTheAS2Endpoints(t *testing.T) {
+	root, shadow := t.TempDir(), t.TempDir()
+	exchange := filepath.Join(root, "exchange")
+	source := &as2Source{c: as2.Configuration{Revision: "1", Certificates: []as2.Certificate{as2Certificate(t, "LIBREDI", true), as2Certificate(t, "ACME", false)},
+		Endpoints: []as2.Endpoint{{ID: "12", Environment: "test", Name: "acme-as2", Partner: "7", Active: true,
+			Settings: as2.Settings{URL: "https://as2.acme.example/", AS2From: "LIBREDI", AS2To: "ACME"}}}}}
+	queue := &jobs.Memory{}
+	svc, err := New(t.Context(), &Config{ArchiveDir: filepath.Join(root, "archive"), Deliver: &DeliverConfig{},
+		Intake: &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "T"}, Environment: "test"}},
+		func(string) string { return "tok" }, silent,
+		Options{Queue: queue, Shadow: shadow, AS2: &AS2Options{Folders: as2.Folders{Exchange: exchange, Config: filepath.Join(root, "config")},
+			Addresses: as2.Addresses{Public: "https://edi.example.org/as2", Relay: "http://connectors:8090"}, Source: source, Every: 50 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, svc)
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNB+DESADV'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Send(t.Context(), DefaultQueue, envelopeIn(t, "test", "11111111-1111-4111-8111-111111111111",
+		map[string]any{"endpoint": "acme-as2", "fileName": "desadv.edi", "archiveSha256": string(ref)}), 0); err != nil {
+		t.Fatal(err)
+	}
+	drained(t, queue)
+	if got := deliveredUnder(t, shadow); !slices.Equal(got, []string{"test/acme-as2/desadv.edi"}) {
+		t.Errorf("the shadow folder holds %v", got)
+	}
+	for _, folder := range []string{"outbox", "outcomes"} {
+		if entries, err := os.ReadDir(filepath.Join(exchange, folder)); err == nil && len(entries) > 0 {
+			t.Errorf("the gateway was given something: %s holds %d", folder, len(entries))
+		}
+	}
+}
