@@ -105,6 +105,14 @@ export function isFileProblem(code: string): boolean {
   );
 }
 
+/**
+ * Whether the file mixes interchanges processed before with new ones (#665): a replay, which takes
+ * the whole file, would deliver those again. The partner has to send the new ones on their own.
+ */
+export function isPartlyReceived(error: { readonly code: string } | null): boolean {
+  return error?.code === "INTERCHANGE_RECEIVED_ALREADY";
+}
+
 /** The worker's codes the console has words for, for the tests of both languages. */
 export const WORKER_CODES = Object.keys(WORKER_TITLES.en);
 export const WORKER_TITLES_FOR_TESTS = WORKER_TITLES;

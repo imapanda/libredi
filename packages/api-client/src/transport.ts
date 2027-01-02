@@ -55,6 +55,8 @@ export class ApiError extends Error {
   /** The problem document of the response, when it sent one. */
   readonly problem: Problem | undefined;
   readonly requestId: string | undefined;
+  /** How long to wait before trying again, when the answer says (`Retry-After`, in seconds). */
+  readonly retryAfterSeconds: number | undefined;
 
   constructor(
     message: string,
@@ -62,12 +64,19 @@ export class ApiError extends Error {
     problem?: Problem,
     requestId?: string,
     cause?: unknown,
+    retryAfterSeconds?: number,
   ) {
     super(message, { cause });
     this.status = status;
     this.problem = problem;
     this.requestId = requestId;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/** The seconds of a `Retry-After`; not its other form, a date, which neither service sends. */
+function secondsOf(header: string | null): number | undefined {
+  return header !== null && /^\d{1,9}$/.test(header) ? Number(header) : undefined;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -188,6 +197,8 @@ export function createTransport(options: ClientOptions): Transport {
         response.status,
         problem,
         requestId,
+        undefined,
+        secondsOf(response.headers.get("retry-after")),
       );
     },
   };

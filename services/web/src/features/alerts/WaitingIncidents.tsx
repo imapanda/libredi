@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
+import { BusyButton, useFocusNext } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
-import { ProblemMessage } from "../../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
 
 type Incident = Components["schemas"]["AlertIncident"];
@@ -53,6 +54,8 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
   const { api } = useSession();
   const me = useMe();
   const headingId = useId();
+  const doneId = useId();
+  const focusNext = useFocusNext();
   const [done, setDone] = useState<string | null>(null);
   const incidents = useQuery({
     queryKey: ["alert-incidents", environment],
@@ -61,14 +64,23 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
   });
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const may = mayAcknowledge(me, environment);
+  // Only administrators list the tokens: the others see whose it is when it is theirs.
+  const tokens = useQuery({
+    queryKey: ["tokens"],
+    queryFn: () => api.listTokens(),
+    enabled: roleAllows(me.role, "admin"),
+  });
+  const tokenName = (id: string) =>
+    [me, ...(tokens.data?.items ?? [])].find((token) => token.id === id)?.name ?? id;
 
   return (
     <section aria-labelledby={headingId}>
       <h2 id={headingId}>{t("alerts.waiting.title")}</h2>
       <p className="hint">{t("alerts.waiting.hint")}</p>
+      <StaleNotice query={incidents} />
       {incidents.isPending ? (
         <p role="status">{t("alerts.waiting.loading")}</p>
-      ) : incidents.isError ? (
+      ) : incidents.data === undefined ? (
         <ProblemMessage error={incidents.error} message="alerts.waiting.error" />
       ) : incidents.data.items.length === 0 ? (
         <p role="status">{t("alerts.waiting.empty")}</p>
@@ -97,14 +109,24 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
                   incident={incident}
                   may={may}
                   dates={dates}
-                  onDone={setDone}
+                  tokenName={tokenName}
+                  onDone={(text) => {
+                    setDone(text);
+                    focusNext(doneId);
+                  }}
                 />
               ))}
             </tbody>
           </table>
         </>
       )}
-      <div aria-live="polite">{done !== null && <p role="status">{done}</p>}</div>
+      <div aria-live="polite">
+        {done !== null && (
+          <p role="status" id={doneId} tabIndex={-1}>
+            {done}
+          </p>
+        )}
+      </div>
     </section>
   );
 }
@@ -114,18 +136,22 @@ function IncidentRow({
   incident,
   may,
   dates,
+  tokenName,
   onDone,
 }: {
   environment: EnvironmentKey;
   incident: Incident;
   may: boolean;
   dates: Intl.DateTimeFormat;
+  /** The name of a token by its id, or the id. */
+  tokenName: (id: string) => string;
   onDone: (message: string) => void;
 }) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
+  const focusNext = useFocusNext();
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
   const file = incident.fileName ?? incident.messageId;
@@ -187,17 +213,20 @@ function IncidentRow({
                     onChange={(event) => setNote(event.target.value)}
                   />
                   <div className="row">
-                    <button
+                    <BusyButton
                       type="submit"
-                      disabled={acknowledge.isPending}
+                      busy={acknowledge.isPending}
                       aria-label={t("alerts.waiting.sendLabel", { file })}
                     >
                       {t("alerts.waiting.send")}
-                    </button>
+                    </BusyButton>
                     <button
                       type="button"
                       aria-label={t("alerts.waiting.cancelLabel", { file })}
-                      onClick={() => setAsking(false)}
+                      onClick={() => {
+                        setAsking(false);
+                        focusNext(`${id}-acknowledge`);
+                      }}
                     >
                       {t("alerts.waiting.cancel")}
                     </button>
@@ -210,7 +239,11 @@ function IncidentRow({
                 <button
                   type="button"
                   aria-label={t("alerts.waiting.acknowledgeLabel", { file })}
-                  onClick={() => setAsking(true)}
+                  id={`${id}-acknowledge`}
+                  onClick={() => {
+                    setAsking(true);
+                    focusNext(`${id}-note`);
+                  }}
                 >
                   {t("alerts.waiting.acknowledge")}
                 </button>
@@ -220,7 +253,7 @@ function IncidentRow({
           <>
             <p>
               {t("alerts.waiting.acknowledgedBy", {
-                token: incident.acknowledged.tokenId,
+                token: tokenName(incident.acknowledged.tokenId),
                 date: dates.format(new Date(incident.acknowledged.at)),
               })}
             </p>
