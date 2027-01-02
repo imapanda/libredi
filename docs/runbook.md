@@ -586,6 +586,8 @@ Told by `scripts/check-archive.sh --metrics`, when it runs from cron
   of parts, or from parts to the whole, remove the `.prom` files of the old ones: nothing writes them
   any more.
 - **Resolved when**: every part that has a file there was checked within that time.
+- **Not told**: a part that never left a result, such as the one of a night on which the machine is
+  always off. Count the files once the cron line has run for a month: one for each part.
 
 ## PostgreSQL
 
