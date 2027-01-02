@@ -102,6 +102,17 @@ the next poll, and does not hold the others back: the poll goes on with them thr
 connection. A message within the limit is held while it is read, and an attachment over the
 endpoint's `maxFileBytes` sends the message to the error mailbox, reported once.
 
+What a server answers is limited too, apart from the content of files, because it is held in
+memory:
+
+- 1 MiB for the reply to a command or a greeting;
+- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
+  longer one fails the poll, or the connection test, and the folder needs sorting out at its
+  source: move the files already processed elsewhere (`poll.moveTo`).
+
+The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
+deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
 drop folder that finds a file under its name compares the sizes, then the SHA-256: the same
