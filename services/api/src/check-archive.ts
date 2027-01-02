@@ -11,6 +11,7 @@
  * Node.js and docker compose give for failures of their own; the script gives 1); 2, the check could
  * not be made to its end, and found nothing wrong before.
  */
+import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
   ArchiveError,
@@ -28,6 +29,8 @@ const MIB = 1024 * 1024;
 export class UsageError extends Error {}
 
 export interface Arguments {
+  /** `k/n` of `--part`. */
+  part: string;
   read: boolean;
   bytesPerSecond: number | undefined;
   after: string | undefined;
@@ -80,6 +83,7 @@ export function readArguments(args: readonly string[]): Arguments {
     if (after > (range.after ?? "")) range = { ...range, after };
   }
   return {
+    part: part ?? "1/1",
     read: values["read"] === true,
     bytesPerSecond: rate === 0 ? undefined : rate * MIB,
     after: range.after,
@@ -157,6 +161,38 @@ export function summary(
   return lines.join("\n");
 }
 
+/**
+ * The result for the textfile collector of node_exporter. The first line names the check, for the
+ * script to name the file. Without the time when the check did not go to its end: what it found is
+ * told, and that it is done is not.
+ */
+export function prometheus(
+  counts: Pick<CheckCounts, "missing" | "damaged" | "unreadable" | "orphans">,
+  { part, read }: Pick<Arguments, "part" | "read">,
+  finishedAt: Date | undefined,
+): string {
+  const [k, n] = part.split("/");
+  const name = [n === "1" ? "" : `${k}_of_${n}`, read ? "read" : ""].filter(Boolean).join("_");
+  const labels = `part="${part}",read="${read}"`;
+  const states = { missing: counts.missing, damaged: counts.damaged, unreadable: counts.unreadable };
+  return [
+    `# check ${name}`,
+    "# HELP libredi_archive_check_files Files of the archive that scripts/check-archive.sh found wrong, or that nothing refers to, at its last check of each part.",
+    "# TYPE libredi_archive_check_files gauge",
+    ...Object.entries({ ...states, orphan: counts.orphans }).map(
+      ([state, files]) => `libredi_archive_check_files{${labels},state="${state}"} ${files}`,
+    ),
+    ...(finishedAt === undefined
+      ? []
+      : [
+          "# HELP libredi_archive_check_timestamp_seconds When scripts/check-archive.sh last checked each part to its end.",
+          "# TYPE libredi_archive_check_timestamp_seconds gauge",
+          `libredi_archive_check_timestamp_seconds{${labels}} ${Math.floor(finishedAt.getTime() / 1000)}`,
+        ]),
+    "",
+  ].join("\n");
+}
+
 /** The command that goes on from an address, with the options of the one that stopped. */
 export function toGoOn(args: readonly string[], reached: string): string {
   const kept = args.filter(
@@ -192,6 +228,12 @@ export async function run(
     err("check-archive: LIBREDI_DATABASE_URL is not set");
     return 2;
   }
+  const metrics = env["CHECK_ARCHIVE_METRICS"];
+  if (metrics && args.some((arg) => arg.startsWith("--after") || arg.startsWith("--database"))) {
+    err("check-archive: --metrics tells of whole parts of the archive in use: not with --after or --database.");
+    return 2;
+  }
+  const found = { missing: 0, damaged: 0, unreadable: 0, orphans: 0 };
   let references: ArchiveReferences | undefined;
   let reached = options.after;
   let said = 0;
@@ -219,7 +261,10 @@ export async function run(
       onFinding: async (finding) => {
         if (finding.kind === "orphan" && !options.orphans) return;
         const needed = finding.kind !== "orphan" && finding.kind !== "stray";
-        if (needed) bad++;
+        if (needed) {
+          bad++;
+          found[finding.kind]++;
+        }
         // A finding is told whatever happens to what is said of it.
         const referrers = needed
           ? await database.referrers(finding.sha256).catch(() => undefined)
@@ -239,6 +284,7 @@ export async function run(
       err("check-archive: the database refers to no file at all: is it the one of this archive?");
       return 2;
     }
+    if (metrics) await writeFile(metrics, prometheus(counts, options, new Date()));
     return bad > 0 ? 3 : 0;
   } catch (error) {
     if (signal.aborted) err("check-archive: stopped");
@@ -250,6 +296,7 @@ export async function run(
     if (reached !== undefined) err(`To go on: ${toGoOn(args, reached)}`);
     if (bad === 0) return 2;
     err(`${bad} files missing or damaged so far, listed above.`);
+    if (metrics) await writeFile(metrics, prometheus(found, options, undefined));
     return 3;
   } finally {
     await references?.close();

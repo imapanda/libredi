@@ -690,8 +690,13 @@ the only way to find a file that the disk damaged before someone needs it. `--pa
 thirtieth of the archive, so that a month of nights reads all of it:
 
 ```cron
-30 3 * * * cd /srv/libredi && scripts/check-archive.sh --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
+30 3 * * * cd /srv/libredi && scripts/check-archive.sh --metrics /var/lib/node_exporter/textfile --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
 ```
+
+With `--metrics`, each part leaves its result to Prometheus: `LibrediArchiveNotSound` tells of files
+that are missing, damaged or unreadable until their part is checked again, and
+`LibrediArchiveNotChecked` of checks that stopped ([runbook](runbook.md#the-archive)). Without
+Prometheus, leave it out: the exit code and the log say the same.
 
 | Exit code | Meaning |
 | --- | --- |

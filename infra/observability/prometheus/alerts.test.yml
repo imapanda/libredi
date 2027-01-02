@@ -487,6 +487,54 @@ tests:
               description: "Its cron job stopped, a volume cannot be measured (cron mails why), or it cannot write in the folder of the textfile collector: storage is not watched."
             exp_labels: { severity: warning }
 
+  - name: files of the archive that are missing stay told until their part is checked again
+    interval: 1m
+    input_series:
+      - series: 'libredi_archive_check_files{part="1/1",read="false",state="missing"}'
+        values: '0x30'
+      - series: 'libredi_archive_check_files{part="3/30",read="true",state="damaged"}'
+        values: '2x10 0x20'
+      - series: 'libredi_archive_check_files{part="3/30",read="true",state="orphan"}'
+        values: '40x30'
+      - series: 'libredi_archive_check_timestamp_seconds{part="3/30",read="true"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediArchiveNotSound
+        exp_alerts:
+          - exp_labels: { severity: critical, state: damaged }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotsound"
+              summary: "2 or more files of the archive are damaged"
+              description: "The database refers to them: their messages can no longer be downloaded, replayed or delivered again. The output of scripts/check-archive.sh names them, and the messages that need them. See docs/operations.md#the-check-of-the-archive."
+      - eval_time: 20m
+        alertname: LibrediArchiveNotSound
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LibrediArchiveNotChecked
+        exp_alerts: []
+
+  - name: the check of the archive stopped
+    interval: 1m
+    input_series:
+      # Two parts, the last of them a day after the other.
+      - series: 'libredi_archive_check_timestamp_seconds{part="1/30",read="true"}'
+        values: '0x6000'
+      - series: 'libredi_archive_check_timestamp_seconds{part="2/30",read="true"}'
+        values: '86400x6000'
+    alert_rule_test:
+      - eval_time: 95h
+        alertname: LibrediArchiveNotChecked
+        exp_alerts: []
+      - eval_time: 98h
+        alertname: LibrediArchiveNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
+              summary: "The archive has not been checked against the database for more than three days"
+              description: "The cron job of scripts/check-archive.sh stopped, or the check does not go to its end: run it by hand. See docs/operations.md#the-check-of-the-archive."
+
   # Every minute, as a scrape would: a series not sampled for 5 minutes is gone.
   - name: backups that stop, and backups that are never checked
     interval: 1m

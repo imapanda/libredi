@@ -4,9 +4,11 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,11 +122,60 @@ describe("scripts/check-archive.sh", () => {
     expect(check().stderr).toContain("LIBREDI_UID and LIBREDI_GID are not in .env");
   });
 
+  describe("--metrics", () => {
+    const folder_ = join(folder, "metrics");
+    const files = () => readdirSync(folder_).sort();
+    beforeEach(() => {
+      rmSync(folder_, { recursive: true, force: true });
+      mkdirSync(folder_);
+      // A check that writes what STUB_METRICS says where it is told to.
+      writeFileSync(
+        join(folder, "bin/docker"),
+        `#!/bin/sh
+printf '%s\\n' "$@" >"${called}"
+written=$(printf '%s\\n' "$@" | sed -n 's|:/tmp/check-archive.prom$||p')
+[ -z "\${STUB_METRICS:-}" ] || printf '%s\\n' "$STUB_METRICS" >"$written"
+exit "\${STUB_STATUS:-0}"
+`,
+      );
+    });
+
+    it("keeps a file for each part, readable by node_exporter, and passes the other options on", () => {
+      const args = ["--read", "--metrics", folder_, "--part", "3/30"];
+      expect(check(args, { STUB_METRICS: "# check 3_of_30_read\nmetric 1" }).status).toBe(0);
+      expect(files()).toEqual(["libredi_archive_check_3_of_30_read.prom"]);
+      const file = join(folder_, files()[0] as string);
+      expect(readFileSync(file, "utf8")).toBe("# check 3_of_30_read\nmetric 1\n");
+      expect(statSync(file).mode & 0o777).toBe(0o644);
+      const passed = readFileSync(called, "utf8").trimEnd().split("\n");
+      expect(passed.slice(-5)).toEqual(["dist/check-archive.js", "--read", "--part", "3/30"].slice(-5));
+      expect(passed).toContain("CHECK_ARCHIVE_METRICS=/tmp/check-archive.prom");
+
+      // Found wrong: told all the same. And a quick check has a file of its own.
+      check(["--metrics", folder_], { STUB_METRICS: "# check \nmetric 2", STUB_STATUS: "3" });
+      expect(files()).toEqual([
+        "libredi_archive_check.prom",
+        "libredi_archive_check_3_of_30_read.prom",
+      ]);
+      // Once every file was read, what a part had found is no longer to tell.
+      check(["--read", "--metrics", folder_], { STUB_METRICS: "# check read\nmetric 3" });
+      expect(files()).toEqual(["libredi_archive_check.prom", "libredi_archive_check_read.prom"]);
+    });
+
+    it("leaves the last result when there is no new one, and nothing of its own", () => {
+      writeFileSync(join(folder_, "libredi_archive_check.prom"), "metric 1\n");
+      expect(check(["--metrics", folder_], { STUB_STATUS: "2" }).status).toBe(2);
+      expect(files()).toEqual(["libredi_archive_check.prom"]);
+      expect(check(["--metrics", join(folder, "nowhere")]).stderr).toContain("cannot write");
+      expect(check(["--metrics"]).status).toBe(2);
+    });
+  });
+
   it("gives its help without an installation, with every option it takes", () => {
     rmSync(join(install, ".env"));
     const { status, stdout } = check(["--help"]);
     expect(status).toBe(0);
-    for (const option of ["read", "rate", "part", "after", "orphans", "database", "json"]) {
+    for (const option of ["read", "rate", "part", "after", "orphans", "database", "json", "metrics"]) {
       expect(stdout).toContain(`\n  --${option} `);
     }
     expect(stdout).toContain("Exit codes: 0,");

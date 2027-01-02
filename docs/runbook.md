@@ -380,6 +380,29 @@ needs someone now, even at night; `warning` the same day.
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
 
+## The archive
+
+Told by `scripts/check-archive.sh --metrics`, when it runs from cron
+([the check of the archive](operations.md#the-check-of-the-archive)).
+
+### LibrediArchiveNotSound
+
+- **Means**: files that the database refers to are missing from the archive, damaged, or cannot be
+  read. Their messages cannot be downloaded, replayed or delivered again. New messages are not
+  concerned.
+- **Confirm**: the output of the check, which cron mails or logs: one line for each file, with the
+  messages that need it.
+- **Do**: [bring the files back from a backup](operations.md#the-check-of-the-archive). Damaged or
+  unreadable: look at the disk before anything else.
+- **Resolved when**: the same check, of the same part, finds them in place.
+
+### LibrediArchiveNotChecked
+
+- **Means**: no check of the archive went to its end for more than three days.
+- **Confirm**: run it by hand: it says what stops it.
+- **Do**: put its cron line back; a check that does not fit in its night wants more parts.
+- **Resolved when**: a check goes to its end with `--metrics`.
+
 ## PostgreSQL
 
 The section [PostgreSQL](operations.md#postgresql) of operations has the queries.

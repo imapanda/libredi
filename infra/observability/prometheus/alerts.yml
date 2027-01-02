@@ -360,6 +360,30 @@ groups:
           summary: "Prometheus cannot reach node_exporter on {{ $labels.instance }}"
           description: "Storage and backups are not watched while it is down."
 
+  # The files of the archive, from those scripts/check-archive.sh writes with --metrics, one for each
+  # part it checks (docs/operations.md#the-check-of-the-archive). Silent where it does not run.
+  - name: libredi-archive
+    rules:
+      - alert: LibrediArchiveNotSound
+        expr: max by (state) (libredi_archive_check_files{state=~"missing|damaged|unreadable"}) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotsound"
+          summary: "{{ $value }} or more files of the archive are {{ $labels.state }}"
+          description: "The database refers to them: their messages can no longer be downloaded, replayed or delivered again. The output of scripts/check-archive.sh names them, and the messages that need them. See docs/operations.md#the-check-of-the-archive."
+
+      - alert: LibrediArchiveNotChecked
+        expr: time() - max(libredi_archive_check_timestamp_seconds) > 3 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
+          summary: "The archive has not been checked against the database for more than three days"
+          description: "The cron job of scripts/check-archive.sh stopped, or the check does not go to its end: run it by hand. See docs/operations.md#the-check-of-the-archive."
+
   # PostgreSQL itself, from the file scripts/check-postgres.sh writes every minute for the textfile
   # collector of node_exporter (job libredi-host); and the disks of the machine, from node_exporter.
   # See docs/operations.md#postgresql.

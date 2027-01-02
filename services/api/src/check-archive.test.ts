@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FilesystemArchive } from "@libredi/archive";
@@ -7,7 +7,14 @@ import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { describeFinding, readArguments, run, summary, toGoOn } from "./check-archive.ts";
+import {
+  describeFinding,
+  prometheus,
+  readArguments,
+  run,
+  summary,
+  toGoOn,
+} from "./check-archive.ts";
 import { ArchiveReferences } from "./storage/archive-references.ts";
 
 const MIB = 1024 * 1024;
@@ -15,6 +22,7 @@ const MIB = 1024 * 1024;
 describe("the command line of the check of the archive", () => {
   it("checks quickly by default, and reads at 20 MiB a second", () => {
     expect(readArguments([])).toEqual({
+      part: "1/1",
       read: false,
       bytesPerSecond: 20 * MIB,
       after: undefined,
@@ -80,6 +88,24 @@ describe("the command line of the check of the archive", () => {
     const missing = { kind: "missing", sha256: "0".repeat(64), size: 10 } as const;
     expect(describeFinding(missing)).toContain("the messages that need it could not be read");
     expect(describeFinding(missing, [])).toContain("no message needs it");
+  });
+
+  it("gives its result to Prometheus, by part, without a time when it did not end", () => {
+    const counts = { missing: 1, damaged: 2, unreadable: 0, orphans: 7 };
+    const whole = prometheus(counts, { part: "1/1", read: false }, new Date(1_900_000_000_500));
+    expect(whole.split("\n").filter((line) => !/^# (HELP|TYPE)/.test(line))).toEqual([
+      "# check ",
+      'libredi_archive_check_files{part="1/1",read="false",state="missing"} 1',
+      'libredi_archive_check_files{part="1/1",read="false",state="damaged"} 2',
+      'libredi_archive_check_files{part="1/1",read="false",state="unreadable"} 0',
+      'libredi_archive_check_files{part="1/1",read="false",state="orphan"} 7',
+      'libredi_archive_check_timestamp_seconds{part="1/1",read="false"} 1900000000',
+      "",
+    ]);
+    const part = prometheus(counts, { part: "3/30", read: true }, undefined);
+    expect(part).toContain("# check 3_of_30_read\n");
+    expect(part).toContain('{part="3/30",read="true",state="damaged"} 2');
+    expect(part).not.toContain("timestamp");
   });
 
   it("says plainly whether the archive is sound", () => {
@@ -201,6 +227,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     await archive.put(Buffer.from("an order that will be lost"));
     await archive.put(Buffer.from("an order that will change"));
     expect((await check("--read", "--rate", "0")).code).toBe(0);
+  });
+
+  it("writes its result where it is told, and nothing when it could not check", async () => {
+    const file = join(root, "metrics");
+    const env = {
+      LIBREDI_DATABASE_URL: database.url,
+      LIBREDI_ARCHIVE_DIR: root,
+      CHECK_ARCHIVE_METRICS: file,
+    };
+    const lost = await store("a file lost for the metrics");
+    await archive.remove(lost.sha256);
+    const quiet = { out: () => {}, err: () => {} };
+    expect(await run([], env, quiet)).toBe(3);
+    const written = await readFile(file, "utf8");
+    expect(written).toContain('{part="1/1",read="false",state="missing"} 1');
+    expect(written).toContain("libredi_archive_check_timestamp_seconds{");
+    await archive.put(Buffer.from("a file lost for the metrics"));
+
+    await rm(file);
+    expect(await run(["--after", "5".repeat(64)], env, quiet)).toBe(2);
+    expect(await run([], { ...env, LIBREDI_ARCHIVE_DIR: join(root, "gone") }, quiet)).toBe(2);
+    await expect(readFile(file)).rejects.toThrow("ENOENT");
   });
 
   it("counts what nothing refers to, and removes nothing", async () => {
