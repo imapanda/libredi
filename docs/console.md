@@ -240,7 +240,8 @@ administrator creates and changes them there.
 Each environment has its own partners, because their identifiers decide which partner a file
 comes from: an administrator of test never sees nor changes the partners of production. The same
 partner in test and production is two partners with the same name. A partner reaches production
-with the promotion of its first flow, which copies it there with its identifiers.
+with the promotion of its first flow, which copies it there with its identifiers, unless production
+has a partner of this name: that one is used, and not changed.
 
 - *New partner*: a name, then *Add an identifier* for each one. A GLN has 13 digits, a SIRET 14:
   the form says so before saving. Give every identifier the partner sends under, with its
@@ -255,6 +256,36 @@ with the promotion of its first flow, which copies it there with its identifiers
   `sftpGateway.partners`).
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
+
+### Numbers of the interchanges
+
+Each interchange to a partner, acknowledgements (CONTRL) included, has a control reference (UNB
+0020): the number after the last one, for this partner and this environment. Nobody has to set it:
+the first one is number 1.
+
+**Set it when another EDI provider sent this partner interchanges before**: the partner has those
+numbers already, and refuses a number a second time, or takes the interchange for a duplicate and
+drops it without a word. *Change*, on the row of the partner, shows *Numbers of the interchanges*
+(administrators):
+
+1. Find the last reference that the partner received: in the provider's last interchange (the
+   fifth value of `UNB`, and the last one of `UNZ`), or ask the partner.
+2. Write it the same way, with the number after it: for `IC004711`, *Prefix* `IC`, *Digits* `6`,
+   *Next number* `4712`. The page shows the reference of the next interchange. Leave a margin when
+   the provider may still send some (`5000`), unless the partner checks that no number is missing.
+3. Save **before the first interchange leaves**. In production, that is before the promotion of the
+   partner's first flow, which runs at once: with a token of production, create the partner there
+   first, with the same name **and the same identifiers** as in test. The promotion finds it by its
+   name and leaves it as it is. The page of the promotion says so while nobody set the numbers.
+
+Until an interchange is numbered, the numbers can be changed in any way. After that, they only go
+forward, and the prefix and the digits may still change (never back to a prefix used before, whose
+numbers the partner may have). When the next number no longer fits its
+digits, nothing leaves for this partner until it has more: the page shows no reference, and
+[`scripts/check-go-live.sh`](go-live-checklist.md#6-partners-flows-and-tokens) says so.
+
+Test has numbers of its own. A partner that receives both test and production interchanges in one
+place may mistake one for the other: give test another prefix, such as `T`.
 
 ## Endpoints
 

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
-import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
+import { MAPPING_VERSION_BYTES, SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Endpoint,
@@ -11,12 +11,14 @@ import {
   Flow,
   FlowList,
   FlowUpdate,
+  InterchangeNumbering,
   Mapping,
   MappingList,
   MappingVersion,
   MappingVersionList,
   NewEndpoint,
   NewFlow,
+  NewInterchangeNumbering,
   NewMapping,
   NewMappingVersion,
   NewPartner,
@@ -28,6 +30,7 @@ import {
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
+import { nextReference } from "./model.ts";
 import { type ConfigurationService, PromotionRefused } from "./service.ts";
 
 const iso = (date: Date) => date.toISOString();
@@ -38,6 +41,10 @@ const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) =>
 });
 const partnerView = (partner: model.Partner) =>
   timestamps({ ...partner, identifiers: [...partner.identifiers] });
+const numberingView = (numbering: model.InterchangeNumbering) => ({
+  ...numbering,
+  nextReference: nextReference(numbering),
+});
 const endpointView = (endpoint: model.Endpoint) =>
   timestamps({ ...endpoint, settings: { ...endpoint.settings } });
 const flowView = (flow: model.Flow) =>
@@ -64,9 +71,7 @@ const VersionParams = z.strictObject({
   version: z.string().regex(/^[1-9][0-9]{0,8}$/),
 });
 
-/** A mapping version, with its fixtures, can be larger than an ordinary request. */
-const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
-/** The same as a file in YAML, which takes much more memory to read than JSON. */
+/** A mapping file in YAML, which takes much more memory to read than JSON. */
 const MAPPING_FILE_BYTES = 1024 * 1024;
 
 /** A mapping file larger than {@link MAPPING_FILE_BYTES} (HTTP 413). */
@@ -145,6 +150,43 @@ export function registerConfigurationRoutes(
         details: { name: partner.name, ...fields(request.body) },
       });
       return partnerView(partner);
+    },
+  );
+
+  api.get(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: read,
+      schema: { params: EnvironmentIdParams, response: { 200: InterchangeNumbering } },
+    },
+    async (request) =>
+      numberingView(await config.numbering(request.params.environment, request.params.id)),
+  );
+  api.put(
+    "/environments/:environment/partners/:id/numbering",
+    {
+      config: write,
+      schema: {
+        params: EnvironmentIdParams,
+        body: NewInterchangeNumbering,
+        response: { 200: InterchangeNumbering },
+      },
+    },
+    async (request) => {
+      const { partner, numbering } = await config.setNumbering(
+        request.params.environment,
+        request.params.id,
+        request.body,
+      );
+      const { prefix, width, next } = numbering;
+      await audit(log, request, {
+        action: "partner.numbering",
+        environment: partner.environment,
+        targetType: "partner",
+        targetId: partner.id,
+        details: { name: partner.name, prefix, width, next },
+      });
+      return numberingView(numbering);
     },
   );
 
@@ -240,6 +282,7 @@ export function registerConfigurationRoutes(
       "/mappings/:id/versions",
       {
         config: write,
+        // A mapping version, with its fixtures, can be larger than an ordinary request.
         bodyLimit: MAPPING_VERSION_BYTES,
         schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
       },
