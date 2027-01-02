@@ -665,7 +665,12 @@ export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
   error: z
-    .strictObject({ code: z.string(), field: z.string().nullable(), message: z.string() })
+    .strictObject({
+      code: z.string(),
+      field: z.string().nullable(),
+      message: z.string(),
+      limit: z.string().optional(),
+    })
     .nullable(),
   durationMs: z.int().min(0),
 });
