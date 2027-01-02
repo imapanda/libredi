@@ -231,3 +231,39 @@ func TestAFileThatIsNeverFinishedIsToldOf(t *testing.T) {
 		}
 	})
 }
+
+// So is one behind the files that the intake does not take for now: each scan stops before it.
+func TestAFileBehindOthersThatIsNeverFinishedIsToldOf(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, dir, _ := quarantineWatcher(t, func(Received) error { return retry.After(errors.New("429"), time.Minute) })
+		w.Config = Config{Dir: dir}
+		if err := w.Config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 30 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("a%02d.csv", i)), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var told []string
+		w.Changing = func(name string, _ int) {
+			if name != "" {
+				told = append(told, name)
+			}
+		}
+		line := "x"
+		for range 20 {
+			line += "x"
+			if err := os.WriteFile(filepath.Join(dir, "log.csv"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := w.Scan(t.Context()); len(got) != 0 {
+				t.Fatalf("took %v", got)
+			}
+			time.Sleep(5 * time.Minute)
+		}
+		if !slices.Equal(told, []string{"log.csv"}) {
+			t.Errorf("told of %v, want log.csv once", told)
+		}
+	})
+}

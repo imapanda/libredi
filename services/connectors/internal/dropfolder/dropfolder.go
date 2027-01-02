@@ -405,15 +405,15 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			now := observation{info.Size(), info.ModTime()}
 			seen[name] = now
 			if before, ok := w.seen[name]; !ok || before != now {
-				if ok && w.changing.Changed(name, started) && w.Changing != nil {
-					w.Changing(name, w.changing.Told())
+				if ok {
+					w.changed(name, started)
 				}
 				continue // new or still changing: look again next scan
 			}
 		}
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
-			w.observe(seen, entries[i+1:])
+			w.observe(seen, entries[i+1:], started)
 			cutShort = true
 			break
 		}
@@ -436,7 +436,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// stops here.
 			errs = append(errs, err)
 			w.stopped[name] = true
-			w.observe(seen, entries[i+1:])
+			w.observe(seen, entries[i+1:], started)
 			cutShort = true
 			break
 		}
@@ -465,7 +465,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 
 // observe records the size and time of the files a scan stopped before, so that they need not
 // wait one more scan to be seen stable.
-func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
+func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry, at time.Time) {
 	if w.Config.Pickup == PickupMarker {
 		return
 	}
@@ -474,8 +474,19 @@ func (w *Watcher) observe(seen map[string]observation, rest []fs.DirEntry) {
 			continue
 		}
 		if info, err := e.Info(); err == nil {
-			seen[e.Name()] = observation{info.Size(), info.ModTime()}
+			now := observation{info.Size(), info.ModTime()}
+			seen[e.Name()] = now
+			if before, ok := w.seen[e.Name()]; ok && before != now {
+				w.changed(e.Name(), at)
+			}
 		}
+	}
+}
+
+// changed counts a file that is not as the scan before found it, and tells of one that never stays.
+func (w *Watcher) changed(name string, at time.Time) {
+	if w.changing.Changed(name, at) && w.Changing != nil {
+		w.Changing(name, w.changing.Told())
 	}
 }
 

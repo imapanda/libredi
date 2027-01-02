@@ -105,8 +105,8 @@ type Poller struct {
 }
 
 // listingLasts is how long the files of a listing that one poll did not get to are taken without
-// another: a folder of 100,000 files would else be listed 200 times (#852). Each file is looked at once
-// more before and after its download.
+// another: a folder of 100,000 files would else be listed 200 times (#852). A file that changed since is
+// refused once downloaded, as it is not what was listed (checkUnchanged).
 const listingLasts = time.Minute
 
 func cmpBool(a, b bool) int {
@@ -161,6 +161,11 @@ func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (received
 		h.Rest(wait)
 		return err
 	})
+	if errors.Is(err, lease.ErrHeld) { // the replica that polls takes the files this one had left
+		p.mu.Lock()
+		p.rest = nil
+		p.mu.Unlock()
+	}
 	return received, wait, err
 }
 
