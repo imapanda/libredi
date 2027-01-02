@@ -205,7 +205,7 @@ describe("leases and shutdown", () => {
       types,
       QUEUE,
       () => new Promise(() => {}), // stuck in a query: it does not hear that it must stop
-      { visibilitySeconds: 1, timeoutMs: 1500, heartbeat: taken },
+      { visibilitySeconds: 1, timeoutMs: 1500, graceMs: 50, heartbeat: taken },
     );
     await expect(outcome).rejects.toMatchObject({ name: "JobTimeoutError" });
     await db.query("ROLLBACK");
