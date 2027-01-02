@@ -145,10 +145,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **Test interchanges in production** (#848): one that a partner marks as a test (UNB 0035) is no
   more processed there as a real order, and a CONTRL it marks so is no more applied to what
   production sent (#919). If a partner leaves the indicator on, set `acceptTests` in the settings
-  of its flows, both ways, before you upgrade: the last element of the UNB of its files is then `1`
-  (*Messages* in the console shows them) ([flow](../contracts/flow/README.md#in-the-database)).
+  of its flows, both ways, before you upgrade: the eleventh element of the UNB of its files is then
+  `1` to `5`, or `T` (*Messages* in the console shows them)
+  ([flow](../contracts/flow/README.md#in-the-database)).
 - **Interchanges sent twice** (#847) are now recognised too when the identifier of the partner has
-  no qualifier, or when their reference is longer than 14 characters. Those received before the
+  no qualifier. Those received before the
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
   references again had its new orders processed until now: they become duplicates. Ask it for
   references of its own for each interchange, and for those orders again under new ones.
@@ -168,6 +169,23 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Files of partners** (#693, #769): a file that was accepted may be refused, with a CONTRL when
+  it asks for one. Run the new version's [`libredi inspect`](../packages/cli/README.md) on a recent
+  file of each partner before you upgrade. It is refused when:
+  - a name of its envelope is too long (`VALUE_TOO_LONG`): a control reference of more than 14
+    characters, an identifier of UNB or UNG of more than 35 or its qualifier of more than 4, a
+    message type in UNH of more than 6, its version, release or agency of more than 3;
+  - a segment of the envelope has a value that it has no place for (`UNEXPECTED_ELEMENT`,
+    `UNEXPECTED_COMPONENT`, `REPETITION_NOT_ALLOWED`);
+  - the fourth component of the first element of UNB names another encoding than the character set
+    has, such as code page 850 (`UNSUPPORTED_CHARSET`);
+  - it has messages both in groups and outside them (`GROUPS_AND_MESSAGES_MIXED`);
+  - it has no interchange, or no UNB after its UNA string (`NO_INTERCHANGE`,
+    `MISSING_ENVELOPE_SEGMENT`);
+  - it starts with a UTF-8 byte order mark and says that it is in ISO 8859 (`WRONG_ENCODING`).
+
+  A warning is new too, and worth a look: `SUSPECT_ENCODING` names the partners whose accents reach
+  the ERP garbled.
 - **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
   and a partner with `active: false` still let files in. From this version on, the api takes none
   ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
