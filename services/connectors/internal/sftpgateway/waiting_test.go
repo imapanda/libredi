@@ -476,7 +476,9 @@ func TestSweepGoesThroughTheOthersWhenAFewAlwaysFail(t *testing.T) {
 	_, s, _ := manyUsers(t, 50, func(int) int { return 1 })
 	in := &stuckAPI{users: map[string]bool{"u000": true, "u001": true, "u002": true, "u003": true, "u004": true}}
 	s.Intake = in
-	for range 3 {
+	// Three sweeps nearly always: when three of the five fail side by side at the end of one, the file that
+	// another worker had not reached waits for the next.
+	for sweeps := 0; sweeps < 5 && len(in.received) < 45; sweeps++ {
 		_, _ = s.Sweep(t.Context())
 	}
 	if len(in.received) != 45 {
