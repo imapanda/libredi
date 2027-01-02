@@ -186,6 +186,11 @@ button {
   border-color: var(--color-accent);
 }
 
+/* As high as an input, so that their labels are on one line side by side. */
+select {
+  min-height: 2.125rem;
+}
+
 /* A label before its control, on one line. */
 p > label + input,
 p > label + select {
@@ -322,7 +327,11 @@ h2:focus-visible {
 .field {
   display: grid;
   gap: var(--space-1);
-  /* A long choice, such as the name of a token, does not go over its neighbour. */
+}
+
+/* A long choice, such as the name of a token, is cut, and does not go over its neighbour. */
+.field {
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 
