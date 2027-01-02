@@ -171,19 +171,27 @@ export class TokenService {
     }
     if ((await this.#repository.findById(parsed.id)) !== undefined) return "known";
     const now = this.#now();
-    await this.#repository.insert({
-      id: parsed.id,
-      name: BOOTSTRAP_TOKEN_NAME,
-      role: "admin",
-      // It creates everything else, production included.
-      environments: [...TOKEN_ENVIRONMENTS],
-      secretHash: hashSecret(parsed.secret),
-      createdAt: now,
-      expiresAt: new Date(now.getTime() + BOOTSTRAP_TOKEN_HOURS * 60 * 60 * 1000),
-      revokedAt: null,
-      assistant: false,
-      bootstrap: true,
-    });
+    try {
+      await this.#repository.insert({
+        id: parsed.id,
+        name: BOOTSTRAP_TOKEN_NAME,
+        role: "admin",
+        // It creates everything else, production included.
+        environments: [...TOKEN_ENVIRONMENTS],
+        secretHash: hashSecret(parsed.secret),
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + BOOTSTRAP_TOKEN_HOURS * 60 * 60 * 1000),
+        revokedAt: null,
+        assistant: false,
+        bootstrap: true,
+      });
+    } catch (error) {
+      // Another replica that starts at the same moment registered it in between: known, as if it
+      // had started first. Anything else is the error of the insert.
+      const known = await this.#repository.findById(parsed.id).catch(() => undefined);
+      if (known !== undefined) return "known";
+      throw error;
+    }
     return "registered";
   }
 
