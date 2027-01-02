@@ -280,6 +280,22 @@ export const PartnerUpdate = z.strictObject({
   identifiers: Identifiers.optional(),
 });
 
+const NumberingPrefix = z.string().regex(/^[A-Z0-9]{0,8}$/);
+const NumberingWidth = z.int().min(0).max(14);
+const InterchangeNumber = z.int().min(1).max(99_999_999_999_999);
+export const InterchangeNumbering = z.strictObject({
+  prefix: NumberingPrefix,
+  width: NumberingWidth,
+  next: z.int().min(1),
+  nextReference: z.string().nullable(),
+  state: z.enum(["unset", "set", "used"]),
+});
+export const NewInterchangeNumbering = z.strictObject({
+  prefix: NumberingPrefix,
+  width: NumberingWidth,
+  next: InterchangeNumber.optional(),
+});
+
 export const EndpointKind = z.enum([
   "sftp-folder",
   "sftp-remote",
@@ -628,6 +644,7 @@ export const AuditAction = z.enum([
   "token.rotate",
   "partner.create",
   "partner.update",
+  "partner.numbering",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
@@ -725,6 +742,8 @@ export const COMPONENTS = {
   PartnerList,
   NewPartner,
   PartnerUpdate,
+  InterchangeNumbering,
+  NewInterchangeNumbering,
   EndpointKind,
   Endpoint,
   EndpointList,
