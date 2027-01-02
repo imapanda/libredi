@@ -126,6 +126,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | Code | What happened | What to do |
 | --- | --- | --- |
 | `SENDER_NOT_PARTNER`, `SENDER_AMBIGUOUS` | The sender in the file (UNB) is not an identifier of the partner it came from, or could be two partners' | *Partners*: add the identifier, with its qualifier, or give each partner its own ([details](validation-errors.md#sender_not_partner)) |
+| `TEST_IN_PRODUCTION` | The partner marked the interchange as a test (UNB 0035) and sent it to production: the file is not processed | Ask the partner whether it is a test. If the indicator is a mistake, ask for the file again without it ([details](validation-errors.md#test_in_production)) |
 | `TOO_MANY_SENDERS` | The interchanges of one file name more than 50 senders: it gathers the files of several companies, and gets no CONTRL | Ask for one file per company, each through its own endpoint ([details](validation-errors.md#too_many_senders)) |
 | `FLOW_NOT_CONFIGURED` | The flow cannot run as it is stored; the sentence says what it lacks | [A failed message](operations.md#a-failed-message-and-replay). `The message has no flow` cannot be replayed yet ([#680](https://github.com/imapanda/libredi/issues/680)) |
 | `MESSAGE_NOT_READ` | The partner's [rules](partner-overrides.md) in the flow make the file valid, and hide an error on something the mapping cannot see | Allow it in the rules (`maxOccurs`) rather than hide the error, or ask the partner to leave it out ([details](validation-errors.md#message_not_read)) |
@@ -191,6 +192,7 @@ The partner says it sent it, and *Messages* does not show it.
 | `mail refused`, code `SENDER_NOT_ALLOWED` | The sender is not in `allowedSenders`. The mail is with the processed ones | Add it, restart the connectors, mark the mail as unread (or move it back) |
 | `mail refused`, code `SENDER_NOT_AUTHENTICATED` | Your mail server did not say that the mail passed DMARC (or DKIM), or `authServId` is not its name. The mail is in `errorMailbox`, or marked as read when the endpoint names none | Compare the mail's first `Authentication-Results` header with `authServId` ([email](connectors.md#files-in)) |
 | Code `MAIL_NESTED_TOO_DEEP` | The parts of a mail are nested deeper than the connectors read. It went to `errorMailbox` unread, or is marked as read | Ask for the file in a plain mail, as an attachment |
+| Code `MAIL_HEADERS_TOO_LONG`, `MAIL_TOO_MANY_PARTS`, `MAIL_MALFORMED`, `MAIL_CHANGED` | The mail has more headers or parts than the connectors read, is not written as a mail is, or its server gave it in two versions. It went to `errorMailbox`, or is marked as read | Ask for the file in a plain mail, as an attachment. For `MAIL_CHANGED`, ask whoever runs the mail server |
 | `poll failed`, code `FILE_REFUSED` | The api refused a file of the mail for good. The mail is in `errorMailbox`, or marked as read | As `REFUSED` |
 | A `duplicate` in *Messages* | The same file was received before | Nothing, or [replay the first one](operations.md#a-failed-message-and-replay) |
 
