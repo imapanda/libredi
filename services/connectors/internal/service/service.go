@@ -66,10 +66,13 @@ type Service struct {
 	// (#275): in the database, for every replica; in memory without one.
 	failures quarantine.Store
 	archive  archive.Archive
-	closers  []func()
-	now      func() time.Time
-	metrics  *serviceMetrics
-	hook     http.Handler // SFTPGo's upload action, when configured
+	// otherSenders are, for a mailbox endpoint by senderKey, the allowed senders of the other endpoints
+	// on its mailbox.
+	otherSenders map[string][]string
+	closers      []func()
+	now          func() time.Time
+	metrics      *serviceMetrics
+	hook         http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -301,6 +304,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	var errs []error
+	s.otherSenders = cfg.otherSenders()
 	for _, e := range cfg.Endpoints {
 		// In shadow mode, before anything of the endpoint is read, its secrets first.
 		if s.shadow != "" && s.addShadowEndpoint(e, cfg.EndpointEnvironment(e)) {
@@ -570,7 +574,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
-		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
+		p.Archive, p.MaxFile, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), e.MaxFile(), leaser, owner
+		p.Others = s.otherSenders[senderKey(env, e.Name)]
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}

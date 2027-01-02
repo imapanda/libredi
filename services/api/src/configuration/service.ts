@@ -20,12 +20,20 @@ import {
   type Flow,
   type FlowMapping,
   flowKey,
+  type InterchangeNumbering,
   type Mapping,
   type MappingVersion,
   type Partner,
   type PartnerIdentifier,
 } from "./model.ts";
-import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
+import {
+  type ConfigurationRepository,
+  InMemoryConfigurationRepository,
+  type NewNumbering,
+  NumberingGoesBack,
+  NumberingTooLong,
+  NumberingUnchosen,
+} from "./repository.ts";
 
 /** A configuration request the service refuses, with the HTTP status that says why. */
 export class ConfigurationError extends Error {
@@ -132,6 +140,28 @@ function checkFileNames(
     acknowledgements["fileNames"],
     ["per-message"],
     "the CONTRLs are named by their reference",
+  );
+}
+
+/**
+ * Refuses lenient validation (#704): nothing ever read it, and a flow that says it is lenient fails
+ * the files a person expects it to take. What a partner may bend is said rule by rule.
+ */
+function checkValidation(validation: Flow["validation"] | undefined): void {
+  if (validation !== "lenient") return;
+  throw new ConfigurationError(
+    400,
+    "A flow is validated strictly: lenient was never applied, and is no longer taken. Send strict, or leave validation out. Say what the partner may bend, rule by rule, in settings.overrides (contracts/overrides).",
+  );
+}
+
+/** Refuses an `acceptTests` that is not a boolean: the worker would read it as false (#848). */
+function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefined): void {
+  const value = settings?.["acceptTests"];
+  if (value === undefined || typeof value === "boolean") return;
+  throw new ConfigurationError(
+    400,
+    "settings.acceptTests is true or false: whether production takes the interchanges marked as a test (UNB 0035) as real ones.",
   );
 }
 
@@ -431,6 +461,52 @@ export class ConfigurationService {
     });
   }
 
+  /** How the interchanges to a partner are numbered: the worker's, CONTRLs included. */
+  async numbering(environment: string, id: string): Promise<InterchangeNumbering> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    return this.#repository.getNumbering(partner.id);
+  }
+
+  async setNumbering(
+    environment: string,
+    id: string,
+    input: NewNumbering,
+  ): Promise<{ partner: Partner; numbering: InterchangeNumbering }> {
+    const partner = await this.#repository.getPartner(this.environment(environment).key, id);
+    if (partner === undefined) throw notFound("partner");
+    if (input.prefix.length + input.width > 14) {
+      throw new ConfigurationError(
+        400,
+        "A reference is at most 14 characters, its prefix included.",
+      );
+    }
+    try {
+      return { partner, numbering: await this.#repository.setNumbering(partner.id, input) };
+    } catch (error) {
+      if (error instanceof NumberingUnchosen) {
+        throw new ConfigurationError(
+          400,
+          "Give the next number: nobody set the numbers of this partner yet. 1 is right when no other EDI provider sent it interchanges.",
+        );
+      }
+      const next = async () => (await this.#repository.getNumbering(partner.id)).next;
+      if (error instanceof NumberingGoesBack) {
+        throw new ConfigurationError(
+          409,
+          `The next interchange to this partner is number ${await next()}: numbers were given before it, and only go forward.`,
+        );
+      }
+      if (error instanceof NumberingTooLong) {
+        throw new ConfigurationError(
+          400,
+          `The number ${input.next ?? (await next())} does not fit: give it more digits, or a shorter prefix (14 characters in all).`,
+        );
+      }
+      throw error;
+    }
+  }
+
   /** A name is unique in an environment: promotion finds production's partner by it. */
   async #checkPartnerName(environment: string, name: string, id: string | undefined) {
     const same = (await this.#repository.listPartners(environment)).find(
@@ -637,6 +713,8 @@ export class ConfigurationService {
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
+    checkValidation(input.validation);
     checkFileNames(input.direction, input.settings);
     checkOverrides(input);
     return this.#repository.transaction(async () => {
@@ -670,9 +748,12 @@ export class ConfigurationService {
   async updateFlow(environment: string, id: string, input: FlowUpdateInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
+      // A client that reads a flow and sends it back whole gives what an earlier version stored.
+      if (input.validation !== flow.validation) checkValidation(input.validation);
       checkFileNames(flow.direction, input.settings);
       if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
@@ -961,6 +1042,8 @@ export class ConfigurationService {
         sourceEndpointId: gate.sourceEndpointId,
         destinationEndpointId: gate.destinationEndpointId,
         settings: withoutTestIndicator(flow.settings),
+        // A flow stored as lenient by an earlier version was strict all along (#704).
+        validation: "strict",
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
