@@ -444,7 +444,7 @@ describe("limitRequests, and clients that leave or are slow", () => {
   });
 
   it("no longer counts a client that left, though its request is answered afterwards", async () => {
-    const { given, port, metric, handlers } = await setup({ ...one, slowClients: 2 });
+    const { given, port, metric, handlers } = await setup({ slowClients: 2 });
     let answered = 0;
     handlers.handle = ({ request: incoming, response }) => {
       yieldPlace(incoming);
@@ -458,7 +458,7 @@ describe("limitRequests, and clients that leave or are slow", () => {
     };
     for (let client = 1; client <= 6; client++) {
       const sender = await raw(port);
-      sender.socket.write("POST /files HTTP/1.1\r\nhost: x\r\ncontent-length: 1000\r\n\r\nx");
+      sender.socket.write("POST /orders HTTP/1.1\r\nhost: x\r\ncontent-length: 1000\r\n\r\nx");
       await given(client);
       sender.socket.destroy();
       await until(() => answered === client);
