@@ -36,6 +36,26 @@ const ordrspMapping = yaml("csv-to-ordrsp/ordrsp.mapping.yaml");
 const confirmationFormat = yaml("csv-to-ordrsp/order-confirmation.csv.yaml");
 const ordrspEnvelope = yaml("csv-to-ordrsp/flow.yaml")["envelope"] as Record<string, unknown>;
 
+/**
+ * A version of the orders' mapping that someone promotes during a run: the same, but that it says
+ * the orders are in dollars. What it mapped can then be told from what the first one did.
+ */
+export const secondOrdersVersion: VersionRow = {
+  id: "4",
+  mappingId: "1",
+  name: String(ordersMapping["name"]),
+  version: 2,
+  status: "promoted",
+  document: {
+    ...ordersMapping,
+    fields: { ...(ordersMapping["fields"] as object), currency: { expression: '"USD"' } },
+  },
+};
+
+/** The version that mapped an order, by what its CSV says. */
+export const versionOfCsv = (bytes: Uint8Array): string =>
+  textOf(bytes).includes(";USD;") ? secondOrdersVersion.id : "1";
+
 /** The mapping versions, as the api stores them once promoted. */
 export const mappingVersions: readonly VersionRow[] = [
   ordersMapping,
@@ -182,11 +202,23 @@ export const ordersOfCsv = (bytes: Uint8Array): string[] =>
     .filter((columns) => columns[0] === "H")
     .map((columns) => columns[3] as string);
 
+/** A CONTRL followed by an interchange of orders, in one file. */
+export const mixed = (contrl: Uint8Array, sender: string, reference: string): Uint8Array =>
+  encoder.encode(
+    textOf(contrl) +
+      textOf(ordersFile({ sender, reference, numbers: [reference], acknowledge: false })),
+  );
+
 /** The CONTRL a partner sends back for an interchange it received. */
-export function partnerContrl(interchange: Uint8Array, reference: string): Uint8Array {
+export function partnerContrl(
+  interchange: Uint8Array,
+  reference: string,
+  rejected = false,
+): Uint8Array {
   const { interchanges } = acknowledge(interchange, {
     reference,
     always: true,
+    rejected,
     validate: { registries: [...registries] },
     now: new Date(),
   });
