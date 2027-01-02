@@ -252,9 +252,10 @@ and `message`), the `documentType` and the `schemaVersion` of a canonical docume
 
 ```text
 Not read of an order of one line, with a contract reference:
-  BGM.e1.c1: "220"
-  BGM.e3: "9"
   DTM[].e1.c3: "102" (DTM[0].e1.c3, and 1 more)
+  SG2[].NAD.e2.c3: "9" (SG2[0].NAD.e2.c3, and 1 more)
+  SG7[].CUX.e1.c3: "9" (SG7[0].CUX.e1.c3)
+  UNS.e1: "S"
 ```
 
 | Status | Meaning |
