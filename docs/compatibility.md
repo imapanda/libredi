@@ -123,7 +123,8 @@ compare the contracts above with the new ones: a change that would break you fai
 compatible, or until a maintainer accepts it in a reviewed file with its reason and its upgrade
 note. What they do not see is the reviewers' to catch: a field that keeps its name and changes its
 meaning, and the JSON of the commands other than `inspect` and `compare`. The database and the
-archive that the last release wrote are read by the new api, message by message, and the
+archive that the last release wrote are read by the new api, message by message, and the new worker
+runs the flows they hold, which must give the same files. The
 [upgrade drill](upgrades.md#the-upgrade-drill) upgrades a real installation of it. If an upgrade
 breaks something this page promises, it is a bug: [tell us](../SUPPORT.md).
 

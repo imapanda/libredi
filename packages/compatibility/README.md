@@ -18,7 +18,7 @@ in [the compatibility policy](../../docs/compatibility.md).
 | The MCP tools, local and remote | Tools that go; their inputs, as those of a request |
 | The `libredi` program | Commands, options and exit statuses that go; what `inspect --json` and `compare --json` write |
 | The configuration of the connectors | The files of the release load, every key it knew is still one, and no mailbox is left off (in Go: [`release_test.go`](../../services/connectors/internal/service/release_test.go)) |
-| What a release stored | The rows of its database and the files of its archive, read by the api of today after the migrations ([below](#what-a-release-stored)) |
+| What a release stored | The rows of its database and the files of its archive, after the migrations: the api of today reads them all, and the worker runs the flows they hold, with the same result ([below](#what-a-release-stored)) |
 | Metrics, alerts, settings of `.env` and Compose, scripts, error codes | Names that go: a metric or one of its labels, an alert, a setting or its default, a service, a volume, a profile or an image of Compose, an option of a script, a code |
 
 Two comparisons run:
@@ -38,11 +38,16 @@ no longer finds does.
 of its database and the files of its archive, after an order, a despatch and its CONTRL, a flow
 promoted to production, a duplicate, a file refused, a replay, a stored secret and a revoked token.
 Everything in them is fictitious.
-[`stored-data.test.ts`](../../services/api/src/storage/stored-data.test.ts) loads them on the schema
-of that release, applies the migrations it did not have, and reads everything through the api of
-today: each message with its history, its documents and its files, the configuration, the tokens,
-the audit log. Every answer must follow the contract. It runs with the other tests on PostgreSQL
-(`scripts/test-database.sh`).
+Two tests load them on the schema of that release and apply the migrations it did not have:
+
+- [`stored-data.test.ts`](../../services/api/src/storage/stored-data.test.ts) reads everything
+  through the api of today: each message with its history, its documents and its files, the
+  configuration, the tokens, the audit log. Every answer must follow the contract;
+- [`stored-flows.test.ts`](../../services/worker/src/runtime/stored-flows.test.ts) sends the same
+  files again: the worker of today runs the flows and the mapping versions as they were stored, and
+  must give the same files, byte for byte but for the references.
+
+They run with the other tests on PostgreSQL (`scripts/test-database.sh`).
 
 The [upgrade drill](../../docs/upgrades.md#the-upgrade-drill) upgrades a whole installation, and
 takes twenty minutes: this is its quick part, for every pull request that touches the api or the

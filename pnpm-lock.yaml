@@ -396,6 +396,9 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@libredi/db':
+        specifier: workspace:*
+        version: link:../db
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../edifact

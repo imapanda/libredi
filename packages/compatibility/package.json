@@ -15,6 +15,7 @@
     "@libredi/api-client": "workspace:*",
     "@libredi/cli": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/mapping": "workspace:*",
