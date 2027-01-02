@@ -195,13 +195,8 @@ describe("the rules between the fields of an invoice", () => {
   const withTotals = (document: Json, totals: Json): Json => ({ ...document, totals });
 
   // One test for each thousand: together, they take longer than a test may on a busy machine.
-  it.each([
-    ["any", 1],
-    ["any", 2],
-    ["ordinary", 1],
-    ["ordinary", 2],
-  ] as const)(
-    "takes a thousand random invoices of %s values, in every currency they are drawn in (gate, %i)",
+  it.each(["any", "any", "ordinary", "ordinary"] as const)(
+    "takes a thousand random invoices of %s values, in every currency they are drawn in (gate, %#)",
     (values) => {
       fc.assert(
         fc.property(canonicalDocuments("invoice", { values }), (document) => {
