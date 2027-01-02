@@ -35,6 +35,35 @@ export interface Partner {
   readonly updatedAt: Date;
 }
 
+/** How the references (UNB 0020) of the interchanges to a partner are written, and the next one. */
+export interface InterchangeNumbering {
+  /** Before the number: capital letters and digits. */
+  readonly prefix: string;
+  /** The digits of the number, padded with zeros; 0 for a number as it is. */
+  readonly width: number;
+  readonly next: number;
+  /**
+   * `unset`: nobody set it and no interchange left, the first will be 1. `set`: an administrator set
+   * it, and no number was given since. `used`: numbers were given, and only go forward.
+   */
+  readonly state: "unset" | "set" | "used";
+}
+
+/** The longest reference of an interchange: an..14 (ISO 9735). */
+const REFERENCE_LENGTH = 14;
+
+/** The reference of the next interchange; null when it does not fit, and none can leave. */
+export function nextReference({
+  prefix,
+  width,
+  next,
+}: Pick<InterchangeNumbering, "prefix" | "width" | "next">): string | null {
+  const digits = String(next);
+  if (width > 0 && digits.length > width) return null;
+  const reference = prefix + digits.padStart(width, "0");
+  return reference.length > REFERENCE_LENGTH ? null : reference;
+}
+
 export type EndpointKind =
   | "sftp-folder"
   | "sftp-remote"
@@ -64,14 +93,23 @@ export interface Mapping {
 
 export type MappingStatus = "draft" | "promoted" | "retired";
 
-export interface MappingVersion {
+/** A mapping and the number of its newest version, null before the first. */
+export interface ListedMapping extends Mapping {
+  readonly latestVersion: number | null;
+}
+
+/** What is known of a version without reading its document, which can take 5 MiB (#581). */
+export interface MappingVersionInfo {
   readonly mappingId: string;
   readonly version: number;
   readonly status: MappingStatus;
   readonly sha256: string;
-  readonly document: Readonly<Record<string, unknown>>;
   readonly createdAt: Date;
   readonly promotedAt: Date | null;
+}
+
+export interface MappingVersion extends MappingVersionInfo {
+  readonly document: Readonly<Record<string, unknown>>;
 }
 
 export interface FlowMapping {
@@ -100,6 +138,14 @@ export interface Flow {
   readonly updatedAt: Date;
 }
 
+/** What decides which flow handles a message: where it came from. */
+export interface RoutedMessage {
+  readonly environment: string;
+  readonly direction: "inbound" | "outbound";
+  readonly partnerId: string | null;
+  readonly endpointId: string | null;
+}
+
 /** What makes a flow unique in its environment: one flow decides for a given message. */
 export function flowKey(
   flow: Pick<
@@ -115,3 +161,18 @@ export function flowKey(
     flow.associationCode,
   ]);
 }
+
+/** The name of the endpoint an inbound flow sends its CONTRLs to (#452), when its settings say it. */
+export const contrlEndpointOf = ({
+  direction,
+  acknowledgement,
+  settings,
+}: Flow): string | undefined => {
+  if (direction !== "inbound" || acknowledgement !== "contrl") return undefined;
+  const acknowledgements = settings["acknowledgements"];
+  const named =
+    typeof acknowledgements === "object" && acknowledgements !== null
+      ? (acknowledgements as Record<string, unknown>)["endpoint"]
+      : undefined;
+  return typeof named === "string" && named !== "" ? named : undefined;
+};

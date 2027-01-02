@@ -5,6 +5,7 @@ import type {
   RegistryView,
   SentInterchange,
 } from "@libredi/edifact";
+import type { EInvoiceFormat } from "@libredi/einvoice";
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
@@ -272,7 +273,7 @@ export interface Translator {
   runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
 }
 
-export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
+export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat | EInvoiceFormat;
 
 /** What the worker needs of an inbound flow (contracts/flow, #255). */
 export interface InboundFlow {
@@ -294,7 +295,7 @@ export interface InboundFlow {
   /** Applied one after the other, each with its version for the record of the transition. */
   readonly mappings: readonly FlowMapping[];
   readonly format: ErpFormat;
-  /** The file name for JSON and XML formats, which name none. */
+  /** The file name for JSON and XML formats, which name none; an e-invoice format names its own. */
   readonly outputName: string;
   /**
    * How the ERP files of a message are named. `per-message` (the default, ADR 12): the name of
@@ -314,6 +315,11 @@ export interface InboundFlow {
     /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
     readonly fileNames?: "per-message";
   };
+  /**
+   * Whether production takes the interchanges marked as a test (UNB 0035) as real ones (#848): for a
+   * partner that leaves the indicator on. By default their files fail there. Test takes them all.
+   */
+  readonly acceptTests?: boolean;
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }
