@@ -658,6 +658,19 @@ The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
 `acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
 the `flows` folder of the configuration.
 
+### Room for the workers in PostgreSQL (#776)
+
+A worker replica now stops at its start, with `PostgreSQL has no room for this replica`, when its
+connections (12 by default) would leave fewer than 30 to the other services; it only warned before.
+An installation that runs more workers than that, and worked because the api had not needed all its
+connections yet, sees the last replicas start again in a loop. Before the upgrade, count them with
+the table of [Scaling](scaling.md#the-connections-of-postgresql): with the default
+`LIBREDI_POSTGRES_MAX_CONNECTIONS` (200) up to 13 workers fit, and with 100, 5. Raise it in `.env`,
+or run fewer.
+
+The connectors poll 32 partners' servers and mailboxes at once at most, per replica; before, all
+those due were polled together. `polling.concurrency` in `connectors.json` changes it.
+
 ### Numbers read from EDIFACT (#534)
 
 From this version, a value of a data element of type `n` comes to a mapping in the form of a

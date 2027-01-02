@@ -666,7 +666,7 @@ describe("the pipeline of the worker", () => {
       const id = await receiveBytes(
         // A buyer the format does not know by name, in a credit note that is right otherwise:
         // amounts that do not add up never come this far (#815).
-        await twoInvoices((note) => note.replace("NAD+BY+9520000000011", "NAD+BY+9520000000042")),
+        await twoInvoices((note) => note.replace("NAD+BY+9520000000011", "NAD+BY+9520000000080")),
       );
       await work();
       expect(await deliveries()).toEqual([]);

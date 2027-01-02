@@ -1,14 +1,22 @@
 import type { Invoice, Party, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
+import { unitCode } from "./codes.ts";
+import { printable } from "./xml.ts";
 
 export type { Invoice };
 
 export type EInvoiceErrorCode =
   | "NOT_AN_INVOICE"
+  | "INVOICE_TOO_LARGE"
+  | "FORBIDDEN_CHARACTER"
   | "AMOUNT_PRECISION"
   | "TOTALS_MISMATCH"
+  | "LINE_AMOUNT_MISMATCH"
   | "MISSING_NAME"
   | "MISSING_COUNTRY"
   | "MISSING_TAX"
+  | "INVALID_COUNTRY"
+  | "INVALID_CURRENCY"
+  | "INVALID_UNIT"
   | "MISSING_TAX_RATE"
   | "TAX_RATE_NOT_ALLOWED"
   | "MISSING_EXEMPTION_REASON"
@@ -20,6 +28,7 @@ export type EInvoiceErrorCode =
   | "INVALID_VAT_ID"
   | "VAT_ID_NOT_ALLOWED"
   | "TAX_CATEGORIES_MIXED"
+  | "ACCOUNTING_CURRENCY"
   | "CUSTOMER_AMBIGUOUS"
   | "CORRECTED_INVOICES_NOT_WRITABLE"
   // What completing the invoice found (complete.ts).
@@ -152,6 +161,21 @@ export function readCents(value: string): bigint | string {
   return match[1] === "-" ? -whole : whole;
 }
 
+/** An exact number: `units` divided by ten to the power `scale`. 2.50 is 250 and 2. */
+export interface Exact {
+  readonly units: bigint;
+  readonly scale: number;
+}
+
+/** A canonical decimal as an exact number, or undefined when it is not one. */
+export function readExact(value: string): Exact | undefined {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
+  if (match === null) return undefined;
+  const [, sign, whole = "", fraction = ""] = match;
+  const units = BigInt(whole + fraction);
+  return { units: sign === "-" ? -units : units, scale: fraction.length };
+}
+
 /** An amount in cents, of an invoice that was checked. */
 export function cents(value: string, path: string): bigint {
   const read = readCents(value);
@@ -209,21 +233,22 @@ export function rate(tax: Tax): string | undefined {
   return "0";
 }
 
-/**
- * Units: EN 16931 takes UN/ECE Recommendation 20 and 21 codes. EDIFACT messages often carry codes
- * of their own list (6411) that are not in Recommendation 20; the common ones are translated.
- */
-const UNITS: Record<string, string> = {
-  PCE: "H87",
-  PCS: "H87",
-  NAR: "H87",
-  PK: "XPK",
-  CT: "XCT",
-  BX: "XBX",
-  PL: "XPX",
-};
+/** The unit of an invoice that was checked: one piece when the message gives none. */
 export const unit = (code: string | undefined): string =>
-  code === undefined ? "C62" : (UNITS[code] ?? code);
+  code === undefined ? "C62" : (unitCode(code) ?? code);
+
+/**
+ * Whether a text says nothing: absent, or made of spaces once written, which the official rules
+ * refuse too.
+ */
+export const isBlank = (text: string | undefined): boolean =>
+  text === undefined || printable(text).trim() === "";
+
+/** The name of an item: its description, or else one of its numbers. */
+export const itemName = ({ product }: Invoice["lines"][0]): string | undefined =>
+  [product.description, product.supplierItemId, product.buyerItemId, product.gtin].find(
+    (name) => !isBlank(name),
+  );
 
 /** Identifier schemes (ISO 6523 ICD) of the party identifiers EN 16931 knows. */
 export const ICD: Record<string, string> = { gln: "0088", siren: "0002", siret: "0009" };
@@ -328,5 +353,6 @@ export interface Totals {
   readonly tax: bigint;
   readonly gross: bigint;
   readonly prepaid: bigint;
+  readonly rounding: bigint;
   readonly payable: bigint;
 }

@@ -4435,9 +4435,9 @@ return errors === 0;
 validate62.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 
-const schema130 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/invoice.schema.json","title":"Invoice","description":"An invoice or a credit note, with its lines, taxes and totals (canonical document, version 1). Amounts of a credit note are positive: `invoiceKind` says which way they go.","type":"object","properties":{"documentType":{"description":"What the document is.","const":"invoice"},"schemaVersion":{"description":"The version of this schema.","const":1},"invoiceKind":{"description":"Whether the buyer owes the amounts (invoice) or the supplier gives them back (creditNote).","enum":["invoice","creditNote"]},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"deliveryDate":{"$ref":"common.schema.json#/$defs/date"},"currency":{"$ref":"common.schema.json#/$defs/currency"},"operationCategory":{"description":"What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.","enum":["goods","services","mixed"]},"vatOnDebits":{"description":"Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.","type":"boolean"},"parties":{"description":"`supplier` invoices `buyer`. `invoicee` receives the invoice and `shipTo` the goods, when they are not the buyer.","type":"object","properties":{"supplier":{"$ref":"common.schema.json#/$defs/party"},"buyer":{"$ref":"common.schema.json#/$defs/party"},"invoicee":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the orders and despatch advices that are invoiced, and the invoice a credit note corrects.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"}},"payment":{"description":"How the invoice is paid: by `dueDate`, under the `terms` in words, to the account `iban`.","type":"object","properties":{"dueDate":{"$ref":"common.schema.json#/$defs/date"},"terms":{"$ref":"common.schema.json#/$defs/text"},"iban":{"description":"The account of the supplier, without spaces (ISO 13616). Its check digits are not verified.","type":"string","pattern":"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"}},"minProperties":1,"additionalProperties":false},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"description":"What is invoiced.","type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}},"adjustments":{"description":"Discounts and charges on the whole invoice, each with its tax, which `lines` do not count.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"taxSubtotals":{"description":"The tax of the invoice, one entry per tax category and rate: each category and rate of the lines and of the adjustments has its own.","type":"array","minItems":1,"items":{"title":"TaxSubtotal","description":"`taxableAmount` adds the lines and the adjustments of the category and rate, without tax, and `taxAmount` is their tax. `exemptionReason` says why there is none.","type":"object","properties":{"category":{"$ref":"common.schema.json#/$defs/taxCategory"},"rate":{"$ref":"common.schema.json#/$defs/unsignedDecimal"},"taxableAmount":{"$ref":"common.schema.json#/$defs/decimal"},"taxAmount":{"$ref":"common.schema.json#/$defs/decimal"},"exemptionReason":{"$ref":"common.schema.json#/$defs/text"}},"required":["category","taxableAmount","taxAmount"],"additionalProperties":false}},"totals":{"description":"`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.","type":"object","properties":{"netTotal":{"$ref":"common.schema.json#/$defs/decimal"},"taxTotal":{"$ref":"common.schema.json#/$defs/decimal"},"grossTotal":{"$ref":"common.schema.json#/$defs/decimal"},"prepaidAmount":{"$ref":"common.schema.json#/$defs/decimal"},"roundingAmount":{"$ref":"common.schema.json#/$defs/decimal"},"payableAmount":{"$ref":"common.schema.json#/$defs/decimal"}},"required":["netTotal","taxTotal","grossTotal","payableAmount"],"additionalProperties":false}},"required":["documentType","schemaVersion","invoiceKind","documentNumber","issueDate","currency","parties","lines","taxSubtotals","totals"],"additionalProperties":false,"$defs":{"line":{"title":"InvoiceLine","description":"`lineAmount` is the quantity times the price, after the line adjustments, without tax.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/quantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"adjustments":{"description":"Discounts and charges on this line, which `lineAmount` already counts.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"lineAmount":{"$ref":"common.schema.json#/$defs/decimal"},"tax":{"$ref":"common.schema.json#/$defs/tax"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","quantity","unitPrice","lineAmount","tax"],"additionalProperties":false}}};
-const schema164 = {"title":"TaxCategory","description":"How a line is taxed. The rate tells apart the standard, reduced and other non-zero rates.","enum":["standard","zero","exempt","reverseCharge","intraCommunity","export","notSubject"]};
-const pattern32 = new RegExp("^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$", "u");
+const schema130 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/invoice.schema.json","title":"Invoice","description":"An invoice or a credit note, with its lines, taxes and totals (canonical document, version 1). Amounts of a credit note are positive: `invoiceKind` says which way they go.","type":"object","properties":{"documentType":{"description":"What the document is.","const":"invoice"},"schemaVersion":{"description":"The version of this schema.","const":1},"invoiceKind":{"description":"Whether the buyer owes the amounts (invoice) or the supplier gives them back (creditNote).","enum":["invoice","creditNote"]},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"deliveryDate":{"$ref":"common.schema.json#/$defs/date"},"currency":{"$ref":"common.schema.json#/$defs/currency"},"operationCategory":{"description":"What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.","enum":["goods","services","mixed"]},"vatOnDebits":{"description":"Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.","type":"boolean"},"accountingTax":{"title":"AccountingTax","description":"The total tax in the currency it is accounted for, when that is not the currency of the invoice, as the sender converted it.","type":"object","properties":{"currency":{"$ref":"common.schema.json#/$defs/currency"},"taxTotal":{"$ref":"common.schema.json#/$defs/decimal"}},"required":["currency","taxTotal"],"additionalProperties":false},"parties":{"description":"`supplier` invoices `buyer`. `invoicee` receives the invoice and `shipTo` the goods, when they are not the buyer.","type":"object","properties":{"supplier":{"$ref":"common.schema.json#/$defs/party"},"buyer":{"$ref":"common.schema.json#/$defs/party"},"invoicee":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the orders and despatch advices that are invoiced, and the invoice a credit note corrects.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"}},"payment":{"description":"How the invoice is paid: by `dueDate`, under the `terms` in words, to the account `iban`.","type":"object","properties":{"dueDate":{"$ref":"common.schema.json#/$defs/date"},"terms":{"$ref":"common.schema.json#/$defs/text"},"iban":{"description":"The account of the supplier, without spaces (ISO 13616). Its check digits are not verified.","type":"string","pattern":"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"}},"minProperties":1,"additionalProperties":false},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"description":"What is invoiced.","type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}},"adjustments":{"description":"Discounts and charges on the whole invoice, each with its tax, which `lines` do not count.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"taxSubtotals":{"description":"The tax of the invoice, one entry per tax category and rate: each category and rate of the lines and of the adjustments has its own.","type":"array","minItems":1,"items":{"title":"TaxSubtotal","description":"`taxableAmount` adds the lines and the adjustments of the category and rate, without tax, and `taxAmount` is their tax. `exemptionReason` says why there is none.","type":"object","properties":{"category":{"$ref":"common.schema.json#/$defs/taxCategory"},"rate":{"$ref":"common.schema.json#/$defs/unsignedDecimal"},"taxableAmount":{"$ref":"common.schema.json#/$defs/decimal"},"taxAmount":{"$ref":"common.schema.json#/$defs/decimal"},"exemptionReason":{"$ref":"common.schema.json#/$defs/text"}},"required":["category","taxableAmount","taxAmount"],"additionalProperties":false}},"totals":{"description":"`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.","type":"object","properties":{"netTotal":{"$ref":"common.schema.json#/$defs/decimal"},"taxTotal":{"$ref":"common.schema.json#/$defs/decimal"},"grossTotal":{"$ref":"common.schema.json#/$defs/decimal"},"prepaidAmount":{"$ref":"common.schema.json#/$defs/decimal"},"roundingAmount":{"$ref":"common.schema.json#/$defs/decimal"},"payableAmount":{"$ref":"common.schema.json#/$defs/decimal"}},"required":["netTotal","taxTotal","grossTotal","payableAmount"],"additionalProperties":false}},"required":["documentType","schemaVersion","invoiceKind","documentNumber","issueDate","currency","parties","lines","taxSubtotals","totals"],"additionalProperties":false,"$defs":{"line":{"title":"InvoiceLine","description":"`lineAmount` is the quantity times the price, after the line adjustments, without tax.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/quantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"adjustments":{"description":"Discounts and charges on this line, which `lineAmount` already counts.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"lineAmount":{"$ref":"common.schema.json#/$defs/decimal"},"tax":{"$ref":"common.schema.json#/$defs/tax"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","quantity","unitPrice","lineAmount","tax"],"additionalProperties":false}}};
+const schema166 = {"title":"TaxCategory","description":"How a line is taxed. The rate tells apart the standard, reduced and other non-zero rates.","enum":["standard","zero","exempt","reverseCharge","intraCommunity","export","notSubject"]};
+const pattern34 = new RegExp("^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$", "u");
 
 function validate85(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -4832,7 +4832,7 @@ return errors === 0;
 }
 validate93.evaluated = {"items":true,"dynamicProps":false,"dynamicItems":false};
 
-const schema147 = {"title":"InvoiceLine","description":"`lineAmount` is the quantity times the price, after the line adjustments, without tax.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/quantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"adjustments":{"description":"Discounts and charges on this line, which `lineAmount` already counts.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"lineAmount":{"$ref":"common.schema.json#/$defs/decimal"},"tax":{"$ref":"common.schema.json#/$defs/tax"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","quantity","unitPrice","lineAmount","tax"],"additionalProperties":false};
+const schema149 = {"title":"InvoiceLine","description":"`lineAmount` is the quantity times the price, after the line adjustments, without tax.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/quantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"adjustments":{"description":"Discounts and charges on this line, which `lineAmount` already counts.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"lineAmount":{"$ref":"common.schema.json#/$defs/decimal"},"tax":{"$ref":"common.schema.json#/$defs/tax"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","quantity","unitPrice","lineAmount","tax"],"additionalProperties":false};
 
 function validate96(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -5169,8 +5169,8 @@ return errors === 0;
 }
 validate100.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-const schema160 = {"title":"Adjustment","description":"A discount (allowance) or an extra cost (charge) on a line or on the whole document. The amount is positive.","type":"object","properties":{"kind":{"description":"Whether the amount is taken off (allowance) or added (charge).","enum":["allowance","charge"]},"amount":{"$ref":"#/$defs/unsignedDecimal"},"reason":{"$ref":"#/$defs/text"},"tax":{"$ref":"#/$defs/tax"}},"required":["kind","amount"],"additionalProperties":false};
-const schema163 = {"title":"Tax","description":"The tax category and its rate in percent, for example 20 or 5.5.","type":"object","properties":{"category":{"$ref":"#/$defs/taxCategory"},"rate":{"$ref":"#/$defs/unsignedDecimal"}},"required":["category"],"additionalProperties":false};
+const schema162 = {"title":"Adjustment","description":"A discount (allowance) or an extra cost (charge) on a line or on the whole document. The amount is positive.","type":"object","properties":{"kind":{"description":"Whether the amount is taken off (allowance) or added (charge).","enum":["allowance","charge"]},"amount":{"$ref":"#/$defs/unsignedDecimal"},"reason":{"$ref":"#/$defs/text"},"tax":{"$ref":"#/$defs/tax"}},"required":["kind","amount"],"additionalProperties":false};
+const schema165 = {"title":"Tax","description":"The tax category and its rate in percent, for example 20 or 5.5.","type":"object","properties":{"category":{"$ref":"#/$defs/taxCategory"},"rate":{"$ref":"#/$defs/unsignedDecimal"}},"required":["category"],"additionalProperties":false};
 
 function validate103(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -5203,7 +5203,7 @@ if(data.category !== undefined){
 let data0 = data.category;
 const _errs2 = errors;
 if(!(((((((data0 === "standard") || (data0 === "zero")) || (data0 === "exempt")) || (data0 === "reverseCharge")) || (data0 === "intraCommunity")) || (data0 === "export")) || (data0 === "notSubject"))){
-validate103.errors = [{instancePath:instancePath+"/category",schemaPath:"#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema164.enum},message:"must be equal to one of the allowed values"}];
+validate103.errors = [{instancePath:instancePath+"/category",schemaPath:"#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema166.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
 var valid0 = _errs2 === errors;
@@ -5285,7 +5285,7 @@ if(data.kind !== undefined){
 let data0 = data.kind;
 const _errs2 = errors;
 if(!((data0 === "allowance") || (data0 === "charge"))){
-validate102.errors = [{instancePath:instancePath+"/kind",schemaPath:"#/properties/kind/enum",keyword:"enum",params:{allowedValues: schema160.properties.kind.enum},message:"must be equal to one of the allowed values"}];
+validate102.errors = [{instancePath:instancePath+"/kind",schemaPath:"#/properties/kind/enum",keyword:"enum",params:{allowedValues: schema162.properties.kind.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
 var valid0 = _errs2 === errors;
@@ -5409,7 +5409,7 @@ if(data.category !== undefined){
 let data0 = data.category;
 const _errs2 = errors;
 if(!(((((((data0 === "standard") || (data0 === "zero")) || (data0 === "exempt")) || (data0 === "reverseCharge")) || (data0 === "intraCommunity")) || (data0 === "export")) || (data0 === "notSubject"))){
-validate106.errors = [{instancePath:instancePath+"/category",schemaPath:"#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema164.enum},message:"must be equal to one of the allowed values"}];
+validate106.errors = [{instancePath:instancePath+"/category",schemaPath:"#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema166.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
 var valid0 = _errs2 === errors;
@@ -5903,31 +5903,41 @@ else {
 var valid0 = true;
 }
 if(valid0){
-if(data.parties !== undefined){
-let data9 = data.parties;
+if(data.accountingTax !== undefined){
+let data9 = data.accountingTax;
 const _errs24 = errors;
 if(errors === _errs24){
 if(data9 && typeof data9 == "object" && !Array.isArray(data9)){
 let missing1;
-if(((data9.buyer === undefined) && (missing1 = "buyer")) || ((data9.supplier === undefined) && (missing1 = "supplier"))){
-validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/properties/parties/required",keyword:"required",params:{missingProperty: missing1},message:"must have required property '"+missing1+"'"}];
+if(((data9.currency === undefined) && (missing1 = "currency")) || ((data9.taxTotal === undefined) && (missing1 = "taxTotal"))){
+validate84.errors = [{instancePath:instancePath+"/accountingTax",schemaPath:"#/properties/accountingTax/required",keyword:"required",params:{missingProperty: missing1},message:"must have required property '"+missing1+"'"}];
 return false;
 }
 else {
 const _errs26 = errors;
 for(const key1 in data9){
-if(!((((key1 === "supplier") || (key1 === "buyer")) || (key1 === "invoicee")) || (key1 === "shipTo"))){
-validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/properties/parties/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key1},message:"must NOT have additional properties"}];
+if(!((key1 === "currency") || (key1 === "taxTotal"))){
+validate84.errors = [{instancePath:instancePath+"/accountingTax",schemaPath:"#/properties/accountingTax/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key1},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
 if(_errs26 === errors){
-if(data9.supplier !== undefined){
+if(data9.currency !== undefined){
+let data10 = data9.currency;
 const _errs27 = errors;
-if(!(validate85(data9.supplier, {instancePath:instancePath+"/parties/supplier",parentData:data9,parentDataProperty:"supplier",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
+const _errs28 = errors;
+if(errors === _errs28){
+if(typeof data10 === "string"){
+if(!pattern4.test(data10)){
+validate84.errors = [{instancePath:instancePath+"/accountingTax/currency",schemaPath:"common.schema.json#/$defs/currency/pattern",keyword:"pattern",params:{pattern: "^[A-Z]{3}$"},message:"must match pattern \""+"^[A-Z]{3}$"+"\""}];
+return false;
+}
+}
+else {
+validate84.errors = [{instancePath:instancePath+"/accountingTax/currency",schemaPath:"common.schema.json#/$defs/currency/type",keyword:"type",params:{type: "string"},message:"must be string"}];
+return false;
+}
 }
 var valid6 = _errs27 === errors;
 }
@@ -5935,40 +5945,114 @@ else {
 var valid6 = true;
 }
 if(valid6){
-if(data9.buyer !== undefined){
-const _errs28 = errors;
-if(!(validate85(data9.buyer, {instancePath:instancePath+"/parties/buyer",parentData:data9,parentDataProperty:"buyer",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
-}
-var valid6 = _errs28 === errors;
-}
-else {
-var valid6 = true;
-}
-if(valid6){
-if(data9.invoicee !== undefined){
-const _errs29 = errors;
-if(!(validate85(data9.invoicee, {instancePath:instancePath+"/parties/invoicee",parentData:data9,parentDataProperty:"invoicee",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
-}
-var valid6 = _errs29 === errors;
-}
-else {
-var valid6 = true;
-}
-if(valid6){
-if(data9.shipTo !== undefined){
+if(data9.taxTotal !== undefined){
+let data11 = data9.taxTotal;
 const _errs30 = errors;
-if(!(validate85(data9.shipTo, {instancePath:instancePath+"/parties/shipTo",parentData:data9,parentDataProperty:"shipTo",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
+const _errs31 = errors;
+if(errors === _errs31){
+if(typeof data11 === "string"){
+if(func2(data11) > 32){
+validate84.errors = [{instancePath:instancePath+"/accountingTax/taxTotal",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
+return false;
+}
+else {
+if(!pattern9.test(data11)){
+validate84.errors = [{instancePath:instancePath+"/accountingTax/taxTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
+return false;
+}
+}
+}
+else {
+validate84.errors = [{instancePath:instancePath+"/accountingTax/taxTotal",schemaPath:"common.schema.json#/$defs/decimal/type",keyword:"type",params:{type: "string"},message:"must be string"}];
+return false;
+}
 }
 var valid6 = _errs30 === errors;
 }
 else {
 var valid6 = true;
+}
+}
+}
+}
+}
+else {
+validate84.errors = [{instancePath:instancePath+"/accountingTax",schemaPath:"#/properties/accountingTax/type",keyword:"type",params:{type: "object"},message:"must be object"}];
+return false;
+}
+}
+var valid0 = _errs24 === errors;
+}
+else {
+var valid0 = true;
+}
+if(valid0){
+if(data.parties !== undefined){
+let data12 = data.parties;
+const _errs33 = errors;
+if(errors === _errs33){
+if(data12 && typeof data12 == "object" && !Array.isArray(data12)){
+let missing2;
+if(((data12.buyer === undefined) && (missing2 = "buyer")) || ((data12.supplier === undefined) && (missing2 = "supplier"))){
+validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/properties/parties/required",keyword:"required",params:{missingProperty: missing2},message:"must have required property '"+missing2+"'"}];
+return false;
+}
+else {
+const _errs35 = errors;
+for(const key2 in data12){
+if(!((((key2 === "supplier") || (key2 === "buyer")) || (key2 === "invoicee")) || (key2 === "shipTo"))){
+validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/properties/parties/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key2},message:"must NOT have additional properties"}];
+return false;
+break;
+}
+}
+if(_errs35 === errors){
+if(data12.supplier !== undefined){
+const _errs36 = errors;
+if(!(validate85(data12.supplier, {instancePath:instancePath+"/parties/supplier",parentData:data12,parentDataProperty:"supplier",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid9 = _errs36 === errors;
+}
+else {
+var valid9 = true;
+}
+if(valid9){
+if(data12.buyer !== undefined){
+const _errs37 = errors;
+if(!(validate85(data12.buyer, {instancePath:instancePath+"/parties/buyer",parentData:data12,parentDataProperty:"buyer",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid9 = _errs37 === errors;
+}
+else {
+var valid9 = true;
+}
+if(valid9){
+if(data12.invoicee !== undefined){
+const _errs38 = errors;
+if(!(validate85(data12.invoicee, {instancePath:instancePath+"/parties/invoicee",parentData:data12,parentDataProperty:"invoicee",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid9 = _errs38 === errors;
+}
+else {
+var valid9 = true;
+}
+if(valid9){
+if(data12.shipTo !== undefined){
+const _errs39 = errors;
+if(!(validate85(data12.shipTo, {instancePath:instancePath+"/parties/shipTo",parentData:data12,parentDataProperty:"shipTo",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid9 = _errs39 === errors;
+}
+else {
+var valid9 = true;
 }
 }
 }
@@ -5981,27 +6065,27 @@ validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/propert
 return false;
 }
 }
-var valid0 = _errs24 === errors;
+var valid0 = _errs33 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.references !== undefined){
-let data14 = data.references;
-const _errs31 = errors;
-if(errors === _errs31){
-if(Array.isArray(data14)){
-var valid7 = true;
-const len0 = data14.length;
+let data17 = data.references;
+const _errs40 = errors;
+if(errors === _errs40){
+if(Array.isArray(data17)){
+var valid10 = true;
+const len0 = data17.length;
 for(let i0=0; i0<len0; i0++){
-const _errs33 = errors;
-if(!(validate91(data14[i0], {instancePath:instancePath+"/references/" + i0,parentData:data14,parentDataProperty:i0,rootData,dynamicAnchors}))){
+const _errs42 = errors;
+if(!(validate91(data17[i0], {instancePath:instancePath+"/references/" + i0,parentData:data17,parentDataProperty:i0,rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate91.errors : vErrors.concat(validate91.errors);
 errors = vErrors.length;
 }
-var valid7 = _errs33 === errors;
-if(!valid7){
+var valid10 = _errs42 === errors;
+if(!valid10){
 break;
 }
 }
@@ -6011,39 +6095,39 @@ validate84.errors = [{instancePath:instancePath+"/references",schemaPath:"#/prop
 return false;
 }
 }
-var valid0 = _errs31 === errors;
+var valid0 = _errs40 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.payment !== undefined){
-let data16 = data.payment;
-const _errs34 = errors;
-if(errors === _errs34){
-if(data16 && typeof data16 == "object" && !Array.isArray(data16)){
-if(Object.keys(data16).length < 1){
+let data19 = data.payment;
+const _errs43 = errors;
+if(errors === _errs43){
+if(data19 && typeof data19 == "object" && !Array.isArray(data19)){
+if(Object.keys(data19).length < 1){
 validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/properties/payment/minProperties",keyword:"minProperties",params:{limit: 1},message:"must NOT have fewer than 1 properties"}];
 return false;
 }
 else {
-const _errs36 = errors;
-for(const key2 in data16){
-if(!(((key2 === "dueDate") || (key2 === "terms")) || (key2 === "iban"))){
-validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/properties/payment/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key2},message:"must NOT have additional properties"}];
+const _errs45 = errors;
+for(const key3 in data19){
+if(!(((key3 === "dueDate") || (key3 === "terms")) || (key3 === "iban"))){
+validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/properties/payment/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key3},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs36 === errors){
-if(data16.dueDate !== undefined){
-let data17 = data16.dueDate;
-const _errs37 = errors;
-const _errs38 = errors;
-if(errors === _errs38){
-if(errors === _errs38){
-if(typeof data17 === "string"){
-if(!(formats0.validate(data17))){
+if(_errs45 === errors){
+if(data19.dueDate !== undefined){
+let data20 = data19.dueDate;
+const _errs46 = errors;
+const _errs47 = errors;
+if(errors === _errs47){
+if(errors === _errs47){
+if(typeof data20 === "string"){
+if(!(formats0.validate(data20))){
 validate84.errors = [{instancePath:instancePath+"/payment/dueDate",schemaPath:"common.schema.json#/$defs/date/format",keyword:"format",params:{format: "date"},message:"must match format \""+"date"+"\""}];
 return false;
 }
@@ -6054,24 +6138,24 @@ return false;
 }
 }
 }
-var valid8 = _errs37 === errors;
+var valid11 = _errs46 === errors;
 }
 else {
-var valid8 = true;
+var valid11 = true;
 }
-if(valid8){
-if(data16.terms !== undefined){
-let data18 = data16.terms;
-const _errs40 = errors;
-const _errs41 = errors;
-if(errors === _errs41){
-if(typeof data18 === "string"){
-if(func2(data18) > 1000){
+if(valid11){
+if(data19.terms !== undefined){
+let data21 = data19.terms;
+const _errs49 = errors;
+const _errs50 = errors;
+if(errors === _errs50){
+if(typeof data21 === "string"){
+if(func2(data21) > 1000){
 validate84.errors = [{instancePath:instancePath+"/payment/terms",schemaPath:"common.schema.json#/$defs/text/maxLength",keyword:"maxLength",params:{limit: 1000},message:"must NOT have more than 1000 characters"}];
 return false;
 }
 else {
-if(func2(data18) < 1){
+if(func2(data21) < 1){
 validate84.errors = [{instancePath:instancePath+"/payment/terms",schemaPath:"common.schema.json#/$defs/text/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
 return false;
 }
@@ -6082,18 +6166,18 @@ validate84.errors = [{instancePath:instancePath+"/payment/terms",schemaPath:"com
 return false;
 }
 }
-var valid8 = _errs40 === errors;
+var valid11 = _errs49 === errors;
 }
 else {
-var valid8 = true;
+var valid11 = true;
 }
-if(valid8){
-if(data16.iban !== undefined){
-let data19 = data16.iban;
-const _errs43 = errors;
-if(errors === _errs43){
-if(typeof data19 === "string"){
-if(!pattern32.test(data19)){
+if(valid11){
+if(data19.iban !== undefined){
+let data22 = data19.iban;
+const _errs52 = errors;
+if(errors === _errs52){
+if(typeof data22 === "string"){
+if(!pattern34.test(data22)){
 validate84.errors = [{instancePath:instancePath+"/payment/iban",schemaPath:"#/properties/payment/properties/iban/pattern",keyword:"pattern",params:{pattern: "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"},message:"must match pattern \""+"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"+"\""}];
 return false;
 }
@@ -6103,10 +6187,10 @@ validate84.errors = [{instancePath:instancePath+"/payment/iban",schemaPath:"#/pr
 return false;
 }
 }
-var valid8 = _errs43 === errors;
+var valid11 = _errs52 === errors;
 }
 else {
-var valid8 = true;
+var valid11 = true;
 }
 }
 }
@@ -6118,44 +6202,44 @@ validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/propert
 return false;
 }
 }
-var valid0 = _errs34 === errors;
+var valid0 = _errs43 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.notes !== undefined){
-const _errs45 = errors;
+const _errs54 = errors;
 if(!(validate93(data.notes, {instancePath:instancePath+"/notes",parentData:data,parentDataProperty:"notes",rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate93.errors : vErrors.concat(validate93.errors);
 errors = vErrors.length;
 }
-var valid0 = _errs45 === errors;
+var valid0 = _errs54 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.lines !== undefined){
-let data21 = data.lines;
-const _errs46 = errors;
-if(errors === _errs46){
-if(Array.isArray(data21)){
-if(data21.length < 1){
+let data24 = data.lines;
+const _errs55 = errors;
+if(errors === _errs55){
+if(Array.isArray(data24)){
+if(data24.length < 1){
 validate84.errors = [{instancePath:instancePath+"/lines",schemaPath:"#/properties/lines/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"}];
 return false;
 }
 else {
-var valid11 = true;
-const len1 = data21.length;
+var valid14 = true;
+const len1 = data24.length;
 for(let i1=0; i1<len1; i1++){
-const _errs48 = errors;
-if(!(validate95(data21[i1], {instancePath:instancePath+"/lines/" + i1,parentData:data21,parentDataProperty:i1,rootData,dynamicAnchors}))){
+const _errs57 = errors;
+if(!(validate95(data24[i1], {instancePath:instancePath+"/lines/" + i1,parentData:data24,parentDataProperty:i1,rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate95.errors : vErrors.concat(validate95.errors);
 errors = vErrors.length;
 }
-var valid11 = _errs48 === errors;
-if(!valid11){
+var valid14 = _errs57 === errors;
+if(!valid14){
 break;
 }
 }
@@ -6166,27 +6250,27 @@ validate84.errors = [{instancePath:instancePath+"/lines",schemaPath:"#/propertie
 return false;
 }
 }
-var valid0 = _errs46 === errors;
+var valid0 = _errs55 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.adjustments !== undefined){
-let data23 = data.adjustments;
-const _errs49 = errors;
-if(errors === _errs49){
-if(Array.isArray(data23)){
-var valid12 = true;
-const len2 = data23.length;
+let data26 = data.adjustments;
+const _errs58 = errors;
+if(errors === _errs58){
+if(Array.isArray(data26)){
+var valid15 = true;
+const len2 = data26.length;
 for(let i2=0; i2<len2; i2++){
-const _errs51 = errors;
-if(!(validate102(data23[i2], {instancePath:instancePath+"/adjustments/" + i2,parentData:data23,parentDataProperty:i2,rootData,dynamicAnchors}))){
+const _errs60 = errors;
+if(!(validate102(data26[i2], {instancePath:instancePath+"/adjustments/" + i2,parentData:data26,parentDataProperty:i2,rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate102.errors : vErrors.concat(validate102.errors);
 errors = vErrors.length;
 }
-var valid12 = _errs51 === errors;
-if(!valid12){
+var valid15 = _errs60 === errors;
+if(!valid15){
 break;
 }
 }
@@ -6196,69 +6280,69 @@ validate84.errors = [{instancePath:instancePath+"/adjustments",schemaPath:"#/pro
 return false;
 }
 }
-var valid0 = _errs49 === errors;
+var valid0 = _errs58 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.taxSubtotals !== undefined){
-let data25 = data.taxSubtotals;
-const _errs52 = errors;
-if(errors === _errs52){
-if(Array.isArray(data25)){
-if(data25.length < 1){
+let data28 = data.taxSubtotals;
+const _errs61 = errors;
+if(errors === _errs61){
+if(Array.isArray(data28)){
+if(data28.length < 1){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals",schemaPath:"#/properties/taxSubtotals/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"}];
 return false;
 }
 else {
-var valid13 = true;
-const len3 = data25.length;
+var valid16 = true;
+const len3 = data28.length;
 for(let i3=0; i3<len3; i3++){
-let data26 = data25[i3];
-const _errs54 = errors;
-if(errors === _errs54){
-if(data26 && typeof data26 == "object" && !Array.isArray(data26)){
-let missing2;
-if((((data26.category === undefined) && (missing2 = "category")) || ((data26.taxableAmount === undefined) && (missing2 = "taxableAmount"))) || ((data26.taxAmount === undefined) && (missing2 = "taxAmount"))){
-validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath:"#/properties/taxSubtotals/items/required",keyword:"required",params:{missingProperty: missing2},message:"must have required property '"+missing2+"'"}];
+let data29 = data28[i3];
+const _errs63 = errors;
+if(errors === _errs63){
+if(data29 && typeof data29 == "object" && !Array.isArray(data29)){
+let missing3;
+if((((data29.category === undefined) && (missing3 = "category")) || ((data29.taxableAmount === undefined) && (missing3 = "taxableAmount"))) || ((data29.taxAmount === undefined) && (missing3 = "taxAmount"))){
+validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath:"#/properties/taxSubtotals/items/required",keyword:"required",params:{missingProperty: missing3},message:"must have required property '"+missing3+"'"}];
 return false;
 }
 else {
-const _errs56 = errors;
-for(const key3 in data26){
-if(!(((((key3 === "category") || (key3 === "rate")) || (key3 === "taxableAmount")) || (key3 === "taxAmount")) || (key3 === "exemptionReason"))){
-validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath:"#/properties/taxSubtotals/items/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key3},message:"must NOT have additional properties"}];
+const _errs65 = errors;
+for(const key4 in data29){
+if(!(((((key4 === "category") || (key4 === "rate")) || (key4 === "taxableAmount")) || (key4 === "taxAmount")) || (key4 === "exemptionReason"))){
+validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath:"#/properties/taxSubtotals/items/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key4},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs56 === errors){
-if(data26.category !== undefined){
-let data27 = data26.category;
-const _errs57 = errors;
-if(!(((((((data27 === "standard") || (data27 === "zero")) || (data27 === "exempt")) || (data27 === "reverseCharge")) || (data27 === "intraCommunity")) || (data27 === "export")) || (data27 === "notSubject"))){
-validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/category",schemaPath:"common.schema.json#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema164.enum},message:"must be equal to one of the allowed values"}];
+if(_errs65 === errors){
+if(data29.category !== undefined){
+let data30 = data29.category;
+const _errs66 = errors;
+if(!(((((((data30 === "standard") || (data30 === "zero")) || (data30 === "exempt")) || (data30 === "reverseCharge")) || (data30 === "intraCommunity")) || (data30 === "export")) || (data30 === "notSubject"))){
+validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/category",schemaPath:"common.schema.json#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema166.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
-var valid14 = _errs57 === errors;
+var valid17 = _errs66 === errors;
 }
 else {
-var valid14 = true;
+var valid17 = true;
 }
-if(valid14){
-if(data26.rate !== undefined){
-let data28 = data26.rate;
-const _errs59 = errors;
-const _errs60 = errors;
-if(errors === _errs60){
-if(typeof data28 === "string"){
-if(func2(data28) > 32){
+if(valid17){
+if(data29.rate !== undefined){
+let data31 = data29.rate;
+const _errs68 = errors;
+const _errs69 = errors;
+if(errors === _errs69){
+if(typeof data31 === "string"){
+if(func2(data31) > 32){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/rate",schemaPath:"common.schema.json#/$defs/unsignedDecimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern11.test(data28)){
+if(!pattern11.test(data31)){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/rate",schemaPath:"common.schema.json#/$defs/unsignedDecimal/pattern",keyword:"pattern",params:{pattern: "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6269,24 +6353,24 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/rate",sc
 return false;
 }
 }
-var valid14 = _errs59 === errors;
+var valid17 = _errs68 === errors;
 }
 else {
-var valid14 = true;
+var valid17 = true;
 }
-if(valid14){
-if(data26.taxableAmount !== undefined){
-let data29 = data26.taxableAmount;
-const _errs62 = errors;
-const _errs63 = errors;
-if(errors === _errs63){
-if(typeof data29 === "string"){
-if(func2(data29) > 32){
+if(valid17){
+if(data29.taxableAmount !== undefined){
+let data32 = data29.taxableAmount;
+const _errs71 = errors;
+const _errs72 = errors;
+if(errors === _errs72){
+if(typeof data32 === "string"){
+if(func2(data32) > 32){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxableAmount",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data29)){
+if(!pattern9.test(data32)){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxableAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6297,24 +6381,24 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxableA
 return false;
 }
 }
-var valid14 = _errs62 === errors;
+var valid17 = _errs71 === errors;
 }
 else {
-var valid14 = true;
+var valid17 = true;
 }
-if(valid14){
-if(data26.taxAmount !== undefined){
-let data30 = data26.taxAmount;
-const _errs65 = errors;
-const _errs66 = errors;
-if(errors === _errs66){
-if(typeof data30 === "string"){
-if(func2(data30) > 32){
+if(valid17){
+if(data29.taxAmount !== undefined){
+let data33 = data29.taxAmount;
+const _errs74 = errors;
+const _errs75 = errors;
+if(errors === _errs75){
+if(typeof data33 === "string"){
+if(func2(data33) > 32){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxAmount",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data30)){
+if(!pattern9.test(data33)){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6325,24 +6409,24 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxAmoun
 return false;
 }
 }
-var valid14 = _errs65 === errors;
+var valid17 = _errs74 === errors;
 }
 else {
-var valid14 = true;
+var valid17 = true;
 }
-if(valid14){
-if(data26.exemptionReason !== undefined){
-let data31 = data26.exemptionReason;
-const _errs68 = errors;
-const _errs69 = errors;
-if(errors === _errs69){
-if(typeof data31 === "string"){
-if(func2(data31) > 1000){
+if(valid17){
+if(data29.exemptionReason !== undefined){
+let data34 = data29.exemptionReason;
+const _errs77 = errors;
+const _errs78 = errors;
+if(errors === _errs78){
+if(typeof data34 === "string"){
+if(func2(data34) > 1000){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/exemptionReason",schemaPath:"common.schema.json#/$defs/text/maxLength",keyword:"maxLength",params:{limit: 1000},message:"must NOT have more than 1000 characters"}];
 return false;
 }
 else {
-if(func2(data31) < 1){
+if(func2(data34) < 1){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/exemptionReason",schemaPath:"common.schema.json#/$defs/text/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
 return false;
 }
@@ -6353,10 +6437,10 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/exemptio
 return false;
 }
 }
-var valid14 = _errs68 === errors;
+var valid17 = _errs77 === errors;
 }
 else {
-var valid14 = true;
+var valid17 = true;
 }
 }
 }
@@ -6370,8 +6454,8 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath
 return false;
 }
 }
-var valid13 = _errs54 === errors;
-if(!valid13){
+var valid16 = _errs63 === errors;
+if(!valid16){
 break;
 }
 }
@@ -6382,44 +6466,44 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals",schemaPath:"#/pr
 return false;
 }
 }
-var valid0 = _errs52 === errors;
+var valid0 = _errs61 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.totals !== undefined){
-let data32 = data.totals;
-const _errs71 = errors;
-if(errors === _errs71){
-if(data32 && typeof data32 == "object" && !Array.isArray(data32)){
-let missing3;
-if(((((data32.netTotal === undefined) && (missing3 = "netTotal")) || ((data32.taxTotal === undefined) && (missing3 = "taxTotal"))) || ((data32.grossTotal === undefined) && (missing3 = "grossTotal"))) || ((data32.payableAmount === undefined) && (missing3 = "payableAmount"))){
-validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properties/totals/required",keyword:"required",params:{missingProperty: missing3},message:"must have required property '"+missing3+"'"}];
+let data35 = data.totals;
+const _errs80 = errors;
+if(errors === _errs80){
+if(data35 && typeof data35 == "object" && !Array.isArray(data35)){
+let missing4;
+if(((((data35.netTotal === undefined) && (missing4 = "netTotal")) || ((data35.taxTotal === undefined) && (missing4 = "taxTotal"))) || ((data35.grossTotal === undefined) && (missing4 = "grossTotal"))) || ((data35.payableAmount === undefined) && (missing4 = "payableAmount"))){
+validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properties/totals/required",keyword:"required",params:{missingProperty: missing4},message:"must have required property '"+missing4+"'"}];
 return false;
 }
 else {
-const _errs73 = errors;
-for(const key4 in data32){
-if(!((((((key4 === "netTotal") || (key4 === "taxTotal")) || (key4 === "grossTotal")) || (key4 === "prepaidAmount")) || (key4 === "roundingAmount")) || (key4 === "payableAmount"))){
-validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properties/totals/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key4},message:"must NOT have additional properties"}];
+const _errs82 = errors;
+for(const key5 in data35){
+if(!((((((key5 === "netTotal") || (key5 === "taxTotal")) || (key5 === "grossTotal")) || (key5 === "prepaidAmount")) || (key5 === "roundingAmount")) || (key5 === "payableAmount"))){
+validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properties/totals/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key5},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs73 === errors){
-if(data32.netTotal !== undefined){
-let data33 = data32.netTotal;
-const _errs74 = errors;
-const _errs75 = errors;
-if(errors === _errs75){
-if(typeof data33 === "string"){
-if(func2(data33) > 32){
+if(_errs82 === errors){
+if(data35.netTotal !== undefined){
+let data36 = data35.netTotal;
+const _errs83 = errors;
+const _errs84 = errors;
+if(errors === _errs84){
+if(typeof data36 === "string"){
+if(func2(data36) > 32){
 validate84.errors = [{instancePath:instancePath+"/totals/netTotal",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data33)){
+if(!pattern9.test(data36)){
 validate84.errors = [{instancePath:instancePath+"/totals/netTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6430,24 +6514,24 @@ validate84.errors = [{instancePath:instancePath+"/totals/netTotal",schemaPath:"c
 return false;
 }
 }
-var valid20 = _errs74 === errors;
+var valid23 = _errs83 === errors;
 }
 else {
-var valid20 = true;
+var valid23 = true;
 }
-if(valid20){
-if(data32.taxTotal !== undefined){
-let data34 = data32.taxTotal;
-const _errs77 = errors;
-const _errs78 = errors;
-if(errors === _errs78){
-if(typeof data34 === "string"){
-if(func2(data34) > 32){
+if(valid23){
+if(data35.taxTotal !== undefined){
+let data37 = data35.taxTotal;
+const _errs86 = errors;
+const _errs87 = errors;
+if(errors === _errs87){
+if(typeof data37 === "string"){
+if(func2(data37) > 32){
 validate84.errors = [{instancePath:instancePath+"/totals/taxTotal",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data34)){
+if(!pattern9.test(data37)){
 validate84.errors = [{instancePath:instancePath+"/totals/taxTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6458,24 +6542,24 @@ validate84.errors = [{instancePath:instancePath+"/totals/taxTotal",schemaPath:"c
 return false;
 }
 }
-var valid20 = _errs77 === errors;
+var valid23 = _errs86 === errors;
 }
 else {
-var valid20 = true;
+var valid23 = true;
 }
-if(valid20){
-if(data32.grossTotal !== undefined){
-let data35 = data32.grossTotal;
-const _errs80 = errors;
-const _errs81 = errors;
-if(errors === _errs81){
-if(typeof data35 === "string"){
-if(func2(data35) > 32){
+if(valid23){
+if(data35.grossTotal !== undefined){
+let data38 = data35.grossTotal;
+const _errs89 = errors;
+const _errs90 = errors;
+if(errors === _errs90){
+if(typeof data38 === "string"){
+if(func2(data38) > 32){
 validate84.errors = [{instancePath:instancePath+"/totals/grossTotal",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data35)){
+if(!pattern9.test(data38)){
 validate84.errors = [{instancePath:instancePath+"/totals/grossTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6486,24 +6570,24 @@ validate84.errors = [{instancePath:instancePath+"/totals/grossTotal",schemaPath:
 return false;
 }
 }
-var valid20 = _errs80 === errors;
+var valid23 = _errs89 === errors;
 }
 else {
-var valid20 = true;
+var valid23 = true;
 }
-if(valid20){
-if(data32.prepaidAmount !== undefined){
-let data36 = data32.prepaidAmount;
-const _errs83 = errors;
-const _errs84 = errors;
-if(errors === _errs84){
-if(typeof data36 === "string"){
-if(func2(data36) > 32){
+if(valid23){
+if(data35.prepaidAmount !== undefined){
+let data39 = data35.prepaidAmount;
+const _errs92 = errors;
+const _errs93 = errors;
+if(errors === _errs93){
+if(typeof data39 === "string"){
+if(func2(data39) > 32){
 validate84.errors = [{instancePath:instancePath+"/totals/prepaidAmount",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data36)){
+if(!pattern9.test(data39)){
 validate84.errors = [{instancePath:instancePath+"/totals/prepaidAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6514,24 +6598,24 @@ validate84.errors = [{instancePath:instancePath+"/totals/prepaidAmount",schemaPa
 return false;
 }
 }
-var valid20 = _errs83 === errors;
+var valid23 = _errs92 === errors;
 }
 else {
-var valid20 = true;
+var valid23 = true;
 }
-if(valid20){
-if(data32.roundingAmount !== undefined){
-let data37 = data32.roundingAmount;
-const _errs86 = errors;
-const _errs87 = errors;
-if(errors === _errs87){
-if(typeof data37 === "string"){
-if(func2(data37) > 32){
+if(valid23){
+if(data35.roundingAmount !== undefined){
+let data40 = data35.roundingAmount;
+const _errs95 = errors;
+const _errs96 = errors;
+if(errors === _errs96){
+if(typeof data40 === "string"){
+if(func2(data40) > 32){
 validate84.errors = [{instancePath:instancePath+"/totals/roundingAmount",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data37)){
+if(!pattern9.test(data40)){
 validate84.errors = [{instancePath:instancePath+"/totals/roundingAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6542,24 +6626,24 @@ validate84.errors = [{instancePath:instancePath+"/totals/roundingAmount",schemaP
 return false;
 }
 }
-var valid20 = _errs86 === errors;
+var valid23 = _errs95 === errors;
 }
 else {
-var valid20 = true;
+var valid23 = true;
 }
-if(valid20){
-if(data32.payableAmount !== undefined){
-let data38 = data32.payableAmount;
-const _errs89 = errors;
-const _errs90 = errors;
-if(errors === _errs90){
-if(typeof data38 === "string"){
-if(func2(data38) > 32){
+if(valid23){
+if(data35.payableAmount !== undefined){
+let data41 = data35.payableAmount;
+const _errs98 = errors;
+const _errs99 = errors;
+if(errors === _errs99){
+if(typeof data41 === "string"){
+if(func2(data41) > 32){
 validate84.errors = [{instancePath:instancePath+"/totals/payableAmount",schemaPath:"common.schema.json#/$defs/decimal/maxLength",keyword:"maxLength",params:{limit: 32},message:"must NOT have more than 32 characters"}];
 return false;
 }
 else {
-if(!pattern9.test(data38)){
+if(!pattern9.test(data41)){
 validate84.errors = [{instancePath:instancePath+"/totals/payableAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6570,10 +6654,10 @@ validate84.errors = [{instancePath:instancePath+"/totals/payableAmount",schemaPa
 return false;
 }
 }
-var valid20 = _errs89 === errors;
+var valid23 = _errs98 === errors;
 }
 else {
-var valid20 = true;
+var valid23 = true;
 }
 }
 }
@@ -6588,10 +6672,11 @@ validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properti
 return false;
 }
 }
-var valid0 = _errs71 === errors;
+var valid0 = _errs80 === errors;
 }
 else {
 var valid0 = true;
+}
 }
 }
 }
@@ -6623,7 +6708,7 @@ return errors === 0;
 validate84.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 
-const schema181 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/receiving-advice.schema.json","title":"ReceivingAdvice","description":"What the receiver of a delivery tells its supplier: what was received, what was accepted, and what differs from the despatch advice or the order (canonical document, version 1).","type":"object","properties":{"documentType":{"description":"What the document is.","const":"receivingAdvice"},"schemaVersion":{"description":"The version of this schema.","const":1},"documentFunction":{"$ref":"common.schema.json#/$defs/documentFunction"},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"receivedDate":{"$ref":"common.schema.json#/$defs/moment"},"parties":{"description":"The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.","type":"object","properties":{"buyer":{"$ref":"common.schema.json#/$defs/party"},"supplier":{"$ref":"common.schema.json#/$defs/party"},"shipFrom":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the despatch advices and the orders that were delivered.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"}},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"description":"What was received, line by line, a line that is missing included.","type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}}},"required":["documentType","schemaVersion","documentNumber","issueDate","parties","lines"],"additionalProperties":false,"$defs":{"line":{"title":"ReceivingLine","description":"`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"despatchedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"receivedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"acceptedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"discrepancies":{"description":"Why the line differs from what was announced, one entry per reason.","type":"array","items":{"$ref":"#/$defs/discrepancy"}},"sscc":{"description":"The logistic units the goods of the line arrived on.","type":"array","items":{"$ref":"common.schema.json#/$defs/sscc"}},"batchNumber":{"$ref":"common.schema.json#/$defs/identifier"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","receivedQuantity"],"if":{"properties":{"discrepancies":{"type":"array","contains":{"type":"object","properties":{"reason":{"enum":["damaged","expired","wrongProduct"]}},"required":["reason"]}}},"required":["discrepancies"]},"then":{"properties":{"acceptedQuantity":{}},"required":["acceptedQuantity"]},"additionalProperties":false},"discrepancy":{"title":"ReceivingDiscrepancy","description":"A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.","type":"object","properties":{"reason":{"description":"What differs, seen from the receiver.","enum":["missing","excess","damaged","expired","notAnnounced","wrongProduct","late","other"]},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"note":{"$ref":"common.schema.json#/$defs/text"}},"required":["reason"],"additionalProperties":false}}};
+const schema183 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/receiving-advice.schema.json","title":"ReceivingAdvice","description":"What the receiver of a delivery tells its supplier: what was received, what was accepted, and what differs from the despatch advice or the order (canonical document, version 1).","type":"object","properties":{"documentType":{"description":"What the document is.","const":"receivingAdvice"},"schemaVersion":{"description":"The version of this schema.","const":1},"documentFunction":{"$ref":"common.schema.json#/$defs/documentFunction"},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"receivedDate":{"$ref":"common.schema.json#/$defs/moment"},"parties":{"description":"The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.","type":"object","properties":{"buyer":{"$ref":"common.schema.json#/$defs/party"},"supplier":{"$ref":"common.schema.json#/$defs/party"},"shipFrom":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the despatch advices and the orders that were delivered.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"}},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"description":"What was received, line by line, a line that is missing included.","type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}}},"required":["documentType","schemaVersion","documentNumber","issueDate","parties","lines"],"additionalProperties":false,"$defs":{"line":{"title":"ReceivingLine","description":"`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"despatchedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"receivedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"acceptedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"discrepancies":{"description":"Why the line differs from what was announced, one entry per reason.","type":"array","items":{"$ref":"#/$defs/discrepancy"}},"sscc":{"description":"The logistic units the goods of the line arrived on.","type":"array","items":{"$ref":"common.schema.json#/$defs/sscc"}},"batchNumber":{"$ref":"common.schema.json#/$defs/identifier"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","receivedQuantity"],"if":{"properties":{"discrepancies":{"type":"array","contains":{"type":"object","properties":{"reason":{"enum":["damaged","expired","wrongProduct"]}},"required":["reason"]}}},"required":["discrepancies"]},"then":{"properties":{"acceptedQuantity":{}},"required":["acceptedQuantity"]},"additionalProperties":false},"discrepancy":{"title":"ReceivingDiscrepancy","description":"A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.","type":"object","properties":{"reason":{"description":"What differs, seen from the receiver.","enum":["missing","excess","damaged","expired","notAnnounced","wrongProduct","late","other"]},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"note":{"$ref":"common.schema.json#/$defs/text"}},"required":["reason"],"additionalProperties":false}}};
 
 function validate112(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -7018,7 +7103,7 @@ return errors === 0;
 }
 validate120.evaluated = {"items":true,"dynamicProps":false,"dynamicItems":false};
 
-const schema196 = {"title":"ReceivingLine","description":"`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"despatchedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"receivedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"acceptedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"discrepancies":{"description":"Why the line differs from what was announced, one entry per reason.","type":"array","items":{"$ref":"#/$defs/discrepancy"}},"sscc":{"description":"The logistic units the goods of the line arrived on.","type":"array","items":{"$ref":"common.schema.json#/$defs/sscc"}},"batchNumber":{"$ref":"common.schema.json#/$defs/identifier"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","receivedQuantity"],"if":{"properties":{"discrepancies":{"type":"array","contains":{"type":"object","properties":{"reason":{"enum":["damaged","expired","wrongProduct"]}},"required":["reason"]}}},"required":["discrepancies"]},"then":{"properties":{"acceptedQuantity":{}},"required":["acceptedQuantity"]},"additionalProperties":false};
+const schema198 = {"title":"ReceivingLine","description":"`receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"despatchedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"receivedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"acceptedQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"discrepancies":{"description":"Why the line differs from what was announced, one entry per reason.","type":"array","items":{"$ref":"#/$defs/discrepancy"}},"sscc":{"description":"The logistic units the goods of the line arrived on.","type":"array","items":{"$ref":"common.schema.json#/$defs/sscc"}},"batchNumber":{"$ref":"common.schema.json#/$defs/identifier"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","receivedQuantity"],"if":{"properties":{"discrepancies":{"type":"array","contains":{"type":"object","properties":{"reason":{"enum":["damaged","expired","wrongProduct"]}},"required":["reason"]}}},"required":["discrepancies"]},"then":{"properties":{"acceptedQuantity":{}},"required":["acceptedQuantity"]},"additionalProperties":false};
 
 function validate123(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -7167,7 +7252,7 @@ return errors === 0;
 }
 validate123.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-const schema203 = {"title":"UnsignedQuantity","description":"A quantity that cannot be negative: what was counted or asked for.","type":"object","properties":{"value":{"$ref":"#/$defs/unsignedDecimal"},"unit":{"$ref":"#/$defs/unit"}},"required":["value"],"additionalProperties":false};
+const schema205 = {"title":"UnsignedQuantity","description":"A quantity that cannot be negative: what was counted or asked for.","type":"object","properties":{"value":{"$ref":"#/$defs/unsignedDecimal"},"unit":{"$ref":"#/$defs/unit"}},"required":["value"],"additionalProperties":false};
 
 function validate125(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -7259,7 +7344,7 @@ return errors === 0;
 }
 validate125.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-const schema206 = {"title":"ReceivingDiscrepancy","description":"A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.","type":"object","properties":{"reason":{"description":"What differs, seen from the receiver.","enum":["missing","excess","damaged","expired","notAnnounced","wrongProduct","late","other"]},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"note":{"$ref":"common.schema.json#/$defs/text"}},"required":["reason"],"additionalProperties":false};
+const schema208 = {"title":"ReceivingDiscrepancy","description":"A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.","type":"object","properties":{"reason":{"description":"What differs, seen from the receiver.","enum":["missing","excess","damaged","expired","notAnnounced","wrongProduct","late","other"]},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"note":{"$ref":"common.schema.json#/$defs/text"}},"required":["reason"],"additionalProperties":false};
 
 function validate129(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -7292,7 +7377,7 @@ if(data.reason !== undefined){
 let data0 = data.reason;
 const _errs2 = errors;
 if(!((((((((data0 === "missing") || (data0 === "excess")) || (data0 === "damaged")) || (data0 === "expired")) || (data0 === "notAnnounced")) || (data0 === "wrongProduct")) || (data0 === "late")) || (data0 === "other"))){
-validate129.errors = [{instancePath:instancePath+"/reason",schemaPath:"#/properties/reason/enum",keyword:"enum",params:{allowedValues: schema206.properties.reason.enum},message:"must be equal to one of the allowed values"}];
+validate129.errors = [{instancePath:instancePath+"/reason",schemaPath:"#/properties/reason/enum",keyword:"enum",params:{allowedValues: schema208.properties.reason.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
 var valid0 = _errs2 === errors;
@@ -7522,7 +7607,7 @@ return false;
 else {
 const _errs10 = errors;
 for(const key0 in data){
-if(!(func1.call(schema196.properties, key0))){
+if(!(func1.call(schema198.properties, key0))){
 validate122.errors = [{instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"}];
 return false;
 break;
@@ -7751,7 +7836,7 @@ return false;
 else {
 const _errs1 = errors;
 for(const key0 in data){
-if(!(func1.call(schema181.properties, key0))){
+if(!(func1.call(schema183.properties, key0))){
 validate111.errors = [{instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"}];
 return false;
 break;
@@ -8191,7 +8276,7 @@ return errors === 0;
 validate111.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 
-const schema210 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order-change.schema.json","title":"OrderChange","description":"A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.","type":"object","properties":{"documentType":{"description":"What the document is.","const":"orderChange"},"schemaVersion":{"description":"The version of this schema.","const":1},"changeKind":{"description":"`change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.","enum":["change","replacement","cancellation"]},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"requestedDeliveryDate":{"$ref":"common.schema.json#/$defs/date"},"currency":{"$ref":"common.schema.json#/$defs/currency"},"parties":{"description":"The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.","type":"object","properties":{"buyer":{"$ref":"common.schema.json#/$defs/party"},"supplier":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"},"invoicee":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the order that is changed: at least one reference of type `order`.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"},"contains":{"type":"object","properties":{"type":{"const":"order"}},"required":["type"]}},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"description":"The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.","type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}}},"required":["documentType","schemaVersion","changeKind","documentNumber","issueDate","parties","references"],"if":{"properties":{"changeKind":{"const":"cancellation"}}},"then":{"properties":{"lines":false}},"else":{"if":{"properties":{"changeKind":{"const":"replacement"}}},"then":{"properties":{"lines":{"type":"array","items":{"type":"object","properties":{"action":false,"quantity":{}},"required":["quantity"]}}},"required":["lines"]},"else":{"properties":{"lines":{"type":"array","items":{"type":"object","properties":{"action":{}},"required":["action"]}}}}},"additionalProperties":false,"$defs":{"line":{"title":"OrderChangeLine","description":"`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"action":{"description":"What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.","enum":["added","changed","cancelled","unchanged"]},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"previousQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"requestedDeliveryDate":{"$ref":"common.schema.json#/$defs/date"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product"],"if":{"properties":{"action":{"enum":["changed","cancelled","unchanged"]}},"required":["action"]},"else":{"properties":{"quantity":{}},"required":["quantity"]},"additionalProperties":false}}};
+const schema212 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order-change.schema.json","title":"OrderChange","description":"A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.","type":"object","properties":{"documentType":{"description":"What the document is.","const":"orderChange"},"schemaVersion":{"description":"The version of this schema.","const":1},"changeKind":{"description":"`change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.","enum":["change","replacement","cancellation"]},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"requestedDeliveryDate":{"$ref":"common.schema.json#/$defs/date"},"currency":{"$ref":"common.schema.json#/$defs/currency"},"parties":{"description":"The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.","type":"object","properties":{"buyer":{"$ref":"common.schema.json#/$defs/party"},"supplier":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"},"invoicee":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the order that is changed: at least one reference of type `order`.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"},"contains":{"type":"object","properties":{"type":{"const":"order"}},"required":["type"]}},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"description":"The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.","type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}}},"required":["documentType","schemaVersion","changeKind","documentNumber","issueDate","parties","references"],"if":{"properties":{"changeKind":{"const":"cancellation"}}},"then":{"properties":{"lines":false}},"else":{"if":{"properties":{"changeKind":{"const":"replacement"}}},"then":{"properties":{"lines":{"type":"array","items":{"type":"object","properties":{"action":false,"quantity":{}},"required":["quantity"]}}},"required":["lines"]},"else":{"properties":{"lines":{"type":"array","items":{"type":"object","properties":{"action":{}},"required":["action"]}}}}},"additionalProperties":false,"$defs":{"line":{"title":"OrderChangeLine","description":"`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"action":{"description":"What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.","enum":["added","changed","cancelled","unchanged"]},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"previousQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"requestedDeliveryDate":{"$ref":"common.schema.json#/$defs/date"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product"],"if":{"properties":{"action":{"enum":["changed","cancelled","unchanged"]}},"required":["action"]},"else":{"properties":{"quantity":{}},"required":["quantity"]},"additionalProperties":false}}};
 
 function validate135(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -8586,7 +8671,7 @@ return errors === 0;
 }
 validate143.evaluated = {"items":true,"dynamicProps":false,"dynamicItems":false};
 
-const schema225 = {"title":"OrderChangeLine","description":"`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"action":{"description":"What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.","enum":["added","changed","cancelled","unchanged"]},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"previousQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"requestedDeliveryDate":{"$ref":"common.schema.json#/$defs/date"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product"],"if":{"properties":{"action":{"enum":["changed","cancelled","unchanged"]}},"required":["action"]},"else":{"properties":{"quantity":{}},"required":["quantity"]},"additionalProperties":false};
+const schema227 = {"title":"OrderChangeLine","description":"`lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"action":{"description":"What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.","enum":["added","changed","cancelled","unchanged"]},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"previousQuantity":{"$ref":"common.schema.json#/$defs/unsignedQuantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"requestedDeliveryDate":{"$ref":"common.schema.json#/$defs/date"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product"],"if":{"properties":{"action":{"enum":["changed","cancelled","unchanged"]}},"required":["action"]},"else":{"properties":{"quantity":{}},"required":["quantity"]},"additionalProperties":false};
 
 function validate146(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -9047,7 +9132,7 @@ if(data.action !== undefined){
 let data2 = data.action;
 const _errs9 = errors;
 if(!((((data2 === "added") || (data2 === "changed")) || (data2 === "cancelled")) || (data2 === "unchanged"))){
-validate145.errors = [{instancePath:instancePath+"/action",schemaPath:"#/properties/action/enum",keyword:"enum",params:{allowedValues: schema225.properties.action.enum},message:"must be equal to one of the allowed values"}];
+validate145.errors = [{instancePath:instancePath+"/action",schemaPath:"#/properties/action/enum",keyword:"enum",params:{allowedValues: schema227.properties.action.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
 var valid2 = _errs9 === errors;
@@ -9405,7 +9490,7 @@ return false;
 else {
 const _errs19 = errors;
 for(const key0 in data){
-if(!(func1.call(schema210.properties, key0))){
+if(!(func1.call(schema212.properties, key0))){
 validate134.errors = [{instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"}];
 return false;
 break;
@@ -9440,7 +9525,7 @@ if(data.changeKind !== undefined){
 let data10 = data.changeKind;
 const _errs22 = errors;
 if(!(((data10 === "change") || (data10 === "replacement")) || (data10 === "cancellation"))){
-validate134.errors = [{instancePath:instancePath+"/changeKind",schemaPath:"#/properties/changeKind/enum",keyword:"enum",params:{allowedValues: schema210.properties.changeKind.enum},message:"must be equal to one of the allowed values"}];
+validate134.errors = [{instancePath:instancePath+"/changeKind",schemaPath:"#/properties/changeKind/enum",keyword:"enum",params:{allowedValues: schema212.properties.changeKind.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
 var valid10 = _errs22 === errors;

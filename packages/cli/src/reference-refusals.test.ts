@@ -205,17 +205,17 @@ describe("orders-to-csv", () => {
   });
 });
 
+// 14.40 off the lines at 20 %: 72.00 - 14.40 = 57.60, whose tax is 11.52.
+const discount: Change[] = [
+  ["LIN+1++", "ALC+A++++:::LOYALTY'\nMOA+204:14.40'\nTAX+7+VAT+++:::20+S'\nLIN+1++"],
+  ["MOA+176:18.36'", "MOA+125:129.60'\nMOA+176:15.48'"],
+  ["MOA+77:162.36'", "MOA+77:145.08'"],
+  ["MOA+9:162.36'", "MOA+9:145.08'"],
+  ["MOA+125:72.00'\nMOA+124:14.40'", "MOA+125:57.60'\nMOA+124:11.52'"],
+];
+
 describe("invoic-to-csv", () => {
   const invoice = (...changes: Change[]) => inbound("invoic-to-csv", "inv-2030-0001", ...changes);
-
-  // 14.40 off the lines at 20 %: 72.00 - 14.40 = 57.60, whose tax is 11.52.
-  const discount: Change[] = [
-    ["LIN+1++", "ALC+A++++:::LOYALTY'\nMOA+204:14.40'\nTAX+7+VAT+++:::20+S'\nLIN+1++"],
-    ["MOA+176:18.36'", "MOA+125:129.60'\nMOA+176:15.48'"],
-    ["MOA+77:162.36'", "MOA+77:145.08'"],
-    ["MOA+9:162.36'", "MOA+9:145.08'"],
-    ["MOA+125:72.00'\nMOA+124:14.40'", "MOA+125:57.60'\nMOA+124:11.52'"],
-  ];
 
   it("gives a discount on the invoice its row, and the net total that counts it", async () => {
     const file = await invoice(...discount);
@@ -312,27 +312,89 @@ describe("invoic-to-csv", () => {
 });
 
 describe("invoic-to-einvoice", () => {
-  // It reads the same message as invoic-to-csv, whose cases are above.
-  it("reads what an INVOIC says of its amounts as invoic-to-csv does (#692)", async () => {
-    const fieldsOf = async (name: string) => {
-      const [partner] = (await loadFlow(`${folder}${name}/flow.yaml`)).mappings;
-      const fields = partner?.fields as unknown as Record<string, { fields?: object }>;
-      const line = fields["lines"]?.fields as Record<string, unknown>;
-      return {
-        ...Object.fromEntries(
-          ["documentNumber", "currency", "adjustments", "taxSubtotals", "totals"].map((field) => [
-            field,
-            fields[field],
-          ]),
-        ),
-        ...Object.fromEntries(
-          ["quantity", "unitPrice", "lineAmount", "tax"].map((field) => [field, line[field]]),
-        ),
-      };
-    };
-    const read = await fieldsOf("invoic-to-csv");
-    expect(Object.values(read)).not.toContain(undefined);
-    expect(await fieldsOf("invoic-to-einvoice")).toEqual(read);
+  /** The amounts that the partner mapping of a flow reads in the message of invoic-to-csv, changed. */
+  async function amountsOf(name: string, changes: readonly Change[]) {
+    const edi = readFileSync(`${folder}invoic-to-csv/fixtures/inv-2030-0001.edi`, "latin1");
+    const bytes = Buffer.from(counted(changed(edi, changes)), "latin1");
+    expect(validate(bytes, { registries: [...registries] }).issues).toEqual([]);
+    const [message] = parseInterchanges(bytes).interchanges[0]?.items ?? [];
+    const [partner] = (await loadFlow(`${folder}${name}/flow.yaml`)).mappings;
+    const invoice = (await compileMapping(partner as NonNullable<typeof partner>).run(
+      readMessage(message as Message, registries),
+    )) as Record<string, unknown> & { lines: Record<string, unknown>[] };
+    const { documentNumber, currency, adjustments, taxSubtotals, totals } = invoice;
+    const lines = invoice.lines.map(({ quantity, unitPrice, lineAmount, tax }) => ({
+      quantity,
+      unitPrice,
+      lineAmount,
+      tax,
+    }));
+    return { documentNumber, currency, adjustments, taxSubtotals, totals, lines };
+  }
+
+  const comma: Change = ["TAX+7+VAT+++:::5.5+S'", "TAX+7+VAT+++:::5,5+S'"];
+  const alc = discount[0] as Change;
+
+  // It reads the same message as invoic-to-csv: what is read there is read here, and gives the same.
+  it.each<[string, Change[]]>([
+    ["the invoice as it is", []],
+    ["a discount on the invoice", discount],
+    ["a charge on it", discount.map(([from, to]) => [from, to.replace("ALC+A", "ALC+C")])],
+    ["a discount of zero", [["LIN+1++", "ALC+A'\nMOA+8:0.00'\nLIN+1++"]]],
+    ["rates with a comma", [comma, comma, comma]],
+    ["what was paid in advance", [["MOA+9:162.36'", "MOA+113:50.00'\nMOA+9:112.36'"]]],
+    ["a price for a hundred", [["PRI+AAA:1.00'", "PRI+AAA:100.00:::100:PCE'"]]],
+    ["no message function", [["BGM+380+INV-2030-0001+9", "BGM+380+INV-2030-0001"]]],
+  ])("reads the amounts that invoic-to-csv reads (#692): %s", async (_, changes) => {
+    const read = await amountsOf("invoic-to-csv", changes);
+    expect(read.lines).toHaveLength(3);
+    expect(await amountsOf("invoic-to-einvoice", changes)).toEqual(read);
+  });
+
+  it.each<[string, Change[], RegExp]>([
+    [
+      "a cancellation",
+      [["BGM+380+INV-2030-0001+9", "BGM+380+INV-2030-0001+1"]],
+      /not an original \(BGM function 1\)/,
+    ],
+    [
+      "an amount in another currency",
+      [["MOA+77:162.36'", "MOA+77:162.36:USD'"]],
+      /is in EUR and has amounts in USD/,
+    ],
+    [
+      "a price for another unit than the quantity",
+      [["PRI+AAA:1.00'", "PRI+AAA:1.00::::KGM'"]],
+      /line 1 has its price per KGM/,
+    ],
+    [
+      "a discount without its amount",
+      [["LIN+1++", "ALC+A'\nLIN+1++"]],
+      /a discount or charge on the invoice has no amount/,
+    ],
+    [
+      "a net total that does not count the discount",
+      [alc],
+      /INV-2030-0001 has a discount or a charge, and no net total that counts it \(MOA 125\)/,
+    ],
+    [
+      "totals that count a tax other than the VAT",
+      [["MOA+124:14.40'", "MOA+124:14.40'\nTAX+7+ENV+++:::1+S'\nMOA+125:72.00'\nMOA+124:0.72'"]],
+      /a tax that is not VAT/,
+    ],
+  ])("refuses what invoic-to-csv refuses (#692): %s", async (_, changes, says) => {
+    await expect(amountsOf("invoic-to-csv", changes)).rejects.toThrow();
+    await expect(amountsOf("invoic-to-einvoice", changes)).rejects.toThrow(says);
+  });
+
+  it("refuses a tax next to the VAT of a line, which invoic-to-csv passes over", async () => {
+    // An electronic invoice carries one tax for each line, and what it does not carry is named.
+    const eco: Change = [
+      "TAX+7+VAT+++:::20+S'\nUNS",
+      "TAX+7+ENV+++:::1+S'\nTAX+7+VAT+++:::20+S'\nUNS",
+    ];
+    await expect(amountsOf("invoic-to-csv", [eco])).resolves.toBeDefined();
+    await expect(amountsOf("invoic-to-einvoice", [eco])).rejects.toThrow(/a tax that is not VAT/);
   });
 
   it("writes the discount of an invoice, and the price for a hundred", async () => {

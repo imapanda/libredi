@@ -817,6 +817,24 @@ export const canonicalSchemas: {
           "description": "Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.",
           "type": "boolean"
         },
+        "accountingTax": {
+          "title": "AccountingTax",
+          "description": "The total tax in the currency it is accounted for, when that is not the currency of the invoice, as the sender converted it.",
+          "type": "object",
+          "properties": {
+            "currency": {
+              "$ref": "common.schema.json#/$defs/currency"
+            },
+            "taxTotal": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            }
+          },
+          "required": [
+            "currency",
+            "taxTotal"
+          ],
+          "additionalProperties": false
+        },
         "parties": {
           "description": "`supplier` invoices `buyer`. `invoicee` receives the invoice and `shipTo` the goods, when they are not the buyer.",
           "type": "object",

@@ -69,6 +69,25 @@ export const BROKEN: readonly BrokenInvoice[] = [
     rule: "BR-CO-16",
   },
   {
+    what: "an amount due that forgets its rounding",
+    change: (i) => {
+      i.totals.roundingAmount = "0.04";
+    },
+    code: "TOTALS_MISMATCH",
+    path: "totals.payableAmount",
+    rule: "BR-CO-16",
+  },
+  {
+    // The rule is on the gross total, and the artefacts then find two taxes to add to the net one.
+    what: "a tax given twice in the currency of the invoice",
+    change: (i) => {
+      i.accountingTax = { currency: "EUR", taxTotal: "20.36" };
+    },
+    code: "ACCOUNTING_CURRENCY",
+    path: "accountingTax.currency",
+    rule: "BR-CO-15",
+  },
+  {
     what: "a seller without a name",
     change: (i) => {
       delete i.parties.supplier.name;
@@ -76,6 +95,69 @@ export const BROKEN: readonly BrokenInvoice[] = [
     code: "MISSING_NAME",
     path: "parties.supplier.name",
     rule: "BR-06",
+  },
+  {
+    what: "a seller whose name is made of spaces",
+    change: (i) => {
+      i.parties.supplier.name = "  ";
+    },
+    code: "MISSING_NAME",
+    path: "parties.supplier.name",
+    rule: "BR-06",
+  },
+  {
+    what: "a currency that is none",
+    change: (i) => {
+      i.currency = "XYZ";
+    },
+    code: "INVALID_CURRENCY",
+    path: "currency",
+    rule: "BR-CL-04",
+  },
+  {
+    what: "a tax accounted for in a currency that is none",
+    change: (i) => {
+      i.accountingTax = { currency: "XYZ", taxTotal: "20.36" };
+    },
+    code: "INVALID_CURRENCY",
+    path: "accountingTax.currency",
+    rule: "BR-CL-05",
+  },
+  {
+    what: "a country under another name than its code",
+    change: (i) => {
+      i.parties.buyer.address = { ...i.parties.buyer.address, country: "UK" };
+    },
+    code: "INVALID_COUNTRY",
+    path: "parties.buyer.address.country",
+    rule: "BR-CL-14",
+  },
+  {
+    what: "a VAT number of no country",
+    change: (i) => {
+      i.parties.buyer.identifiers = [{ scheme: "vat", value: "XX000000000" }];
+    },
+    code: "INVALID_VAT_ID",
+    path: "parties.buyer.identifiers",
+    rule: "BR-CO-09",
+  },
+  {
+    what: "a unit that is none",
+    change: (i) => {
+      line(i, 0).quantity.unit = "ZZY";
+    },
+    code: "INVALID_UNIT",
+    path: "lines[0].quantity.unit",
+    rule: "BR-CL-23",
+  },
+  {
+    what: "an item whose name is made of spaces",
+    change: (i) => {
+      line(i, 0).product = { description: " " };
+    },
+    code: "MISSING_ITEM_NAME",
+    path: "lines[0].product",
+    rule: "BR-25",
   },
   {
     what: "a buyer without a name",

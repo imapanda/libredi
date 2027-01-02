@@ -21,6 +21,7 @@
 | [Research: languages](research/languages.md) | Language per service, benchmarks, rewrite triggers |
 | [Research: AS2 spike](research/as2-spike.md) | The Go AS2 prototype of the M8 interop gate, now the AS2 test partner: what it does, how it was tested, the risks |
 | [Research: AS4 and Peppol](research/as4-peppol.md) | AS4 on the wire, what Peppol adds, what it asks of an operator, open-source implementations, the French reform |
+| [Research: Factur-X](research/factur-x.md) | What the PDF with an XML inside asks for, the libraries, three options and a recommendation. Nothing is built |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
@@ -32,8 +33,9 @@
 | [CI/CD](ci-cd.md) | What the CI checks on every pull request, the required checks, how images and releases are published, and the protection of `main` |
 | [Partner overrides](partner-overrides.md) | The rules a partner changes in a directory (segments, elements, codes), and how the validator applies them |
 | [Performance](performance.md) | The objectives of ADR 10, how they are measured, and what one machine carries |
-| [Scaling](scaling.md) | Several replicas of a service: what they share, what each keeps for itself, when a change reaches them all, what happens when one dies |
+| [Scaling](scaling.md) | Several replicas of a service: what they share, what each keeps for itself, when a change reaches them all, what happens when one dies; fairness between partners, the connections of PostgreSQL, when to add what, and how long a queue takes to drain after an outage |
 | [Starting flows](starting-flows.md) | The messages a first production needs (orders in, order responses, despatch advices and invoices out, the supplier's side, CONTRL both ways) and the reference flow to start from for each |
+| [Electronic invoices](e-invoicing.md) | From the INVOIC messages you send to UBL or CII files: what Libredi checks, what it leaves to you and your platform, how to set up the flow, what to do with a refused invoice |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64, and how the release is cut |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |

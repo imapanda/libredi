@@ -12,6 +12,7 @@
 # The downloads are checked against their SHA-256 and cached; nothing of them is committed.
 #
 #   scripts/en16931-validate.sh
+#   EN16931_RANDOM=2000 EN16931_SEED=7 scripts/en16931-validate.sh   # more random invoices
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -63,8 +64,12 @@ unzip -q -o "$cache/UBL-2.1.zip" 'xsd/*' -d "$work/ubl-xsd"
 unzip -q -o -j "$cache/en16931-ubl-$artefacts.zip" xslt/EN16931-UBL-validation.xslt -d "$work"
 unzip -q -o -j "$cache/en16931-cii-$artefacts.zip" xslt/EN16931-CII-validation.xslt -d "$work"
 
+echo "Codes:"
+node packages/einvoice/scripts/check-codes.ts "$work/EN16931-UBL-validation.xslt"
 node packages/einvoice/scripts/write-examples.ts "$work/out"
 node packages/cli/scripts/write-einvoices.ts "$work/out"
+# Random invoices that the checks of the package accept: the official rules must accept them too.
+node packages/einvoice/scripts/write-random.ts "$work/out" "${EN16931_RANDOM:-150}" "${EN16931_SEED:-16931}"
 # Invoices that break one rule each: the official rules must refuse them for the same one.
 node packages/einvoice/scripts/write-broken.ts "$work/out"
 

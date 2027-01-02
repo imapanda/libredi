@@ -8,6 +8,7 @@ import {
   exemptionReason,
   type Invoice,
   idsOf,
+  itemName,
   legalIdOf,
   number,
   rate,
@@ -109,6 +110,7 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
   const { supplier, buyer, shipTo } = invoice.parties;
   const dueDate = invoice.payment?.dueDate;
   const iban = invoice.payment?.iban;
+  const accounting = invoice.accountingTax;
 
   const lines = invoice.lines.map((line, i) =>
     el(
@@ -124,13 +126,7 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
       el(
         "cac:Item",
         {},
-        text(
-          "cbc:Name",
-          line.product.description ??
-            line.product.supplierItemId ??
-            line.product.buyerItemId ??
-            line.product.gtin,
-        ),
+        text("cbc:Name", itemName(line)),
         line.product.buyerItemId === undefined
           ? ""
           : el("cac:BuyersItemIdentification", {}, text("cbc:ID", line.product.buyerItemId)),
@@ -168,6 +164,7 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
     text(credit ? "cbc:CreditNoteTypeCode" : "cbc:InvoiceTypeCode", credit ? "381" : "380"),
     (invoice.notes ?? []).map((note) => text("cbc:Note", note)),
     text("cbc:DocumentCurrencyCode", currency),
+    text("cbc:TaxCurrencyCode", invoice.accountingTax?.currency),
     order === undefined ? "" : el("cac:OrderReference", {}, text("cbc:ID", order.value)),
     corrected.map((r) =>
       el(
@@ -261,6 +258,16 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
         ),
       ),
     ),
+    // The tax in the currency it is accounted for is a total of its own, without subtotals.
+    accounting === undefined
+      ? ""
+      : el(
+          "cac:TaxTotal",
+          {},
+          text("cbc:TaxAmount", amount(cents(accounting.taxTotal, "accountingTax.taxTotal")), {
+            currencyID: accounting.currency,
+          }),
+        ),
     el(
       "cac:LegalMonetaryTotal",
       {},
@@ -274,6 +281,9 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
         ? ""
         : money("cbc:ChargeTotalAmount", totals.charges),
       invoice.totals.prepaidAmount === undefined ? "" : money("cbc:PrepaidAmount", totals.prepaid),
+      invoice.totals.roundingAmount === undefined
+        ? ""
+        : money("cbc:PayableRoundingAmount", totals.rounding),
       money("cbc:PayableAmount", totals.payable),
     ),
     lines,

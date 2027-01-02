@@ -5,10 +5,11 @@ description: >-
   Reads the INVOIC a fictitious supplier sends to its customers, in the EANCOM style, and builds the
   canonical invoice or credit note: the dates, the order and despatch advice invoiced, the invoice a
   credit note corrects with its date, the parties as the message names them (often a GLN only) with
-  their VAT number and SIRET when it gives them, the lines with their description, amount and VAT,
-  the discounts and charges on the whole invoice, the VAT per rate and the totals. Amounts are copied
-  as they are written: nothing is computed. What the message does not say is left out, for the
-  e-invoice format of the flow to complete.
+  their VAT number and SIRET when it gives them, the notes, the lines with their description, price,
+  discounts, charges, amount and VAT, the discounts and charges of the whole invoice, the VAT per
+  rate with the reason of an exemption, the totals, what was prepaid, and the VAT in a second
+  currency when the message gives it. Amounts are copied as they are written: nothing is computed.
+  What the message does not say is left out, for the e-invoice format of the flow to complete.
 version: 1
 flow:
   direction: inbound
@@ -31,41 +32,166 @@ lookups:
   identifierSchemes:
     VA: vat
     GN: siret
-  adjustmentKinds:
-    A: allowance
-    C: charge
   taxCategories:
     S: standard
     Z: zero
     E: exempt
     AE: reverseCharge
+    K: intraCommunity
+    G: export
+    O: notSubject
+  adjustmentKinds:
+    A: allowance
+    C: charge
+  # What the mapping reads, by its place in the message: segments and groups, then qualifiers. An
+  # invoice with anything else is refused, and the error names it: add it to a field and here, or to
+  # the next table.
+  read:
+    interchange: the envelope
+    message: the message header
+    BGM: the kind and the number of the document
+    DTM: dates
+    "DTM 137": the date of issue
+    "DTM 35": the date of delivery
+    "DTM 13": the day to pay by
+    FTX: texts
+    SG1: references
+    "SG1 RFF": a reference
+    "SG1 RFF ON": an order
+    "SG1 RFF AAK": a despatch advice
+    "SG1 RFF IV": the invoice a credit note corrects
+    "SG1 DTM": its date
+    "SG1 DTM 171": its date
+    SG2: parties
+    "SG2 NAD": a party
+    "SG2 NAD SU": the supplier
+    "SG2 NAD BY": the buyer
+    "SG2 NAD IV": the invoicee
+    "SG2 NAD DP": the place of delivery
+    "SG2 SG3": its numbers
+    "SG2 SG3 RFF": a number
+    "SG2 SG3 RFF VA": its VAT number
+    "SG2 SG3 RFF GN": its SIRET
+    SG7: currencies
+    "SG7 CUX": a currency
+    "SG7 CUX 2": the currency of the invoice
+    SG8: payment terms
+    "SG8 PAT": payment terms
+    "SG8 PAT 1": the basic terms, of which the day to pay by is read, and not a number of days
+    "SG8 PAT 3": a fixed date
+    "SG8 DTM": their date
+    "SG8 DTM 13": the day to pay by
+    SG15: discounts and charges of the invoice
+    "SG15 ALC": a discount or a charge
+    "SG15 SG19": its amount
+    "SG15 SG19 MOA": its amount
+    "SG15 SG19 MOA 8": its amount
+    "SG15 SG19 MOA 23": the amount of a charge
+    "SG15 SG19 MOA 204": the amount of a discount
+    "SG15 SG21": its tax
+    "SG15 SG21 TAX": its tax
+    SG25: lines
+    "SG25 LIN": a line
+    "SG25 LIN EN": its GTIN
+    "SG25 PIA": its item numbers
+    "SG25 PIA SA": the supplier's item number
+    "SG25 PIA IN": the buyer's item number
+    "SG25 IMD": its description
+    "SG25 IMD F": its description, in words
+    "SG25 QTY": its quantity
+    "SG25 QTY 47": the quantity invoiced
+    "SG25 FTX": its texts
+    "SG25 SG26": its amount
+    "SG25 SG26 MOA": its amount
+    "SG25 SG26 MOA 203": its amount
+    "SG25 SG28": its price
+    "SG25 SG28 PRI": its price
+    "SG25 SG28 PRI AAA": the net price
+    "SG25 SG28 PRI AAB": the gross price
+    "SG25 SG33": its tax
+    "SG25 SG33 TAX": its tax
+    "SG25 SG38": its discounts and charges
+    "SG25 SG38 ALC": a discount or a charge
+    "SG25 SG38 SG41": its amount
+    "SG25 SG38 SG41 MOA": its amount
+    "SG25 SG38 SG41 MOA 8": its amount
+    SG48: totals
+    "SG48 MOA": a total
+    "SG48 MOA 79": the total of the lines, which is the net total when nothing is added to it
+    "SG48 MOA 125": the net total of an invoice with discounts or charges
+    "SG48 MOA 176": the total tax
+    "SG48 MOA 77": the gross total
+    "SG48 MOA 113": what was prepaid
+    "SG48 MOA 9": the amount due
+    SG50: tax per rate
+    "SG50 TAX": a tax rate
+    "SG50 MOA": its amounts
+    "SG50 MOA 125": what it taxes
+    "SG50 MOA 124": its amount
+  # What may be there and is not in the electronic invoice, because it says again what is read, or
+  # does not change what is invoiced. Add what your partners send and the invoice can do without.
+  leftOut:
+    UNS: the separator before the summary
+    CNT: control totals, which the validation checks
+    "SG2 SG5": the contacts of a party
+    "SG15 SG18": the percentage of a discount or charge, whose amount is read
+    "SG15 SG21 MOA": the tax of a discount or charge, which that of its rate counts
+    "SG25 IMD C": the description of an item by a code
+    "SG25 MEA": weights and measures
+    "SG25 QTY 46": the quantity delivered
+    "SG25 QTY 59": how many consumer units a pack holds
+    "SG25 SG28 PRI AAE": a price for information
+    "SG25 SG28 PRI AAF": a price for information
+    "SG25 SG33 MOA": the tax of a line, which that of its rate counts
+    "SG25 SG38 SG40": the percentage of a discount or charge, whose amount is read
+    "SG48 MOA 86": the total of the message
+    "SG48 MOA 131": the discounts and charges, which are read one by one
+    "SG48 MOA 259": the charges, which are read one by one
+    "SG48 MOA 260": the discounts, which are read one by one
 fields:
   documentType:
     expression: >-
-      ($others := SG2.NAD[$not(e1 in ["SU", "BY", "IV", "DP"])].e1;
-      $exists($others)
-        ? $error("the invoice names parties this mapping does not read: " & $join($others, ", "))
+      ($coded := ["DTM", "RFF", "NAD", "CUX", "PAT", "MOA", "PRI", "QTY", "IMD"];
+      $listed := function($in, $name) { $exists($lookup($in, $name)) };
+      $unread := function($nodes, $at) {
+        $keys($nodes).(
+          $name := $at & $;
+          $inside := $lookup($nodes, $);
+          $codes := $ in $coded ? $inside.(e1.c1 ?? e1)
+            : $ = "PIA" ? $inside.*[c1].(c2 ?? "without type")
+            : $ = "LIN" ? $inside.e3[c1].(c2 ?? "without type");
+          $listed($lookups.leftOut, $name) ? []
+            : $not($listed($lookups.read, $name)) ? $name
+            : $contains($, /^SG/) ? $unread($inside, $name & " ")
+            : $distinct($codes).($name & " " & $)[$not($listed($lookups.read, $) or $listed($lookups.leftOut, $))])
+      };
+      $names := $unread($, "");
+      $exists($names)
+        ? $error("the invoice has what this mapping does not read: " & $join($names, ", "))
         : "invoice")
     note: >-
-      The mapping reads the supplier, the buyer, the invoicee and the delivery party. Another one,
-      such as a payee, changes what the invoice says: it is refused, not left out.
+      What the message holds, by its place (the groups, the segment and its qualifier), against the
+      tables `read` and `leftOut`: what is in neither is refused and named, never left out without a
+      word.
   schemaVersion:
     expression: "1"
   invoiceKind:
     expression: >-
-      $lookup($lookups.invoiceKinds, BGM.e1.c1) ?? $error("unknown document type " & BGM.e1.c1)
+      $exists(BGM.e3) and BGM.e3 != "9"
+        ? $error("the message is not an original (BGM function " & BGM.e3 & "): a cancellation or a copy is not a new invoice")
+        : $lookup($lookups.invoiceKinds, BGM.e1.c1) ?? $error("unknown document type " & BGM.e1.c1)
     specRef:
       source: UN/EDIFACT D.96A
-      location: Data element 1001, document name code (380 commercial invoice, 381 credit note)
+      location: >-
+        Data elements 1001, document name code (380 commercial invoice, 381 credit note), and 1225,
+        message function (9 original)
   documentNumber:
-    expression: >-
-      (BGM.e3 ?? "9") = "9" ? BGM.e2
-        : $error("the invoice " & BGM.e2 & " is not a new one (message function " & BGM.e3
-          & "): the ERP only books new ones")
-    note: The function of the message (1225) is 9, original, or absent, which means the same.
+    expression: BGM.e2
   issueDate:
     expression: >-
-      ($d := DTM[e1.c1 = "137"].e1.c2;
+      ($other := [DTM, SG1.DTM, SG8.DTM].e1[$not(c3 in ["102", "203"])];
+      $exists($other) ? $error("a date is not a day (DTM " & $other[0].c1 & ", format " & $other[0].c3 & ")");
+      $d := DTM[e1.c1 = "137"].e1.c2;
       $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
   deliveryDate:
     expression: >-
@@ -73,22 +199,51 @@ fields:
       $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
   currency:
     expression: >-
-      (
-        $currency := SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency");
-        $other := **.MOA.e1[c3 and c3 != $currency];
-        $exists($other)
-          ? $error("the amount " & $other[0].c2 & " is in " & $other[0].c3 & ", and the invoice in " & $currency)
-          : $currency
-      )
+      ($currency := SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency");
+      $amounts := [SG15.SG19.MOA, SG25.SG26.MOA, SG25.SG38.SG41.MOA, SG48.MOA[e1.c1 != "176"], SG50.MOA].e1;
+      $others := $distinct($amounts[c3 and c3 != $currency].c3);
+      $exists($others)
+        ? $error("the invoice is in " & $currency & " and has amounts in " & $join($others, ", "))
+        : $currency)
+    note: Only the total VAT (MOA 176) may be given in a second currency, below.
+  accountingTax:
+    expression: >-
+      ($currency := SG7.CUX.e1[c1 = "2"].c2;
+      $total := SG48.MOA.e1[c1 = "176" and c3 and c3 != $currency];
+      $total ? {"currency": $total.c3, "taxTotal": $total.c2})
+    note: >-
+      The partner gives the total VAT twice when it accounts for it in another currency than that of
+      the invoice: the second time with that currency.
+  notes:
+    expression: >-
+      ($exists([FTX, SG25.FTX][e3]) ? $error("a text is given by a code (FTX C107), which this mapping does not read");
+      $exempt := $exists(SG50[TAX and $not(TAX.e6 in ["S", "Z"])]);
+      $notes := [FTX[e1 and $not($exempt and e1 = "TXD")].e4.$join([c1, c2, c3, c4, c5], " ")];
+      $count($notes) > 0 ? $notes)
+    note: >-
+      Every text of the message. That of the tax (TXD) is the reason of the exemption when there is
+      one, and goes with its tax.
   parties:
     fields:
       supplier:
         fields:
-          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
-          name: { expression: 'SG2.NAD[e1 = "SU"].e4.c1' }
+          gln:
+            expression: >-
+              ($other := SG2.NAD[e2.c1 and $not(e2.c3 = "9")];
+              $exists($other)
+                ? $error("the party " & $other[0].e1 & " has a code that is not a GLN (NAD C082, agency " & ($other[0].e2.c3 ?? "not given") & "), which this mapping does not read")
+                : SG2.NAD[e1 = "SU"].e2.c1)
+            note: The agency 9 is GS1. A code of the partner's own (91, 92) may have 13 digits too, and is no GLN.
+            specRef: { source: UN/EDIFACT D.96A, location: "Data element 3055, code list responsible agency" }
+          name:
+            expression: >-
+              $exists(SG2.NAD[e3])
+                ? $error("a party has its name and address in one block (NAD C058), which this mapping does not read")
+                : SG2.NAD[e1 = "SU"].e4.$join([c1, c2, c3, c4, c5], " ")
+            note: A long name is cut in parts of 35 characters, which are put together again; so is a street.
           address:
             fields:
-              street: { expression: 'SG2.NAD[e1 = "SU"].e5.c1' }
+              street: { expression: 'SG2.NAD[e1 = "SU"].e5.$join([c1, c2, c3, c4], " ")' }
               city: { expression: 'SG2.NAD[e1 = "SU"].e6' }
               postalCode: { expression: 'SG2.NAD[e1 = "SU"].e8' }
               country: { expression: 'SG2.NAD[e1 = "SU"].e9' }
@@ -100,10 +255,10 @@ fields:
       buyer:
         fields:
           gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
-          name: { expression: 'SG2.NAD[e1 = "BY"].e4.c1' }
+          name: { expression: 'SG2.NAD[e1 = "BY"].e4.$join([c1, c2, c3, c4, c5], " ")' }
           address:
             fields:
-              street: { expression: 'SG2.NAD[e1 = "BY"].e5.c1' }
+              street: { expression: 'SG2.NAD[e1 = "BY"].e5.$join([c1, c2, c3, c4], " ")' }
               city: { expression: 'SG2.NAD[e1 = "BY"].e6' }
               postalCode: { expression: 'SG2.NAD[e1 = "BY"].e8' }
               country: { expression: 'SG2.NAD[e1 = "BY"].e9' }
@@ -115,10 +270,10 @@ fields:
       invoicee:
         fields:
           gln: { expression: 'SG2.NAD[e1 = "IV"].e2.c1' }
-          name: { expression: 'SG2.NAD[e1 = "IV"].e4.c1' }
+          name: { expression: 'SG2.NAD[e1 = "IV"].e4.$join([c1, c2, c3, c4, c5], " ")' }
           address:
             fields:
-              street: { expression: 'SG2.NAD[e1 = "IV"].e5.c1' }
+              street: { expression: 'SG2.NAD[e1 = "IV"].e5.$join([c1, c2, c3, c4], " ")' }
               city: { expression: 'SG2.NAD[e1 = "IV"].e6' }
               postalCode: { expression: 'SG2.NAD[e1 = "IV"].e8' }
               country: { expression: 'SG2.NAD[e1 = "IV"].e9' }
@@ -130,16 +285,16 @@ fields:
       shipTo:
         fields:
           gln: { expression: 'SG2.NAD[e1 = "DP"].e2.c1' }
-          name: { expression: 'SG2.NAD[e1 = "DP"].e4.c1' }
+          name: { expression: 'SG2.NAD[e1 = "DP"].e4.$join([c1, c2, c3, c4, c5], " ")' }
           address:
             fields:
-              street: { expression: 'SG2.NAD[e1 = "DP"].e5.c1' }
+              street: { expression: 'SG2.NAD[e1 = "DP"].e5.$join([c1, c2, c3, c4], " ")' }
               city: { expression: 'SG2.NAD[e1 = "DP"].e6' }
               postalCode: { expression: 'SG2.NAD[e1 = "DP"].e8' }
               country: { expression: 'SG2.NAD[e1 = "DP"].e9' }
   references:
     forEach: SG1[RFF.e1.c2]
-    note: A reference without its number (RFF+CT) is valid EDIFACT, and refers to nothing.
+    note: A reference without its number (RFF+ON) is valid EDIFACT, and refers to nothing.
     fields:
       type:
         expression: '$lookup($lookups.referenceTypes, RFF.e1.c1) ?? $error("unknown reference " & RFF.e1.c1)'
@@ -153,7 +308,8 @@ fields:
     fields:
       dueDate:
         expression: >-
-          ($d := DTM[e1.c1 = "13"].e1.c2;
+          ($days := $distinct([DTM, SG8.DTM].e1[c1 = "13"].$substring(c2, 0, 8));
+          $d := $count($days) > 1 ? $error("the invoice gives several days to pay by: " & $join($days, ", ")) : $days[0];
           $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
   lines:
     forEach: SG25
@@ -164,41 +320,51 @@ fields:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
           supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
           description:
-            expression: 'IMD[e1 = "F"].e3.(c4 & c5)'
-            note: A long description goes on in a second part (7008 comes twice).
+            expression: '$join(IMD[e1 = "F"].e3[c4].$join([c4, c5], " "), " ")'
+            note: A long text is cut in parts of 35 characters, which are put together again.
       quantity:
         fields:
           value: { expression: 'QTY.e1[c1 = "47"].c2' }
           unit: { expression: 'QTY.e1[c1 = "47"].c3' }
       unitPrice:
+        expression: >-
+          ($net := SG28.PRI.e1[c1 = "AAA"]; $gross := SG28.PRI.e1[c1 = "AAB"];
+          $price := $exists(SG38) ? $gross ?? $net : $net ?? $gross;
+          $exists($price.c6) and $not($price.c6 = QTY.e1[c1 = "47"].c3)
+            ? $error("line " & LIN.e1 & " has its price per " & $price.c6 & ", which is not the unit of its quantity");
+          {"amount": $price.c2, "basisQuantity": $price.c5})
+        note: >-
+          A gross price (AAB) is the one before the discounts and charges of the line, and goes with
+          them; a net price (AAA) already counts them.
+        specRef: { source: UN/EDIFACT D.96A, location: "Data element 5125, price qualifier" }
+      adjustments:
+        forEach: 'SG28.PRI.e1[c1 = "AAB"] ? SG38'
         fields:
-          amount:
+          kind:
             expression: >-
-              (
-                $price := SG28.PRI.e1[c1 = "AAA"];
-                $unit := QTY.e1[c1 = "47"].c3;
-                $price.c6 and $price.c6 != $unit
-                  ? $error("line " & LIN.e1 & ": the price is for " & $price.c6 & ", and the quantity is in " & ($unit ?? "no unit"))
-                  : $price.c2
-              )
-          basisQuantity: { expression: 'SG28.PRI.e1[c1 = "AAA"].c5' }
+              $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
+          amount: { expression: 'SG41.MOA.e1[c1 = "8"].c2 ?? $error("a discount or charge has no amount (MOA 8)")' }
+          reason: { expression: ALC.e5.c4 ?? ALC.e5.c1 }
       lineAmount:
         expression: >-
           SG26.MOA.e1[c1 = "203"].c2 ?? $error("line " & LIN.e1 & " has no amount (MOA 203)")
         note: In D.96A the amount of a line is a group of its own, SG26, which MOA opens; its price is SG28.
       tax:
-        note: >-
-          The VAT of the line: an eco-tax, which some suppliers give before it, is not one. An
-          invoice whose totals count such a tax is refused (taxSubtotals). Some write the rate with a
-          comma, which UNA does not change: 5278 is text in the directory.
         fields:
           category:
             expression: >-
-              ($vat := SG33.TAX[e2.c1 = "VAT"];
-              $lookup($lookups.taxCategories, $vat.e6)
-                ?? $error("line " & LIN.e1 & " has an unknown VAT category: " & $vat.e6))
-          rate: { expression: '$replace(SG33.TAX[e2.c1 = "VAT"].e5.c4, ",", ".")' }
+              $lookup($lookups.taxCategories, SG33[0].TAX.e6)
+              ?? $error("unknown tax category " & SG33[0].TAX.e6)
+          rate:
+            expression: '$replace(SG33[0].TAX.e5.c4, ",", ".")'
+            note: >-
+              Some partners write the rate with a comma, which UNA does not change: 5278 is text in
+              the directory.
+      notes:
+        expression: >-
+          $exists(FTX) ? [FTX.e4.$join([c1, c2, c3, c4, c5], " ")]
   adjustments:
     forEach: 'SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])]'
     note: >-
@@ -207,25 +373,23 @@ fields:
     fields:
       kind:
         expression: >-
-          $lookup($lookups.adjustmentKinds, ALC.e1)
-          ?? $error("neither a discount (A) nor a charge (C) on the invoice: ALC " & ALC.e1)
+          $lookup($lookups.adjustmentKinds, ALC.e1) ?? $error("unknown allowance or charge " & ALC.e1)
       amount:
         expression: >-
           SG19.MOA.e1[c1 in ["8", "23", "204"]].c2
           ?? $error("a discount or charge on the invoice has no amount (MOA 8, 23 or 204)")
-      reason: { expression: ALC.e5.c4 }
+      reason:
+        expression: ALC.e5.c4 ?? ALC.e5.c1
+        note: In words, or else the code of the service (7161), so that it is not lost.
       tax:
-        expression: >-
-          SG21.TAX[e2.c1 = "VAT"].{
-            "category": $lookup($lookups.taxCategories, e6) ?? $error("unknown tax category " & e6),
-            "rate": $replace(e5.c4, ",", ".")
-          }
+        fields:
+          category:
+            expression: >-
+              $lookup($lookups.taxCategories, SG21[0].TAX.e6)
+              ?? $error("unknown tax category " & SG21[0].TAX.e6)
+          rate: { expression: '$replace(SG21[0].TAX.e5.c4, ",", ".")' }
   taxSubtotals:
-    forEach: >-
-      ($other := SG50[TAX.e2.c1 != "VAT" and $exists(MOA.e1[c1 = "124" and $number(c2) != 0])];
-      $exists($other)
-        ? $error("the totals of the invoice " & BGM.e2 & " count a tax that is not the VAT: " & $other[0].TAX.e2.c1)
-        : SG50[TAX.e2.c1 = "VAT"])
+    forEach: SG50
     fields:
       category:
         expression: >-
@@ -233,6 +397,13 @@ fields:
       rate: { expression: '$replace(TAX.e5.c4, ",", ".")' }
       taxableAmount: { expression: 'MOA.e1[c1 = "125"].c2' }
       taxAmount: { expression: 'MOA.e1[c1 = "124"].c2' }
+      exemptionReason:
+        expression: >-
+          ($reason := $root.FTX[e1 = "TXD"].e4.$join([c1, c2, c3, c4, c5], " ");
+          $exists($reason) and $not(TAX.e6 in ["S", "Z"])
+            ? ($count($root.SG50[$not(TAX.e6 in ["S", "Z"])]) > 1
+              ? $error("the message gives one reason of exemption (FTX TXD) for several categories without tax")
+              : $reason))
   totals:
     fields:
       netTotal:
@@ -244,7 +415,15 @@ fields:
         note: >-
           79 is the total of the lines alone: with a discount or a charge on the invoice, the net is
           the total of the amounts taxed, 125.
-      taxTotal: { expression: 'SG48.MOA.e1[c1 = "176"].c2' }
+      taxTotal:
+        expression: >-
+          ($taxes := [SG15.SG21.TAX, SG25.SG33.TAX, SG50.TAX];
+          $exists($taxes[$not(e1 = "7" and e2.c1 = "VAT")])
+            ? $error("the invoice has a tax that is not VAT, which this mapping does not read");
+          $exists(SG25[$count(SG33) > 1]) or $exists(SG15[$count(SG21) > 1])
+            ? $error("a line, a discount or a charge has several taxes, and an electronic invoice has one for each");
+          $currency := SG7.CUX.e1[c1 = "2"].c2;
+          SG48.MOA.e1[c1 = "176" and ($not($exists(c3)) or c3 = $currency)].c2)
       grossTotal: { expression: 'SG48.MOA.e1[c1 = "77"].c2' }
       prepaidAmount: { expression: 'SG48.MOA.e1[c1 = "113"].c2' }
       payableAmount: { expression: 'SG48.MOA.e1[c1 = "9"].c2' }

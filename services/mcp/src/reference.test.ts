@@ -13,7 +13,26 @@ describe("the texts of read_reference", () => {
     );
     const { canonical } = contract.properties.flow.properties;
     const kinds: string[] = canonical.properties.documentType.enum;
-    expect([...TOPICS].sort()).toEqual(["mapping", ...kinds].sort());
+    expect([...TOPICS].sort()).toEqual(["mapping", "einvoice", ...kinds].sort());
+  });
+
+  it("have the format of an electronic invoice, with all it refers to", () => {
+    const documents = JSON.parse(referenceText("einvoice"));
+    const contract = new URL(
+      "../../../contracts/erp-formats/v1/einvoice.schema.json",
+      import.meta.url,
+    );
+    const { $schema: _, $id: __, ...format } = JSON.parse(readFileSync(contract, "utf8"));
+    expect(documents["einvoice.schema.json"]).toEqual(format);
+    const references = Object.entries(documents).flatMap(([file, document]) =>
+      [...JSON.stringify(document).matchAll(/"\$ref":"([^"#]*)#\/\$defs\/([^"]+)"/g)].map(
+        ([, to, name]) => [to || file, name] as const,
+      ),
+    );
+    expect(references.map(([, name]) => name)).toEqual(expect.arrayContaining(["party", "name"]));
+    for (const [file, name] of references) {
+      expect(documents[file as string]?.$defs, `${file} ${name}`).toHaveProperty(name as string);
+    }
   });
 
   it("say what they are for, and come in a few parts of an answer", () => {

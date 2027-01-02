@@ -65,6 +65,8 @@ const N = 15;
 // Every repetition is invented and uniform: 9 for a segment, 99 for a group.
 const SEGMENTS = 9;
 const GROUPS = 99;
+// Of the lines of an invoice: one of a long invoice has more than the others need.
+const LINES = 9999;
 
 const dataElements: Record<string, DataElementView> = {
   "0000": element("position left empty", "an", 1, AN),
@@ -97,6 +99,7 @@ const dataElements: Record<string, DataElementView> = {
   "4221": element("discrepancy", "an", 1, AN),
   "4017": element("schedule status", "an", 1, AN),
   "4233": element("marking instruction", "an", 1, AN),
+  "4279": element("payment terms type", "an", 1, AN),
   "4347": element("product identification function", "an", 1, AN),
   "4440": element("free text", "an", 1, 50),
   "4451": element("text subject", "an", 1, AN),
@@ -139,14 +142,17 @@ const dataElements: Record<string, DataElementView> = {
 const composites: RegistryView["composites"] = {
   C002: { name: "Test document name", components: [C("1001")] },
   C056: { name: "Test contact", components: [C("3413"), C("3412")] },
-  C059: { name: "Test street", components: [M("3042")] },
+  C059: { name: "Test street", components: [M("3042"), C("3042"), C("3042"), C("3042")] },
   C076: { name: "Test communication contact", components: [M("3148"), M("3155")] },
-  C080: { name: "Test party name", components: [M("3036")] },
+  C080: {
+    name: "Test party name",
+    components: [M("3036"), C("3036"), C("3036"), C("3036"), C("3036")],
+  },
   C082: { name: "Test party identification", components: [M("3039"), C("0000"), C("3055")] },
   C106: { name: "Test document identification", components: [C("1004")] },
   C108: {
     name: "Test text literal",
-    components: [M("4440"), C("4440"), C("4440"), C("4440")],
+    components: [M("4440"), C("4440"), C("4440"), C("4440"), C("4440")],
   },
   C186: { name: "Test quantity details", components: [M("6063"), M("6060"), C("6411")] },
   C202: { name: "Test package type", components: [C("7065")] },
@@ -217,6 +223,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
     ],
   },
   PAC: { name: "Test package", elements: [C("7224"), C("0000"), C("C202")] },
+  PAT: { name: "Test payment terms", elements: [M("4279")] },
   PCI: { name: "Test marking", elements: [C("4233")] },
   PIA: { name: "Test additional product id", elements: [M("4347"), M("C212"), C("C212")] },
   PRI: { name: "Test price", elements: [C("C509")] },
@@ -304,21 +311,22 @@ const messages = (release: Release): RegistryView["messages"] => {
         group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
         ...parties("SG2", "SG3"),
         group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-        ...(d96a
-          ? [
-              group("SG15", "ALC", GROUPS, [
-                group("SG19", "MOA", GROUPS),
-                group("SG21", "TAX", GROUPS),
-              ]),
-            ]
-          : []),
-        group(d96a ? "SG25" : "SG26", "LIN", GROUPS, [
+        group("SG8", "PAT", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG15" : "SG16", "ALC", GROUPS, [
+          group(d96a ? "SG19" : "SG20", "MOA", GROUPS),
+          group(d96a ? "SG21" : "SG22", "TAX", GROUPS),
+        ]),
+        group(d96a ? "SG25" : "SG26", "LIN", LINES, [
           seg("PIA", "C", SEGMENTS),
           seg("IMD", "C", SEGMENTS),
           seg("QTY", "C", SEGMENTS),
+          seg("FTX", "C", SEGMENTS),
           group(d96a ? "SG26" : "SG27", "MOA", GROUPS),
           group(d96a ? "SG28" : "SG29", "PRI", GROUPS),
           group(d96a ? "SG33" : "SG34", "TAX", GROUPS, [seg("MOA", "C", SEGMENTS)]),
+          group(d96a ? "SG38" : "SG39", "ALC", GROUPS, [
+            group(d96a ? "SG41" : "SG42", "MOA", GROUPS),
+          ]),
         ]),
         ...trailer,
         group(d96a ? "SG48" : "SG50", "MOA", GROUPS),

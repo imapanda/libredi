@@ -133,7 +133,7 @@ export function registerMappingTools(tools: Toolbox): void {
     name: "read_reference",
     title: "Read how a mapping is written",
     description:
-      "Gives what you need to know to draft a mapping, from Libredi's own documentation: `mapping`, how its fields, expressions, lookup tables and fixtures are written and what an EDIFACT message looks like to it, with examples; or the JSON schema of a canonical document it gives or reads (`order`, `orderResponse`, `despatchAdvice`, `invoice`). Use it before create_mapping_version, and when check_promotion refuses a fixture. It says nothing of a partner: read_specification does.",
+      "Gives what you need to know to draft a mapping, from Libredi's own documentation: `mapping`, how its fields, expressions, lookup tables and fixtures are written and what an EDIFACT message looks like to it, with examples; the JSON schema of a canonical document it gives or reads, such as `order`; or `einvoice`, the format of an electronic invoice. Use it before create_mapping_version, and when check_promotion refuses a fixture. It says nothing of a partner: read_specification does.",
     input: {
       topic: z.enum(TOPICS).default("mapping").describe("What to read, `mapping` by default."),
     },

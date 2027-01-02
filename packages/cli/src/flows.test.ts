@@ -354,14 +354,14 @@ describe("the electronic invoices of an INVOIC (invoic-to-einvoice)", () => {
 
   it("does not drop an invoicee that is not the buyer: the format says whom the invoice is for", async () => {
     const edifact = withParty(
-      "NAD+IV+9520000000042::9++SAMPLE PAYER SA+4 RUE FICTIVE+EXEMPLEVILLE++00000+FR'",
+      "NAD+IV+9520000000080::9++SAMPLE PAYER SA+4 RUE FICTIVE+EXEMPLEVILLE++00000+FR'",
     );
     await expect(convert(edifact)).rejects.toThrow(
       /\(1 problem\):\nCUSTOMER_AMBIGUOUS at parties\.invoicee: /,
     );
     const { data } = (await loadFlow(`${folder}flow.yaml`)).format as EInvoiceFormat;
     const payer: Party = {
-      gln: "9520000000042",
+      gln: "9520000000080",
       identifiers: [{ scheme: "siren", value: "000000003" }],
     };
     const parties = [...(data.parties ?? []), payer];
@@ -388,7 +388,7 @@ describe("the electronic invoices of an INVOIC (invoic-to-einvoice)", () => {
       .replace(/UNT\+(\d+)\+/, (_, count) => `UNT+${Number(count) + 1}+`);
     const flow = await loadFlow(`${folder}flow.yaml`);
     await expect(convertInbound(flow, Buffer.from(changed), registries, pool)).rejects.toThrow(
-      /the invoice names parties this mapping does not read: PE/,
+      /the invoice has what this mapping does not read: SG2 NAD PE/,
     );
   });
 

@@ -351,6 +351,7 @@ export interface Invoice {
    * Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.
    */
   vatOnDebits?: boolean;
+  accountingTax?: AccountingTax;
   /**
    * `supplier` invoices `buyer`. `invoicee` receives the invoice and `shipTo` the goods, when they are not the buyer.
    */
@@ -403,6 +404,13 @@ export interface Invoice {
     roundingAmount?: Decimal;
     payableAmount: Decimal;
   };
+}
+/**
+ * The total tax in the currency it is accounted for, when that is not the currency of the invoice, as the sender converted it.
+ */
+export interface AccountingTax {
+  currency: CurrencyCode;
+  taxTotal: Decimal;
 }
 /**
  * `lineAmount` is the quantity times the price, after the line adjustments, without tax.

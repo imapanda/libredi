@@ -573,7 +573,7 @@ by several flows, or copied.
 | --- | --- | --- |
 | `syntax` | | `ubl` (UBL 2.1) or `cii` (UN/CEFACT Cross Industry Invoice D16B). |
 | `requirements` | `en16931` | What is checked before an invoice is written: a part of the rules of EN 16931. `france` adds data that the French tax code lists, meant for the invoice of a company established in France to another company (which is not verified). |
-| `data` | | The parties with their names, addresses and company numbers, what is invoiced, where it is delivered, the notes to add. |
+| `data` | | The parties with their names, addresses and company numbers, what is invoiced, where it is delivered, the codes of its units, the notes to add. |
 
 An invoice that lacks a datum these checks ask for is not written, and the error lists every one by
 code and place. [`packages/einvoice`](../../packages/einvoice/README.md) explains each key of

@@ -474,6 +474,62 @@ describe("limitRequests, and clients that leave or are slow", () => {
     expect(last.socket.destroyed).toBe(false);
   });
 
+  it("gives the place back of requests that wait for the service, whose clients are not slow", async () => {
+    const { given, port, metric, handlers, held } = await setup({ ...one, slowClients: 2 });
+    let turn: () => void = () => {};
+    const comes = new Promise<void>((resolve) => {
+      turn = resolve;
+    });
+    handlers.handle = ({ path, request: incoming, response }) => {
+      if (path !== "/files/waits") return;
+      const work = async () => {
+        yieldPlace(incoming, "service");
+        await comes;
+        if ((await retakePlace(incoming)) === undefined) response.end("its turn");
+      };
+      void holdPlace(incoming, work());
+    };
+    const waiting: Promise<Answer>[] = [];
+    for (let count = 1; count <= 5; count++) {
+      waiting.push(call(port, "/files/waits").answer);
+      await given(count);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_050));
+    // More than the slow clients there may be, for longer than one may take: nobody is cut off, and
+    // the only place is for a request that has something to do.
+    const other = call(port, "/files/other").answer;
+    await given(6);
+    held[5]?.response.end("done");
+    expect((await other).body).toBe("done");
+    expect(metric("libredi_http_clients_at_their_pace")).toBe(0);
+    turn();
+    const answers = await Promise.all(waiting);
+    expect(answers.map(({ body }) => body)).toEqual(Array(5).fill("its turn"));
+    expect(metric('libredi_http_clients_cut_total{reason="slow"}')).toBeNaN();
+  });
+
+  it("keeps no place for a wait that begins once the client has left, and starts nothing after it", async () => {
+    const { given, port, metric, handlers } = await setup(one);
+    let outcome: unknown;
+    handlers.handle = ({ path, request: incoming, response }) => {
+      if (path !== "/files/leaves") return;
+      const work = async () => {
+        await new Promise<void>((resolve) => response.once("close", () => resolve()));
+        yieldPlace(incoming, "service");
+        expect(metric('libredi_http_places_taken{class="files"}')).toBe(0);
+        outcome = await retakePlace(incoming);
+      };
+      void holdPlace(incoming, work());
+    };
+    const leaves = call(port, "/files/leaves");
+    leaves.answer.catch(() => {});
+    await given(1);
+    leaves.leave();
+    await until(() => outcome !== undefined);
+    expect(outcome).toBe("left");
+    expect(metric('libredi_http_places_taken{class="files"}')).toBe(0);
+  });
+
   it("no longer counts a client that left, though its request is answered afterwards", async () => {
     const { given, port, metric, handlers } = await setup({ slowClients: 2 });
     let answered = 0;

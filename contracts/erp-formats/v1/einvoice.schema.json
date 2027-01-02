@@ -61,6 +61,14 @@
           "minProperties": 1,
           "additionalProperties": false
         },
+        "units": {
+          "description": "The code of UN/ECE Recommendation 20, or 21 after an X, to write for a unit code of the messages that is not one of them, or that Libredi does not know: { \"COL\": \"XPK\" }.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Z0-9]{2,3}$" },
+          "additionalProperties": { "type": "string", "pattern": "^[A-Z0-9]{2,3}$" },
+          "minProperties": 1,
+          "maxProperties": 200
+        },
         "notes": {
           "description": "Notes written on every invoice after its own, such as the payment conditions the company must state.",
           "type": "array",

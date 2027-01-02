@@ -1,6 +1,6 @@
 import type { Invoice, Party, TaxCategory } from "@libredi/contracts/canonical/v1";
 import type { EInvoiceData } from "./format.ts";
-import { type EInvoiceProblem, idOf, plainId, sameParty } from "./model.ts";
+import { type EInvoiceProblem, idOf, isBlank, plainId, sameParty } from "./model.ts";
 
 /*
  * Completes an invoice with what the company knows and the message does not say: who the parties
@@ -120,7 +120,7 @@ function complete(
     result.gln = record.gln;
     note("gln");
   }
-  if (result.name === undefined && record.name !== undefined) {
+  if (isBlank(result.name) && record.name !== undefined) {
     result.name = record.name;
     note("name");
   }
@@ -133,13 +133,13 @@ function complete(
     const same = parts.every((part) => {
       const a = mine[part];
       const b = theirs[part];
-      return a === undefined || b === undefined || sameText(a, b);
+      return a === undefined || isBlank(a) || b === undefined || sameText(a, b);
     });
     if (same) {
       const address = { ...mine };
       for (const part of parts) {
         const value = theirs[part];
-        if (address[part] !== undefined || value === undefined) continue;
+        if (!isBlank(address[part]) || value === undefined) continue;
         address[part] = value;
         note(`address.${part}`);
       }
@@ -256,6 +256,14 @@ export function completeInvoice(invoice: Invoice, data: EInvoiceData = {}): Comp
   }
 
   const completed: Invoice = { ...invoice, parties };
+  // The code to write for a unit of the partner's own.
+  const units = new Map(Object.entries(data.units ?? {}));
+  if (units.size > 0) {
+    completed.lines = invoice.lines.map((line) => {
+      const code = line.quantity.unit === undefined ? undefined : units.get(line.quantity.unit);
+      return code === undefined ? line : { ...line, quantity: { ...line.quantity, unit: code } };
+    }) as Invoice["lines"];
+  }
   if (completed.operationCategory === undefined && category !== undefined) {
     completed.operationCategory = category;
     added.push({ path: "operationCategory", from: "data" });
