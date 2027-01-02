@@ -24,7 +24,8 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
  * CONTRL interchange that accepts, rejects or partly rejects what was received. The layout is the
  * one of the sample corpus (samples/edifact, the CONTRL samples):
  *
- *     UNB   sender and recipient swapped, its own reference, date and time
+ *     UNB   sender and recipient swapped, its own reference, date and time, and the test
+ *           indicator (0035) when the interchange answered has it
  *     UNH   CONTRL:D:3:UN (syntax 3) or CONTRL:4:2:UN (syntax 4)
  *     UCI   reference, sender and recipient of the interchange answered, action [error, tag, position]
  *     UCF   one per group, when there are some: reference, parties, action [error, tag, position]
@@ -418,7 +419,8 @@ export function contrlData(
           party(sender),
           [date, time],
           options.reference,
-          ...(options.test === true || summary.testIndicator ? [[], "", "", "", "", "1"] : []),
+          // 0035 is the eleventh element of UNB, and the reference the fifth: five empty between.
+          ...(options.test === true || summary.testIndicator ? ["", "", "", "", "", "1"] : []),
         ],
       },
       ...body,

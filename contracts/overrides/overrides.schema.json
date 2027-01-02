@@ -238,7 +238,7 @@
       }
     },
     "severity": {
-      "description": "The severity of an issue, by code: error, warning, or off, which drops the issue. A code is changed wherever the validator finds it, in every layer that uses it (the envelope segments have their own MISSING_MANDATORY_ELEMENT, INVALID_DATA_TYPE, VALUE_TOO_LONG, UNEXPECTED_ELEMENT, UNEXPECTED_COMPONENT and ELEMENT_REPEATED_TOO_OFTEN). The errors of a file that cannot be read (layer tokenizer) cannot be changed; the warnings of that layer can.",
+      "description": "The severity of an issue, by code: error, warning, or off, which drops the issue. A code is changed wherever the validator finds it, in every layer that uses it (the envelope segments have their own MISSING_MANDATORY_ELEMENT, INVALID_DATA_TYPE, VALUE_TOO_LONG, UNEXPECTED_ELEMENT, UNEXPECTED_COMPONENT and ELEMENT_REPEATED_TOO_OFTEN). The errors of a file that cannot be read (layer tokenizer), and MISSING_ENVELOPE_SEGMENT and UNEXPECTED_SEGMENT, of a file of which a part would not be read, cannot be changed; the warnings of that layer can.",
       "type": "object",
       "propertyNames": {
         "enum": [
@@ -250,7 +250,6 @@
           "INVALID_DATA_TYPE",
           "INVALID_DATE_TIME",
           "MESSAGE_NOT_CHECKED",
-          "MISSING_ENVELOPE_SEGMENT",
           "MISSING_MANDATORY_ELEMENT",
           "MISSING_MANDATORY_SEGMENT",
           "REPETITION_NOT_ALLOWED",
@@ -259,7 +258,6 @@
           "TOO_MANY_REPETITIONS",
           "UNEXPECTED_COMPONENT",
           "UNEXPECTED_ELEMENT",
-          "UNEXPECTED_SEGMENT",
           "UNE_COUNT_MISMATCH",
           "UNE_REFERENCE_MISMATCH",
           "UNKNOWN_CODE",

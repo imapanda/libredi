@@ -323,7 +323,9 @@ validate(bytes, { registries: [registry] }).valid;
   and the registries; the one that matches its UNH is used. Validate the message against it first:
   a segment that does not fit the structure stops it (`SEGMENT_OUT_OF_PLACE`), so does a value the
   registry has no place for (`UNEXPECTED_DATA`: an element, a component or a repetition too many),
-  which would otherwise be lost, and a segment repeated too often keeps its last occurrence.
+  and a segment that comes again where the document has room for one (`SEGMENT_OUT_OF_PLACE`): each
+  would otherwise be lost. Where the directory allows several, a list holds them all, past the most
+  it allows too.
   Numbers (data elements of type `n`) come with a point as decimal mark, whatever the UNA string
   declares, without the zeros before the integer part, with a `0` before a leading mark and
   without a trailing mark (`02.50` gives `2.50`, `24.` gives `24`, `.5` gives `0.5`, #534);
@@ -603,9 +605,11 @@ rejected) and, when that level is at fault, its first error:
   answered (`"only_acknowledgements"`), whatever it asks and whatever is wrong with it, or two
   systems would answer each other for ever. One with other messages too is answered for
   those. An error in a CONTRL message is in the report and in the `outcome`, for the receiver.
+- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is there
+  and is not `0`, `summary.testIndicator`) is marked too. `test: true` marks the others, for a
+  receiver whose every file is a test, as the worker's in the test environment.
 - It takes the service characters of the interchange answered, and its character set and syntax
-  version unless `characterSet` and `syntaxVersion` say otherwise, and is marked as a test when the
-  interchange is one (`testIndicator`), or with `test: true`; the date and time are UTC and come from
+  version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and come from
   `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken from the
   interchange answered are copied as they came, with `?` for a character that the set of the CONTRL
   cannot hold, and at the end of one that is cut to its place. The `reference` of the CONTRL and
