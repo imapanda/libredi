@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -72,17 +73,19 @@ func (s *pushSession) bind(ctx context.Context) {
 	s.unbind = context.AfterFunc(ctx, func() { _ = s.Session.Close() })
 }
 
-// take gives the idle session used last, nil when there is none.
+// take gives the idle session used last, nil when there is none. The idle sessions are closed under the
+// lock, so that the one that takes their place opens after: a server may count them.
 func (p *Pusher) take(ctx context.Context) *pushSession {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for n := len(p.idle); n > 0; n = len(p.idle) {
 		s := p.idle[n-1]
 		p.idle = p.idle[:n-1]
-		if s.expire.Stop() { // or it is being closed
+		if s.expire.Stop() {
 			s.bind(ctx)
 			return s
 		}
+		s.close() // its time is over
 	}
 	return nil
 }
@@ -96,33 +99,24 @@ func (p *Pusher) done(s *pushSession, well bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s.expire = time.AfterFunc(p.KeepOpen, func() {
-		p.remove(s)
-		s.close()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if i := slices.Index(p.idle, s); i >= 0 { // not taken meanwhile
+			p.idle = slices.Delete(p.idle, i, i+1)
+			s.close()
+		}
 	})
 	p.idle = append(p.idle, s)
-}
-
-func (p *Pusher) remove(s *pushSession) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i, other := range p.idle {
-		if other == s {
-			p.idle = append(p.idle[:i:i], p.idle[i+1:]...)
-			return
-		}
-	}
 }
 
 // Close closes the sessions that wait for a delivery. The pusher goes on: for a poll of the same
 // account, which the server may allow one session at a time.
 func (p *Pusher) Close() {
 	p.mu.Lock()
-	idle := p.idle
-	p.idle = nil
-	p.mu.Unlock()
-	for _, s := range idle {
-		if s.expire.Stop() {
-			s.close()
-		}
+	defer p.mu.Unlock()
+	for _, s := range p.idle {
+		s.expire.Stop()
+		s.close()
 	}
+	p.idle = nil
 }

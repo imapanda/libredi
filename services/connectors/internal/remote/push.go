@@ -164,16 +164,16 @@ func (p *Pusher) upload(ctx context.Context, s Session, target string, ref archi
 	}
 	defer func() { _ = src.Close() }()
 	temp := path.Join(path.Dir(target), "."+path.Base(target)+"."+string(ref[:16])+"."+nonce()+".part")
+	renamed := false
+	defer func() {
+		if !renamed { // and when the answer to its creation was lost: it may be there
+			p.leave(s, temp, 0)
+		}
+	}()
 	w, err := s.Create(temp)
 	if err != nil {
 		return 0, fmt.Errorf("create %s: %w", temp, err)
 	}
-	renamed := false
-	defer func() {
-		if !renamed {
-			p.leave(s, temp, 0)
-		}
-	}()
 	size, err := io.Copy(w, src)
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
