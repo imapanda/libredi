@@ -469,9 +469,9 @@ PostgreSQL frees with the connection of a replica that dies.
 - **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
   (`packages/queue/src/claims.ts` and the connectors): two partial indexes on
   `(group, vt)`, one for the jobs never read (`last_read_at IS NULL`) and one for the jobs read
-  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in the queue. **A migration that
-  creates a queue calls it after `pgmq.create`**, except for a dead-letter queue;
-  `src/queues.test.ts` fails otherwise. It is the migrations' alone.
+  before, in place of pgmq's index on `vt`, and autovacuum from 1,000 dead rows, whatever waits in
+  the queue. **A migration that creates a queue calls it after `pgmq.create`**, except for a
+  dead-letter queue; `src/queues.test.ts` fails otherwise. It is the migrations' alone.
 - **`api.notify_queue_listeners()`** replaces pgmq's trigger function on the queues whose consumers
   are woken (0013). pgmq's locked the one row of the queue in `pgmq.notify_insert_throttle` from the
   first job sent to the end of the sender's transaction: with 8 senders whose transactions went on
@@ -479,9 +479,8 @@ PostgreSQL frees with the connection of a replica that dies.
   transaction, and skips the row when another sender is committing with it. So a job whose
   transaction lasted is notified when it commits, not when it was sent. The table is `UNLOGGED`, and
   a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
-  one again (#699). A sender uses READ
-  COMMITTED, the default: at a stricter level, a row updated since its snapshot fails its commit, as
-  it failed the send before.
+  one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
+  since its snapshot fails its commit, as it failed the send before.
 
 ## What the load test of PR #201 changed
 
