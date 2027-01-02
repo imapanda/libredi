@@ -39,7 +39,10 @@ const FAMILIES: Record<string, { section: string; raised: string[] }> = {
   },
   deliveries: {
     section: "A delivery that failed",
-    raised: codes(read(`${connectors}/service/result.go`), /resultError\{"([A-Z_]+)"/g),
+    raised: codes(
+      read(`${connectors}/service/result.go`) + read(`${connectors}/service/as2.go`),
+      /resultError\{"([A-Z0-9_]+)"/g,
+    ),
   },
   "files not taken": {
     section: "A file that never became a message",
@@ -74,7 +77,7 @@ function rows(section: string): string {
 const ELSEWHERE = new Set(["DELIVERY_FAILED"]);
 
 describe.each(Object.entries(FAMILIES))("the codes of %s", (_, { section, raised }) => {
-  const documented = codes(rows(section), /`([A-Z][A-Z_]{4,})`/g);
+  const documented = codes(rows(section), /`([A-Z][A-Z0-9_]{4,})`/g);
 
   it("are found in the code", () => {
     expect(raised.length).toBeGreaterThan(4);
