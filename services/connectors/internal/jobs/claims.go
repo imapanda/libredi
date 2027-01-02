@@ -55,7 +55,9 @@ func claimStatement(table string) string {
 			select msg_id, false as again from fresh where not $8::boolean or not exists (select from read)
 		)
 		update ` + table + ` as job
-			set vt = clock_timestamp() + make_interval(secs => $1), read_ct = read_ct + 1,
+			set vt = clock_timestamp()
+					+ make_interval(secs => $1::float8 * case when picked.again then 1 + random() else 1 end),
+				read_ct = read_ct + 1,
 				last_read_at = clock_timestamp()
 			from picked where job.msg_id = picked.msg_id
 			returning job.msg_id, job.read_ct, job.enqueued_at, job.vt, job.message,

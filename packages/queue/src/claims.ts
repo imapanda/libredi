@@ -13,7 +13,9 @@ import type { SqlClient } from "./queue.ts";
  *   waits for the whole of the other. `read_ct` does not tell them: handing a job back lowers it;
  * - a job read before **alone**, whatever the batch: when a job of a batch kills its worker, every
  *   job of the batch has been read once more. Taken together again, they would all run out of
- *   attempts with it.
+ *   attempts with it. Its lease lasts a random time too, from one to two times the lease asked for:
+ *   the jobs that several consumers of one process had in hand when it died come back at different
+ *   moments, and not together again at each attempt (#903).
  *
  * It needs the two indexes of `queueIndexes` (api.prepare_queue creates them on the queues of a
  * deployment), which PostgreSQL 18 walks from one group to the next without reading what is between
@@ -52,6 +54,9 @@ const ready = (table: string, kind: string, side: string, from: string, limit: s
         AND vt > ${from}::timestamptz AND vt <= (SELECT clock_timestamp())
       ORDER BY ${GROUP}, vt LIMIT ${limit} FOR UPDATE SKIP LOCKED`;
 
+/** How long the lease of a job read before lasts, in leases: see the top of this file. */
+export const leasesOfARetry = (random: () => number = Math.random): number => 1 + random();
+
 /**
  * $1 the lease in seconds, $2 the most fresh jobs, $3 and $4 the last group served of the jobs read
  * before and of the fresh ones, $5 and $6 what `vt` is known to be above for each, $7 whether the
@@ -81,7 +86,9 @@ const claimStatement = (queue: string): string => {
       ) AS either
     )
     UPDATE ${table} AS job
-      SET vt = clock_timestamp() + make_interval(secs => $1), read_ct = read_ct + 1,
+      SET vt = clock_timestamp()
+          + make_interval(secs => $1::float8 * CASE WHEN picked.again THEN 1 + random() ELSE 1 END),
+        read_ct = read_ct + 1,
         last_read_at = clock_timestamp()
       FROM picked WHERE job.msg_id = picked.msg_id
       RETURNING job.msg_id::text AS msg_id, job.read_ct, job.message,

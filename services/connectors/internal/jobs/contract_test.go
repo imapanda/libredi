@@ -476,6 +476,32 @@ func TestPostgresClaimsStartWhereTheJobsBegin(t *testing.T) {
 	}
 }
 
+// The leases of the jobs claimed before end at different moments, never sooner than asked for.
+func TestPostgresLeasesOfRetriesDoNotEndTogether(t *testing.T) {
+	h := postgresHarness(t)
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 30)...)
+	for _, j := range claimFor(t, h, 30) {
+		if left := time.Until(j.LeaseEndsAt); left < 55*time.Second || left > 61*time.Second {
+			t.Fatalf("a first lease of a minute ends in %v", left)
+		}
+		if ok, err := h.q.Release(t.Context(), j.Claim, 0); !ok || err != nil {
+			t.Fatalf("release: %v, %v", ok, err)
+		}
+	}
+	h.pass()
+	ends := map[int]int{}
+	for _, j := range claimFor(t, h, 30) {
+		left := time.Until(j.LeaseEndsAt)
+		if left < 55*time.Second || left > 121*time.Second {
+			t.Fatalf("the lease of a retry ends in %v", left)
+		}
+		ends[int(left/(2*time.Second))]++
+	}
+	if len(ends) < 8 {
+		t.Fatalf("30 leases end at %d moments", len(ends))
+	}
+}
+
 // A claim waits for the one under way no longer than it may.
 func TestPostgresClaimWaitsNoLongerThanItsContext(t *testing.T) {
 	h := postgresHarness(t)

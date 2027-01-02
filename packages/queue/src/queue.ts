@@ -4,6 +4,7 @@ import {
   type ClaimedRow,
   Claims,
   GROUP_HEADER,
+  leasesOfARetry,
   queueIndexes,
   queueTable,
   TIMEOUTS_HEADER,
@@ -234,7 +235,10 @@ export interface DeadLetter {
 }
 
 export interface ProcessOptions {
-  /** Seconds a job read stays hidden from other readers. Longer than a handler takes. Default 30. */
+  /**
+   * Seconds a job read stays hidden from other readers, its lease: longer than a handler takes.
+   * Default 30. A job read before is hidden for up to twice as long, at random.
+   */
   readonly visibilitySeconds?: number;
   /** Jobs read at once. Default 1. A job read before is read alone, whatever the batch. */
   readonly batch?: number;
@@ -718,7 +722,9 @@ function keepLease(
         failed();
         return;
       }
-      pushing = fencedDelay(heartbeat, queue, row, visibilitySeconds)
+      // As at the claim: for a job read before, a lease of random length.
+      const seconds = visibilitySeconds * (row.read_ct > 1 ? leasesOfARetry() : 1);
+      pushing = fencedDelay(heartbeat, queue, row, seconds)
         .then((held) => {
           failures = 0;
           if (held) return;
