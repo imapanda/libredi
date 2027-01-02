@@ -455,6 +455,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	if !abandoned && err == nil {
 		r.succeeded = true
 	}
+	if bug := (*obs.PanicError)(nil); r.committed && errors.As(err, &bug) {
+		// It says nothing of the step, which may have been taken: the job ends as after a crash.
+		err = retry.Permanent(fmt.Errorf("%w: %w", ErrInterrupted, err))
+	}
 	c.mu.Unlock()
 	if abandoned {
 		return

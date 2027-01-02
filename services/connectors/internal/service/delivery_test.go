@@ -14,6 +14,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -132,6 +133,7 @@ func TestTheCodesOfAFailedDelivery(t *testing.T) {
 		"REJECTED":              retry.Permanent(webhook.StatusError{Status: 400}),
 		"UNREACHABLE":           errors.New("dial tcp: connection refused by secret.example"),
 		"WORKER_STOPPED":        &obs.PanicError{Value: "secret"},
+		"UNCONFIRMED":           retry.Permanent(fmt.Errorf("%w: %w", jobs.ErrInterrupted, &obs.PanicError{Value: "secret"})),
 	} {
 		got := classify(err)
 		if got.Code != want {
