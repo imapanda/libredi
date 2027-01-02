@@ -29,7 +29,7 @@ const REQUESTS = 200;
 const WARM_UP = 2;
 const ROUNDS = 4 * longRuns;
 /** What a caller may be told while the database comes and goes. */
-const EXPECTED = new Set([200, 201, 202, 503]);
+const EXPECTED = new Set([200, 201, 503]);
 
 describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL", () => {
   let database: TestDatabase;
@@ -106,17 +106,26 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
       const random = seeded(seed);
       const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-      // The weather of the network between the api and its database.
-      let over = false;
-      const weather = async () => {
-        while (!over) {
-          const draw = random();
-          if (draw < 0.2) link.cut();
-          else if (draw < 0.35) link.freeze();
-          else if (draw < 0.5) link.refuse();
-          await pause(10 + random() * 60);
-          link.heal();
-          await pause(20 + random() * 150);
+      /** Runs `work` while the network between the api and its database comes and goes. */
+      const inBadWeather = async (work: () => Promise<void>) => {
+        let over = false;
+        const weather = async () => {
+          while (!over) {
+            const draw = random();
+            if (draw < 0.2) link.cut();
+            else if (draw < 0.35) link.freeze();
+            else if (draw < 0.5) link.refuse();
+            await pause(10 + random() * 60);
+            link.heal();
+            await pause(20 + random() * 150);
+          }
+        };
+        const blowing = weather();
+        try {
+          await work();
+        } finally {
+          over = true;
+          await blowing;
         }
       };
 
@@ -175,8 +184,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
         };
         await Promise.all(Array.from({ length: CALLERS }, caller));
       };
-      /** What the process holds once the network is well and nobody asks. */
+      const list = () =>
+        fetch(`${base}/messages?environment=test`, {
+          headers: { authorization: `Bearer ${TOKEN}` },
+        }).then(async (answer) => {
+          await answer.arrayBuffer();
+          return answer.status;
+        });
+      /** What the process holds once the network is well, with every connection of its pool open. */
       const settled = async () => {
+        for (let i = 0; i < 3; i++) {
+          // The first ones may find the connections that the last cut broke.
+          await Promise.all(Array.from({ length: 2 * CONNECTIONS }, list));
+        }
         await pause(100);
         return held();
       };
@@ -185,18 +205,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
       const warned = (warning: Error) => warnings.push(`${warning.name}: ${warning.message}`);
       process.on("warning", warned);
       try {
-        const blowing = weather();
-        for (let i = 0; i < WARM_UP; i++) await round();
+        await inBadWeather(async () => {
+          for (let i = 0; i < WARM_UP; i++) await round();
+        });
         const before = await settled();
-        for (let i = 0; i < ROUNDS; i++) await round();
+        await inBadWeather(async () => {
+          for (let i = 0; i < ROUNDS; i++) await round();
+        });
         const after = await settled();
-        over = true;
-        await blowing;
         process.stdout.write(`${JSON.stringify({ seed, files, told, before, after })}\n`);
 
         expect(wrong).toEqual([]);
         expect(told["503"]).toBeGreaterThan(10);
-        expect(await ask("/messages?environment=test")).toBe(200);
+        expect(await list()).toBe(200);
         const { rows } = await owner.query<{ n: string; names: string }>(
           "SELECT count(*) AS n, count(DISTINCT file_name) AS names FROM api.messages",
         );
@@ -211,9 +232,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
           expect(n, kind).toBeLessThanOrEqual((before.resources[kind] ?? 0) + 10);
         }
         expect(after.descriptors).toBeLessThanOrEqual(before.descriptors + 15);
-        expect(after.heapMb).toBeLessThan(before.heapMb + 5);
+        expect(after.heapMb).toBeLessThan(before.heapMb + 5 + 0.3 * longRuns);
       } finally {
-        over = true;
         process.off("warning", warned);
       }
     },

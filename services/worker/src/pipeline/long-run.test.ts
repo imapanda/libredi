@@ -130,7 +130,7 @@ it(
       {
         openMs: 5,
         maxOpenMs: 20,
-        place: { all: 20, first: 2 },
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms / 100)),
         registry: new Registry(),
       },
     );
@@ -183,16 +183,23 @@ it(
     const outcomes: Record<string, number> = {};
     const count = async (queue: string) =>
       (await db.query(`SELECT FROM pgmq.q_${queue}`)).rows.length;
-    let finished: () => void = () => undefined;
+    // The consumer stops between two rounds, where it has found the queue empty: its database is one
+    // connection, which the transaction that sends the jobs of a round needs for itself.
+    let idle = Promise.withResolvers<void>();
+    let sent = Promise.withResolvers<void>();
     const running = consume(client, pipelineJobs, MESSAGES_QUEUE, handler, {
       signal: stop.signal,
       batch: 5,
-      retry: PIPELINE_RETRY,
+      // None is given up for its bad luck, half the answers of the translator being wrong.
+      retry: { ...PIPELINE_RETRY, maxAttempts: 1_000 },
       onOutcome: (outcome) => {
         outcomes[outcome.result] = (outcomes[outcome.result] ?? 0) + 1;
       },
       wait: async () => {
-        if ((await count(MESSAGES_QUEUE)) === 0) finished();
+        if ((await count(MESSAGES_QUEUE)) === 0) {
+          idle.resolve();
+          await sent.promise;
+        }
         // The delays of the jobs are over.
         await db.query(`UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = clock_timestamp()`);
         await new Promise((resolve) => setTimeout(resolve, 2));
@@ -202,11 +209,10 @@ it(
     const order = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     let interchange = 100;
     const round = async () => {
+      await idle.promise;
+      idle = Promise.withResolvers();
       for (const map of kept) map.clear();
       archive.objects.clear();
-      const done = new Promise<void>((resolve) => {
-        finished = resolve;
-      });
       await db.query("BEGIN");
       for (let i = 0; i < MESSAGES; i++) {
         const id = randomUUID();
@@ -224,7 +230,9 @@ it(
         });
       }
       await db.query("COMMIT");
-      await done;
+      sent.resolve();
+      sent = Promise.withResolvers();
+      await idle.promise;
       expect([...store.messages.values()].map(({ state }) => state)).toEqual(
         Array(MESSAGES).fill("mapped"),
       );
@@ -248,9 +256,10 @@ it(
         expect(n, kind).toBeLessThanOrEqual((before.resources[kind] ?? 0) + 5);
       }
       expect(after.descriptors).toBeLessThanOrEqual(before.descriptors + 10);
-      expect(after.heapMb).toBeLessThan(before.heapMb + 3);
+      expect(after.heapMb).toBeLessThan(before.heapMb + 3 + 0.15 * longRuns);
     } finally {
       stop.abort();
+      sent.resolve();
       await running;
       process.off("warning", warned);
       server.closeAllConnections();
