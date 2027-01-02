@@ -242,37 +242,99 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(acknowledgements.find((f) => f.environment === "late")).toMatchObject({ awaited: 1 });
   });
 
-  it("reads no table whole that grows with the traffic", async () => {
-    // The statements themselves, each explained where PostgreSQL scans a table only for want of an
-    // index: on the few rows of a test, it would choose to.
+  it("no longer awaits an acknowledgement that a person dealt with", async () => {
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('asked', 'Asked')");
+    const awaited = async () =>
+      (await new PgMessageFigures(api).read()).acknowledgements.find(
+        (f) => f.environment === "asked",
+      )?.awaited;
+    const taken = await sent("4001", true, [], "asked");
+    const again = await sent("4002", true, [], "asked");
+    expect(await awaited()).toBe(2);
+
+    // Its alert acknowledged, as the console names it.
+    const { rows } = await api.query<{ since: Date }>(
+      "SELECT max(at) AS since FROM api.transitions WHERE message_id = $1",
+      [taken],
+    );
+    const incident = incidentId("missing-acknowledgement", {
+      id: taken,
+      environment: "test",
+      state: "delivered",
+      since: rows[0]?.since ?? new Date(0),
+    });
+    await api.query(
+      `INSERT INTO api.alert_acknowledgements (environment_id, incident, token_id)
+        SELECT id, $1, 'token-1' FROM api.environments WHERE key = 'asked'`,
+      [incident],
+    );
+    expect(await awaited()).toBe(1);
+
+    // Sent again: its replay is the one that waits, once it is delivered.
+    await owner.query(
+      `INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, replay_of)
+        SELECT $1, environment_id, direction, file_sha256, 'received', id FROM api.messages WHERE id = $2`,
+      [uuidv7(Date.now()), again],
+    );
+    expect(await awaited()).toBe(0);
+  });
+
+  it("answers each question from the index made for it, never from a table that grows", async () => {
+    // Enough messages that are done with for PostgreSQL to choose as it does on a real installation,
+    // where a few rows would be read whole whatever the index.
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('bulk', 'Bulk')");
+    await owner.query(
+      `WITH made AS (
+          INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, received_at)
+          SELECT gen_random_uuid(), e.id, 'outbound', o.sha256, 'acknowledged',
+            now() - n * interval '30 seconds'
+          FROM api.environments e, generate_series(1, 20000) n,
+            (SELECT sha256 FROM api.archive_objects LIMIT 1) o
+          WHERE e.key = 'bulk'
+          RETURNING id, environment_id
+        )
+        INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
+          recipient_id, control_reference, acknowledgement_requested)
+        SELECT id, 1, environment_id, 'outbound', 'SENDER', 'RECIPIENT', id::text, true FROM made`,
+    );
+    await owner.query("ANALYZE api.messages, api.interchanges, api.messages_in_progress");
     const client = await api.connect();
-    const scanned: string[] = [];
+    const plans: { scanned: string[]; indexes: string[] }[] = [];
     const explain = {
       query: async (text: string, values?: unknown[]) => {
         const { rows } = await client.query<{ "QUERY PLAN": unknown }>(
           `EXPLAIN (FORMAT JSON) ${text}`,
           values,
         );
+        const plan = { scanned: [] as string[], indexes: [] as string[] };
         JSON.stringify(rows[0]?.["QUERY PLAN"], (_, value: unknown) => {
-          const node = value as { "Node Type"?: string; "Relation Name"?: string } | null;
-          if (node?.["Node Type"] === "Seq Scan") scanned.push(node["Relation Name"] ?? "?");
+          const node = value as Record<string, string> | null;
+          if (node?.["Node Type"] === "Seq Scan") plan.scanned.push(node["Relation Name"] ?? "?");
+          if (typeof node?.["Index Name"] === "string") plan.indexes.push(node["Index Name"]);
           return value;
         });
+        plans.push(plan);
         return client.query(text, values);
       },
     };
     try {
-      await client.query("SET enable_seqscan = off");
       await new PgMessageFigures(explain as unknown as pg.Pool).read();
-      const growing = ["messages", "interchanges", "transitions", "alert_acknowledgements"];
-      expect(scanned.filter((table) => growing.includes(table))).toEqual([]);
-      // What would be seen: a question that no index answers.
-      await explain.query("SELECT count(*) FROM api.messages WHERE state = 'mapped'");
-      expect(scanned).toContain("messages");
+      // What a wrong question would show: the messages of an environment, all of them.
+      await explain.query(
+        "SELECT count(*) FROM api.messages WHERE environment_id = 1 AND state = 'failed'",
+      );
     } finally {
-      await client.query("RESET enable_seqscan");
       client.release();
     }
+    const whole = (plan: { scanned: string[] } | undefined) =>
+      plan?.scanned.filter((table) => table === "messages" || table === "interchanges");
+    const [steps, failed, unhandled, acknowledgements, , wrong] = plans;
+    expect(steps?.indexes).toContain("messages_pkey");
+    expect(failed?.indexes).toEqual(["messages_failed"]);
+    expect(unhandled?.indexes).toContain("messages_failed");
+    expect(acknowledgements?.indexes).toContain("interchanges_acknowledgement_awaited");
+    for (const plan of [steps, failed, unhandled, acknowledgements]) expect(whole(plan)).toEqual([]);
+    expect([...(whole(wrong) ?? []), ...(wrong?.indexes ?? [])]).not.toContain("messages_failed");
   });
 
   it("no longer counts a failed message once its alert is acknowledged, or after nine days (#668)", async () => {

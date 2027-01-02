@@ -142,6 +142,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   metrics of an endpoint have the label `environment`, the routes of the api are patterns
   (`/messages/:id`), the age of a queue is the wait of a job that is ready, and
   `libredi_messages_in_state` no longer has the states `delivered`, `acknowledged` and `duplicate`.
+  Only an interchange sent after the upgrade can be told late by `LibrediAcknowledgementsOverdue`: if
+  that alert is on when you upgrade, it goes, and the partner has still not answered.
   [Metrics](metrics.md) lists them all.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no

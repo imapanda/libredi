@@ -852,6 +852,19 @@ export class PgDuplicateCheck implements DuplicateCheck {
 const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
 
 /**
+ * Whether nobody acknowledged the alert of a message, as SQL: its incident is incidentId of
+ * @libredi/alerts, the kind, the message and when it entered its state, in milliseconds.
+ */
+const alertOpen = (kind: string, environment: string, message: string, since: string) =>
+  `NOT EXISTS (
+    SELECT FROM api.alert_acknowledgements k
+    WHERE k.environment_id = ${environment} AND k.incident = encode(sha256(convert_to(
+      '${kind}' || chr(10) || ${message} || chr(10) || to_char(
+        ${since} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'UTF8')), 'hex')
+  )`;
+
+/**
  * The figures of metrics.ts, each from a query of its own that reads what it counts and no more. Not
  * one snapshot: a message that moves between two queries may be in both figures, or in neither, until
  * the next count, a minute later.
@@ -927,7 +940,7 @@ export class PgMessageFigures implements MessageFiguresSource {
   /**
    * The failed messages that wait for a person, among those the in-app alerts look back at. One that
    * was replayed waits for nobody: its replay carries it on. Nor does one whose alert a person
-   * acknowledged: the incident is incidentId of @libredi/alerts, whose times are in milliseconds.
+   * acknowledged.
    * None where the saved alert settings turn the alerts on failed messages off: nothing could be
    * acknowledged there (#668).
    */
@@ -938,14 +951,13 @@ export class PgMessageFigures implements MessageFiguresSource {
           WHERE m.environment_id = e.id AND m.error IS NOT NULL
             AND m.received_at >= now() - make_interval(hours => $1)
             AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
-            AND NOT EXISTS (
-              SELECT FROM api.alert_acknowledgements k
-              WHERE k.environment_id = m.environment_id AND k.incident = encode(sha256(convert_to(
-                'failed' || chr(10) || m.id || chr(10) || to_char(
-                  coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id), m.received_at)
-                    AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                'UTF8')), 'hex')
-            )
+            AND ${alertOpen(
+              "failed",
+              "e.id",
+              "m.id",
+              `coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+                m.received_at)`,
+            )}
         ) END AS count
         FROM api.environments e
         LEFT JOIN api.alert_settings a ON a.environment_id = e.id`,
@@ -958,6 +970,7 @@ export class PgMessageFigures implements MessageFiguresSource {
    * The messages whose interchange asked its partner for a CONTRL that has not come (#653), from the
    * index of those that are awaited alone. Not past the days the in-app alerts look back, and not one
    * sent before the api kept whether it asked: a partner that was asked nothing would be told late.
+   * Nor one that a person dealt with: the message replayed, or its alert acknowledged.
    */
   async #acknowledgements(): Promise<AwaitedAcknowledgements[]> {
     const { rows } = await this.#pool.query<{
@@ -971,6 +984,13 @@ export class PgMessageFigures implements MessageFiguresSource {
         FROM api.environments e
         LEFT JOIN api.interchanges i ON i.environment_id = e.id AND i.acknowledgement_requested
           AND i.acknowledgement_awaited_since >= now() - make_interval(hours => $1)
+          AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = i.message_id)
+          AND ${alertOpen(
+            "missing-acknowledgement",
+            "e.id",
+            "i.message_id",
+            "(SELECT max(t.at) FROM api.transitions t WHERE t.message_id = i.message_id)",
+          )}
         GROUP BY e.key`,
       [ALERT_WINDOW_DAYS * 24],
     );

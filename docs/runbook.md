@@ -303,12 +303,15 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: an interchange that asked its partner for a CONTRL was delivered more than a day ago,
   and none came. One that asked for none waits for nothing, and is not counted.
-- **Confirm**: the console, *Messages*, outbound, state `delivered`, oldest first.
-- **Do**: ask the partner whether they received the file; send it again if they did not. A partner
-  that never sends a CONTRL should not be asked for one: leave `acknowledgementRequest` out of the
-  envelope of its flows ([starting flows](starting-flows.md)).
+- **Confirm**: the console, *Alerts*, names the messages where the in-app alert on acknowledgements
+  is on (`acknowledgementWithinMinutes`, [alerts](operations.md#alerts)). Elsewhere: *Messages*,
+  outbound, state `delivered`, those of the partners who answer.
+- **Do**: ask the partner whether they received the file; send it again if they did not (replay
+  it). A partner that never sends a CONTRL should not be asked for one: leave
+  `acknowledgementRequest` out of the envelope of its flows ([starting flows](starting-flows.md)).
 - **Resolved when**: the CONTRL arrives (the message becomes `acknowledged`, or `failed` when it
-  refuses the file), or nine days after the delivery.
+  refuses the file), the message is replayed, its alert is acknowledged, or nine days have passed
+  since the delivery.
 
 ### LibrediMessageFiguresStale
 
