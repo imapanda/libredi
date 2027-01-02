@@ -345,6 +345,11 @@ user() {
   closing=""
   if [ "$state" = 0 ] || [ -n "$keys" ]; then closing="?disconnect=1"; fi
   put users "$name" "$closing"
+  # Its folders, which the user may not make: with the right to list / only, it cannot.
+  # shellcheck disable=SC2086 # a command and its arguments
+  ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
+    "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
+    fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
   limit=$(jq -r '.quota_size // 0' "$work/body")
   over=""
   if [ "$limit" != 0 ]; then
@@ -361,11 +366,6 @@ user() {
       over=$(jq -r 'if (.used_quota_size // 0) >= .quota_size or ((.quota_files // 0) > 0 and (.used_quota_files // 0) >= .quota_files)
         then "\(.used_quota_size / 100000000 | ceil / 10) GB in \(.used_quota_files // 0) files" else empty end' "$work/answer")
   fi
-  # Its folders, which the user may not make: with the right to list / only, it cannot.
-  # shellcheck disable=SC2086 # a command and its arguments
-  ${SFTPGO_EXEC:-docker compose exec -T sftp-gateway} mkdir -p \
-    "$directory/in/.processed" "$directory/in/.waiting" "$directory/in/.rejected" "$directory/out" ||
-    fail "the user $name is $done_, but not its folders: $directory/in and $directory/out"
   echo "The user $name is $done_: $(jq -r '"\(if .status == 1 then "" else "disabled, " end)\(.public_keys | length) public key(s), \(.max_sessions) session(s) at most, \(if (.filters.allowed_ip // []) == [] then "from any address" else "from " + (.filters.allowed_ip | join(", ")) end), \(if (.quota_size // 0) == 0 then "no quota" else "\(.quota_size / 1000000000 | . * 10 | round / 10) GB at most" end)"' "$work/body")."
   [ -z "$over" ] ||
     echo "$name already holds $over, its whole quota: its uploads are refused until it holds less. Delete the old copies (rules --keep-processed <days>, and --keep-out), which a rule does at night, or give a larger --quota."
