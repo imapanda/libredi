@@ -87,6 +87,18 @@ describe("the licences of what a bundle holds", () => {
     expect(() => licences()).toThrow("worker.mjs.map is missing");
   });
 
+  it("takes the helpers of Rolldown without a source map, and reads the one they have", () => {
+    const a = install("a", { license: "MIT" }, { LICENSE: "MIT of a" });
+    const helpers = "dist/assets/rolldown-runtime-C_36Fl_j.js";
+    bundle(["../src/main.ts"]);
+    write(helpers, "");
+    expect(licences()).toContain("holds no code of an npm package");
+    bundle([`../../${a}/index.js`], helpers);
+    expect(licences()).toContain("a 1.2.3 (MIT)");
+    write("dist/assets/not-rolldown-runtime.js", "");
+    expect(() => licences()).toThrow("not-rolldown-runtime.js.map is missing");
+  });
+
   it.each(["LICENSE_MIT", "MIT-LICENSE.txt", "UNLICENSE", "licence.md", "COPYING"])(
     "ships the package's own file when it is named %s",
     (file) => {

@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
  * a dependency, or its update, cannot bring one in that AGPL-3.0 does not accept.
  *
  * What source maps do not show is not listed: the style sheet of a package (none is bundled today),
- * and the few lines of helpers that esbuild and Vite, both MIT, add to what they write.
+ * and the few lines of helpers that esbuild, Vite and Rolldown, all MIT, add to what they write.
  */
 
 /** Licences whose code may be part of an AGPL-3.0 program. Add one only after reading it. */
@@ -62,13 +62,21 @@ export function packageFolder(file: string): string | undefined {
   return name === undefined ? folder : join(installed?.[1] ?? "", "node_modules", name);
 }
 
+/**
+ * The file in which Rolldown, the bundler of Vite, puts its helpers when several scripts of a bundle
+ * use them. It has no source map when it holds nothing else; with one, it is read as the others.
+ */
+const ROLLDOWN_HELPERS = /(?:^|[/\\])rolldown-runtime-[^/\\]+\.js\.map$/;
+
 /** The files whose code is in the bundles of a folder, from their source maps. */
 function bundledFiles(folder: string): string[] {
   const scripts = readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((name) =>
     /\.[cm]?js$/.test(name),
   );
   if (scripts.length === 0) throw new Error(`${folder} holds no script: build it first`);
-  const maps = scripts.map((name) => join(folder, `${name}.map`));
+  const maps = scripts
+    .map((name) => join(folder, `${name}.map`))
+    .filter((map) => existsSync(map) || !ROLLDOWN_HELPERS.test(map));
   const without = maps.find((map) => !existsSync(map));
   if (without !== undefined) throw new Error(`${without} is missing: build with source maps`);
   return maps.flatMap((map) => {
