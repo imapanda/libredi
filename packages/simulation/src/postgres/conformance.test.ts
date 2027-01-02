@@ -215,7 +215,22 @@ function storyOf(
           ];
           return store.setOutputs(client, id, files.slice(0, pick("files", [1, 2])), ["1"]);
         }),
-      () => as(`delivered ${id} ${content}`, (client) => store.markDelivered(client, id, content)),
+      () => {
+        // The receipt of an AS2 partner, in the transaction that marks the file, as the worker does.
+        const messageId = pick("receipt", [undefined, "<1@libredi>", "<2@libredi>"]);
+        const receipt = savepoints === undefined ? undefined : messageId;
+        return as(`delivered ${id} ${content} ${receipt}`, async (client) => {
+          const marked = await store.markDelivered(client, id, content);
+          if (receipt !== undefined && marked !== "unknown") {
+            await store.recordReceipt(client, id, content, {
+              ...{ kind: "as2-mdn", messageId: receipt, mic: "abc=, sha-256" },
+              ...{ disposition: "automatic-action/MDN-sent-automatically; processed" },
+              at: "2030-10-15T10:00:00Z",
+            });
+          }
+          return marked;
+        });
+      },
       () => {
         const wanted = [pick("first", ["R1", "R2"]), pick("second", ["R1", "R2", "R3"])];
         const keys = wanted.slice(0, pick("interchanges", [1, 2])).map(key);
@@ -652,7 +667,10 @@ const tablesOf = (database: Database): string[] => {
     ),
     ...lines(
       all(outputs).flatMap(({ messageId, files }) =>
-        files.map((f) => ["file", messageId, f.fileName, f.sha256, f.deliveredAt !== null]),
+        files.map((f) => {
+          const { messageId: answered } = (f.receipt ?? {}) as { messageId?: string };
+          return ["file", messageId, f.fileName, f.sha256, f.deliveredAt !== null, answered];
+        }),
       ),
     ),
     ...lines(
@@ -681,8 +699,8 @@ const TABLES: readonly string[] = [
   "SELECT 'interchange', message_id, position, sender_id, control_reference FROM api.interchanges",
   `SELECT 'document', message_id, position, encode(edifact_sha256, 'hex'),
       encode(canonical_sha256, 'hex') FROM api.documents`,
-  `SELECT 'file', o.message_id, f.file_name, encode(f.sha256, 'hex'), f.delivered_at IS NOT NULL
-      FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
+  `SELECT 'file', o.message_id, f.file_name, encode(f.sha256, 'hex'), f.delivered_at IS NOT NULL,
+      f.receipt ->> 'messageId' FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id`,
   `SELECT role, message_id, encode(sha256, 'hex'), position, outcome,
       CASE WHEN delivered_at IS NOT NULL THEN true WHEN failed_at IS NOT NULL THEN false END,
       contrl_message_id, applied FROM api.acknowledgements`,

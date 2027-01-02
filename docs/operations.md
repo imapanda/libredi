@@ -246,8 +246,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
   its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
-  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
-  configuration too: a larger file is then not even downloaded.
+  connectors' archive. Not over AS2, whose [limit](as2-gateway.md#limits) is one for all. For a remote
+  server, set the endpoint's `maxSize` in the connectors' configuration too: a larger file is then not
+  even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
   SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
@@ -365,6 +366,38 @@ from the SFTP gateway.
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).
 
+### When a call to the api fails
+
+What the clients of Libredi do, and what yours should do, an ERP that sends its files to
+`POST /messages` for example. The console, the MCP server and the command line share one client
+(`packages/api-client`); the connectors follow the same rules
+(`services/connectors/internal/intake`).
+
+| The call ended with | Was anything done? | Make it again? |
+| --- | --- | --- |
+| 503 with the code `OVERLOADED`, `SHUTTING_DOWN` or `PARTNER_BUSY`, or 429 with `Retry-After` | No | Yes, whatever the call, no sooner than `Retry-After` |
+| No connection, a connection cut, 502, any other 503 | Perhaps | Only a read, or a call with its `Idempotency-Key`: the same key, and nothing is done twice |
+| No answer in time, 504, 503 with the code `ROUTE_TIMEOUT` | Perhaps, and it may still be running | No: look at what became of it, or send it later with the same `Idempotency-Key` |
+| Any other 4xx, 500 | What the answer says | No: the answer would be the same |
+
+- **A few times, and not together.** The clients of Libredi make a call three times at most, wait up
+  to 250 ms, then up to 500 ms, at random, on top of `Retry-After`, and give up when the api asks for
+  more than 5 seconds. That covers a replica that restarts; a longer outage is for whoever called: the
+  connectors keep the file for the next poll, the console reads the page again every 15 seconds.
+- **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the
+  MCP server, 60 in the connectors, and more for the few calls of the console that run a check.
+- **An `Idempotency-Key` costs nothing**: the client chooses one when the operation takes it and the
+  caller gave none. Choose yours from what you send (the number of the order, not the time), so that
+  a program that restarts sends the same one.
+- **Compare the code, not the words.** `code` in the problem document is stable; `detail` is for a
+  person.
+- **An api that keeps failing is left alone**: after 10 failures in a row (a call made three times
+  counts for three), the MCP server and the connectors stop calling it for 5 seconds, then twice as
+  long each time, a minute at most, and try one call to see whether it is back. Meanwhile an
+  assistant is told when to come back, and the files stay where they are.
+  `libredi_circuit_open{dependency="api"}` is 1, and the log says `the api keeps failing`, then `the
+  api answers again`. Nothing is to be done but to repair the api.
+
 ### Limits and several replicas
 
 Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are
@@ -395,10 +428,12 @@ docker compose logs --since 1h api                  # the last hour of one servi
 docker compose logs -f worker connectors            # follow several
 ```
 
-- **`healthz`** says the process answers; **`readyz`** says it can work (its database ran a
-  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the
-  other services are checked by Compose itself, which runs each one's health check
-  (`docker compose ps`).
+- **`healthz`** says the process answers; **`readyz`** says it can work: it has started, it is not
+  stopping, and what it needs answers (the api, the worker and the connectors: a statement on their
+  own connections to the database; the translator: its archive folder and its workers). Every
+  service has both, and the health check of its container asks the second: a service that
+  `docker compose ps` calls healthy can do its work. The proxy routes only `/api`, `/mcp` and the
+  console: the others are seen through `docker compose ps`.
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 
@@ -418,6 +453,45 @@ docker compose logs -f worker connectors            # follow several
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
+
+## Stopping and starting
+
+On `main` since #895. Restarting a service, or the whole stack, loses nothing, and does nothing
+twice but for one case, which its receiver can tell (below). `docker compose restart worker`,
+`docker compose up -d` after a change, `docker compose stop` and a reboot all send `SIGTERM`, and
+each service then:
+
+1. says it is not ready, accepts no connection and takes no more work;
+2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
+   receiving, the jobs it has begun. The jobs it had read and not begun go back to their queue;
+3. hands back what is not over: a job is undone and goes back at once, for another replica or for
+   the next start, without counting as an attempt; a request gets a 503 with the code `INTERRUPTED`.
+   **A delivery whose file has left** (the request of a webhook, the end of a mail, the rename on a
+   server) has 4 seconds more to hear from its destination;
+4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
+   (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
+
+**When the destination has not answered by then**, nobody knows whether it has the file, and what
+follows depends on whether it can tell a file it had already:
+
+- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than
+  a few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
+- **a file on a server** is looked for under its name, and not sent again when it is there;
+- **a mail** is not sent again: its message fails with the code `UNCONFIRMED`, for a person to ask the
+  recipient ([mails](connectors.md#files-out)).
+
+An exit code other than 0 is a failure, never a slow stop: `docker compose ps -a` shows it, and the
+last lines of the log say why.
+
+**Starting**, the api, the worker and the connectors wait for their database rather than being
+restarted in a loop: `waiting for the database to start` in the log, every 30 seconds, for 5 minutes.
+A wrong password is said at once. The order in which the containers start does not matter.
+
+**Without an interruption**: with two replicas of a service
+(`docker compose up -d --scale api=2 --scale worker=2`), restart them one at a time
+(`docker restart -t 20 libredi-api-1`, wait until `docker compose ps` says it is healthy, then the
+second): the proxy sends the requests to the one that answers. With one replica, requests wait or
+fail for the few seconds of its restart; files wait where they are, and are taken after it.
 
 ## Dashboards and alerts
 
@@ -1250,7 +1324,8 @@ of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days be
   the next check. `LibrediEndpointUntrusted` fires while
   `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
   again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
-- Uploading our own certificates and rotating them (AS2) is not built yet.
+- The certificates of AS2, ours and the partners', have a page of their own, with how to change one
+  without a stop: [AS2](as2-gateway.md#changing-a-certificate).
 
 ## API tokens
 

@@ -1,0 +1,128 @@
+# AS2 (ADR 13, docs/as2-gateway.md): the gateway that exchanges messages and receipts with partners
+# over HTTP, next to the connectors. Off unless it is asked for, in .env:
+#
+#   COMPOSE_FILE=compose.yaml:compose.as2.yaml        (after compose.images.yaml when it is used)
+#   COMPOSE_PROFILES=as2                              (as2,sftp,... with the other profiles)
+#   LIBREDI_AS2_PUBLIC_URL=https://edi.example.org
+#
+# then scripts/init-env.sh, which creates its folder. The image is built on this machine: none is
+# published.
+#
+# The gateway has no database, no way to the Internet and no published port. Partners reach it
+# through the proxy (/as2, and /as2/receipts for the receipts that come later); what it sends goes
+# through the connectors, which hold the addresses and check the destinations. The two share the
+# folders below and nothing else (infra/as2-gateway/README.md).
+#
+# packages/contracts/src/compose-as2.test.ts checks what is said here.
+
+networks:
+  # The proxies, the gateway and the connectors. No Internet access.
+  as2:
+    internal: true
+
+volumes:
+  # What the connectors write for the gateway: who the partners are, and our private keys. In memory,
+  # for the user of both, and gone with them.
+  as2-config:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64m,mode=0700,uid=${LIBREDI_UID:?Run scripts/init-env.sh},gid=${LIBREDI_GID:?Run scripts/init-env.sh}"
+
+# The messages on their way in and out, until the other side has taken them.
+x-as2-exchange: &as2-exchange
+  type: bind
+  source: ${LIBREDI_AS2_PATH:-./data/as2}
+  target: /var/lib/libredi/as2
+  bind:
+    create_host_path: false
+
+# What the proxies add: the route to the gateway, and longer times. A partner that sends 50 MiB over a
+# slow line needs minutes, and Caddy has one setting for all the routes of a port.
+x-as2-proxy: &as2-proxy
+  networks: [as2]
+  environment:
+    LIBREDI_PROXY_BODY_TIMEOUT: ${LIBREDI_PROXY_BODY_TIMEOUT:-15m}
+    LIBREDI_PROXY_WRITE_TIMEOUT: ${LIBREDI_PROXY_WRITE_TIMEOUT:-20m}
+    LIBREDI_AS2_MAX_BODY: ${LIBREDI_AS2_MAX_BODY:-70MiB}
+    LIBREDI_PROXY_EXTRA_ROUTES: import /etc/caddy/as2.caddy
+  volumes:
+    - ./infra/caddy/as2.caddy:/etc/caddy/as2.caddy:ro
+
+x-as2-gateway: &as2-gateway
+  profiles: [as2]
+  image: ${COMPOSE_PROJECT_NAME:-libredi}-as2-gateway
+  user: "${LIBREDI_UID:?Run scripts/init-env.sh}:${LIBREDI_GID:?Run scripts/init-env.sh}"
+  restart: unless-stopped
+  init: true
+  read_only: true
+  # The private keys are there, in memory; the gateway does not start without it.
+  tmpfs: ["/tmp:noexec,nosuid,nodev"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # It ends what it is sending: 25 seconds at most.
+  stop_grace_period: 40s
+  # The heap (AS2_HEAP), and as much again: what Java and its threads take with 500 partners.
+  mem_limit: 1536m
+  memswap_limit: 1536m
+  cpus: 2
+  # Three threads for a partner that is busy, and a few hundred for what comes in.
+  pids_limit: 2048
+  logging:
+    driver: json-file
+    options:
+      max-size: 20m
+      max-file: "5"
+  environment: &as2-settings
+    # infra/as2-gateway/README.md, "Settings". The heap is ten times the largest message, and 64 MiB.
+    AS2_MAX_BYTES: ${LIBREDI_AS2_MAX_BYTES:-73400320}
+    # What the api records of a partner (compose.yaml): more gets a negative receipt.
+    AS2_MAX_FILE_BYTES: ${LIBREDI_PARTNER_MAX_FILE_BYTES:-52428800}
+    AS2_HEAP: ${LIBREDI_AS2_HEAP:-768m}
+  volumes:
+    - type: volume
+      source: as2-config
+      target: /run/as2
+      read_only: true
+    - *as2-exchange
+
+services:
+  # The one that sends, and receives too. One replica: two would send each message twice.
+  as2-gateway:
+    <<: *as2-gateway
+    build: ./infra/as2-gateway
+    networks:
+      as2:
+        aliases: [as2-messages]
+
+  # Any number that only receive: LIBREDI_AS2_RECEIVERS=2 in .env.
+  as2-receiver:
+    <<: *as2-gateway
+    scale: ${LIBREDI_AS2_RECEIVERS:-0}
+    environment:
+      <<: *as2-settings
+      AS2_SENDS: "false"
+    depends_on:
+      as2-gateway:
+        condition: service_healthy
+    networks:
+      as2:
+        aliases: [as2-messages]
+
+  connectors:
+    networks: [as2]
+    environment:
+      LIBREDI_AS2_EXCHANGE_DIR: /var/lib/libredi/as2
+      LIBREDI_AS2_CONFIG_DIR: /run/as2
+      # Where partners send: the address of the installation, and the path of as2.caddy.
+      LIBREDI_AS2_PUBLIC_URL: ${LIBREDI_AS2_PUBLIC_URL:?Set LIBREDI_AS2_PUBLIC_URL in .env, the address partners reach this installation at}/as2
+    volumes:
+      - type: volume
+        source: as2-config
+        target: /run/as2
+      - *as2-exchange
+
+  proxy:
+    <<: *as2-proxy
+  proxy-tls:
+    <<: *as2-proxy

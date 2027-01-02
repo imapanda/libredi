@@ -77,6 +77,8 @@ export interface OutputRow {
     readonly sha256: string;
     readonly fileName: string;
     readonly deliveredAt: number | null;
+    /** What an AS2 partner answered: no endpoint of a run has one (0053). */
+    readonly receipt: unknown;
   }[];
 }
 

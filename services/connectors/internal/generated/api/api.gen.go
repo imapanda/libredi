@@ -57,11 +57,56 @@ func (e ApiTokenEnvironments) Valid() bool {
 	}
 }
 
+// Defines values for As2CertificateState.
+const (
+	As2CertificateStateCurrent  As2CertificateState = "current"
+	As2CertificateStateNext     As2CertificateState = "next"
+	As2CertificateStatePrevious As2CertificateState = "previous"
+)
+
+// Valid indicates whether the value is a known member of the As2CertificateState enum.
+func (e As2CertificateState) Valid() bool {
+	switch e {
+	case As2CertificateStateCurrent:
+		return true
+	case As2CertificateStateNext:
+		return true
+	case As2CertificateStatePrevious:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for As2CertificateDetailState.
+const (
+	As2CertificateDetailStateCurrent  As2CertificateDetailState = "current"
+	As2CertificateDetailStateNext     As2CertificateDetailState = "next"
+	As2CertificateDetailStatePrevious As2CertificateDetailState = "previous"
+)
+
+// Valid indicates whether the value is a known member of the As2CertificateDetailState enum.
+func (e As2CertificateDetailState) Valid() bool {
+	switch e {
+	case As2CertificateDetailStateCurrent:
+		return true
+	case As2CertificateDetailStateNext:
+		return true
+	case As2CertificateDetailStatePrevious:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditAction.
 const (
 	AuditActionAlertAcknowledge             AuditAction = "alert.acknowledge"
 	AuditActionAlertSettingsSave            AuditAction = "alert-settings.save"
 	AuditActionAlertSettingsTest            AuditAction = "alert-settings.test"
+	AuditActionCertificateAdd               AuditAction = "certificate.add"
+	AuditActionCertificateDelete            AuditAction = "certificate.delete"
+	AuditActionCertificatePromote           AuditAction = "certificate.promote"
 	AuditActionEndpointCreate               AuditAction = "endpoint.create"
 	AuditActionEndpointSecretDelete         AuditAction = "endpoint-secret.delete"
 	AuditActionEndpointSecretSet            AuditAction = "endpoint-secret.set"
@@ -99,6 +144,12 @@ func (e AuditAction) Valid() bool {
 	case AuditActionAlertSettingsSave:
 		return true
 	case AuditActionAlertSettingsTest:
+		return true
+	case AuditActionCertificateAdd:
+		return true
+	case AuditActionCertificateDelete:
+		return true
+	case AuditActionCertificatePromote:
 		return true
 	case AuditActionEndpointCreate:
 		return true
@@ -681,6 +732,21 @@ func (e MessageErrorIssueSeverity) Valid() bool {
 	}
 }
 
+// Defines values for MessageReceiptKind.
+const (
+	MessageReceiptKindAs2Mdn MessageReceiptKind = "as2-mdn"
+)
+
+// Valid indicates whether the value is a known member of the MessageReceiptKind enum.
+func (e MessageReceiptKind) Valid() bool {
+	switch e {
+	case MessageReceiptKindAs2Mdn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageReplayLinkState.
 const (
 	MessageReplayLinkStateAcknowledged MessageReplayLinkState = "acknowledged"
@@ -1249,6 +1315,70 @@ type ArchivedFile struct {
 	// RemoteName The name of the file where the connector found it.
 	RemoteName *string `json:"remoteName,omitempty"`
 	Size       int     `json:"size"`
+}
+
+// As2Certificate defines model for As2Certificate.
+type As2Certificate struct {
+	// As2Id The AS2 identifier it is for.
+	As2Id       string    `json:"as2Id"`
+	CreatedAt   time.Time `json:"createdAt"`
+	Environment string    `json:"environment"`
+
+	// Fingerprint SHA-256 of the certificate, to compare with the partner by another way.
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+	Issuer      string `json:"issuer"`
+
+	// KeyId The sealing key the private key is sealed to; null for a partner's.
+	KeyId     *string   `json:"keyId"`
+	NotAfter  time.Time `json:"notAfter"`
+	NotBefore time.Time `json:"notBefore"`
+
+	// Ours One of our identifiers; its private key is stored, sealed.
+	Ours         bool                `json:"ours"`
+	SerialNumber string              `json:"serialNumber"`
+	State        As2CertificateState `json:"state"`
+	Subject      string              `json:"subject"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+}
+
+// As2CertificateState defines model for As2Certificate.State.
+type As2CertificateState string
+
+// As2CertificateDetail defines model for As2CertificateDetail.
+type As2CertificateDetail struct {
+	// As2Id The AS2 identifier it is for.
+	As2Id string `json:"as2Id"`
+
+	// Certificate The certificate, in PEM.
+	Certificate string    `json:"certificate"`
+	CreatedAt   time.Time `json:"createdAt"`
+	Environment string    `json:"environment"`
+
+	// Fingerprint SHA-256 of the certificate, to compare with the partner by another way.
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+	Issuer      string `json:"issuer"`
+
+	// KeyId The sealing key the private key is sealed to; null for a partner's.
+	KeyId     *string   `json:"keyId"`
+	NotAfter  time.Time `json:"notAfter"`
+	NotBefore time.Time `json:"notBefore"`
+
+	// Ours One of our identifiers; its private key is stored, sealed.
+	Ours         bool                      `json:"ours"`
+	SerialNumber string                    `json:"serialNumber"`
+	State        As2CertificateDetailState `json:"state"`
+	Subject      string                    `json:"subject"`
+	UpdatedAt    time.Time                 `json:"updatedAt"`
+}
+
+// As2CertificateDetailState defines model for As2CertificateDetail.State.
+type As2CertificateDetailState string
+
+// As2CertificateList defines model for As2CertificateList.
+type As2CertificateList struct {
+	Items []As2Certificate `json:"items"`
 }
 
 // AuditAction defines model for AuditAction.
@@ -1945,9 +2075,31 @@ type MessageOutputFile struct {
 	// DeliveredAt When the connectors said it was delivered.
 	DeliveredAt *time.Time `json:"deliveredAt"`
 	FileName    string     `json:"fileName"`
-	Sha256      string     `json:"sha256"`
-	Size        int        `json:"size"`
+
+	// Receipt What the partner answered when its transport has receipts; null otherwise.
+	Receipt *MessageReceipt `json:"receipt"`
+	Sha256  string          `json:"sha256"`
+	Size    int             `json:"size"`
 }
+
+// MessageReceipt The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway
+// checked its signature, and its MIC against the one of what was sent.
+type MessageReceipt struct {
+	At time.Time `json:"at"`
+
+	// Disposition As the partner wrote it; a warning is a message taken.
+	Disposition string             `json:"disposition"`
+	Kind        MessageReceiptKind `json:"kind"`
+
+	// MessageId The Message-ID of the AS2 message, which the partner has in its log.
+	MessageId string `json:"messageId"`
+
+	// Mic The digest of the content the partner received, and its algorithm.
+	Mic string `json:"mic"`
+}
+
+// MessageReceiptKind defines model for MessageReceipt.Kind.
+type MessageReceiptKind string
 
 // MessageReplay How a message is replayed.
 type MessageReplay struct {
@@ -2032,6 +2184,22 @@ type NewApiToken struct {
 
 // NewApiTokenEnvironments defines model for NewApiToken.Environments.
 type NewApiTokenEnvironments string
+
+// NewAs2Certificate defines model for NewAs2Certificate.
+type NewAs2Certificate struct {
+	// As2Id The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+	// either end. Quotes, backslashes, `$` and `%` are refused (400).
+	As2Id string `json:"as2Id"`
+
+	// Certificate One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.
+	Certificate string `json:"certificate"`
+
+	// Passphrase The passphrase of the private key, when it has one. It is not kept.
+	Passphrase *string `json:"passphrase,omitempty"`
+
+	// PrivateKey Its private key in PEM, for one of our identifiers.
+	PrivateKey *string `json:"privateKey,omitempty"`
+}
 
 // NewEndpoint defines model for NewEndpoint.
 type NewEndpoint struct {
@@ -2159,11 +2327,15 @@ type Problem struct {
 	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
 	// person and may be reworded. Not every problem has one, and there may be new ones.
 	//
-	// - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-	//   done: send the request again after `Retry-After`.
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+	//   work of this kind. Nothing was done: send the request again after `Retry-After`.
 	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
-	// - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
-	//   done: check before sending it again, or send it again with its `Idempotency-Key`.
+	// - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+	//   before its end. What it changes may be done: check before sending it again, or send it
+	//   again with its `Idempotency-Key`.
+	// - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+	//   used now. With the first, a change may have been recorded when only its answer was
+	//   lost; with the second, nothing was.
 	// - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
 	//   after `Retry-After`.
 	// - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,

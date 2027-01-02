@@ -277,6 +277,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
         sha256: file.sha256,
         fileName: file.fileName,
         deliveredAt: null,
+        receipt: null,
       })),
     });
     return { value: true };
@@ -294,6 +295,18 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     );
     tx.put(outputs, output.messageId, { ...output, files });
     return { value: files.every((file) => file.deliveredAt !== null) ? "all" : "some" };
+  },
+
+  /** In the transaction that marked the file delivered, which holds the message. */
+  async worker_record_receipt(tx, [id, sha256, given]) {
+    const output = tx.get(outputs, text(id));
+    if (output !== undefined) {
+      const files = output.files.map((file) =>
+        file.sha256 === sha256 && file.receipt === null ? { ...file, receipt: json(given) } : file,
+      );
+      tx.put(outputs, output.messageId, { ...output, files });
+    }
+    return nothing;
   },
 
   async worker_record_sent(tx, [id, sender, senderQualifier, recipient, recipientQualifier, ref]) {

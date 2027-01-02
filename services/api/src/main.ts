@@ -6,10 +6,14 @@ import { type ApiServer, createApiServer, SERVICE } from "./server.ts";
 let api: ApiServer | undefined;
 await runService({
   service: SERVICE,
-  createServer: async () => {
+  // The api answers /readyz itself: it is in its contract.
+  readiness: false,
+  createServer: async (signal) => {
     try {
-      api = await createApiServer();
+      api = await createApiServer(process.env, undefined, signal);
     } catch (error) {
+      // Told to stop while it waited for its database: nothing failed.
+      if (signal.aborted) throw error;
       // What to set, or that the database is down: nothing of a document is known at start-up, so
       // the text is safe to log (ADR 14). The process is started again until it can work.
       const fault = databaseFault(error);

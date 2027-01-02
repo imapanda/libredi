@@ -35,8 +35,13 @@ case "$user" in
     ;;
 esac
 
+# What a service cannot be ready without: its health check asks /readyz.
+set --
+if [ "$service" = translator ]; then
+  set -- --tmpfs /var/lib/libredi/archive:uid=1000,gid=1000 --env ARCHIVE_DIR=/var/lib/libredi/archive
+fi
 container=$(docker run --detach --read-only --cap-drop ALL \
-  --security-opt no-new-privileges "$tag")
+  --security-opt no-new-privileges "$@" "$tag")
 trap 'docker rm --force "$container" >/dev/null' EXIT
 
 status=starting

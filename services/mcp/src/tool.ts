@@ -1,4 +1,4 @@
-import { ApiError, type LibrediApi } from "@libredi/api-client";
+import { ApiError, type LibrediApi, nothingWasDone } from "@libredi/api-client";
 import {
   advertised,
   answerUnknownTools,
@@ -100,7 +100,8 @@ export const ERRORS = {
   TOO_LARGE: "The file is too large to be read or sent through this server.",
   RATE_LIMITED: "Too many calls in a minute: nothing was done.",
   TIMEOUT: "The api did not answer in time. A change may have been made all the same.",
-  UNAVAILABLE: "The api cannot do it now. A change may have been made all the same.",
+  UNAVAILABLE:
+    "The api cannot do it now. A change may have been made all the same, unless the error says that nothing was done.",
   SERVER_FAULT: "The MCP server itself failed; its log says why.",
 } as const;
 export type ErrorCode = keyof typeof ERRORS;
@@ -118,7 +119,9 @@ export const notThere = (what: Said, list: ToolName): ToolResult =>
 /**
  * How long a call of the API may take, in milliseconds: longer than the API itself gives its routes
  * (services/api/src/limits.ts: 30 s, and 120 s for those that run fixtures), so that what reaches the
- * assistant is the API's answer, which says what was too long, and not a guess of this server.
+ * assistant is the API's answer, which says what was too long, and not a guess of this server; and
+ * the slow calls of one assistant are not taken for an API that answers nobody, which would stop the
+ * calls of the others (the circuit breaker of server.ts).
  * tool.test.ts compares them.
  */
 export const API_TIMEOUT_MS = 35_000;
@@ -126,15 +129,29 @@ export const SLOW_API_TIMEOUT_MS = 125_000;
 
 /** What an API call that failed means, and what to do next. */
 function failureOf(error: ApiError, acted: boolean): readonly [ErrorCode, Said, Said] {
-  const { status } = error;
-  // No answer, or one of the server's own failures: nobody knows here whether the API did it.
-  const again = acted
-    ? say`It may have been done all the same: read what is there before you call again.`
-    : say`Try again in a moment.`;
+  const { status, retryAfterSeconds: seconds } = error;
+  // Refused before anything was done. Otherwise, without an answer or with one of the server's own
+  // failures, nobody knows here whether the API did it.
+  const undone = nothingWasDone(error);
+  const soon = seconds === undefined ? say`a moment` : say`${seconds} seconds`;
+  const again =
+    acted && !undone
+      ? say`It may have been done all the same: read what is there before you call again.`
+      : say`Try again in ${soon}.`;
   if (status === 0) {
     return (error.cause as { name?: unknown } | undefined)?.name === "TimeoutError"
       ? ["TIMEOUT", say`The API did not answer in time.`, again]
       : ["UNAVAILABLE", say`The API cannot be reached.`, again];
+  }
+  if (status === 501) {
+    return [
+      "REJECTED",
+      say`The API answered 501: it does not do this here.`,
+      say`Tell the user: calling again gives the same answer.`,
+    ];
+  }
+  if (status === 503 && undone) {
+    return ["UNAVAILABLE", say`The API is busy: nothing was done.`, again];
   }
   if (status >= 500) return ["UNAVAILABLE", say`The API answered ${status}: not now.`, again];
   switch (status) {
@@ -166,7 +183,7 @@ function failureOf(error: ApiError, acted: boolean): readonly [ErrorCode, Said, 
       return [
         "RATE_LIMITED",
         say`Too many calls: nothing was done.`,
-        say`Wait a minute, then call again.`,
+        say`Wait ${seconds === undefined ? say`a minute` : soon}, then call again.`,
       ];
     default:
       return [
