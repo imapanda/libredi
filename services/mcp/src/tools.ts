@@ -144,7 +144,7 @@ export function createReadTools(
     {
       title: "Read a message",
       description:
-        "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; the messages that replay it; and its acknowledgements (CONTRL), both ways: for a message sent, whether one was asked for, since when it is awaited and what the partner answered; for a message received, what we answered and whether the partner got it.",
+        "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; the messages that replay it; and its acknowledgements (CONTRL), both ways (`count` of them, the last 20 in `items`): for a message sent, whether one was asked for, since when it is awaited and what the partner answered; for a message received, what we answered and whether the partner got it.",
       inputSchema: z.object({ id: z.string().min(1).max(64).describe("The message id (a UUID).") }),
       annotations: { readOnlyHint: true },
     },
