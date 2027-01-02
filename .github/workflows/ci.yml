@@ -179,6 +179,7 @@ jobs:
       as2-matrix: ${{ steps.plan.outputs.as2-matrix }}
       archive-s3: ${{ steps.plan.outputs.archive-s3 }}
       sftp-isolation: ${{ steps.plan.outputs.sftp-isolation }}
+      as2-e2e: ${{ steps.plan.outputs.as2-e2e }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
       einvoice: ${{ steps.plan.outputs.einvoice }}
       performance: ${{ steps.plan.outputs.performance }}
@@ -314,6 +315,19 @@ jobs:
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
+            # Messages and receipts both ways over AS2, on the whole stack (#168). The gateway itself is
+            # as2-matrix's; this is what the connectors, the worker and the proxy do with it.
+            as2-e2e:
+              - '.github/workflows/ci.yml'
+              - 'compose.yaml'
+              - 'compose.as2.yaml'
+              - 'e2e/compose.as2.yaml'
+              - 'infra/as2-gateway/**'
+              - 'infra/caddy/**'
+              - 'packages/db/migrations/**'
+              - 'scripts/test-as2.sh'
+              - 'services/connectors/**'
+              - 'tools/as2-partner/**'
               - 'scripts/sftp-gateway.sh'
               - 'scripts/check-go-live.sh'
             database:
@@ -369,7 +383,7 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","as2-matrix","chaos","fuzz","einvoice","performance","archive-s3","sftp-isolation","observability"]'
+            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","as2-matrix","chaos","fuzz","einvoice","performance","archive-s3","sftp-isolation","as2-e2e","observability"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
@@ -381,6 +395,7 @@ jobs:
             echo "as2-matrix=$(jq 'any(.[]; . == "as2-matrix")' <<< "$CHANGES")"
             echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
             echo "sftp-isolation=$(jq 'any(.[]; . == "sftp-isolation")' <<< "$CHANGES")"
+            echo "as2-e2e=$(jq 'any(.[]; . == "as2-e2e")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
             echo "einvoice=$(jq 'any(.[]; . == "einvoice")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
@@ -800,6 +815,32 @@ jobs:
       - name: A second partner tries to reach the first one's folder
         run: scripts/test-sftp-isolation.sh
 
+  # The stack with compose.as2.yaml, and a partner with an AS2 station of its own (#168).
+  as2-e2e:
+    name: AS2 end to end (messages and receipts, both ways)
+    needs: changes
+    if: needs.changes.outputs.as2-e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/as2-partner/go.mod
+          cache: false
+      - run: pnpm install --frozen-lockfile --filter "@libredi/cli..." --filter "@libredi/edifact..."
+      - name: A partner sends and receives over AS2
+        run: scripts/test-as2.sh
+
   database:
     name: Database (migrations on PostgreSQL)
     needs: changes
@@ -894,6 +935,7 @@ jobs:
       - chaos
       - archive-s3
       - sftp-isolation
+      - as2-e2e
       - compose
       - observability
     runs-on: ubuntu-latest

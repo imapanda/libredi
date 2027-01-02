@@ -59,9 +59,9 @@ describe("compose.as2.yaml", () => {
     for (const [, service] of added) expect(service.profiles).toEqual(["as2"]);
     expect(overlay.services["as2-receiver"]?.scale).toBe("${LIBREDI_AS2_RECEIVERS:-0}");
     // Two that send would send each message twice.
-    expect(overlay.services["as2-receiver"]?.environment?.AS2_SENDS).toBe("false");
+    expect(overlay.services["as2-receiver"]?.environment?.["AS2_SENDS"]).toBe("false");
     expect(gateway.scale).toBeUndefined();
-    expect(gateway.environment?.AS2_SENDS).toBeUndefined();
+    expect(gateway.environment?.["AS2_SENDS"]).toBeUndefined();
   });
 
   it.each(added)("locks %s down and bounds it", (_name, service) => {
@@ -78,8 +78,8 @@ describe("compose.as2.yaml", () => {
   it("gives the gateway the memory, the threads and the time its README asks for", () => {
     const mebibytes = (text: string | undefined) => Number(/(\d+)m/.exec(text ?? "")?.[1]);
     const byDefault = (text: string | undefined) => /:-([^}]+)\}/.exec(text ?? "")?.[1] ?? "";
-    const heap = mebibytes(byDefault(gateway.environment?.AS2_HEAP));
-    const largest = Number(byDefault(gateway.environment?.AS2_MAX_BYTES)) / 2 ** 20;
+    const heap = mebibytes(byDefault(gateway.environment?.["AS2_HEAP"]));
+    const largest = Number(byDefault(gateway.environment?.["AS2_MAX_BYTES"])) / 2 ** 20;
     expect(heap).toBeGreaterThanOrEqual(64 + 10 * largest);
     expect(mebibytes(gateway.mem_limit)).toBeGreaterThanOrEqual(heap + 768);
     expect(gateway.pids_limit).toBeGreaterThanOrEqual(3 * 500 + 400); // 500 partners
@@ -87,20 +87,22 @@ describe("compose.as2.yaml", () => {
     // The image and the README have the same defaults.
     const readme = read("infra/as2-gateway/README.md");
     expect(readme).toContain(
-      `| \`AS2_MAX_BYTES\` | ${byDefault(gateway.environment?.AS2_MAX_BYTES)} |`,
+      `| \`AS2_MAX_BYTES\` | ${byDefault(gateway.environment?.["AS2_MAX_BYTES"])} |`,
     );
-    expect(readme).toContain(`| \`AS2_HEAP\` | \`${byDefault(gateway.environment?.AS2_HEAP)}\` |`);
+    expect(readme).toContain(
+      `| \`AS2_HEAP\` | \`${byDefault(gateway.environment?.["AS2_HEAP"])}\` |`,
+    );
   });
 
   it("gives the gateway no way out", () => {
-    expect(overlay.networks.as2?.internal).toBe(true);
+    expect(overlay.networks["as2"]?.internal).toBe(true);
     for (const [, service] of added) expect(Object.keys(service.networks ?? {})).toEqual(["as2"]);
   });
 
   it("shares two folders with the connectors, under the same user", () => {
-    const connectors = overlay.services.connectors;
-    const shared = ["/run/as2", connectors?.environment?.LIBREDI_AS2_EXCHANGE_DIR];
-    expect(connectors?.environment?.LIBREDI_AS2_CONFIG_DIR).toBe("/run/as2");
+    const connectors = overlay.services["connectors"];
+    const shared = ["/run/as2", connectors?.environment?.["LIBREDI_AS2_EXCHANGE_DIR"]];
+    expect(connectors?.environment?.["LIBREDI_AS2_CONFIG_DIR"]).toBe("/run/as2");
     for (const service of [gateway, overlay.services["as2-receiver"], connectors]) {
       expect(targets(service).map((v) => v.target)).toEqual(shared);
     }
@@ -108,10 +110,10 @@ describe("compose.as2.yaml", () => {
     expect(targets(gateway)[0]?.read_only).toBe(true);
     expect(targets(connectors)[0]?.read_only).toBeUndefined();
     const options = overlay.volumes?.["as2-config"]?.driver_opts;
-    expect(options?.type).toBe("tmpfs");
-    expect(options?.o).toMatch(/mode=0700,uid=\$\{LIBREDI_UID:[^}]+\},gid=\$\{LIBREDI_GID:/);
+    expect(options?.["type"]).toBe("tmpfs");
+    expect(options?.["o"]).toMatch(/mode=0700,uid=\$\{LIBREDI_UID:[^}]+\},gid=\$\{LIBREDI_GID:/);
     const numbers = (text: string | undefined) => text?.replaceAll(/:\?[^}]*/g, "");
-    expect(numbers(gateway.user)).toBe(numbers(base.services.connectors?.user));
+    expect(numbers(gateway.user)).toBe(numbers(base.services["connectors"]?.user));
   });
 
   it("has both proxies pass the two paths to the gateway", () => {
@@ -126,7 +128,7 @@ describe("compose.as2.yaml", () => {
     expect(routes).toMatch(/handle \/as2 \{[^#]*import as2 as2-messages 10080/);
     for (const [name, service] of added) {
       const networks = service.networks as Record<string, { aliases?: string[] }>;
-      expect(networks.as2?.aliases, name).toEqual(["as2-messages"]);
+      expect(networks["as2"]?.aliases, name).toEqual(["as2-messages"]);
     }
   });
 });
