@@ -8,6 +8,7 @@ The path of the URL chooses the answer (MODES below).
 """
 import http.client
 import json
+import socket
 import sys
 import threading
 import time
@@ -29,12 +30,18 @@ MODES = {
     "good": signed_by(ME),
     "unsigned": lambda i, to, mic: as2kit.mdn(i, to, mic),
     "no-mic": lambda i, to, mic: as2kit.mdn(i, to, "", signer=ME),
+    "no-disposition": lambda i, to, mic: as2kit.mdn(i, to, mic, "", signer=ME),
+    "misnamed": lambda i, to, mic: as2kit.mdn(i.replace("<", "<./"), to, mic, signer=ME),
+    "page": lambda i, to, mic: ("text/html", b"<html>Thank you</html>"),
     "other": lambda i, to, mic: as2kit.mdn("<another-message@libredi>", to, mic, signer=ME),
     "bad-mic": lambda i, to, mic: as2kit.mdn(i, to, as2kit.mic(b"another content"), signer=ME),
     "wrong-key": signed_by("stranger"),
     "expired": signed_by("expired"),
     "refused": lambda i, to, mic: as2kit.mdn(i, to, "", "processed/error: decryption-failed", signer=ME),
+    "duplicate": lambda i, to, mic: as2kit.mdn(i, to, mic, "processed/warning: duplicate-document", signer=ME),
+    "repeated": lambda i, to, mic: as2kit.mdn(i, to, "", "processed/error: unexpected-processing-error", signer=ME),
 }
+taken = set()
 
 
 class Handler(capture.Handler):
@@ -47,12 +54,25 @@ class Handler(capture.Handler):
         if mode == "silent":  # takes the message and never answers
             time.sleep(600)
             return
+        if mode == "lost":  # the first receipt is lost on its way; the same message again is refused
+            with lock:
+                known = message_id in taken
+                taken.add(message_id)
+            if not known:
+                self.close_connection = True
+                return self.connection.shutdown(socket.SHUT_RDWR)
+            return self.answer(200, *MODES["repeated"](message_id, self.headers.get("AS2-To", ""), ""))
+        if mode == "moved":  # elsewhere, where the gateway must not go
+            self.send_response(303)
+            self.send_header("Location", "http://tools:8090/elsewhere")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         if mode == "http-500":
             return self.answer(500)
         if mode in ("empty", "silent-async"):  # accepted, and no receipt ever comes
             return self.answer(200)
         asynchronous = mode.startswith("async-")
-        part, _ = as2kit.signed_part(*as2kit.split_entity(as2kit.decrypt(body, ME)))
+        part, _ = as2kit.signed_part(*as2kit.split_entity(as2kit.decrypt(body, "expired" if mode == "expired" else ME)))
         content_type, report = MODES[mode.removeprefix("async-").removesuffix("-twice")](
             message_id, self.headers.get("AS2-To", ""), as2kit.mic(part))
         if not asynchronous:
@@ -61,6 +81,11 @@ class Handler(capture.Handler):
         for _ in range(2 if mode.endswith("-twice") else 1):
             time.sleep(1)
             self.post_mdn(content_type, report)
+
+    def do_GET(self):
+        with lock, open(LOG, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"mode": "GET " + self.path}) + "\n")
+        self.answer(200)
 
     def post_mdn(self, content_type, report):
         host = self.headers["Receipt-Delivery-Option"].removeprefix("http://").split("/")[0]

@@ -2,13 +2,14 @@ import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
-import type { FastifyServerOptions } from "fastify";
+import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { As2CertificateService } from "./configuration/as2.ts";
+import { MappingChecker } from "./configuration/document-checker.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
@@ -37,15 +38,15 @@ export interface ApiServer {
 /**
  * Where the fixtures of a promotion run. With `TRANSLATOR_URL` they run in the translator, over
  * REST, and the api runs no mapping itself: the api and the translator then share the archive of
- * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in the
- * worker threads of the api, as before; a translator that is set and does not answer is a 503 on
+ * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in
+ * worker processes that the api starts; a translator that is set and does not answer is a 503 on
  * promotion, never a fall back to the local pool and never a pass.
  */
 export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): FixtureRunner {
   const url = env["TRANSLATOR_URL"];
   if (url === undefined || url === "") {
     return new PooledFixtureRunner(
-      existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+      existsSync(fileURLToPath(bundledWorker)) ? { processUrl: bundledWorker } : {},
     );
   }
   if (!/^https?:\/\/[^/\s]+/.test(url)) {
@@ -69,14 +70,29 @@ export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): Fixtu
   return new TranslatorFixtureRunner({ url, archive: directoryArchive(archiveDir), timeoutMs });
 }
 
+/**
+ * A request as the api logs it: its path without the query, which can hold the name a partner gave
+ * its file (`fileName`) or the text a person searches (ADR 14).
+ */
+const requestOfLog = (request: FastifyRequest) => ({
+  method: request.method,
+  url: request.url.split("?", 1)[0] ?? "/",
+  host: request.host,
+  remoteAddress: request.ip,
+});
+
+/** How the api logs, unless a test says otherwise. */
+export const logOptions = (env: NodeJS.ProcessEnv) => ({
+  level: env["LOG_LEVEL"] || "info",
+  // Never write a credential to the logs, whatever a serializer decides to include.
+  redact: ["req.headers.authorization", "req.headers.cookie"],
+  serializers: { req: requestOfLog },
+});
+
 /** The api as service-kit runs it: the Fastify application on its own HTTP server. */
 export async function createApiServer(
   env: NodeJS.ProcessEnv = process.env,
-  logger: FastifyServerOptions["logger"] = {
-    level: env["LOG_LEVEL"] || "info",
-    // Never write a credential to the logs, whatever a serializer decides to include.
-    redact: ["req.headers.authorization", "req.headers.cookie"],
-  },
+  logger: FastifyServerOptions["logger"] = logOptions(env),
 ): Promise<ApiServer> {
   // First: a wrong limit stops the api before it connects to anything.
   const limits = limitsFromEnv(env);
@@ -102,10 +118,15 @@ export async function createApiServer(
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
   const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
+  const bundledChecker = new URL("./mapping-checker.js", import.meta.url);
   const fixtures = fixtureRunner(env, bundledWorker);
+  const checker = new MappingChecker(
+    existsSync(fileURLToPath(bundledChecker)) ? { processUrl: bundledChecker } : {},
+  );
   // On PostgreSQL with the database (#288's interface, PgConfigurationRepository); in memory otherwise.
   const configuration = new ConfigurationService({
     fixtures,
+    checker,
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
   // The public sealing key of the secrets of the endpoints (#397): without it, storing one answers

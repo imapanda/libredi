@@ -123,8 +123,9 @@ def mdn(original_id, as2_to, mic_line, disposition="processed", signer=None):
     """An MDN, signed when a signer is given: its Content-Type and its body."""
     boundary = "mdn-" + uuid.uuid4().hex
     fields = ["Reporting-UA: Libredi AS2 bench", f"Original-Recipient: rfc822; {as2_to}",
-              f"Final-Recipient: rfc822; {as2_to}", f"Original-Message-ID: {original_id}",
-              f"Disposition: automatic-action/MDN-sent-automatically; {disposition}"]
+              f"Final-Recipient: rfc822; {as2_to}", f"Original-Message-ID: {original_id}"]
+    if disposition:
+        fields.append(f"Disposition: automatic-action/MDN-sent-automatically; {disposition}")
     if mic_line:
         fields.append(f"Received-Content-MIC: {mic_line}, sha-256")
     report_type = f'multipart/report; report-type=disposition-notification; boundary="{boundary}"'

@@ -277,10 +277,11 @@ const (
 func (s *Service) recordAS2(ctx context.Context, in *intake.Client, e as2.Endpoint, m as2.Message, ref archive.Ref, size int64) error {
 	trace := obs.NewTrace()
 	log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-	if err := record(obs.WithTrace(ctx, trace), in, intake.File{
+	_, err := in.Record(obs.WithTrace(ctx, trace), intake.File{
 		Ref: ref, Size: size, IdempotencyKey: "connectors:" + e.Name + ":" + string(ref) + ":" + as2.MessageKey(m.MessageID),
 		EndpointID: e.Name, RemoteName: m.FileName, PartnerID: e.Partner, Environment: e.Environment,
-	}); err != nil {
+	})
+	if err = intake.Classify(err); err != nil {
 		obs.LogWarn(ctx, log, intakeFailure(err), err)
 		return err
 	}

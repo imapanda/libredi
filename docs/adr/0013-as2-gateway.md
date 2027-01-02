@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-04
 - Decided by: the founder ("OpenAS2 if it is reliable"), on the measurements below
-- Confirmed: 2027-01-02, by the [automated gate](#the-gate-automated) of #167
+- Confirmed: 2027-01-01, by the [automated gate](#the-gate-automated) of #167
 
 ## Context
 
@@ -99,54 +99,112 @@ A failed send (partner down, error MDN) is retried by its resender module after 
 
 ### The gate, automated
 
-On 2027-01-02 the spike of [#167](https://github.com/imapanda/libredi/issues/167) turned the tests
+On 2027-01-01 the spike of [#167](https://github.com/imapanda/libredi/issues/167) turned the tests
 above into a matrix that runs by itself ([`matrix.py`](../../infra/as2-eval/README.md)), with
 phase2 6.3.2 and mendelson opensource AS2 1.1 b69 as two more partners. It runs on the image
 Libredi would deploy ([`infra/as2-gateway`](../../infra/as2-gateway/README.md)), not on OpenAS2 as
 it ships. [The report](../../infra/as2-eval/results/matrix.md) lists every case.
 
-@TABLE@
-
-**OpenAS2 implements the protocol reliably; it is not safe as it ships.** Its defaults suit a
-station that an administrator watches, not a gateway that decides alone that an invoice was
-delivered. This is what Libredi sets or adds, where, and what proves it:
-
-| Rule | How | Outside OpenAS2's code | Proved by |
+| Group | What | Cases | As expected |
 | --- | --- | --- | --- |
-| A message that is not signed is refused | configuration | yes | matrix |
-| A delivery counts only on a receipt that is signed, holds the MIC and names the message | `ReceiptModule`, on OpenAS2's extension point for receipts | yes | 7 cases of the matrix |
-| A Message-ID nobody can guess, the same at every attempt | configuration | yes | matrix |
-| A received file under a name of ours, on the disk before the receipt is sent | `InboxModule`, on its extension point for storage | yes | 2 cases, and the stops |
-| An asynchronous receipt never goes where the message alone decides, and the gateway has no way out | `RelayedMdnModule`, and the network of the container | yes | matrix |
-| What a stop cut off is said at once, and sent again under the same Message-ID | `OutcomeModule` | yes | 5 cases |
-| The size of a request, and what it expands to, bounded before memory is taken | a patch of 22 lines, and the proxy in front | **no** | 3 cases |
-| The REST API, the console, the tracking database and their libraries are not there | configuration, image | yes | scan of the image |
+| Partner to gateway | Each of the four stations, compressed or not, with both kinds of receipt | 16 | 16 |
+| Gateway to partner | The same, the other way | 13 | 13 |
+| 50 MB file | Each station, both ways (OpenSSL one way) | 7 | 7 |
+| Messages received | What must be refused, and what must be taken | 23 | 23 |
+| Receipts | What counts as a delivery, and what does not | 28 | 28 |
+| What OpenAS2 does not say | Deliveries nobody can make, and configurations | 5 | 5 |
+| Many at once | More than the gateway has memory for | 9 | 9 |
+| A replica that only receives | Next to the one that sends, and with a disk nearly full | 3 | 3 |
+| Stopped in the middle | SIGTERM and SIGKILL in a 50 MB transfer, both ways | 5 | 5 |
+| **All** | | **109** | **109** |
 
-All but one hold from outside OpenAS2's code, through its configuration and the extension points it
-documents: 450 lines of Java, which an upgrade compiles against the new version and runs the matrix
-on. The last one is a patch; if it stops applying, the build fails.
+**OpenAS2 speaks the protocol reliably; it is not ready as it ships.** Its defaults suit a station
+that an administrator watches, not a gateway that decides alone that an invoice was delivered, for
+hundreds of partners. This is what Libredi sets or adds, and what proves it:
 
-What is left, and accepted:
+| Rule | How | Lines changed in OpenAS2 | Proved by |
+| --- | --- | --- | --- |
+| A message that is not signed is refused | configuration | none | matrix |
+| A delivery counts only on a receipt that is signed, holds the MIC and the disposition, names the message and comes from its partner | `ReceiptModule` | none | matrix |
+| A receipt is looked up when it is signed, and by a name the gateway made only | a check | 11 | matrix |
+| A Message-ID nobody can guess, the same at every attempt | configuration | none | matrix |
+| A received file under a name of ours, on the disk before the receipt is sent | `InboxModule` | none | matrix |
+| An asynchronous receipt goes to the address of the endpoint only, and is on the disk before the partner's request is answered | `RelayedMdnModule`, and the network of the container | none | matrix |
+| Each delivery ends with an outcome and its cause: a partner without an address, a stop, a full disk | `OutcomeModule`, `OutboxModule` | 8, for the cause | matrix, and a disk filled by hand |
+| A request is read whole to the disk, within limits of size, time and number, before OpenAS2 gets it | `Front` | none | matrix |
+| Messages take turns when there is no room for them in memory, each direction on its own | `Room` | none | matrix |
+| What a message expands to and is made of has a limit, and it is looked at before it is read; so has a partner's answer, which leads nowhere else | `Shape`, limits | 14 | matrix |
+| One partner that does not answer holds nobody back | `ResendModule` | none | the run with 500 partners |
+| A configuration that lacks a certificate it names is refused, the one before stays in use | `Configuration` | none | matrix |
+| The REST API, the console, the tracking database and their libraries are not there | configuration, image | none | scan of the image |
 
-- **A message is held in memory** while it is handled, several times its size. The limits above,
-  the heap (512 MiB) and the proxy bound it; a full heap stops the container, which starts again
-  and says what it was sending.
+In numbers: **1,350 lines of Java**, without the comments, on the extension points OpenAS2
+documents, which an upgrade compiles against the new version, and **two patches of 33 lines in
+all**, which stop the build when they no longer apply. The matrix then says whether the rules still
+hold.
+
+#### At volume
+
+Measured on 2027-01-02 on a shared machine with 16 vCPUs under a load of about 50, so the times are
+upper bounds. The heap is 768 MiB, in a container of 1,280 MiB.
+
+| Situation | Result |
+| --- | --- |
+| 500 partners, at rest | 340 MiB, 3 % of a vCPU |
+| 2,000 deliveries over 500 partners | all delivered in 36 s, 940 MiB |
+| 10 files of 50 MB received at once, then 10 sent at once | all acknowledged, no restart |
+| 200 connections that stay open and send nothing | the other messages are taken |
+| The disk full for 25 s under 20 deliveries | they wait, and all are delivered once there is room again |
+
+Without the turns, ten files of 50 MB at once were more than the gateway could hold, and it stopped.
+
+#### What is left, and accepted
+
+- **Large messages go one at a time** in each direction, and the others wait on the disk. Received
+  messages are read in the order they came, one at a time from about 350 KB, as nobody knows what
+  one expands to before it is open; among those to send, small ones pass a large one.
+- **A message may expand 200 times at most**: an invoice of thousands of equal lines expands 130
+  times. One that expands more is refused, with a negative receipt.
 - **Duplicates are not detected** (rule 4).
+- **The gateway cannot tell one sender from another** behind the proxy: it bounds all requests
+  together (256 at once), and the limit for each sender belongs to the proxy
+  ([#168](https://github.com/imapanda/libredi/issues/168)).
 - **One replica sends**; any number receive. A stopped sender delays the deliveries, it loses none.
-- **A partner that requires another Message-ID at each attempt** is not served: none of the four
-  does.
+- **A receipt lost on its way** may end as a failure of a message the partner has. The gateway sends
+  the same message again under the same Message-ID, as RFC 4130 (5.5) asks. A partner that answers
+  with a receipt, or with the warning `duplicate-document` and the MIC, makes it a delivery;
+  mendelson answers with an error that the message is already processed. Libredi then says the
+  delivery failed, with the partner's answer: whoever sends it again asks the partner first. It
+  never says delivered without a receipt.
+- **mendelson needs a heap of more than 512 MB for a 50 MB file** (it asks for 1 GB when it starts):
+  the limit is the partner's, and it shows as a failed delivery.
 - **A partner still on SHA-1 or 3DES is understood**: Libredi never sends with them (rule 7), and
   does not refuse a partner for its old station.
 - **The single maintainer** (rule 6).
 
-**The gate passes, and the recommendation stands: OpenAS2, wrapped.** What surrounds it is written
-and tested: 450 lines of Java, a patch of 22 lines and one configuration file. A receiver of our
-own, even for the part Libredi needs, would start from the 1,000 lines of the prototype and owe the
-persistence, the retries, the certificate rotation and a review of the cryptography that the
-estimate below puts at 25 days; it would also lose what the matrix shows best, two certificates at
-once on both sides and partners that understand it at the first try. What would change the answer
-is a rule above that stops holding after an upgrade and cannot be added from outside: the matrix is
-there to tell. The choice remains the founder's.
+#### Wrapped, or our own
+
+The gate passes, and the list above is longer than the spike of December foresaw: how requests come
+in, how deliveries take turns and how they end are now Libredi's code. What OpenAS2 still brings is
+the part that is hardest to get right and to prove: signing, encrypting and reading messages as
+partners write them, their receipts, and two certificates at once on both sides during a rotation.
+
+| | OpenAS2, wrapped | A gateway of our own |
+| --- | --- | --- |
+| Code to keep | 1,350 lines of Java, 33 lines of patches | the 1,180 lines of Go of the test partner, and what follows |
+| Still to write | nothing in the gateway itself | the same limits, turns, outcomes and restarts, the persistence of receipts, the rotation, a review of the cryptography: most of the 25 days estimated below |
+| Interoperability | four stations, without a failure of its own | each variant to come is ours to find |
+| Memory | 340 to 940 MiB | a few MiB at rest, and large files without holding them whole |
+| Depends on | one maintainer, and two patches to carry | nobody |
+
+**The recommendation stands: OpenAS2, wrapped**, because the work is done and the matrix checks it.
+The margin is much smaller than in December, and it should be weighed as such: the code around
+OpenAS2 is now longer than our own test partner, and two reviews in a row found something to add to
+it. Two things would turn the choice: a rule that stops holding after an
+upgrade and cannot be added from outside, or large files as the daily load rather than the
+exception. Little would be lost then: the rest of Libredi knows the gateway by two folders only
+([their contract](../../infra/as2-gateway/README.md#the-folders)), behind which another one can take
+its place, and the matrix would judge it the same way. The choice remains the founder's.
 
 ### The project
 
@@ -194,9 +252,10 @@ the measurements above, under the rules below; every deployment and every upgrad
 2. **Libredi's own image**, built from a pinned OpenAS2 release commit on pinned base images,
    **without `resources/db`** (the optional database tools, with the old libraries that carry the
    critical and high findings) and without the web console. Its scan runs in CI.
-3. **Supervision and recovery after a hard stop**: a send cut off by SIGKILL is not retried by
-   OpenAS2. Libredi watches its pending and error folders, raises an alert for each such message,
-   and offers to send it again; failed sends with a final error MDN are alerted the same way.
+3. **Every delivery ends with an outcome**: delivered, failed with its cause, or interrupted when
+   nobody can say, as after a hard stop. OpenAS2 says nothing of some of its failures: the gateway
+   looks for the deliveries that nothing holds any more. The connectors send an interrupted one
+   again.
 4. **The intake's deduplication by SHA-256 stays the guarantee** against duplicates: OpenAS2 does
    not detect a Message-ID received twice.
 5. **A separate container**, never linked into Libredi's code, because of its GPL-3.0 licence;
@@ -207,12 +266,13 @@ the measurements above, under the rules below; every deployment and every upgrad
    `tools/as2-partner` (from #342), which the bench keeps working against OpenAS2.
 7. **Hardened configuration**: Libredi sends with AES and SHA-2 only; the REST API is off, the
    health check answers on the loopback only, no example partners.
-8. **A delivery counts only on a complete receipt**: signed by the partner, naming the message, its
-   MIC the one of what was sent. Any other makes the delivery fail.
+8. **A delivery counts only on a complete receipt**: signed by the partner, naming the message,
+   saying it was processed, its MIC the one of what was sent. Any other makes the delivery fail.
 9. **Names are the gateway's**: a Message-ID is one nobody can guess, the same at every attempt,
    and a file is stored under a name made by the gateway, never one the message chose.
-10. **Behind the reverse proxy only**: it ends TLS and bounds the size and the rate of the
-    requests. The gateway's ports are never published.
+10. **Behind the reverse proxy, and bounded by itself**: the proxy ends TLS, and the gateway's ports
+    are never published. The gateway reads a request to the disk, within limits, and handles as many
+    messages at once as its heap holds.
 
 ### Integration plan (milestone M8, about 8 days)
 
@@ -246,14 +306,14 @@ review of the cryptography), without the ten years of partners OpenAS2 has met.
 
 ## Consequences
 
-- The memory budget of a deployment grows by about 0.5 GiB for the gateway.
+- The memory budget of a deployment grows by 1.25 GiB for the gateway, most of it for large files.
 - OpenAS2 is upgraded like SFTPGo: a pinned commit, the bench of `infra/as2-eval` run before each
   upgrade, the scans in CI on our image.
 - If the single maintainer stops, we can fork it (GPL-3.0) or fall back to the prototype, which the
   bench keeps working.
 - [ADR 3](0003-reuse-before-build.md) foresaw OpenAS2 "unless our own service passes the
   interoperability gate": this ADR closes that question in favour of OpenAS2.
-- phase2 and mendelson, also named by #167, are stations of the matrix since 2027-01-02.
+- phase2 and mendelson, also named by #167, are stations of the matrix since 2027-01-01.
 - `infra/as2-eval` stays in the repository as a documented tool. Its matrix runs in the CI when the
   AS2 files change, and by hand before each upgrade of OpenAS2; the measurements above were made
   once, by hand.

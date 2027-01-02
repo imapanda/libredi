@@ -1,0 +1,89 @@
+diff --git a/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java b/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
+index 3175609..1c92d09 100644
+--- a/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
++++ b/Server/src/main/java/org/openas2/lib/helper/BCCryptoHelper.java
+@@ -93,6 +93,12 @@ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+ 
+ public class BCCryptoHelper implements ICryptoHelper {
++    /** Libredi: the size the content being handled by this thread may expand to. */
++    public static final ThreadLocal<Long> EXPANDS_TO = ThreadLocal.withInitial(() -> 0L);
++
++    /** Libredi: looks at a content that was decrypted or uncompressed, before it is read. */
++    public static final ThreadLocal<java.util.function.UnaryOperator<byte[]>> LOOK_AT = ThreadLocal.withInitial(java.util.function.UnaryOperator::identity);
++
+     private Logger logger = LoggerFactory.getLogger(BCCryptoHelper.class);
+ 
+     public boolean isEncrypted(MimeBodyPart part) throws MessagingException {
+@@ -242,7 +248,7 @@ public class BCCryptoHelper implements ICryptoHelper {
+                     byte[] decryptedData = recipientInfo.getContent(
+                         new JceKeyTransEnvelopedRecipient((PrivateKey) receiverKey).setProvider("BC")
+                     );
+-                    return SMIMEUtil.toMimeBodyPart(decryptedData);
++                    return SMIMEUtil.toMimeBodyPart(LOOK_AT.get().apply(decryptedData));
+                 }
+ 
+             } else if (recipientInfo instanceof KeyAgreeRecipientInformation) {
+@@ -252,7 +258,7 @@ public class BCCryptoHelper implements ICryptoHelper {
+                     byte[] decryptedData = recipientInfo.getContent(
+                         new JceKeyAgreeEnvelopedRecipient((PrivateKey) receiverKey).setProvider("BC")
+                     );
+-                    return SMIMEUtil.toMimeBodyPart(decryptedData);
++                    return SMIMEUtil.toMimeBodyPart(LOOK_AT.get().apply(decryptedData));
+                 }
+             } else {
+                 if (logger.isDebugEnabled()) {
+@@ -518,7 +524,7 @@ public class BCCryptoHelper implements ICryptoHelper {
+             }
+             SMIMECompressed compressed = new SMIMECompressed(msg.getData());
+             // decompression step MimeBodyPart
+-            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(compressed.getContent(new ZlibExpanderProvider()));
++            MimeBodyPart recoveredPart = SMIMEUtil.toMimeBodyPart(LOOK_AT.get().apply(compressed.getContent(new ZlibExpanderProvider(EXPANDS_TO.get()))));
+             // Update the message object
+             msg.setData(recoveredPart);
+         } catch (Exception ex) {
+diff --git a/Server/src/main/java/org/openas2/util/HTTPUtil.java b/Server/src/main/java/org/openas2/util/HTTPUtil.java
+index eeecfcc..534dfde 100644
+--- a/Server/src/main/java/org/openas2/util/HTTPUtil.java
++++ b/Server/src/main/java/org/openas2/util/HTTPUtil.java
+@@ -343,7 +343,7 @@ public class HTTPUtil {
+             long noChunkMaxSize,
+             boolean preventChunking) throws Exception {
+ 
+-        HttpClientBuilder httpBuilder = HttpClientBuilder.create();
++        HttpClientBuilder httpBuilder = HttpClientBuilder.create().disableRedirectHandling();
+         //org.apache.http.protocol.RequestContent
+         URL urlObj = new URL(url);
+         /*
+diff --git a/Server/src/main/java/org/openas2/util/ResponseWrapper.java b/Server/src/main/java/org/openas2/util/ResponseWrapper.java
+index 3f0d49b..0216241 100644
+--- a/Server/src/main/java/org/openas2/util/ResponseWrapper.java
++++ b/Server/src/main/java/org/openas2/util/ResponseWrapper.java
+@@ -2,13 +2,13 @@ package org.openas2.util;
+ 
+ import org.apache.http.HttpEntity;
+ import org.apache.http.HttpResponse;
+-import org.apache.http.util.EntityUtils;
+ import org.openas2.OpenAS2Exception;
+ 
+ import jakarta.mail.internet.InternetHeaders;
+ import java.io.IOException;
+ 
+ public class ResponseWrapper {
++    private static final int MAX_BYTES = 1 << 20;
+     private String _transferTimeMs = "-1"; // amount of time in milliseconds taken to send a message and receive a response
+     private int _statusCode = 0;
+     private String _statusPhrase = null;
+@@ -31,7 +31,11 @@ public class ResponseWrapper {
+         }
+         byte[] data = null;
+         try {
+-            data = EntityUtils.toByteArray(entity);
++            // Libredi: an answer is a receipt at most
++            data = entity.getContent().readNBytes(MAX_BYTES + 1);
++            if (data.length > MAX_BYTES) {
++                throw new IOException("The answer is over " + MAX_BYTES + " bytes");
++            }
+         } catch (IOException e) {
+             throw new OpenAS2Exception("Failed to read response content", e);
+         }
