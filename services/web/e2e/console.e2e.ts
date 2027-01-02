@@ -35,7 +35,9 @@ test("the detail of a delivered message: what happened, its documents, its outpu
   page,
 }) => {
   await openMessages(page);
-  await page.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
+  // The one that was delivered: the script sends the same file again, and that one is a duplicate.
+  const delivered = page.getByRole("row").filter({ hasText: "Delivered" });
+  await delivered.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: ORDER_FILE })).toBeVisible();
 
   const timeline = page.getByRole("tabpanel", { name: "What happened" });
@@ -195,7 +197,8 @@ test("axe finds no violation of WCAG 2.2 AA, contrast included", async ({ page }
   await expect(page.getByRole("link", { name: ORDER_FILE, exact: true }).first()).toBeVisible();
   await expectNoViolation(page, "the list of messages");
 
-  await page.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
+  const delivered = page.getByRole("row").filter({ hasText: "Delivered" });
+  await delivered.getByRole("link", { name: ORDER_FILE, exact: true }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: ORDER_FILE })).toBeVisible();
   const timeline = page.getByRole("tabpanel", { name: "What happened" });
   await expect(timeline.locator("strong", { hasText: /^Delivered$/ })).toBeVisible();
