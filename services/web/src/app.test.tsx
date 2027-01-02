@@ -1213,7 +1213,7 @@ describe("promotion screen", () => {
       associationCode: "",
       sourceEndpointId: null,
       destinationEndpointId: null,
-      validation: "strict" as "strict" | "lenient",
+      validation: "strict" as const,
       acknowledgement: "none" as const,
       settings: {},
       enabled: true,
@@ -1225,21 +1225,21 @@ describe("promotion screen", () => {
     renderApp(api, "/flows/10/promotion");
     const user = await signIn(api.add("root", "admin"));
     expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
-    const validation = () =>
+    const name = () =>
       within(screen.getByRole("table", { name: "Differences between test and production" }))
-        .getByRole("rowheader", { name: "Validation" })
+        .getByRole("rowheader", { name: "Name" })
         .closest("tr")?.textContent;
-    expect(validation()).toContain("strict");
+    expect(name()).not.toContain("changed");
 
     // A colleague changes the flow while the page is open, and turns its partner off in production.
-    flow.validation = "lenient";
+    flow.name = "Orders, changed";
     api.config.reviewed = "e".repeat(64);
     api.config.promotionWarnings.push('The partner "Shop" is turned off in production.');
     await user.click(screen.getByRole("button", { name: "Promote to production" }));
     expect(await screen.findByText("The flow could not be promoted.")).toBeTruthy();
     expect(api.config.flows).toHaveLength(1);
     // The page shows the change before it offers the promotion again.
-    await waitFor(() => expect(validation()).toContain("lenient"));
+    await waitFor(() => expect(name()).toContain("Orders, changed"));
     const button = () =>
       screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement;
     await waitFor(() => expect(button().disabled).toBe(false));
