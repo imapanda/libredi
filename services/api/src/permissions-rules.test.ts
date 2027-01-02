@@ -47,6 +47,7 @@ const BODIES: Readonly<Record<string, (environment: string) => object>> = {
   replayMessage: () => ({ mappings: [{ mappingId: "1", version: 1 }] }),
   replayMessages: () => ({ messageIds: ["0190a0b0-0000-7000-8000-000000000001"] }),
   acknowledgeAlertIncident: () => ({}),
+  resendAcknowledgement: () => ({}),
   receiveArchivedMessage: (environment) => ({
     environment,
     archiveSha256: "a".repeat(64),
@@ -95,6 +96,7 @@ describe("the rules of the permission matrix the 403 sweep cannot reach (#149)",
         path
           .replace("{environment}", environment)
           .replace("{incident}", "a".repeat(64))
+          .replace("{sha256}", "a".repeat(64))
           // A message is named by a UUID: anything else is not found without a query (#469).
           .replace("{id}", "0190a0b0-0000-7000-8000-000000000001")
           .replace(/\{\w+\}/g, "x");

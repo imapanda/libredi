@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, inParallel, places, unlessAborted } from "./in-parallel.ts";
+import { advance, inParallel, places, unlessAborted, withinTime } from "./in-parallel.ts";
 
 const pause = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -168,5 +168,34 @@ describe("work that is waited for until a signal", () => {
     const waiting = unlessAborted(new Promise(() => {}), signal.signal);
     signal.abort(new Error("over"));
     await expect(waiting).rejects.toThrow("over");
+  });
+});
+
+describe("work with a limit of time", () => {
+  const untilAborted = (signal: AbortSignal) =>
+    new Promise<never>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+
+  it("is told to stop once its time has passed, or when the job must stop", async () => {
+    await expect(withinTime(5, undefined, untilAborted)).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    const job = new AbortController();
+    const working = withinTime(60_000, job.signal, untilAborted);
+    job.abort(new Error("the job must stop"));
+    await expect(working).rejects.toThrow("the job must stop");
+  });
+
+  it("lets go of its limit once it is over, done or not", async () => {
+    const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout");
+    const before = timers().length;
+    await expect(withinTime(60_000, undefined, async () => "done")).resolves.toBe("done");
+    await expect(
+      withinTime(60_000, undefined, async () => {
+        throw new Error("failed");
+      }),
+    ).rejects.toThrow("failed");
+    expect(timers().length).toBeLessThanOrEqual(before);
   });
 });

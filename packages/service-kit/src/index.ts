@@ -9,6 +9,14 @@ export {
   retakePlace,
   yieldPlace,
 } from "./admission.ts";
+export {
+  Circuit,
+  CircuitOpenError,
+  type CircuitOptions,
+  type CircuitState,
+  FORGOTTEN_AFTER_MS,
+  type Verdict,
+} from "./circuit.ts";
 export { DEFAULT_PORT, readPort, readWholeNumber } from "./config.ts";
 export {
   currentContext,
