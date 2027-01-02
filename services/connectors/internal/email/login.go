@@ -1,7 +1,6 @@
 package email
 
 import (
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"time"
@@ -16,14 +15,9 @@ import (
 // wrong password so, and so is a NO with a code that does not say it is temporary. A cut
 // connection, a BAD or BYE answer, and a NO the server says is temporary (RFC 5530:
 // UNAVAILABLE, LIMIT, INUSE, SERVERBUG) are tried again at the next poll, as SFTP and FTP do.
-// A certificate that fails verification (implicit TLS shakes hands on the first command) stays
-// permanent, as an SFTP host key does.
+// A certificate that fails verification ends the connection before any login (dial).
 func loginError(host string, err error) error {
 	err = fmt.Errorf("imap %s: login: %w", host, err)
-	var certificate *tls.CertificateVerificationError
-	if errors.As(err, &certificate) {
-		return retry.Permanent(err)
-	}
 	var refused *imap.Error
 	if !errors.As(err, &refused) || refused.Type != imap.StatusResponseTypeNo {
 		return loginFailed{err}

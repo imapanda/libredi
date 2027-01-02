@@ -13,6 +13,12 @@ const (
 	AuthNone  = "none"  // no check: the From header is taken as the sender wrote it
 )
 
+// NoAuthServID, as the authserv-id of a mailbox, is for a receiving server that writes none in its
+// Authentication-Results headers, against RFC 8601: Microsoft 365, whose headers begin with the first
+// result ("spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=partner.example; dkim=pass ..."). Its headers
+// are then the ones without an id at the top of the mail.
+const NoAuthServID = "none"
+
 // Field is a header field of a mail: its name and its value.
 type Field struct{ Name, Value string }
 
@@ -134,6 +140,39 @@ func Authenticated(fields []Field, fromDomain, authServID, method string) (bool,
 		return false, ReasonNotChecked
 	}
 	return false, ReasonNoVerdict
+}
+
+// letIn reports whether the mail came with an Authentication-Results header that carries authServID: one
+// below those that Authenticated takes for the receiving server's. It decides nothing about the mail, and
+// says that the server does not remove these headers, as it should, or that the mail went through it
+// twice. A server that writes no id gives nothing to tell them by.
+func letIn(fields []Field, authServID string) bool {
+	if authServID == "" || authServID == NoAuthServID {
+		return false
+	}
+	ours, below := false, false
+	for _, f := range fields {
+		switch {
+		case strings.EqualFold(f.Name, "Received"):
+			below = ours
+		case !strings.EqualFold(f.Name, "Authentication-Results"):
+		case len(f.Value) > maxResultsHeader:
+			below = ours
+		default:
+			id, _, _ := parseResults(f.Value)
+			switch same := strings.EqualFold(id, authServID); {
+			case same && below:
+				return true
+			case same:
+				ours = true
+			case !ours:
+				return false // the topmost is another server's: authServId may not be the right one
+			default:
+				below = true
+			}
+		}
+	}
+	return false
 }
 
 // resinfo is one result of an Authentication-Results header: "dkim=pass header.d=partner.example".
@@ -292,13 +331,19 @@ func severalMethods(infos []resinfo) bool {
 	return slices.ContainsFunc(infos, func(r resinfo) bool { return r.method != infos[0].method })
 }
 
-// parseResults reads the value of an Authentication-Results header: its authserv-id, and its
-// results. It is not readable when a quoted string or a comment does not end, or when it is of
+// parseResults reads the value of an Authentication-Results header: its authserv-id, NoAuthServID when
+// it begins with a result, and its results. It is not readable when a quoted string or a comment does not end, or when it is of
 // another version than 1: what it says is then not known (RFC 8601, sections 2.6 and 7.8).
 func parseResults(v string) (id string, infos []resinfo, readable bool) {
 	parts, ended := words(v)
 	if len(parts[0]) == 0 {
 		return "", nil, false
+	}
+	if strings.Contains(parts[0][0], "=") {
+		if !ended {
+			return NoAuthServID, nil, false
+		}
+		return NoAuthServID, resinfos(parts), true
 	}
 	id = strings.TrimSuffix(parts[0][0], "(")
 	if len(id) > 1 && id[0] == '"' && id[len(id)-1] == '"' {
@@ -307,7 +352,13 @@ func parseResults(v string) (id string, infos []resinfo, readable bool) {
 	if !ended || len(parts[0]) > 2 || len(parts[0]) == 2 && strings.TrimSuffix(parts[0][1], "(") != "1" {
 		return id, nil, false
 	}
-	for _, w := range parts[1:] {
+	return id, resinfos(parts[1:]), true
+}
+
+// resinfos are the results that the parts of a header hold.
+func resinfos(parts [][]string) []resinfo {
+	var infos []resinfo
+	for _, w := range parts {
 		// The method goes up to the first "=": "dkim / 1 = pass" is the same as "dkim/1=pass". A part
 		// without one is "none" (nothing was checked), or nothing this knows.
 		n := slices.IndexFunc(w, func(word string) bool { return strings.Contains(word, "=") })
@@ -317,7 +368,7 @@ func parseResults(v string) (id string, infos []resinfo, readable bool) {
 		method, result, _ := strings.Cut(strings.Join(w[:n+1], ""), "=")
 		infos = append(infos, resinfo{method, strings.TrimSuffix(result, "("), w[n+1:]})
 	}
-	return id, infos, true
+	return infos
 }
 
 // words splits an Authentication-Results value into its parts, separated by ";", and each part into

@@ -66,10 +66,13 @@ type Service struct {
 	// (#275): in the database, for every replica; in memory without one.
 	failures quarantine.Store
 	archive  archive.Archive
-	closers  []func()
-	now      func() time.Time
-	metrics  *serviceMetrics
-	hook     http.Handler // SFTPGo's upload action, when configured
+	// otherSenders are, for a mailbox endpoint by senderKey, the allowed senders of the other endpoints
+	// on its mailbox.
+	otherSenders map[string][]string
+	closers      []func()
+	now          func() time.Time
+	metrics      *serviceMetrics
+	hook         http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -282,6 +285,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	var errs []error
+	s.otherSenders = cfg.otherSenders()
 	for _, e := range cfg.Endpoints {
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
@@ -511,7 +515,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
-		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
+		p.Archive, p.MaxFile, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), e.MaxFile(), leaser, owner
+		p.Others = s.otherSenders[senderKey(env, e.Name)]
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
@@ -519,6 +524,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		p.SetAside = func() { counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, mailSetAside) }
 		counted.mailbox()
 		p.Rejected = func(r email.Refusal) { s.mailRefused(counted, r) }
+		p.LetIn = s.resultsLetIn(counted)
 		if e.IMAP.Authentication() == email.AuthNone {
 			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
 				"its From headers are taken as written", "endpoint", e.Name)
@@ -541,6 +547,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			if err != nil {
 				return err
 			}
+			m.Ending, m.Sending = jobs.NoReturn, jobs.Allow
 			_, err = snd.Send(ctx, m)
 			return err
 		}
@@ -564,6 +571,21 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		counted.destination()
 	}
 	return nil
+}
+
+// resultsLetIn counts the mails that Poller.LetIn tells of, and warns of them once a day: a server that is
+// not set up right may let one in with every mail. Calls are made in turn, as a mailbox is polled.
+func (s *Service) resultsLetIn(at endpointMetrics) func() {
+	var warned time.Time
+	return func() {
+		at.inc(func(m *serviceMetrics) *obs.Metric { return m.letIn })
+		if now := s.clock(); warned.IsZero() || now.Sub(warned) >= 24*time.Hour {
+			warned = now
+			s.log.Warn("a mail came with an Authentication-Results header of the mail server's own id, which that "+
+				"server should remove: see its settings in docs/connectors.md, files in (said once a day)",
+				"endpoint", at.name, "environment", at.environment, "errorCode", "OWN_RESULTS_LET_IN")
+		}
+	}
 }
 
 // mailRefused logs and counts a mail refused for its sender. The code and the reason are from

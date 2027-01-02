@@ -16,7 +16,9 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
@@ -36,6 +38,7 @@ type Server struct {
 	Port     int             `json:"port,omitempty"` // default of the protocol and mode when zero
 	User     string          `json:"user,omitempty"`
 	Password secret.Ref      `json:"password,omitzero"`
+	OAuth2   *OAuth2         `json:"oauth2,omitempty"` // instead of a password, for a server that takes none
 	TLS      string          `json:"tls,omitempty"`    // implicit (IMAP default), starttls (SMTP default) or none
 	CAFile   string          `json:"caFile,omitempty"` // PEM bundle for a private CA; system roots otherwise
 	Timeout  config.Duration `json:"timeout,omitempty"`
@@ -52,14 +55,23 @@ func (s Server) validate(protocol string, needUser bool) error {
 	switch s.TLS {
 	case "", TLSImplicit, TLSStartTLS:
 	case TLSNone:
-		if !s.Password.IsZero() {
+		if !s.Password.IsZero() || s.OAuth2 != nil {
 			errs = append(errs, errors.New("a password needs TLS"))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("tls must be implicit, starttls or none, got %q", s.TLS))
 	}
-	if needUser && (s.User == "" || s.Password.IsZero()) {
-		errs = append(errs, errors.New("user and password are required"))
+	if needUser && (s.User == "" || s.Password.IsZero() && s.OAuth2 == nil) {
+		errs = append(errs, errors.New("user and password are required (or oauth2 instead of the password)"))
+	}
+	if s.OAuth2 != nil {
+		if !s.Password.IsZero() {
+			errs = append(errs, errors.New("password and oauth2 are two ways to log in: give one"))
+		}
+		if s.User == "" || strings.ContainsFunc(s.User, unicode.IsControl) {
+			errs = append(errs, errors.New("oauth2 needs user, the address of the mailbox"))
+		}
+		errs = append(errs, s.OAuth2.validate())
 	}
 	if !s.Password.IsZero() {
 		errs = append(errs, s.Password.Validate())
@@ -113,23 +125,33 @@ func Allowed(address string, patterns []string) bool {
 // makes the next read or write fail instead of blocking the poll or the submission.
 type idleConn struct {
 	net.Conn
-	idle time.Duration
+	idle atomic.Int64 // a time.Duration
+	cut  atomic.Bool  // a write failed: what it held did not leave whole
 }
 
-func (c idleConn) Read(b []byte) (int, error) {
-	_ = c.SetReadDeadline(time.Now().Add(c.idle))
+// wait sets how long the next reads and writes may take.
+func (c *idleConn) wait(d time.Duration) { c.idle.Store(int64(d)) }
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(time.Duration(c.idle.Load())))
 	return c.Conn.Read(b)
 }
 
-func (c idleConn) Write(b []byte) (int, error) {
-	_ = c.SetWriteDeadline(time.Now().Add(c.idle))
-	return c.Conn.Write(b)
+func (c *idleConn) Write(b []byte) (int, error) {
+	_ = c.SetWriteDeadline(time.Now().Add(time.Duration(c.idle.Load())))
+	n, err := c.Conn.Write(b)
+	if err != nil {
+		c.cut.Store(true)
+	}
+	return n, err
 }
 
-func dialIdle(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleConn, error) {
 	conn, err := egress.Dial(ctx, "tcp", addr, timeout) // refuses internal addresses once the policy is set
 	if err != nil {
 		return nil, err
 	}
-	return idleConn{Conn: conn, idle: timeout}, nil
+	c := &idleConn{Conn: conn}
+	c.wait(timeout)
+	return c, nil
 }

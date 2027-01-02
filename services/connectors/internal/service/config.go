@@ -5,11 +5,13 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -232,6 +234,63 @@ type PollConfig struct {
 	MaxFailures int `json:"maxFailures,omitempty"`
 }
 
+// source names the mailbox, or the folder of a server, that an endpoint polls; nothing for the others.
+func (e *Endpoint) source() string {
+	switch {
+	case e.Poll == nil:
+	case e.IMAP != nil:
+		return "imap " + e.IMAP.Source()
+	case e.SFTP != nil:
+		return fmt.Sprintf("sftp %s:%d %q %q", strings.ToLower(e.SFTP.Host), cmp.Or(e.SFTP.Port, 22), e.SFTP.User, path.Clean(e.Poll.Dir))
+	case e.FTP != nil:
+		usual := 21
+		if e.FTP.TLS == remote.FTPImplicitTLS {
+			usual = 990
+		}
+		return fmt.Sprintf("ftp %s:%d %q %q", strings.ToLower(e.FTP.Host), cmp.Or(e.FTP.Port, usual), e.FTP.User, path.Clean(e.Poll.Dir))
+	}
+	return ""
+}
+
+// takesFilesOf says what two endpoints of one source would both take, or nothing when each has its own:
+// the mail of other senders, or files of other names.
+func (e *Endpoint) takesFilesOf(other *Endpoint) string {
+	if e.IMAP != nil {
+		if sender, both := e.IMAP.SharesSenders(*other.IMAP); both {
+			return fmt.Sprintf("mailbox and take the mail of %s", sender)
+		}
+		return ""
+	}
+	all := func(pattern string) bool { return pattern == "" || pattern == "*" }
+	if a, b := e.Poll.Pattern, other.Poll.Pattern; a == b || all(a) || all(b) {
+		return "folder of the same server"
+	}
+	return ""
+}
+
+// otherSenders gives, for each endpoint that shares its mailbox, by senderKey, the allowed senders of the
+// others.
+func (c *Config) otherSenders() map[string][]string {
+	mailboxes := map[string][]*Endpoint{}
+	for i := range c.Endpoints {
+		if e := &c.Endpoints[i]; e.IMAP != nil && e.Poll != nil {
+			mailboxes[e.source()] = append(mailboxes[e.source()], e)
+		}
+	}
+	others := map[string][]string{}
+	for _, sharing := range mailboxes {
+		for _, e := range sharing {
+			for _, other := range sharing {
+				if other != e {
+					key := senderKey(c.EndpointEnvironment(*e), e.Name)
+					others[key] = append(others[key], other.IMAP.AllowedSenders...)
+				}
+			}
+		}
+	}
+	return others
+}
+
 // PushConfig makes an sftp or ftp endpoint a destination.
 type PushConfig struct {
 	Dir string `json:"dir"`
@@ -397,7 +456,8 @@ func (c *Config) Validate() error {
 	}
 	sources := 0
 	seen, ids := map[string]bool{}, map[string]bool{}
-	polled := map[string]string{} // drop folder -> the endpoint that polls it
+	polled := map[string]string{}      // drop folder -> the endpoint that polls it
+	shared := map[string][]*Endpoint{} // mailbox or remote folder -> the endpoints that poll it
 	for i := range c.Endpoints {
 		e := &c.Endpoints[i]
 		if err := e.validate(); err != nil {
@@ -422,6 +482,14 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("endpoints %q and %q poll the same folder %s", other, e.Name, dir))
 			}
 			polled[dir] = e.Name
+		}
+		if source := e.source(); source != "" {
+			for _, other := range shared[source] {
+				if why := e.takesFilesOf(other); why != "" {
+					errs = append(errs, fmt.Errorf("endpoints %q and %q poll the same %s: each file would go to whichever looks first", other.Name, e.Name, why))
+				}
+			}
+			shared[source] = append(shared[source], e)
 		}
 		if e.ID != "" {
 			if ids[e.ID] {
@@ -578,6 +646,11 @@ func (e *Endpoint) validate() error {
 			return errors.New("kind smtp needs an smtp section with recipients")
 		}
 		err = e.SMTP.Validate()
+		for _, to := range e.SMTP.To {
+			if addressErr := email.CheckAddress(to); addressErr != nil {
+				err = errors.Join(err, fmt.Errorf("smtp to %q: %w", to, addressErr))
+			}
+		}
 		if b := e.SMTP.Body; b != "" && b != BodyAttachment && b != BodyInlineText {
 			err = errors.Join(err, fmt.Errorf("smtp body must be %q or %q, got %q", BodyAttachment, BodyInlineText, b))
 		}

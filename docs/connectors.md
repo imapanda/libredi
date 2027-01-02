@@ -97,9 +97,14 @@ no file over the largest `maxFileBytes` of the configuration.
 A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
-poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
-an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
-reported once.
+poll. A message within the limit is not held either, but for the small ones (1 MiB): its header is
+read first, which tells whether its sender is allowed and checked; then the message is read to its
+end, to know that it parses and that its files can be taken; then its files go to the archive as
+they come. A message over 1 MiB is therefore asked for twice. Keep `maxMessageSize` under 50 MiB
+unless you give the connectors more memory: a server that answers in an unusual way makes them hold
+a message. An attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
+reported once. The headers of a message and of all its parts may take 256 KiB and 5,000 lines
+together: over it, the message goes to the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -110,7 +115,7 @@ memory:
   source: move the files already processed elsewhere (`poll.moveTo`).
 
 The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
-deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+deep goes to the error mailbox (`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -349,12 +354,23 @@ The check relies on that server, which must do four things:
   signature), as the RFC asks. OpenDKIM does not for `header.i`, so Libredi refuses a mail whose
   signatures hold anything but plain addresses, domains and names;
 - write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
-  `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
+  `AuthservIDWithJobID`). For a server that writes no id at all, as Microsoft 365, set
+  `"authServId": "none"`: its headers are then the ones without an id at the top of the mail.
+  **This is weaker**: nothing but its place tells the server's header from one that a sender
+  wrote, so a mail to which the server adds none would be taken at its word. Microsoft 365 adds
+  one to the mail it takes in; set it for no other server without reading what it writes, and not
+  for a mailbox that other systems write to without passing by it.
 
 Either of the first two keeps out the headers a sender wrote; a server that does neither for some
 mail lets one of them be the topmost. Check both: each protects when the other fails, for example
 while the filter that writes the headers is stopped. To see what your server writes, open the source
-of a mail it received, and read its headers from the top.
+of a mail it received, and read its headers from the top. When a mail of an allowed sender came with
+a header of the server's own id, below the server's, the log says so once a day (`OWN_RESULTS_LET_IN`)
+and `libredi_connector_mails_own_results_let_in_total` counts it, each time the mail is read: the
+second setting is missing, or the mail went through the server twice. The mail itself is checked as
+any other. None counted is no proof of the setting: one that follows the server's own headers with
+nothing in between looks like one of them. With `"authServId": "none"` nothing tells these headers,
+and none is counted.
 
 For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
 `dkim`, it must hold a pass for a signature whose domain is the From domain or a parent of it
@@ -372,6 +388,7 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 | Reason | The mail | What to do when a partner's mails have it |
 | --- | --- | --- |
 | `sender_not_allowed` | Its From address is not in `allowedSenders` | Add the partner's address or domain, if it is theirs |
+| `no_sender` | No address can be read in its From header; it goes to `errorMailbox` | The partner has to fix its mail program |
 | `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
 | `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
 | `not_checked` | The server's headers at the top do not report the chosen check | Turn that check on in the mail server, or choose the other one. If a first server checks and passes the mail on to a second, which adds its own headers, the check must be in those of the second |
@@ -388,28 +405,83 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
-`application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
-charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
-of an HTML body (inline, with a `Content-ID`) are not files. A mail without any file is never
-consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
-reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
-does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
-with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
-good (over what its partner may send, or empty) sends its mail to
+`application/edi-consent`). A file without a name is given one, by its place in the mail and its
+type (`part-2.edi`). It keeps their bytes as sent: a text part is not converted from its charset, so
+an interchange in ISO 8859-1 stays as it was.
+
+The text of the mail and the pictures of an HTML body (with a `Content-ID`, and not as attachments)
+are not files, nor is the signature of a signed mail (`smime.p7s`, `.asc`, `.sig`), which is not
+checked either. What holds other files is taken as it is, and not opened: a zip, or a mail attached
+to the mail (`message/rfc822`). Such a message fails in the worker as a file of an unknown format,
+where a person sees it.
+
+A mail without any file is never consumed silently: it goes to `errorMailbox`, or is marked as seen
+when there is none, and is reported as a failed poll (`poll failed` in the logs,
+`libredi_connector_poll_errors_total`). So does a mail that does not parse or was cut short, with a
+file that cannot be decoded, or with more than 100 files or 1,000 parts; such a mail delivers none
+of its files, and leaves none in the archive. A file the intake refuses for good (over what its
+partner may send, or empty) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
 mails; a refusal of the connectors or of their configuration (a token the api refuses, an endpoint
 it does not have) leaves the mail unseen, and
 each poll reports it, until it is fixed.
 
+**One mailbox for several partners**, such as the one `edi@` address of a small company: make one
+`imap` endpoint for each partner, with the same server, account and mailbox, and that partner's
+addresses in `allowedSenders`. Each endpoint takes the mail of its own senders, records it as its
+partner's, and leaves the mail of the others unread for them. A mail from a sender that none of them
+allows is marked as read by the first that sees it. Two endpoints that would take the mail of the same
+sender in one mailbox, or the same files in one folder of a server, are refused at start, as far as
+their configuration tells: each file would go to whichever looks first (#783). What to know:
+
+- every connectors service that reads the mailbox needs all its endpoints in its configuration, the
+  other replicas and the other environment's deployment included: one that does not know a partner
+  marks its mail as read, as that of a stranger. When you add a partner, restart them together;
+- each endpoint opens its own connection and looks at the sender of each new mail. Mail providers
+  allow an account some ten or fifteen connections: beyond about ten partners, give the next ones
+  another mailbox;
+- two partners may not have domains one under the other (`@example.com` and `@sub.example.com`): the
+  owner of a domain answers for the mail of all that is under it, so DMARC and DKIM do not tell them
+  apart. Nor do they for two domains side by side under one provider's (`a.provider.example` and
+  `b.provider.example`), which Libredi cannot see: such partners need another transport, or a provider
+  whose DMARC policy is strict (`adkim=s`, `aspf=s`);
+- only what is written is compared. Two patterns on one folder, such as `*.edi` and `ORD*`, are
+  accepted, and a file that fits both goes to whichever looks first. So are two names of one server
+  (its address, an alias), two accounts that open one mailbox, and `out` beside `/out`.
+
+**The first start on a mailbox that is not empty** takes every unread mail of an allowed and checked
+sender, however old: mark what was already processed as read before, or give the endpoint a mailbox
+of its own.
+
+A mailbox with many messages, or a server with trouble, does not stop the others:
+
+- a poll starts on messages for 9 minutes, oldest first, and the next one goes on from there: a
+  backlog is no failure;
+- a message that stays in the mailbox because it could not be handed over is tried again after all
+  the others, so that one that fails every time holds none back;
+- when three messages in a row cannot be handed over, or the archive cannot keep a file, the fault is
+  not theirs: the poll stops there, and says so;
+- when the connection drops, the poll goes on through a new one, at most 8 times, with the next
+  message; the one it dropped on waits for the next poll;
+- while the intake takes its time, the connectors keep the connection to the mail server alive;
+- a message whose files were handed over, or that is refused, and that cannot be moved (`moveTo` or
+  `errorMailbox` missing, or full) stays, says so at each poll, and holds none of the others back;
+- one replica at a time reads a mailbox (a lease), and a mailbox made anew on the server (another
+  `UIDVALIDITY`) starts afresh.
+
+A poll reports the first 20 messages that failed one by one, and counts the others.
+
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
 `NO` without a code, or with `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or another
-code that does not say it is temporary. So does a certificate that fails verification. A
+code that does not say it is temporary. A
 connection cut during the login, a `BAD` or `BYE` answer, and a refusal the server says is
 temporary ([RFC 5530](https://www.rfc-editor.org/rfc/rfc5530): `UNAVAILABLE`, `LIMIT`, `INUSE`,
 `SERVERBUG`) are tried again, as SFTP and FTP do. Since some servers answer a wrong password by
 cutting the connection, each login failure in a row doubles the wait before the next poll, up to
-an hour; a poll that does not fail at the login goes back to the interval.
+an hour; a poll that does not fail at the login goes back to the interval. A certificate that
+fails verification is no login: the mailbox is tried at every interval
+([below](#certificates-and-host-keys)).
 
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
@@ -476,9 +548,92 @@ must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
 
-A mail is sent once: when the relay has accepted it (its answer to the end of the data), an
-error that follows, such as a `QUIT` that fails because the relay closed the connection, is
-ignored instead of sending the mail again.
+A mail goes to every address of `to`, or to none: when the mail server refuses one of them, nothing
+is sent. `to` and `from` take plain addresses, with a name or not
+(`Orders <orders@partner.example>`). The login uses `PLAIN`, or `LOGIN` with a server that only
+offers that one. The file goes from the archive to the mail server as it is read, never held in
+memory. The connectors read it once before they connect, so a file missing or damaged in the archive
+is known before anything is sent. A mail over the size the server announces (`SIZE`) is not sent
+(`TOO_LARGE`); a mail is a third larger than its file.
+
+**A mail is not sent twice.** SMTP has one moment when the sender cannot know: it sent the end of the
+mail, and no answer came. The connectors:
+
+- wait 10 minutes for that answer, as
+  [RFC 5321](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.2.6) asks, since a server may scan
+  a mail or hand it on before it answers. Before that, a server that says nothing for the endpoint's
+  `timeout` (30 s) is given up, and so is a mail whose tries take more than 5 minutes in all, and a
+  second for each 100 KiB of it;
+- check, just before the end of the mail, that the delivery is still theirs, and give it up if not:
+  a mail without its end is no mail;
+- try again after any failure before that end that may pass (a connection that drops, a 4xx answer),
+  and after a 4xx answer to the end itself: the server said it did not take the mail;
+- do **not** try again when no answer came, or when the connectors were stopped during that wait: the
+  message fails with the code `UNCONFIRMED`. Ask the recipient whether the mail came; if it did not,
+  [send the delivery again](operations.md#the-dead-letter-queue).
+
+Once the server has accepted the mail, an error that follows, such as a `QUIT` that fails, is ignored.
+The job is marked in the queue just before the end of the mail. So after a crash (a power cut, a
+process killed), or a database out of reach for longer than the lease of the job (30 s), the next
+claim of the job does not send the mail again either: the message fails as `UNCONFIRMED`, even if the
+mail server had just taken it.
+
+A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
+`REJECTED` for the rest.
+
+### Mail servers that take a token instead of a password
+
+Microsoft 365 takes no password over IMAP any more, in any tenant, and plans to stop taking one over
+SMTP
+([Microsoft](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online)).
+An `imap` or `smtp` endpoint has `oauth2` instead of `password` for such a server. The connectors ask
+for a token in their own name, without a person (the client credentials grant of OAuth 2.0), and give
+it to the mail server with XOAUTH2:
+
+```json
+{
+  "name": "partner-mail",
+  "kind": "imap",
+  "imap": {
+    "host": "outlook.office365.com",
+    "user": "edi@company.example",
+    "oauth2": {
+      "tokenUrl": "https://login.microsoftonline.com/<tenant id>/oauth2/v2.0/token",
+      "clientId": "<application id>",
+      "clientSecret": { "file": "/run/secrets/mail_client_secret" },
+      "scope": "https://outlook.office365.com/.default"
+    },
+    "allowedSenders": ["@partner.example"],
+    "authServId": "none",
+    "errorMailbox": "Errors"
+  },
+  "poll": { "interval": "1m" }
+}
+```
+
+To send, the same `oauth2` goes in the `smtp` section, with `smtp.office365.com` and the address of
+the mailbox as `user` and in `from`. On the side of Microsoft 365, as
+[its documentation](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
+describes:
+
+1. Register an application in Microsoft Entra, with a client secret, and give it the application
+   permissions of Office 365 Exchange Online that it needs, `IMAP.AccessAsApp` to read and
+   `SMTP.SendAsApp` to send; an administrator consents to them.
+2. In Exchange Online PowerShell, register its service principal (`New-ServicePrincipal`, with the
+   object id of the *enterprise application*), and give it that one mailbox
+   (`Add-MailboxPermission -AccessRights FullAccess`, and `Add-RecipientPermission` to send as it).
+   Without this step the login is refused; given more mailboxes, the secret opens them all.
+3. Note the day the client secret ends: the connectors read it at start, so put the new one in place
+   and restart them before.
+
+A token is kept until five minutes before its end (half its life when that is under ten minutes),
+and asked for again when the mail server refuses it. When the token server refuses the client
+(`invalid_client`, `unauthorized_client`), or the mail server a token just made, a mailbox says so
+at each poll and goes on trying, less and less often, up to once an hour; a delivery is tried
+again as after any other failure, then fails with `AUTHENTICATION_FAILED`. Permissions just given
+in Exchange Online can take a while to be known. The token server is a destination like the others
+([below](#outbound-destinations)), and needs a certificate of a public authority. The connection
+test does not know `oauth2` yet (#944).
 
 ## Outbound destinations
 
@@ -528,8 +683,9 @@ the `deliveryId` (the id of the `transport.deliver` job in its queue), the file 
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
 `FILE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`,
-`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or the
-partner's answer, which stays in the debug logs.
+`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`; for a mail also `UNCONFIRMED`, `TOO_LARGE` and
+`AUTHENTICATION_FAILED`) and a generic text: no data from the file or the partner's answer, which
+stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys
@@ -616,7 +772,8 @@ service restarted; this check then reads the key the server presents and alerts 
   without the file's time) is answered by a listing of the folder, as without MLST.
 - **A slow or silent partner server for deliveries:**
   - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
-    never all of them;
+    never all of them (two endpoints on one server that no longer answers can: give a mail server
+    one endpoint, or `deliver.concurrency` more workers);
   - a job beyond is given back without its attempts running out (`deferred` in
     `libredi_jobs_total`), and the workers go to the other endpoints. It waits 5 to 10 seconds
     at first, then longer the longer the endpoint has been full: a tenth of that time, a minute
@@ -628,7 +785,8 @@ service restarted; this check then reads the key the server presents and alerts 
 
   One poll runs at a time per endpoint, under its lease.
 - **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
-  `timeout` while idle.
+  `timeout` while idle. A mail may take longer: a second more for each 100 KiB, and 10 minutes for
+  the last answer of its server ([files out](#files-out)).
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
@@ -667,6 +825,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
+| `libredi_connector_mails_own_results_let_in_total` | counter | `endpoint`, `environment`: mails read that came with an `Authentication-Results` header of the mail server's own id ([files in](#files-in)) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
