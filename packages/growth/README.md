@@ -9,7 +9,8 @@ of the samples, and one is enough to hold up a worker.
 Each test gives the functions that read a kind of file, or write it, one shape of it, made four times
 larger until there is enough to measure. In proportion, the last size costs 4 times the one before,
 and the square 16. A cost of more than 6 times gets a second look: on four times as much again, or,
-past 12 times, on the same sizes. The test fails when it is more than 6 times both times.
+past 12 times, on the same sizes. The test fails when it is more than 8 times there: a square that
+showed 6 shows 9, and what only takes more and more memory does not go past 7.
 `src/growth.ts` says how it measures: the processor time of the thread and not the clock. What is
 uncertain is taken in favour of the function, so that a loaded machine does not fail a test.
 

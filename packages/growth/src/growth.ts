@@ -5,8 +5,8 @@
  * it would the time on the clock. The input is made four times larger until the work costs enough to
  * be measured: it then costs about 4 times more than the input before when it is in proportion, 16
  * when it is quadratic, and less than 16 while the square is still a part of the cost. What costs more
- * than the limit gets a second look, on four times as much again: a square then shows more, where a
- * step, such as more than the processor's cache holds, does not come twice.
+ * than the limit gets a second look, on four times as much again, and a higher limit: a square then
+ * shows more, where a step, such as more than the processor's cache holds, does not come twice.
  *
  * A function may have a limit past which it refuses its input at once, which costs little and says
  * nothing of the growth: what it refuses is not measured, and the largest inputs it takes are.
@@ -21,14 +21,23 @@ export interface Growth {
   /** The size that was enlarged, and the cost of it and of four times as much, in milliseconds. */
   readonly size: number;
   readonly cost: readonly [number, number];
+  /** Whether it grows faster than its input. */
+  readonly tooFast: boolean;
 }
 
 /**
- * A cost that grows more than this twice in a row, each time for four times the input, is not in
- * proportion to it. Between 3 and 5 is what the functions here measure. A square is seen from about a
- * sixth of the cost: one that is less, at the largest size measured, is not.
+ * A cost that grows more than this, for four times the input, gets a second look. Between 3 and 5 is
+ * what the functions here measure. A square is seen from about a sixth of the cost: one that is less,
+ * at the largest size measured, is not.
  */
 export const LIMIT = 6;
+
+/**
+ * And more than this at the second look: it is not in proportion. Where a square shows 6, it shows 9
+ * on four times as much. What is in proportion and holds its whole input, as a table does, shows up
+ * to 6.5 when the memory it takes outgrows the processor's caches, one after the other.
+ */
+export const SECOND_LIMIT = 8;
 
 /** A growth that needs no larger input to be believed, which a square would spend minutes on. */
 const CLEAR = 12;
@@ -86,20 +95,27 @@ export async function growthOf(
     large = ms;
   }
   // A quarter of it, for the last input: nothing larger was there to measure.
-  if (large < enough / ENLARGED) return { ratio: null, size, cost: [small, large] };
+  if (large < enough / ENLARGED) {
+    return { ratio: null, size, cost: [small, large], tooFast: false };
+  }
   const ratio = large / small;
-  if (ratio < LIMIT) return { ratio, size, cost: [small, large] };
+  if (ratio < LIMIT) return { ratio, size, cost: [small, large], tooFast: false };
 
   // What is uncertain is taken in favour of the work, so that a test does not fail by chance.
-  const twice = ratio >= CLEAR ? undefined : await costOf(work(size * ENLARGED ** 2), 1);
-  if (twice !== undefined && (!twice.refused || first.refused)) {
-    return twice.ms / large < ratio
-      ? { ratio: twice.ms / large, size: size * ENLARGED, cost: [large, twice.ms] }
-      : { ratio, size, cost: [small, large] };
+  const larger = ratio >= CLEAR ? undefined : await costOf(work(size * ENLARGED ** 2), 1);
+  if (larger !== undefined && (!larger.refused || first.refused)) {
+    const second = larger.ms / large;
+    return {
+      ratio: second,
+      size: size * ENLARGED,
+      cost: [large, larger.ms],
+      tooFast: second >= SECOND_LIMIT,
+    };
   }
   const again = [await costOf(work(size)), await costOf(work(size * ENLARGED))] as const;
   const cost = [Math.max(small, again[0].ms), Math.min(large, again[1].ms)] as const;
-  return { ratio: cost[1] / cost[0], size, cost };
+  const second = cost[1] / cost[0];
+  return { ratio: second, size, cost, tooFast: second >= SECOND_LIMIT };
 }
 
 /**
@@ -113,9 +129,9 @@ export async function tooFast(
 ): Promise<string[]> {
   const found: string[] = [];
   for (const [name, work] of Object.entries(works)) {
-    const { ratio, size, cost } = await growthOf(work, options);
+    const { ratio, size, cost, tooFast: fast } = await growthOf(work, options);
     if (ratio !== null) options?.measured?.add(name);
-    if (ratio === null || ratio < LIMIT) continue;
+    if (ratio === null || !fast) continue;
     const [small, large] = cost.map((ms) => ms.toFixed(1));
     found.push(
       `${name}: ${size} cost ${small} ms and ${size * ENLARGED} ${large} ms, ${ratio.toFixed(1)} times more for ${ENLARGED} times the input`,

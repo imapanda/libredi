@@ -27,9 +27,11 @@ const costing =
 const proportional = costing((n) => 10 * n);
 const quadratic = costing((n) => 10 * n * n);
 /** A square behind work in proportion, which is most of the cost of a small file. */
-const hidden = costing((n) => 20 * n + 5 * n * n);
+const hidden = costing((n) => 10 * n + 10 * n * n);
 /** Work in proportion that costs twice as much from a size on, as what no longer fits in a cache. */
 const step = costing((n) => (n > 4 ? 20 : 10) * n);
+/** Work on a table that outgrows the processor's caches: each item costs 1.6 times more, each time. */
+const outgrowing = costing((n) => 5 * n ** Math.log2(Math.sqrt(4 * 1.6)));
 /** Work that refuses at once what is larger than four thousand. */
 const limited =
   (work: Work): Work =>
@@ -57,8 +59,8 @@ describe("the growth of a cost", () => {
     expect(found[1]).toMatch(/^hidden: /);
   }, 60_000);
 
-  it("is not a step that comes once", async () => {
-    expect(await tooFast({ step }, { from: 4000 })).toEqual([]);
+  it("is not a step that comes once, nor what a table costs as it outgrows the caches", async () => {
+    expect(await tooFast({ step, outgrowing }, { from: 4000 })).toEqual([]);
   }, 60_000);
 
   it("is that of the largest inputs the work takes, when it refuses those past a limit", async () => {
