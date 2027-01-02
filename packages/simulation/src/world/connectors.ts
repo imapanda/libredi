@@ -4,7 +4,13 @@ import { DELIVER_QUEUE, deliverJobs, EVENTS_QUEUE, eventJobs } from "@libredi/wo
 import { EPOCH, HarnessError, type SimProcess } from "../core/simulation.ts";
 import { type SimClient, SimPool } from "../postgres/client.ts";
 import type { IntakeAnswer } from "./api.ts";
-import type { FileIn, IncomingFolder, Listed, OutgoingFolder } from "./outside.ts";
+import {
+  FileExists,
+  type FileIn,
+  type IncomingFolder,
+  type Listed,
+  type OutgoingFolder,
+} from "./outside.ts";
 import type { World } from "./world.ts";
 
 /*
@@ -328,10 +334,9 @@ export class Connectors {
     try {
       await folder.rename(name, bytes);
     } catch (error) {
-      notOurs(error);
-      // One is there: the same file, written by an attempt whose answer was lost, or another.
-      if (!String(error).includes("the file exists")) throw error;
-      if (!(await this.#delivered(folder, name, sha256))) throw error;
+      if (!(error instanceof FileExists)) throw error;
+      // One is there: the same file, of an attempt whose end was not recorded, or another.
+      if (error.sha256 !== sha256) throw new Permanent("a different file already exists");
     }
   }
 

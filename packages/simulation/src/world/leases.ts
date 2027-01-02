@@ -96,8 +96,9 @@ export class Leases {
     const session = this.#sessionOf(process);
     const controller = new AbortController();
     let renewing: ReturnType<typeof setInterval> | undefined;
+    let got = false;
     try {
-      const got = await this.#ask(session, "lease", () => {
+      got = await this.#ask(session, "lease", () => {
         if (this.#held.has(name)) return false;
         this.#held.set(name, session);
         return true;
@@ -106,6 +107,7 @@ export class Leases {
       renewing = setInterval(() => {
         this.#ask(session, "renew lease", () => true).catch((error: unknown) => {
           if (error instanceof HarnessError) this.#simulation.break(error);
+          clearInterval(renewing);
           controller.abort();
         });
       }, ttlMs / 3);
@@ -119,7 +121,10 @@ export class Leases {
       this.#simulation.note(process.name, () => `${name}: ${String(error)}`);
     } finally {
       clearInterval(renewing);
-      if (this.#held.get(name) === session) this.#held.delete(name);
+      // A release that fails costs the connection, and every lease on it.
+      if (got && session.alive) {
+        await this.#ask(session, "release lease", () => this.#held.delete(name)).catch(() => false);
+      }
     }
   }
 }

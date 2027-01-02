@@ -117,6 +117,15 @@ export class IncomingFolder {
   }
 }
 
+/** The name is taken, by this file. */
+export class FileExists extends Error {
+  readonly sha256: string;
+  constructor(sha256: string) {
+    super("rename: the file exists");
+    this.sha256 = sha256;
+  }
+}
+
 /** A file under its final name in a folder of a receiver. */
 export interface Arrival extends FileIn {
   /** Taken away by the receiver, so that the sender no longer sees it. */
@@ -163,7 +172,8 @@ export class OutgoingFolder {
   /** The rename that makes the file visible: it does not replace one that is there. */
   rename(name: string, bytes: Uint8Array): Promise<void> {
     return this.call("rename", () => {
-      if (this.files.has(name)) throw new Error("rename: the file exists");
+      const there = this.files.get(name);
+      if (there !== undefined) throw new FileExists(there.sha256);
       const arrival: Arrival = {
         name,
         bytes,

@@ -108,6 +108,8 @@ that name.
   and polled servers, nor the time limit of a delivery, the marker files of a drop folder, or a file
   read while it is being written; of the gateway, neither the rule on renames nor the temporary
   names it leaves out.
+- **Each replica paces its own sweeps and scans**, which are then more frequent than in the service,
+  where all of them share the turns.
 - **Short outages of the archive.** A delivery is given up within half a minute
   ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server or the folder of the
   ERP may be down for longer, as a person then sends the delivery again; the archive is never out
