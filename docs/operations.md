@@ -372,7 +372,7 @@ docker compose logs -f worker connectors            # follow several
 
 ## Stopping and starting
 
-On `main` since #PRNUMBER. Restarting a service, or the whole stack, loses nothing and does nothing
+On `main` since #895. Restarting a service, or the whole stack, loses nothing and does nothing
 twice. `docker compose restart worker`, `docker compose up -d` after a change, `docker compose stop`
 and a reboot all send `SIGTERM`, and each service then:
 
