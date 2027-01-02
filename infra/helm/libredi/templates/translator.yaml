@@ -1,0 +1,12 @@
+{{- define "libredi.translator.env" -}}
+- name: ARCHIVE_DIR
+  value: /var/lib/libredi/archive
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.translator.env }}
+{{- end -}}
+
+{{ include "libredi.deployment" (dict
+  "root" . "name" "translator" "metrics" true
+  "user" .Values.archiveUser "fsGroup" .Values.archiveUser
+  "env" (include "libredi.translator.env" .)
+  "mounts" (include "libredi.archiveMount" .) "volumes" (include "libredi.archiveVolume" .)) }}

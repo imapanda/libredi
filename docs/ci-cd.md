@@ -108,6 +108,10 @@ flowchart LR
 - **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
   scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
   checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
+- **Helm chart**: `scripts/check-helm.sh` renders `infra/helm/libredi` with several sets of values,
+  checks each object against the schemas of Kubernetes, and compares the chart with `compose.yaml`
+  (services, limits, variables, hardening, network rules), when either changes. See
+  [Kubernetes](kubernetes.md#check-the-chart).
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
 

@@ -1,0 +1,272 @@
+# The values of the chart. docs/kubernetes.md explains what to set before an installation, and
+# values.schema.json refuses a value that is not here. No secret goes in this file: the chart only
+# names Secrets that exist already.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  # Each image is <registry>/libredi-<service>@<digest>: a tag can move, a digest cannot.
+  registry: ghcr.io/imapanda
+  # Required, `sha256:...` for each. infra/helm/image-digests.sh <version> prints them.
+  digests:
+    api: ""
+    worker: ""
+    translator: ""
+    mcp: ""
+    web: ""
+    connectors: ""
+    proxy: ""
+  # Names of Secrets of the type kubernetes.io/dockerconfigjson, for a registry of your own.
+  pullSecrets: []
+
+# PostgreSQL 18 with pgmq is not part of the chart (docs/kubernetes.md, "PostgreSQL").
+database:
+  # Required: the name or the address of the server.
+  host: ""
+  port: 5432
+  name: libredi
+  # The role that owns the database, which the migration job connects as.
+  owner: libredi
+  # verify-full: TLS, with the certificate and the name of the server checked. disable: no TLS, for
+  # a server that is reached over a network you trust. The other modes of libpq are not offered:
+  # the Node.js and the Go drivers do not read them the same way.
+  sslMode: verify-full
+  # The certificate authority of the server, when it is not a public one: a ConfigMap and its key.
+  ca:
+    configMap: ""
+    key: ca.crt
+  # max_connections of the server. The chart refuses more replicas than it has connections for
+  # (docs/operations.md, "Connections").
+  maxConnections: 200
+  # Those that are not for the services: superuser_reserved_connections and reserved_connections of
+  # the server, and what else connects to it (backups, the agents of a provider).
+  reservedConnections: 3
+
+# One Secret that exists already, with the variables of .env.example as its keys:
+#   POSTGRES_PASSWORD, LIBREDI_API_DB_PASSWORD, LIBREDI_WORKER_DB_PASSWORD,
+#   LIBREDI_CONNECTORS_DB_PASSWORD                                                  required
+#   LIBREDI_ADMIN_TOKEN, CONNECTORS_API_SECRET, LIBREDI_SEAL_PRIVATE_KEYS,
+#   LIBREDI_SEAL_PUBLIC_KEY                                                         optional
+#   SFTPGO_DB_PASSWORD                                                              with sftpGateway
+#   SFTPGO_ADMIN_PASSWORD                           while sftpGateway.createAdministrator is true
+#   LIBREDI_AUTOSCALER_DB_PASSWORD                   with the autoscaling of the worker or connectors
+# Each container is given the keys it needs, and no other. POSTGRES_PASSWORD is the migration job's.
+existingSecret: ""
+
+# The archive of every file received and sent: one volume that the api, the worker, the translator
+# and the connectors all mount, from several machines. It needs ReadWriteMany, hard links and fsync
+# (NFS 4 and CephFS have them, SMB shares do not).
+archive:
+  # A claim that exists already; empty, the chart creates one and never deletes it.
+  existingClaim: ""
+  storageClassName: ""
+  size: 50Gi
+
+# The user and the group of the four services that share the archive: its files belong to it.
+archiveUser: 10001
+
+proxy:
+  replicas: 2
+  # Required: the host names that it answers to. Any other Host header gets 421.
+  hosts: []
+  # Required once something is in front: whose X-Forwarded-For it believes, as addresses and networks
+  # separated by spaces: the pods of the ingress controller, and each hop before them that hides the
+  # address of the client, such as a load balancer. Anything else in the list could choose the
+  # address it is counted by. `private_ranges` is every private network.
+  trustedProxies: ""
+  # LIBREDI_PROXY_* of .env.example, for example LIBREDI_PROXY_RATE_EVENTS: "200". The limits of
+  # requests and of connections are counted by each replica. More connections need more memory.
+  env: {}
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+api:
+  replicas: 2
+  # LIBREDI_API_* and LIBREDI_PARTNER_* of .env.example, and LOG_LEVEL.
+  env: {}
+  # On the CPU, with metrics-server.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 3
+    # CPU that a replica uses, on average, when one more is added. The limit is below.
+    targetCPU: 700m
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+worker:
+  replicas: 2
+  # LIBREDI_WORKER_* (docs/operations.md, "Connections") and LOG_LEVEL.
+  env: {}
+  # The registries of the EDIFACT directories you built (docs/registry-generator.md), one JSON file
+  # each: a claim that exists already. They are too large for a ConfigMap.
+  registries:
+    existingClaim: ""
+  # retention.json (contracts/retention); empty, Libredi's defaults.
+  retention: {}
+  # "on": remove what is past its retention. "off": only report it.
+  retentionApply: "off"
+  # On the jobs that wait in its queues, with KEDA.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    # Waiting jobs for one replica: above, a replica is added.
+    jobsPerReplica: 50
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+translator:
+  replicas: 2
+  # TRANSLATOR_* (services/translator) and LOG_LEVEL.
+  env: {}
+  # On the CPU, with metrics-server.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPU: 1400m
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { cpu: "2", memory: 768Mi }
+
+mcp:
+  replicas: 2
+  env: {}
+  resources:
+    requests: { cpu: 50m, memory: 160Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+
+web:
+  replicas: 2
+  env: {}
+  resources:
+    requests: { cpu: 50m, memory: 160Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+connectors:
+  replicas: 2
+  # LOG_LEVEL, and GOMEMLIMIT (200MiB): about 80 % of the limit of memory, when you change it.
+  env: {}
+  # connectors.json (docs/connectors.md), which holds no secret: they are named by file under
+  # /etc/libredi/secrets, or stored sealed by the api.
+  config:
+    database: { env: LIBREDI_DATABASE_URL }
+    archiveDir: /var/lib/libredi/archive
+    deliver: { queue: connectors_deliver, concurrency: 4 }
+    endpoints: []
+  # A Secret that exists already, whose keys are the files of /etc/libredi/secrets.
+  secretFiles:
+    existingSecret: ""
+  # The folders that the ERP shares with Libredi: claims that exist already, each with a name and
+  # the path that connectors.json gives it, for example
+  #   - { name: erp, existingClaim: erp-exchange, mountPath: /srv/erp }
+  dropFolders: []
+  # On the jobs that wait in connectors_deliver, with KEDA.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 3
+    jobsPerReplica: 20
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: "1", memory: 256Mi }
+
+# true stops the services that use the database (api, worker, connectors) and runs no migration: the
+# first step of an upgrade (docs/kubernetes.md, "Upgrades").
+maintenance: false
+
+# The migrations, before the services of an installation or of an upgrade change.
+migrate:
+  # A migration can build an index on a large table. `helm --timeout` must be longer than this.
+  activeDeadlineSeconds: 1800
+  # How long the missing migrations may hold the large tables, by their own estimate: over it, the job
+  # changes nothing, and says the time to accept here (docs/upgrades.md).
+  maxWaitSeconds: 60
+  resources:
+    requests: { cpu: 50m, memory: 160Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+
+# SFTPGo, for partners and the ERP to drop and pick up files (docs/sftp-gateway.md).
+sftpGateway:
+  enabled: false
+  # The image of compose.yaml, unmodified.
+  image: drakkan/sftpgo@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd
+  # LIBREDI_SFTP_* of .env.example, by their meaning. SFTPGo does not start with a score of 3 or less.
+  banScore: 10
+  banMinutes: 30
+  connectionsPerAddress: 20
+  connections: 200
+  passwordLogin: false
+  # Once, to create its administrator, `admin`, with the password SFTPGO_ADMIN_PASSWORD of the
+  # Secret (docs/kubernetes.md). Off again afterwards: nothing else can create one.
+  createAdministrator: false
+  # Its host keys, which partners pin, and their files: claims that exist already, or two claims
+  # that the chart creates and never deletes.
+  keys: { existingClaim: "", storageClassName: "", size: 1Gi }
+  data: { existingClaim: "", storageClassName: "", size: 20Gi }
+  service:
+    # LoadBalancer for partners to reach it. It then keeps the address of the client, which the
+    # bans are about (externalTrafficPolicy: Local).
+    type: ClusterIP
+    port: 2022
+    annotations: {}
+    loadBalancerSourceRanges: []
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+# An Ingress in front of the proxy, for its hosts. Without it, reach the Service of the proxy with
+# a Gateway or a load balancer of yours. Never expose it without TLS.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # The Secret of the certificate. Required.
+  tlsSecret: ""
+
+# Who may talk to whom (docs/kubernetes.md, "Network"). Everything else is refused, both ways, when
+# the network plugin of the cluster applies NetworkPolicies.
+networkPolicy:
+  enabled: true
+  # Required: where PostgreSQL is, as the peers of a NetworkPolicy, for example
+  #   - { ipBlock: { cidr: 10.20.0.5/32 } }
+  #   - { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: postgres } } }
+  database: []
+  # Who may reach the proxy, usually the namespace of the ingress controller. Required with
+  # `ingress`; empty, nobody but `kubectl port-forward`.
+  proxy: []
+  # Who may reach the SFTP gateway; partners come from the Internet.
+  sftp:
+    - { ipBlock: { cidr: 0.0.0.0/0 } }
+    - { ipBlock: { cidr: "::/0" } }
+  # Who may scrape the metrics, with `metrics`.
+  metrics: []
+  # The internal networks that the connectors may reach, such as the ERP's SFTP server: CIDRs. They
+  # reach the Internet and no private network otherwise. `egress.allow` of connectors.json must
+  # allow the same destinations.
+  connectorsInternal: []
+  # The DNS of the cluster.
+  dns:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+      podSelector: { matchLabels: { k8s-app: kube-dns } }
+
+# Prometheus metrics of the services on a port of their own (docs/observability.md).
+metrics:
+  enabled: false
+
+# What the autoscaling on the queues needs: KEDA, which connects to PostgreSQL by itself
+# (docs/kubernetes.md, "Autoscaling").
+queueScaling:
+  # Empty: database.sslMode. `require` (TLS, the server not checked) when the KEDA operator does not
+  # know the authority of the server.
+  sslMode: ""
+
+# For every pod.
+nodeSelector: {}
+tolerations: []
+priorityClassName: ""

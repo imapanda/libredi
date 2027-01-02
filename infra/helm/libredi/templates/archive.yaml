@@ -1,0 +1,19 @@
+{{- if not .Values.archive.existingClaim -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "libredi.archiveClaim" . }}
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "archive") | nindent 4 }}
+  annotations:
+    # The files of the partners, which the database refers to: `helm uninstall` leaves them.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteMany]
+  {{- with .Values.archive.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.archive.size }}
+{{- end }}

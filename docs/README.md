@@ -23,6 +23,7 @@
 | [Research: AS4 and Peppol](research/as4-peppol.md) | AS4 on the wire, what Peppol adds, what it asks of an operator, open-source implementations, the French reform |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
+| [Kubernetes](kubernetes.md) | The Helm chart: what the cluster and PostgreSQL must have, the installation, the network rules, replicas, autoscaling on the queues with KEDA, upgrades. Ahead of milestone 10: 1.0 is for one machine |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
 | [Monitoring and alerts](monitoring.md) | Prometheus, Alertmanager and node_exporter on the machine (`compose.monitoring.yaml`): the receivers, the dead man's switch, what tells you what |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |

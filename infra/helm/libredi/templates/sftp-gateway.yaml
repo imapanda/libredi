@@ -1,0 +1,166 @@
+{{- define "libredi.sftp.claim" -}}
+{{- default (printf "%s-sftp-%s" (include "libredi.fullname" .root) .name) .claim.existingClaim -}}
+{{- end -}}
+
+{{- define "libredi.sftp.env" -}}
+{{- $sftp := .Values.sftpGateway -}}
+{{- $sslModes := dict "disable" "0" "verify-full" "3" -}}
+- name: SFTPGO_DATA_PROVIDER__DRIVER
+  value: postgresql
+- name: SFTPGO_DATA_PROVIDER__NAME
+  value: sftpgo
+- name: SFTPGO_DATA_PROVIDER__HOST
+  value: {{ .Values.database.host | quote }}
+- name: SFTPGO_DATA_PROVIDER__PORT
+  value: {{ .Values.database.port | quote }}
+- name: SFTPGO_DATA_PROVIDER__USERNAME
+  value: sftpgo
+- name: SFTPGO_DATA_PROVIDER__PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.existingSecret }}
+      key: SFTPGO_DB_PASSWORD
+- name: SFTPGO_DATA_PROVIDER__SSLMODE
+  value: {{ index $sslModes .Values.database.sslMode | quote }}
+{{- if .Values.database.ca.configMap }}
+- name: SFTPGO_DATA_PROVIDER__ROOT_CERT
+  value: /etc/libredi/database/ca.crt
+{{- end }}
+{{- if $sftp.createAdministrator }}
+- name: SFTPGO_DEFAULT_ADMIN_USERNAME
+  value: admin
+- name: SFTPGO_DEFAULT_ADMIN_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.existingSecret }}
+      key: SFTPGO_ADMIN_PASSWORD
+{{- end }}
+{{- /* The same settings as in compose.yaml, which says what each one is for. */}}
+{{- $settings := dict
+  "SFTPGO_DATA_PROVIDER__POOL_SIZE" 5
+  "SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN" $sftp.createAdministrator
+  "SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT" false
+  "SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN" false
+  "SFTPGO_HTTPD__BINDINGS__0__RENDER_OPENAPI" false
+  "SFTPGO_COMMON__DEFENDER__ENABLED" true
+  "SFTPGO_COMMON__DEFENDER__DRIVER" "memory"
+  "SFTPGO_COMMON__DEFENDER__THRESHOLD" $sftp.banScore
+  "SFTPGO_COMMON__DEFENDER__SCORE_VALID" 1
+  "SFTPGO_COMMON__DEFENDER__SCORE_INVALID" 3
+  "SFTPGO_COMMON__DEFENDER__SCORE_LIMIT_EXCEEDED" 1
+  "SFTPGO_COMMON__DEFENDER__OBSERVATION_TIME" 10
+  "SFTPGO_COMMON__DEFENDER__BAN_TIME" $sftp.banMinutes
+  "SFTPGO_COMMON__DEFENDER__ENTRIES_SOFT_LIMIT" 1000
+  "SFTPGO_COMMON__DEFENDER__ENTRIES_HARD_LIMIT" 1500
+  "SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS" $sftp.connectionsPerAddress
+  "SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS" $sftp.connections
+  "SFTPGO_COMMON__IDLE_TIMEOUT" 5
+  "SFTPGO_COMMON__RATE_LIMITERS__0__AVERAGE" 10
+  "SFTPGO_COMMON__RATE_LIMITERS__0__PERIOD" 1000
+  "SFTPGO_COMMON__RATE_LIMITERS__0__BURST" 20
+  "SFTPGO_COMMON__RATE_LIMITERS__0__TYPE" 2
+  "SFTPGO_COMMON__RATE_LIMITERS__0__PROTOCOLS" "SSH"
+  "SFTPGO_COMMON__RATE_LIMITERS__0__GENERATE_DEFENDER_EVENTS" true
+  "SFTPGO_SFTPD__PASSWORD_AUTHENTICATION" $sftp.passwordLogin
+  "SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION" false
+  "SFTPGO_COMMON__UPLOAD_MODE" 1
+  "SFTPGO_LOG_LEVEL" "info" }}
+{{- include "libredi.extraEnv" $settings }}
+{{- end -}}
+
+{{- define "libredi.sftp.mounts" -}}
+- name: keys
+  mountPath: /var/lib/sftpgo
+- name: data
+  mountPath: /srv/sftpgo
+{{ include "libredi.tmpMount" . }}
+{{- include "libredi.databaseMounts" . }}
+{{- end -}}
+
+{{- define "libredi.sftp.volumes" -}}
+- name: keys
+  persistentVolumeClaim:
+    claimName: {{ include "libredi.sftp.claim" (dict "root" . "name" "keys" "claim" .Values.sftpGateway.keys) }}
+- name: data
+  persistentVolumeClaim:
+    claimName: {{ include "libredi.sftp.claim" (dict "root" . "name" "data" "claim" .Values.sftpGateway.data) }}
+{{ include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi") }}
+{{- include "libredi.databaseVolumes" . }}
+{{- end -}}
+
+{{- if .Values.sftpGateway.enabled -}}
+{{- range $name := list "keys" "data" }}
+{{- $claim := index $.Values.sftpGateway $name }}
+{{- if not $claim.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "libredi.sftp.claim" (dict "root" $ "name" $name "claim" $claim) }}
+  labels:
+    {{- include "libredi.labels" (dict "root" $ "name" "sftp-gateway") | nindent 4 }}
+  annotations:
+    # Partners pin the host keys, and their files are theirs: `helm uninstall` leaves both.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $claim.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $claim.size }}
+---
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "libredi.fullname" . }}-sftp-gateway
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "sftp-gateway") | nindent 4 }}
+spec:
+  # SFTPGo's own REST API, for the connectors and for `kubectl port-forward`: never published.
+  type: ClusterIP
+  selector:
+    {{- include "libredi.selectorLabels" (dict "root" . "name" "sftp-gateway") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "libredi.fullname" . }}-sftp
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "sftp-gateway") | nindent 4 }}
+  {{- with .Values.sftpGateway.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.sftpGateway.service.type }}
+  {{- if ne .Values.sftpGateway.service.type "ClusterIP" }}
+  # The address of the client reaches SFTPGo, which bans by address.
+  externalTrafficPolicy: Local
+  {{- end }}
+  {{- with .Values.sftpGateway.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    {{- include "libredi.selectorLabels" (dict "root" . "name" "sftp-gateway") | nindent 4 }}
+  ports:
+    - name: sftp
+      port: {{ .Values.sftpGateway.service.port }}
+      targetPort: sftp
+---
+{{ include "libredi.deployment" (dict
+  "root" . "name" "sftp-gateway" "values" "sftpGateway" "single" true
+  "image" .Values.sftpGateway.image
+  "user" 1000 "fsGroup" 1000
+  "readiness" "/healthz"
+  "extraPorts" (list (dict "name" "sftp" "containerPort" 2022))
+  "env" (include "libredi.sftp.env" .)
+  "mounts" (include "libredi.sftp.mounts" .) "volumes" (include "libredi.sftp.volumes" .)) }}
+{{- end }}

@@ -1,0 +1,65 @@
+{{- define "libredi.worker.env" -}}
+{{ include "libredi.databaseEnv" (dict "root" . "role" "libredi_worker_login" "password" "LIBREDI_WORKER_DB_PASSWORD") }}
+- name: LIBREDI_TRANSLATOR_URL
+  value: http://{{ include "libredi.fullname" . }}-translator:8080
+- name: LIBREDI_ARCHIVE_DIR
+  value: /var/lib/libredi/archive
+{{- if .Values.worker.registries.existingClaim }}
+- name: LIBREDI_REGISTRIES_DIR
+  value: /etc/libredi/registries
+{{- end }}
+- name: LIBREDI_RETENTION_APPLY
+  value: {{ .Values.worker.retentionApply | quote }}
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.worker.env }}
+{{- end -}}
+
+{{- define "libredi.worker.mounts" -}}
+{{ include "libredi.archiveMount" . }}
+{{- if .Values.worker.registries.existingClaim }}
+- name: registries
+  mountPath: /etc/libredi/registries
+  readOnly: true
+{{- end }}
+{{- if .Values.worker.retention }}
+- name: retention
+  mountPath: /etc/libredi/retention
+  readOnly: true
+{{- end }}
+{{- include "libredi.databaseMounts" . }}
+{{- end -}}
+
+{{- define "libredi.worker.volumes" -}}
+{{ include "libredi.archiveVolume" . }}
+{{- if .Values.worker.registries.existingClaim }}
+- name: registries
+  persistentVolumeClaim:
+    claimName: {{ .Values.worker.registries.existingClaim }}
+    readOnly: true
+{{- end }}
+{{- if .Values.worker.retention }}
+- name: retention
+  configMap:
+    name: {{ include "libredi.fullname" . }}-retention
+{{- end }}
+{{- include "libredi.databaseVolumes" . }}
+{{- end -}}
+
+{{- if .Values.worker.retention -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "libredi.fullname" . }}-retention
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "worker") | nindent 4 }}
+data:
+  retention.json: |
+    {{- .Values.worker.retention | toPrettyJson | nindent 4 }}
+---
+{{ end -}}
+{{ include "libredi.deployment" (dict
+  "root" . "name" "worker" "metrics" true "database" true "settle" 25
+  "user" .Values.archiveUser "fsGroup" .Values.archiveUser
+  "config" (.Values.worker.retention | toJson)
+  "env" (include "libredi.worker.env" .)
+  "mounts" (include "libredi.worker.mounts" .) "volumes" (include "libredi.worker.volumes" .)) }}

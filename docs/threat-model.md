@@ -442,6 +442,7 @@ the hosted offer.
 
 ## Not covered yet
 
-The French e-invoicing platforms (M9), after v1.0; Kubernetes (#176), the hosted
+The French e-invoicing platforms (M9), after v1.0; Kubernetes, whose [chart](kubernetes.md) keeps
+the boundaries of Compose but adds the cluster and those who run it (#176), the hosted
 infrastructure and its operators (M10); and physical security: each gets its section when its
 design exists. The first production is one machine: its operators and its host are trusted.

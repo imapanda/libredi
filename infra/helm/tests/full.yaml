@@ -1,0 +1,79 @@
+# Everything that can be turned on, added to minimal.yaml.
+image:
+  registry: registry.example.org/libredi
+  pullSecrets: [registry-login]
+database:
+  port: 6432
+  ca: { configMap: postgres-ca }
+  maxConnections: 400
+archive:
+  storageClassName: cephfs
+  size: 200Gi
+proxy:
+  hosts: [edi.example.org, console.example.org]
+  trustedProxies: 10.42.0.0/16
+  env:
+    LIBREDI_PROXY_RATE_EVENTS: "200"
+api:
+  env:
+    LOG_LEVEL: warn
+    LIBREDI_API_DATABASE_CONNECTIONS: 8
+  autoscaling: { enabled: true }
+worker:
+  env:
+    LIBREDI_WORKER_CONCURRENCY: 6
+  registries: { existingClaim: edifact-registries }
+  retention:
+    schemaVersion: 1
+    environments:
+      production: { default: P6Y, documents: { invoice: P10Y } }
+  retentionApply: "on"
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, jobsPerReplica: 40 }
+translator:
+  autoscaling: { enabled: true }
+connectors:
+  config:
+    intake:
+      url: http://libredi-api:8080
+      token: { file: /etc/libredi/secrets/intake-token }
+      environment: test
+    endpoints:
+      - name: erp-orders
+        kind: folder
+        folder: { dir: /srv/erp/out }
+        poll: { interval: 30s }
+      - name: erp-despatch
+        kind: folder
+        folder: { dir: /srv/erp/in }
+  secretFiles: { existingSecret: libredi-endpoints }
+  dropFolders:
+    - { name: erp, existingClaim: erp-exchange, mountPath: /srv/erp }
+  autoscaling: { enabled: true }
+sftpGateway:
+  enabled: true
+  service:
+    type: LoadBalancer
+    port: 22
+    annotations: { example.org/load-balancer: external }
+    loadBalancerSourceRanges: [198.51.100.0/24]
+ingress:
+  enabled: true
+  className: example
+  tlsSecret: edi-example-org-tls
+networkPolicy:
+  database:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: postgres } }
+      podSelector: { matchLabels: { app: postgres } }
+  proxy:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress } }
+  metrics:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+  connectorsInternal: [10.30.0.0/24]
+metrics:
+  enabled: true
+queueScaling:
+  sslMode: require
+nodeSelector: { kubernetes.io/os: linux }
+tolerations:
+  - { key: edi, operator: Exists, effect: NoSchedule }
+priorityClassName: edi

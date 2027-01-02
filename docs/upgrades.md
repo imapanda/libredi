@@ -707,6 +707,7 @@ version of PostgreSQL changes nothing on disk.
 
 ## Not yet
 
-Upgrades of several machines (Kubernetes) come with the hosting work of milestone 10, and a
-rollback drill (back to the previous release, from its backup) with the next release. Published,
+A drill of an upgrade on several machines ([Kubernetes](kubernetes.md#upgrades)) comes with the
+hosting work of milestone 10, and a rollback drill (back to the previous release, from its backup)
+with the next release. Published,
 signed images and releases exist (#429, #471): `install.sh` installs and upgrades from them.

@@ -173,8 +173,9 @@ of each is enough on 4 cores and 8 GiB; the disk is what to size
 | The reverse proxy | The console and the api are not reached from outside; polls, deliveries and jobs go on | Compose starts it again |
 | The SFTP gateway | Partners cannot upload to you; those you poll, and the deliveries, go on | Compose starts it again. Its sessions are its own: a partner connects again |
 
-The services above scale out on **one machine**. Several machines need an archive they share (S3) and
-a PostgreSQL they all reach: the services are ready for it, the installation is not written yet
+The services above scale out on **one machine**. Several machines need an archive they share and a
+PostgreSQL they all reach: the [Helm chart](kubernetes.md) runs them on a cluster, with a volume that
+the machines share, as S3 is not wired into the services yet
 ([architecture](architecture.md#where-it-runs)).
 
 ## After an outage: a long queue

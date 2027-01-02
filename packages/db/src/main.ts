@@ -4,7 +4,8 @@
  * create schemas and roles (the owner of the database), creates the environments `test` and
  * `production` when they are missing (src/environments.ts), then gives each service whose
  * password is set its login role (src/logins.ts): LIBREDI_API_DB_PASSWORD,
- * LIBREDI_WORKER_DB_PASSWORD, LIBREDI_CONNECTORS_DB_PASSWORD.
+ * LIBREDI_WORKER_DB_PASSWORD, LIBREDI_CONNECTORS_DB_PASSWORD. An autoscaler gets one too when
+ * LIBREDI_AUTOSCALER_DB_PASSWORD is set (src/autoscaler.ts).
  *
  *   LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
  *
@@ -14,6 +15,7 @@
  * compose.yaml runs it as its `migrate` service, from the image of the api, before the services.
  * Exits with 1 when it cannot go on, 2 when its settings are wrong, 3 when the database failed.
  */
+import { AUTOSCALER_ROLE, autoscalerPasswordFromEnv, ensureAutoscaler } from "./autoscaler.ts";
 import { ensureEnvironments } from "./environments.ts";
 import { ensureLogins, LoginError, loginsFromEnv } from "./logins.ts";
 import { MAX_WAIT_SECONDS, MigrationError, migrate, planMigrations } from "./migrate.ts";
@@ -58,12 +60,14 @@ async function printPlan(connection: string, maxWaitSeconds: number): Promise<vo
 }
 
 let logins: ReturnType<typeof loginsFromEnv>;
+let autoscaler: string | undefined;
 let maxWaitSeconds: number;
 const isPlan = process.argv.includes("--plan");
 /** Said after an error that came once the upgrade was committed. */
 let isMigrated = false;
 try {
   logins = loginsFromEnv(process.env);
+  autoscaler = autoscalerPasswordFromEnv(process.env);
   maxWaitSeconds = maxWaitFromEnv();
 } catch (error) {
   process.stderr.write(`libredi-migrate: ${reasonOf(error)}\n`);
@@ -98,6 +102,10 @@ try {
       say(
         `role ${unlimited} left as it is: this role may not change it. Give it a limit by hand (docs/operations.md#connections)`,
       );
+    }
+    if (autoscaler !== undefined) {
+      await ensureAutoscaler(url, autoscaler);
+      say(`login role ${AUTOSCALER_ROLE} ready`);
     }
   }
 } catch (error) {

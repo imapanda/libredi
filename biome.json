@@ -12,7 +12,8 @@
       "!**/dist",
       "!**/coverage",
       "!**/generated",
-      "!examples/flows/*/fixtures"
+      "!examples/flows/*/fixtures",
+      "!infra/helm/libredi/templates"
     ]
   },
   "formatter": {

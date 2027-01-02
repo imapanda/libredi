@@ -228,8 +228,10 @@ sequenceDiagram
   adds HTTPS with a certificate from Let's Encrypt (#309).
   `docker compose up --scale worker=5 --scale translator=2` adds replicas, each with its
   PostgreSQL connections, in a budget the [operations](operations.md#connections) page counts.
-- **Several machines** (hosted offer, large installations): the same images, with a shared archive
-  (S3) and a managed PostgreSQL; not built yet.
+- **Several machines** (large installations, and a hosted offer, which does not exist): the same
+  images on [Kubernetes](kubernetes.md) with a Helm chart, a PostgreSQL of the operator's and a
+  volume that the machines share for the archive. The archive on S3 is not wired into the services
+  yet.
 
 Performance objectives and how they are measured are in [Performance](performance.md); the
 security model is in the [threat model](threat-model.md) (#244).

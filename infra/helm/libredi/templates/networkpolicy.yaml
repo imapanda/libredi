@@ -1,0 +1,162 @@
+{{- /*
+Who may talk to whom: the networks of compose.yaml, as rules between the services. Every pod of the
+release refuses everything both ways; each service then gets what it needs. The translator and the
+console call nothing, not even the DNS.
+*/ -}}
+{{- define "libredi.egress.dns" -}}
+- to:
+    {{- toYaml .Values.networkPolicy.dns | nindent 4 }}
+  ports:
+    - { protocol: UDP, port: 53 }
+    - { protocol: TCP, port: 53 }
+{{- end -}}
+
+{{- define "libredi.egress.database" -}}
+- to:
+    {{- toYaml .Values.networkPolicy.database | nindent 4 }}
+  ports:
+    - { protocol: TCP, port: {{ .Values.database.port }} }
+{{- end -}}
+
+{{/* A rule with services of the release: dict "root" $ "way" "to" "names" (list "api") "port" 8080. */}}
+{{- define "libredi.rule" -}}
+- {{ .way }}:
+    {{- range .names }}
+    - podSelector:
+        matchLabels:
+          {{- include "libredi.selectorLabels" (dict "root" $.root "name" .) | nindent 10 }}
+    {{- end }}
+  ports:
+    - { protocol: TCP, port: {{ default 8080 .port }} }
+{{- end -}}
+
+{{- define "libredi.networkPolicy" -}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "libredi.fullname" .root }}-{{ .name }}
+  labels:
+    {{- include "libredi.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "libredi.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- $metrics := and .metrics .root.Values.metrics.enabled }}
+  {{- if or .ingress $metrics }}
+  ingress:
+    {{- range .ingress }}
+    {{- . | nindent 4 }}
+    {{- end }}
+    {{- if $metrics }}
+    - from:
+        {{- toYaml .root.Values.networkPolicy.metrics | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 9464 }
+    {{- end }}
+  {{- end }}
+  {{- with .egress }}
+  egress:
+    {{- range . }}
+    {{- . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{ end -}}
+
+{{/*
+The Internet, without the networks that are not it: those that the connectors refuse themselves
+(services/connectors/internal/egress), and the addresses that NAT64 makes of IPv4 ones, which a
+NetworkPolicy cannot look into: a cluster that has only IPv6 names 64:ff9b::/96 in
+networkPolicy.connectorsInternal.
+*/}}
+{{- define "libredi.egress.internet" -}}
+- to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+          - 0.0.0.0/8
+          - 10.0.0.0/8
+          - 100.64.0.0/10
+          - 127.0.0.0/8
+          - 169.254.0.0/16
+          - 172.16.0.0/12
+          - 192.0.0.0/24
+          - 192.0.2.0/24
+          - 192.168.0.0/16
+          - 198.18.0.0/15
+          - 198.51.100.0/24
+          - 203.0.113.0/24
+          - 224.0.0.0/4
+          - 240.0.0.0/4
+    - ipBlock:
+        cidr: "::/0"
+        except:
+          - "::/128"
+          - "::1/128"
+          - "64:ff9b::/96"
+          - "64:ff9b:1::/48"
+          - "100::/64"
+          - "2001:db8::/32"
+          - "fc00::/7"
+          - "fe80::/10"
+          - "ff00::/8"
+    {{- range .Values.networkPolicy.connectorsInternal }}
+    - ipBlock:
+        cidr: {{ . | quote }}
+    {{- end }}
+{{- end -}}
+
+{{- if .Values.networkPolicy.enabled -}}
+{{- $sftp := .Values.sftpGateway.enabled -}}
+{{- $dns := include "libredi.egress.dns" . -}}
+{{- $database := include "libredi.egress.database" . -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "libredi.fullname" . }}-default
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "default") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "libredi.instanceLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+{{- /* A rule whose `from` is empty accepts everyone: no peer, no rule. */}}
+{{- $fromFront := list }}
+{{- with .Values.networkPolicy.proxy }}
+{{- $fromFront = list (printf "- from:%s\n  ports:\n    - { protocol: TCP, port: 80 }" (toYaml . | nindent 4)) }}
+{{- end }}
+{{ include "libredi.networkPolicy" (dict "root" . "name" "proxy"
+  "ingress" $fromFront
+  "egress" (list $dns (include "libredi.rule" (dict "root" . "way" "to" "names" (list "api" "mcp" "web"))))) }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "api" "metrics" true
+  "ingress" (list (include "libredi.rule" (dict "root" . "way" "from" "names" (list "proxy" "mcp" "connectors"))))
+  "egress" (list $dns $database (include "libredi.rule" (dict "root" . "way" "to" "names" (list "connectors"))))) }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "mcp" "metrics" true
+  "ingress" (list (include "libredi.rule" (dict "root" . "way" "from" "names" (list "proxy"))))
+  "egress" (list $dns (include "libredi.rule" (dict "root" . "way" "to" "names" (list "api"))))) }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "web"
+  "ingress" (list (include "libredi.rule" (dict "root" . "way" "from" "names" (list "proxy"))))) }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "worker" "metrics" true
+  "egress" (list $dns $database (include "libredi.rule" (dict "root" . "way" "to" "names" (list "translator"))))) }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "translator" "metrics" true
+  "ingress" (list (include "libredi.rule" (dict "root" . "way" "from" "names" (list "worker"))))) }}
+{{- $toConnectors := ternary (list "api" "sftp-gateway") (list "api") $sftp }}
+{{- $fromConnectors := list $dns $database (include "libredi.rule" (dict "root" . "way" "to" "names" (list "api"))) (include "libredi.egress.internet" .) }}
+{{- if $sftp }}
+{{- $fromConnectors = append $fromConnectors (include "libredi.rule" (dict "root" . "way" "to" "names" (list "sftp-gateway"))) }}
+{{- end }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "connectors" "metrics" true
+  "ingress" (list (include "libredi.rule" (dict "root" . "way" "from" "names" $toConnectors)))
+  "egress" $fromConnectors) }}
+{{- if $sftp }}
+{{- $ingress := list (include "libredi.rule" (dict "root" . "way" "from" "names" (list "connectors"))) }}
+{{- with .Values.networkPolicy.sftp }}
+{{- $ingress = append $ingress (printf "- from:%s\n  ports:\n    - { protocol: TCP, port: 2022 }" (toYaml . | nindent 4)) }}
+{{- end }}
+{{- include "libredi.networkPolicy" (dict "root" . "name" "sftp-gateway"
+  "ingress" $ingress
+  "egress" (list $dns $database (include "libredi.rule" (dict "root" . "way" "to" "names" (list "connectors"))))) }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,5 @@
+{{ include "libredi.deployment" (dict
+  "root" . "name" "web" "linger" 40 "user" 1000
+  "env" (include "libredi.extraEnv" .Values.web.env | trim)
+  "mounts" (include "libredi.tmpMount" .)
+  "volumes" (include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi"))) }}

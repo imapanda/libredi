@@ -1,0 +1,79 @@
+{{- /*
+The `migrate` service of compose.yaml: one Job, before the services of an installation or of an
+upgrade are created or changed. `maintenance` has stopped the services of the version before
+(docs/kubernetes.md, "Upgrades"): the runner refuses to migrate while it sees one connected. With
+nothing to apply, as when only values change, they go on. A migration that fails stops the upgrade
+there. It has no hook on a rollback: a migration is never undone.
+*/ -}}
+{{- if not .Values.maintenance -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "libredi.fullname" . }}-migrate
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    # The last one stays, with its logs, until the next.
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  # The missing migrations are applied all or none: a second try starts from the same database.
+  backoffLimit: 2
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "libredi.selectorLabels" (dict "root" . "name" "migrate") | nindent 8 }}
+    spec:
+      {{- include "libredi.podSpec" (dict "root" . "user" 1000) | nindent 6 }}
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          # The image of the api, which ships the runner and the migrations.
+          image: {{ include "libredi.image" (dict "root" . "name" "api") }}
+          command: [node, dist/migrate.js]
+          securityContext:
+            {{- include "libredi.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "libredi.databaseEnv" (dict "root" . "role" .Values.database.owner "password" "POSTGRES_PASSWORD") | nindent 12 }}
+            {{- range list "LIBREDI_API_DB_PASSWORD" "LIBREDI_WORKER_DB_PASSWORD" "LIBREDI_CONNECTORS_DB_PASSWORD" }}
+            {{- include "libredi.secretEnv" (dict "root" $ "name" .) | nindent 12 }}
+            {{- end }}
+            - name: LIBREDI_MIGRATE_MAX_WAIT_SECONDS
+              value: {{ .Values.migrate.maxWaitSeconds | quote }}
+            {{- if or .Values.worker.autoscaling.enabled .Values.connectors.autoscaling.enabled }}
+            # The login that KEDA counts the waiting jobs with.
+            {{- include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_AUTOSCALER_DB_PASSWORD") | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "libredi.tmpMount" . | nindent 12 }}
+            {{- include "libredi.databaseMounts" . | nindent 12 }}
+      volumes:
+        {{- include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi") | nindent 8 }}
+        {{- include "libredi.databaseVolumes" . | nindent 8 }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# A hook too, so that it is there before the first Job, and gone once the Job succeeded.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "libredi.fullname" . }}-migrate
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "libredi.selectorLabels" (dict "root" . "name" "migrate") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "libredi.egress.dns" . | nindent 4 }}
+    {{- include "libredi.egress.database" . | nindent 4 }}
+{{- end }}
+{{- end }}

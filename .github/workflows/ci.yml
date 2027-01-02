@@ -186,6 +186,7 @@ jobs:
       einvoice: ${{ steps.plan.outputs.einvoice }}
       performance: ${{ steps.plan.outputs.performance }}
       observability: ${{ steps.plan.outputs.observability }}
+      helm: ${{ steps.plan.outputs.helm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -411,6 +412,21 @@ jobs:
               - 'compose.yaml'
               - 'compose.monitoring.yaml'
               - 'scripts/init-env.sh'
+            # The Helm chart, and what it must follow: compose.yaml, the files of the proxy, and the
+            # networks that the connectors refuse.
+            helm:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'compose.yaml'
+              - 'docs/operations.md'
+              - 'infra/caddy/Caddyfile'
+              - 'infra/caddy/*.caddy'
+              - 'infra/helm/**'
+              - 'packages/contracts/src/helm-chart.test.ts'
+              - 'packages/db/src/autoscaler.ts'
+              - 'pnpm-lock.yaml'
+              - 'scripts/check-helm.sh'
+              - 'services/connectors/internal/egress/egress.go'
             compose:
               - *ts-shared
               - '.env.example'
@@ -425,7 +441,7 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","as2-matrix","chaos","fuzz","einvoice","performance","archive-s3","sftp-isolation","as2-e2e","observability"]'
+            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","as2-matrix","chaos","fuzz","einvoice","performance","archive-s3","sftp-isolation","as2-e2e","observability","helm"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
@@ -442,6 +458,7 @@ jobs:
             echo "einvoice=$(jq 'any(.[]; . == "einvoice")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
             echo "observability=$(jq 'any(.[]; . == "observability")' <<< "$CHANGES")"
+            echo "helm=$(jq 'any(.[]; . == "helm")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
 
@@ -974,6 +991,28 @@ jobs:
           scripts/init-env.sh
           docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
 
+  # The Helm chart, without a cluster: lint, rendering, the schemas of Kubernetes, and the policy tests
+  # that compare it with compose.yaml. See docs/kubernetes.md.
+  helm:
+    name: Helm chart (lint, schemas, policies)
+    needs: changes
+    if: needs.changes.outputs.helm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @libredi/contracts...
+      - run: scripts/check-helm.sh
+
   ci-result:
     name: CI result
     if: always()
@@ -1002,6 +1041,7 @@ jobs:
       - as2-e2e
       - compose
       - observability
+      - helm
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

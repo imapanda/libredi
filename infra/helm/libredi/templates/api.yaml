@@ -1,0 +1,52 @@
+{{- define "libredi.api.env" -}}
+{{- $name := include "libredi.fullname" . -}}
+{{ include "libredi.databaseEnv" (dict "root" . "role" "libredi_api_login" "password" "LIBREDI_API_DB_PASSWORD") }}
+# The address that /readyz tries.
+- name: PGHOST
+  value: {{ .Values.database.host | quote }}
+- name: PGPORT
+  value: {{ .Values.database.port | quote }}
+- name: LIBREDI_ARCHIVE_DIR
+  value: /var/lib/libredi/archive
+- name: LIBREDI_CONNECTORS_URL
+  value: http://{{ $name }}-connectors:8080
+# Who may say the address of a client: the pods of the proxy and of the MCP server, by the names
+# that give their addresses.
+- name: LIBREDI_TRUSTED_FORWARDERS
+  value: {{ $name }}-proxy-pods,{{ $name }}-mcp-pods
+{{ include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_ADMIN_TOKEN" "optional" true) }}
+{{ include "libredi.secretEnv" (dict "root" . "name" "CONNECTORS_API_SECRET" "optional" true) }}
+{{ include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_SEAL_PUBLIC_KEY" "optional" true) }}
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.api.env }}
+{{- end -}}
+
+{{- define "libredi.archiveMount" -}}
+- name: archive
+  mountPath: /var/lib/libredi/archive
+- name: tmp
+  mountPath: /tmp
+{{- end -}}
+
+{{- define "libredi.archiveVolume" -}}
+- name: archive
+  persistentVolumeClaim:
+    claimName: {{ include "libredi.archiveClaim" . }}
+{{ include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi") }}
+{{- end -}}
+
+{{- define "libredi.tmpMount" -}}
+- name: tmp
+  mountPath: /tmp
+{{- end -}}
+
+{{- $mounts := printf "%s%s" (include "libredi.archiveMount" .) (include "libredi.databaseMounts" .) -}}
+{{- $volumes := printf "%s%s" (include "libredi.archiveVolume" .) (include "libredi.databaseVolumes" .) -}}
+{{- /*
+Behind the proxy, which finds the pods by the DNS of the cluster: it may still be given the address of
+a pod that stops 30 s after, and looks every 5 s. The pod goes on serving for longer than that.
+*/ -}}
+{{ include "libredi.deployment" (dict
+  "root" . "name" "api" "metrics" true "database" true "linger" 40 "settle" 60
+  "user" .Values.archiveUser "fsGroup" .Values.archiveUser
+  "env" (include "libredi.api.env" .) "mounts" $mounts "volumes" $volumes) }}

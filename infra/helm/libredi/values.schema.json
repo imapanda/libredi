@@ -1,0 +1,1223 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Values of the Libredi chart",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Helm gives it to every chart; this one reads nothing from it."
+    },
+    "nameOverride": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+    },
+    "fullnameOverride": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._:/-]*[a-z0-9]$"
+        },
+        "digests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "api": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            },
+            "worker": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            },
+            "translator": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            },
+            "mcp": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            },
+            "web": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            },
+            "connectors": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            },
+            "proxy": {
+              "type": "string",
+              "pattern": "^(sha256:[0-9a-f]{64})?$"
+            }
+          }
+        },
+        "pullSecrets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+          }
+        }
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9.:_-]*$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "owner": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "sslMode": {
+          "enum": ["verify-full", "disable"]
+        },
+        "ca": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "configMap": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            }
+          }
+        },
+        "maxConnections": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 10000
+        },
+        "reservedConnections": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "existingSecret": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingClaim": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+        },
+        "storageClassName": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+        },
+        "size": {
+          "type": "string",
+          "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+        }
+      }
+    },
+    "archiveUser": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+          },
+          "uniqueItems": true
+        },
+        "trustedProxies": {
+          "type": "string",
+          "pattern": "^([0-9A-Fa-f.:/ ]+|private_ranges)?$"
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": [
+              "LIBREDI_PROXY_CONNECTIONS",
+              "LIBREDI_PROXY_RATE_EVENTS",
+              "LIBREDI_PROXY_RATE_WINDOW",
+              "LIBREDI_PROXY_HEADER_TIMEOUT",
+              "LIBREDI_PROXY_BODY_TIMEOUT",
+              "LIBREDI_PROXY_WRITE_TIMEOUT",
+              "LIBREDI_PROXY_IDLE_TIMEOUT",
+              "LIBREDI_PROXY_API_MAX_BODY"
+            ]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": [
+              "LOG_LEVEL",
+              "LIBREDI_API_REQUESTS_PER_MINUTE",
+              "LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN",
+              "LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE",
+              "LIBREDI_API_HEADERS_TIMEOUT_MS",
+              "LIBREDI_API_REQUEST_TIMEOUT_MS",
+              "LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS",
+              "LIBREDI_API_ROUTE_TIMEOUT_MS",
+              "LIBREDI_API_DOWNLOAD_TIMEOUT_MS",
+              "LIBREDI_API_INTAKE_AT_ONCE",
+              "LIBREDI_API_FILES_AT_ONCE",
+              "LIBREDI_API_REQUESTS_AT_ONCE",
+              "LIBREDI_API_MAX_WAIT_MS",
+              "LIBREDI_API_DATABASE_CONNECTIONS",
+              "LIBREDI_PARTNER_MAX_FILE_BYTES",
+              "LIBREDI_PARTNER_FILES_PER_MINUTE",
+              "LIBREDI_PARTNER_FILES_PER_DAY",
+              "LIBREDI_PARTNER_BYTES_PER_DAY"
+            ]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "minReplicas", "maxReplicas", "targetCPU"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "targetCPU": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*m$"
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": [
+              "LOG_LEVEL",
+              "LIBREDI_WORKER_CONCURRENCY",
+              "LIBREDI_WORKER_BATCH",
+              "LIBREDI_WORKER_NOTIFY",
+              "LIBREDI_WORKER_SCHEDULER_SECONDS"
+            ]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "registries": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            }
+          }
+        },
+        "retention": {
+          "type": "object",
+          "description": "contracts/retention/retention.schema.json"
+        },
+        "retentionApply": {
+          "enum": ["on", "off"]
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "minReplicas", "maxReplicas", "jobsPerReplica"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "jobsPerReplica": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "translator": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": [
+              "LOG_LEVEL",
+              "TRANSLATOR_POOL_SIZE",
+              "TRANSLATOR_TIMEOUT_MS",
+              "TRANSLATOR_MEMORY_MB",
+              "TRANSLATOR_IDLE_MS",
+              "TRANSLATOR_MAX_IN_FLIGHT",
+              "TRANSLATOR_MAX_INPUT_BYTES",
+              "TRANSLATOR_ARCHIVE_TIMEOUT_MS",
+              "TRANSLATOR_MAX_WAIT_MS"
+            ]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "minReplicas", "maxReplicas", "targetCPU"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "targetCPU": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*m$"
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": [
+              "LOG_LEVEL",
+              "MCP_ALLOWED_ORIGINS",
+              "LIBREDI_MCP_REQUESTS_AT_ONCE",
+              "LIBREDI_MCP_MAX_WAIT_MS"
+            ]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": ["LOG_LEVEL"]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "connectors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "env": {
+          "type": "object",
+          "description": "Settings that are not secret. A name that is not listed here is refused.",
+          "propertyNames": {
+            "enum": ["LOG_LEVEL", "GOMEMLIMIT"]
+          },
+          "additionalProperties": {
+            "type": ["string", "number", "boolean"]
+          }
+        },
+        "config": {
+          "type": "object",
+          "description": "connectors.json, docs/connectors.md. The service checks it when it starts.",
+          "required": ["database", "archiveDir", "endpoints"],
+          "properties": {
+            "endpoints": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "archiveDir": {
+              "const": "/var/lib/libredi/archive"
+            },
+            "deliver": {
+              "type": "object",
+              "properties": {
+                "queue": {
+                  "const": "connectors_deliver",
+                  "description": "The queue that the migrations create and the worker sends to."
+                },
+                "concurrency": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                }
+              }
+            }
+          }
+        },
+        "secretFiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            }
+          }
+        },
+        "dropFolders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "existingClaim", "mountPath"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$"
+              },
+              "existingClaim": {
+                "type": "string",
+                "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$",
+                "minLength": 1
+              },
+              "mountPath": {
+                "type": "string",
+                "description": "Outside the folders of the image and of the chart.",
+                "pattern": "^/(srv|mnt|data)/[A-Za-z0-9_./-]+$"
+              }
+            }
+          }
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "minReplicas", "maxReplicas", "jobsPerReplica"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "jobsPerReplica": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "migrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "activeDeadlineSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400
+        },
+        "maxWaitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86399
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "sftpGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$"
+        },
+        "banScore": {
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 100
+        },
+        "banMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10080
+        },
+        "connectionsPerAddress": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "connections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "passwordLogin": {
+          "type": "boolean"
+        },
+        "createAdministrator": {
+          "type": "boolean"
+        },
+        "keys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            },
+            "storageClassName": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+            }
+          }
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            },
+            "storageClassName": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[0-9]+(Mi|Gi|Ti)$"
+            }
+          }
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": ["ClusterIP", "LoadBalancer", "NodePort"]
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "loadBalancerSourceRanges": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F.:]+/[0-9]{1,3}$"
+              }
+            }
+          }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "limits"],
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                },
+                "memory": {
+                  "type": ["string", "number"],
+                  "pattern": "^[0-9.]+(m|Ki|Mi|Gi|Ti)?$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "className": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tlsSecret": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "database": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ipBlock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr"],
+                "properties": {
+                  "cidr": {
+                    "type": "string"
+                  },
+                  "except": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "namespaceSelector": {
+                "type": "object"
+              },
+              "podSelector": {
+                "type": "object"
+              }
+            },
+            "minProperties": 1
+          }
+        },
+        "proxy": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ipBlock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr"],
+                "properties": {
+                  "cidr": {
+                    "type": "string"
+                  },
+                  "except": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "namespaceSelector": {
+                "type": "object"
+              },
+              "podSelector": {
+                "type": "object"
+              }
+            },
+            "minProperties": 1
+          }
+        },
+        "sftp": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ipBlock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr"],
+                "properties": {
+                  "cidr": {
+                    "type": "string"
+                  },
+                  "except": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "namespaceSelector": {
+                "type": "object"
+              },
+              "podSelector": {
+                "type": "object"
+              }
+            },
+            "minProperties": 1
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ipBlock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr"],
+                "properties": {
+                  "cidr": {
+                    "type": "string"
+                  },
+                  "except": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "namespaceSelector": {
+                "type": "object"
+              },
+              "podSelector": {
+                "type": "object"
+              }
+            },
+            "minProperties": 1
+          }
+        },
+        "connectorsInternal": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F.:]+/[0-9]{1,3}$"
+          }
+        },
+        "dns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ipBlock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr"],
+                "properties": {
+                  "cidr": {
+                    "type": "string"
+                  },
+                  "except": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "namespaceSelector": {
+                "type": "object"
+              },
+              "podSelector": {
+                "type": "object"
+              }
+            },
+            "minProperties": 1
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "queueScaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sslMode": {
+          "enum": ["", "disable", "require", "verify-ca", "verify-full"]
+        }
+      }
+    },
+    "nodeSelector": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "tolerations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "priorityClassName": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"
+    },
+    "maintenance": {
+      "type": "boolean"
+    }
+  }
+}

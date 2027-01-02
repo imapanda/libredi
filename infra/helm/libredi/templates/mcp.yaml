@@ -1,0 +1,19 @@
+{{- define "libredi.mcp.env" -}}
+- name: LIBREDI_API_URL
+  value: http://{{ include "libredi.fullname" . }}-api:8080
+- name: LIBREDI_TRUSTED_FORWARDERS
+  value: {{ include "libredi.fullname" . }}-proxy-pods
+{{- include "libredi.metricsEnv" . }}
+{{- include "libredi.extraEnv" .Values.mcp.env }}
+{{- end -}}
+
+{{- /*
+The api believes the addresses of these pods (LIBREDI_TRUSTED_FORWARDERS), which the DNS of the cluster
+may give it 30 s late. Until then it counts the clients of a new pod as one: an update waits that
+long, so that only one pod at a time is in that case.
+*/ -}}
+{{ include "libredi.deployment" (dict
+  "root" . "name" "mcp" "metrics" true "linger" 40 "settle" 30 "user" 1000
+  "env" (include "libredi.mcp.env" .)
+  "mounts" (include "libredi.tmpMount" .)
+  "volumes" (include "libredi.memoryVolume" (dict "name" "tmp" "size" "64Mi"))) }}

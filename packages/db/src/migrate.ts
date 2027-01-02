@@ -330,6 +330,11 @@ async function upgrade(
       running = migration;
       options.onStarted?.(migration);
       const started = performance.now();
+      // The roles that a migration creates are for the runner to act as (SET ROLE libredi_owner). A
+      // superuser may always; an owner with CREATEROLE only, as managed servers give, is granted
+      // that on the roles it creates when it asks for it. Not in SESSION, which the options of a
+      // connection string replace.
+      await client.query("SET LOCAL createrole_self_grant = 'set, inherit'");
       try {
         await client.query(migration.sql);
       } catch (error) {

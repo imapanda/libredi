@@ -1,0 +1,18 @@
+# The Helm chart of Libredi: the services of compose.yaml on Kubernetes. See docs/kubernetes.md.
+apiVersion: v2
+name: libredi
+description: Libredi, an open-source EDI gateway, on Kubernetes, with a PostgreSQL of your own
+type: application
+# The version of the chart itself: raise it with every change of the chart.
+version: 0.1.0
+# The images that this chart goes with: those of the same commit, and not those of 1.0.0-rc.1, which
+# came before it. A release puts its version here. infra/helm/image-digests.sh prints their digests.
+appVersion: edge
+# What the chart is tested on (scripts/check-helm.sh): the releases Kubernetes maintains. The `-0`
+# accepts the suffix of managed clusters, such as 1.36.8-gke.100.
+kubeVersion: ">=1.35.0-0"
+home: https://github.com/imapanda/libredi
+sources:
+  - https://github.com/imapanda/libredi
+annotations:
+  artifacthub.io/license: AGPL-3.0-only

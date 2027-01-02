@@ -42,7 +42,7 @@ export class LoginError extends Error {
  * to the characters a URL needs no escape for, and are long enough to be random.
  * scripts/init-env.sh generates 48 hexadecimal digits.
  */
-const PASSWORD = /^[A-Za-z0-9._~-]{16,128}$/;
+export const PASSWORD = /^[A-Za-z0-9._~-]{16,128}$/;
 
 /**
  * The logins whose password variable is set (`LIBREDI_API_DB_PASSWORD`...). A service whose
@@ -87,7 +87,18 @@ export const LOGINS_LOCK = 7230002n;
  * What a login role may do besides logging in: nothing. Stated on every run, so that a right given
  * to the role by hand since is taken back.
  */
-const ATTRIBUTES = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT";
+const ATTRIBUTES = "LOGIN NOCREATEROLE INHERIT";
+
+/**
+ * The rights that only a superuser may name, even to take them back. An owner with CREATEROLE only
+ * (a managed server) cannot give them either: it refuses a role that has one.
+ */
+const SUPERUSER_ATTRIBUTES = {
+  rolsuper: "SUPERUSER",
+  rolcreatedb: "CREATEDB",
+  rolreplication: "REPLICATION",
+  rolbypassrls: "BYPASSRLS",
+} as const;
 
 /**
  * The share of the server's connections that the login of one service may open, in percent: several
@@ -170,25 +181,57 @@ const INSUFFICIENT_PRIVILEGE = "42501";
 /** SQLSTATEs of a role created by another session at the same time. */
 const ROLE_EXISTS = new Set(["42710", "23505"]);
 
-/** Creates the role, or updates it when it exists, with the SCRAM verifier of its password. */
-async function createOrAlter(client: pg.Client, name: string, verifier: string): Promise<void> {
+/**
+ * Creates a login role, or updates it when it exists, with the SCRAM verifier of its password, in the
+ * transaction of `client`.
+ */
+export async function createOrAlter(
+  client: pg.Client,
+  name: string,
+  plainPassword: string,
+): Promise<void> {
   const role = pg.escapeIdentifier(name);
-  const password = pg.escapeLiteral(verifier);
-  const alter = `ALTER ROLE ${role} WITH ${ATTRIBUTES} PASSWORD ${password}`;
-  const exists = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [name]);
-  if (exists.rowCount !== 0) {
+  const password = pg.escapeLiteral(scramVerifier(plainPassword));
+  const runner = await client.query<{ superuser: boolean }>(
+    "SELECT rolsuper AS superuser FROM pg_roles WHERE rolname = current_user",
+  );
+  const superuser = runner.rows[0]?.superuser === true;
+  const attributes = superuser
+    ? `${ATTRIBUTES} ${Object.values(SUPERUSER_ATTRIBUTES)
+        .map((right) => `NO${right}`)
+        .join(" ")}`
+    : ATTRIBUTES;
+  const alter = `ALTER ROLE ${role} WITH ${attributes} PASSWORD ${password}`;
+  const update = async (): Promise<void> => {
+    if (!superuser) await refuseMoreRights(client, name);
     await client.query(alter);
-    return;
-  }
+  };
+  const exists = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [name]);
+  if (exists.rowCount !== 0) return update();
   await client.query("SAVEPOINT create_login");
   try {
-    await client.query(`CREATE ROLE ${role} WITH ${ATTRIBUTES} PASSWORD ${password}`);
+    await client.query(`CREATE ROLE ${role} WITH ${attributes} PASSWORD ${password}`);
     await client.query("RELEASE SAVEPOINT create_login");
   } catch (error) {
     if (!ROLE_EXISTS.has((error as { code?: string }).code ?? "")) throw error;
     await client.query("ROLLBACK TO SAVEPOINT create_login");
-    await client.query(alter);
+    await update();
   }
+}
+
+/** Refuses an existing login role with a right that the runner, no superuser, cannot take back. */
+async function refuseMoreRights(client: pg.Client, name: string): Promise<void> {
+  const columns = Object.keys(SUPERUSER_ATTRIBUTES) as (keyof typeof SUPERUSER_ATTRIBUTES)[];
+  const { rows } = await client.query<Record<(typeof columns)[number], boolean>>(
+    `SELECT ${columns.join(", ")} FROM pg_roles WHERE rolname = $1`,
+    [name],
+  );
+  const rights = columns.filter((column) => rows[0]?.[column] === true);
+  if (rights.length === 0) return;
+  const named = rights.map((column) => SUPERUSER_ATTRIBUTES[column]);
+  throw new LoginError(
+    `the login role ${name} has ${named.join(", ")}, which a service must not have and only a superuser can take back: ALTER ROLE ${name} ${named.map((right) => `NO${right}`).join(" ")}`,
+  );
 }
 
 /**
@@ -249,7 +292,7 @@ async function ensureOnce(
           `the group role ${login.group} does not exist: apply the migrations first`,
         );
       }
-      await createOrAlter(client, login.role, scramVerifier(login.password));
+      await createOrAlter(client, login.role, login.password);
       connections[login.role] = connectionsOf(usable, LOGIN_SHARE);
       await limitRole(client, login.role, connectionsOf(usable, LOGIN_SHARE));
       await client.query(

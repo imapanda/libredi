@@ -1,0 +1,50 @@
+{{- /* What the schema of the values cannot say. Nothing is rendered from this file. */ -}}
+{{- $doc := "see docs/kubernetes.md" -}}
+{{- if not .Values.existingSecret }}{{ fail (printf "existingSecret is empty: name the Secret of the passwords, %s" $doc) }}{{ end -}}
+{{- if not .Values.database.host }}{{ fail (printf "database.host is empty: the chart installs no PostgreSQL, %s" $doc) }}{{ end -}}
+{{- if not .Values.proxy.hosts }}{{ fail (printf "proxy.hosts is empty: the proxy answers to the host names of this list only, %s" $doc) }}{{ end -}}
+{{- if and (or .Values.ingress.enabled .Values.networkPolicy.proxy (not .Values.networkPolicy.enabled)) (not .Values.proxy.trustedProxies) }}{{ fail (printf "proxy.trustedProxies is empty: name the addresses of what is in front of the proxy, or every client counts as one, %s" $doc) }}{{ end -}}
+{{- if .Values.networkPolicy.enabled -}}
+{{- if not .Values.networkPolicy.database }}{{ fail (printf "networkPolicy.database is empty: say where PostgreSQL is, or no service can reach it, %s" $doc) }}{{ end -}}
+{{- if and .Values.ingress.enabled (not .Values.networkPolicy.proxy) }}{{ fail (printf "networkPolicy.proxy is empty: say where the ingress controller is, or it cannot reach the proxy, %s" $doc) }}{{ end -}}
+{{- if and .Values.metrics.enabled (not .Values.networkPolicy.metrics) }}{{ fail (printf "networkPolicy.metrics is empty: say where Prometheus is, or it cannot read the metrics, %s" $doc) }}{{ end -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (not .Values.ingress.tlsSecret) }}{{ fail (printf "ingress.tlsSecret is empty: tokens and files must not travel in clear, %s" $doc) }}{{ end -}}
+{{- if and .Values.sftpGateway.service.loadBalancerSourceRanges (ne .Values.sftpGateway.service.type "LoadBalancer") }}{{ fail "sftpGateway.service.loadBalancerSourceRanges needs the type LoadBalancer" }}{{ end -}}
+{{- if ge (int .Values.migrate.maxWaitSeconds) (int .Values.migrate.activeDeadlineSeconds) }}{{ fail (printf "migrate.maxWaitSeconds is not below migrate.activeDeadlineSeconds: the job would be stopped before the migrations it accepts are done, %s" $doc) }}{{ end -}}
+{{- range $name := list "api" "worker" "translator" "connectors" -}}
+{{- $scale := (index $.Values $name).autoscaling -}}
+{{- if and $scale.enabled (gt (int $scale.minReplicas) (int $scale.maxReplicas)) }}{{ fail (printf "%s.autoscaling.minReplicas is greater than maxReplicas" $name) }}{{ end -}}
+{{- end -}}
+
+{{- /*
+The connections of docs/operations.md, "Connections", with every service at its most replicas and a
+rolling update under way. Past max_connections, PostgreSQL refuses a replica that starts, and adding
+workers because jobs wait is how one gets there.
+*/ -}}
+{{- $worker := .Values.worker -}}
+{{- $deliver := default dict .Values.connectors.config.deliver -}}
+{{- $listeners := ternary 6 8 (eq (toString (default "on" (index $worker.env "LIBREDI_WORKER_NOTIFY"))) "off") -}}
+{{- $perWorker := add (int (default 4 (index $worker.env "LIBREDI_WORKER_CONCURRENCY"))) $listeners -}}
+{{- $perApi := int (default 10 (index .Values.api.env "LIBREDI_API_DATABASE_CONNECTIONS")) -}}
+{{- /* 4 for the deliveries and the files set aside, 2 for the stored secrets, 1 for the leases. */ -}}
+{{- $perConnectors := add (int (default 4 $deliver.concurrency)) 7 -}}
+{{- $taken := dict
+      "worker" (mul (include "libredi.peakReplicas" $worker | int) $perWorker)
+      "api" (mul (include "libredi.peakReplicas" .Values.api | int) $perApi)
+      "connectors" (mul (include "libredi.peakReplicas" .Values.connectors | int) $perConnectors) -}}
+{{- $needed := add $taken.worker $taken.api $taken.connectors
+      (ternary 5 0 .Values.sftpGateway.enabled)
+      (ternary 1 0 .Values.worker.autoscaling.enabled)
+      (ternary 1 0 .Values.connectors.autoscaling.enabled) -}}
+{{- $free := sub (int .Values.database.maxConnections) (int .Values.database.reservedConnections) -}}
+{{- if gt (int $needed) (int $free) -}}
+{{- fail (printf "at their most replicas, the services take %d connections and PostgreSQL has %d for them (database.maxConnections, less database.reservedConnections): fewer replicas, or raise max_connections of the server and database.maxConnections, see docs/kubernetes.md" (int $needed) (int $free)) -}}
+{{- end -}}
+{{- /* The migration job gives the login of each service three quarters of them (packages/db/src/logins.ts). */ -}}
+{{- $share := max 10 (div (mul $free 75) 100) -}}
+{{- range $name, $connections := $taken -}}
+{{- if gt (int $connections) (int $share) -}}
+{{- fail (printf "at its most replicas, the %s takes %d connections and its login may open %d, three quarters of those of PostgreSQL (database.maxConnections, less database.reservedConnections): fewer replicas, or raise max_connections of the server and database.maxConnections, see docs/kubernetes.md" $name (int $connections) (int $share)) -}}
+{{- end -}}
+{{- end -}}

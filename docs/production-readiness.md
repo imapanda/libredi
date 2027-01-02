@@ -27,9 +27,9 @@ How much one machine carries, and what limits it, is measured in [performance](p
 - **French e-invoicing** waits for milestone 9. Libredi can write EN 16931 invoices (UBL and
   CII), but it is **not a *plateforme agréée*** and never acts as one: invoices reach the tax
   administration through the customer's own platform.
-- **Several machines**, Kubernetes and Helm, a managed PostgreSQL or an S3 archive, and a hosted
-  offer wait for milestone 10. v1.0 runs on one machine; replicas of a service on it are
-  supported.
+- **Several machines**, an S3 archive and a hosted offer wait for milestone 10. v1.0 runs on one
+  machine; replicas of a service on it are supported. A [Helm chart](kubernetes.md) exists,
+  compared with the Compose stack in CI and run by nobody in production yet.
 - **Receiving webhooks**: Libredi sends them, partners cannot post files to it yet.
 - **Other syntaxes** (X12, AS4 and Peppol) and more messages (PRICAT, INVRPT, SLSRPT, REMADV...)
   come later ([roadmap](roadmap.md)).

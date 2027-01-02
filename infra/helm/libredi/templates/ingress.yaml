@@ -1,0 +1,33 @@
+{{- if .Values.ingress.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "libredi.fullname" . }}
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "proxy") | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - secretName: {{ .Values.ingress.tlsSecret }}
+      hosts:
+        {{- toYaml .Values.proxy.hosts | nindent 8 }}
+  rules:
+    {{- range .Values.proxy.hosts }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "libredi.fullname" $ }}-proxy
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

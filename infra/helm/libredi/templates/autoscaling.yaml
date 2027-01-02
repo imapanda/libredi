@@ -1,0 +1,114 @@
+{{- /*
+Replicas that keep up leave nothing waiting, which reads as no need of them: they go one a minute,
+after five minutes without need, so that a queue that fills again finds most of them.
+*/ -}}
+{{- define "libredi.scaleDown" -}}
+behavior:
+  scaleDown:
+    stabilizationWindowSeconds: 300
+    policies:
+      - { type: Pods, value: 1, periodSeconds: 60 }
+{{- end -}}
+{{- /* On the CPU, which metrics-server measures: the services that compute. */ -}}
+{{- range $name := list "api" "translator" }}
+{{- with (index $.Values $name).autoscaling }}
+{{- if .enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "libredi.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  minReplicas: {{ .minReplicas }}
+  maxReplicas: {{ .maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        # Of CPU used, and not a share of what the pod asked for, which is little.
+        target:
+          type: AverageValue
+          averageValue: {{ .targetCPU }}
+  {{- include "libredi.scaleDown" $ | nindent 2 }}
+---
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+On the jobs that wait in the queues, which KEDA counts in PostgreSQL: the consumers. A job waits
+when it is visible: one that a replica is working on, or that is retried later, is not. The count
+stops at what the most replicas ask for, and counts the jobs never taken and those taken before
+apart, so that PostgreSQL reads the index of each (migration 0043) and not the table
+(clock_timestamp(), which is volatile, would not let it): neither a long queue, nor a million jobs in
+hand, nor the room that a million jobs left costs more to look at.
+packages/db/src/autoscaler.ts creates the login, and says which queues it may read.
+*/ -}}
+{{- $queues := dict "worker" (list "messages" "worker_events") "connectors" (list "connectors_deliver") }}
+{{- $scaled := false }}
+{{- range $name := list "worker" "connectors" }}
+{{- with (index $.Values $name).autoscaling }}
+{{- if .enabled }}
+{{- $scaled = true }}
+{{- $waiting := list }}
+{{- $most := mul .maxReplicas .jobsPerReplica }}
+{{- range index $queues $name }}
+{{- $queue := . }}
+{{- range list "IS NULL" "IS NOT NULL" }}
+{{- $waiting = append $waiting (printf "(SELECT vt FROM pgmq.q_%s WHERE last_read_at %s AND vt <= statement_timestamp() LIMIT %d)" $queue . $most) }}
+{{- end }}
+{{- end }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "libredi.labels" (dict "root" $ "name" $name) | nindent 4 }}
+  {{- if $.Values.maintenance }}
+  annotations:
+    autoscaling.keda.sh/paused-replicas: "0"
+  {{- end }}
+spec:
+  scaleTargetRef:
+    name: {{ include "libredi.fullname" $ }}-{{ $name }}
+  pollingInterval: 30
+  # Never 0: the worker also runs the alerts and the retention, the connectors poll the partners.
+  # Without `fallback`, a database that does not answer leaves the replicas as they are.
+  minReplicaCount: {{ .minReplicas }}
+  maxReplicaCount: {{ .maxReplicas }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      {{- include "libredi.scaleDown" $ | nindent 6 }}
+  triggers:
+    - type: postgresql
+      metadata:
+        host: {{ $.Values.database.host | quote }}
+        port: {{ $.Values.database.port | quote }}
+        dbName: {{ $.Values.database.name | quote }}
+        userName: libredi_autoscaler
+        sslmode: {{ default $.Values.database.sslMode $.Values.queueScaling.sslMode | quote }}
+        query: {{ printf "SELECT count(*) FROM (%s) AS waiting" (join " UNION ALL " $waiting) | quote }}
+        targetQueryValue: {{ .jobsPerReplica | quote }}
+      authenticationRef:
+        name: {{ include "libredi.fullname" $ }}-queues
+---
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $scaled }}
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "libredi.fullname" . }}-queues
+  labels:
+    {{- include "libredi.labels" (dict "root" . "name" "queues") | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: {{ .Values.existingSecret }}
+      key: LIBREDI_AUTOSCALER_DB_PASSWORD
+{{- end }}
