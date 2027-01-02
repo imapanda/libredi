@@ -131,7 +131,11 @@ describe("scripts/check-shadow.sh", () => {
       { STUB_CONFIG: config({ as2: true }) },
       "take as2 out of COMPOSE_PROFILES",
     ],
-    ["an AS2 gateway that still runs", { STUB_AS2: "g1" }, "an AS2 gateway runs on this machine (g1"],
+    [
+      "an AS2 gateway that still runs",
+      { STUB_AS2: "g1" },
+      "an AS2 gateway runs on this machine (g1",
+    ],
     ["a stack that cannot be read", { STUB_CONFIG_FAILS: "1" }, "cannot read the stack"],
     ["connectors that run without it", { STUB_ENV: "" }, "stop them now"],
     ["connectors that stopped", { STUB_IDS: "" }, "the connectors do not run"],
