@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { openapi } from "@libredi/contracts/openapi";
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { FORMAT } from "../configuration/testing.ts";
 import { Problem } from "../schemas.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
 
@@ -239,8 +238,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       messageType: "ORDERS",
       messageVersion: "D96A",
       sourceEndpointId: endpoint,
-      destinationEndpointId: endpoint,
-      settings: { format: FORMAT },
       mappings: [{ mappingId: mapping, version: 1 }],
     });
     // What the updates change is apart from what the promotion and the replays need.

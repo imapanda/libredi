@@ -77,7 +77,6 @@ async function seed(environment: "test" | "production", n: number): Promise<Seed
     messageType: "ORDERS",
     messageVersion: "D.96A",
     destinationEndpointId: endpoint.id,
-    settings: { format: FORMAT },
     mappings: [{ mappingId, version: 1 }],
   };
   // Production gets its flow as it always does: by the promotion of the one of test.

@@ -1,4 +1,5 @@
 import { partiesProblem } from "@libredi/edifact";
+import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { type Overrides, validateOverrides } from "@libredi/registry";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
@@ -29,7 +30,6 @@ import {
 } from "./model.ts";
 import type { ListQuery } from "./pages.ts";
 import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
-import { cannotRun } from "./runnable.ts";
 
 /** A configuration request the service refuses, with the HTTP status that says why. */
 export class ConfigurationError extends Error {
@@ -982,6 +982,7 @@ export class ConfigurationService {
         );
       }
     }
+    await this.#checkEInvoiceFormat(flow);
     const { partnerId } = flow;
     const same = (await this.#repository.listFlows(flow.environment, { partnerId })).find(
       (other) => other.id !== flow.id && flowKey(other) === flowKey(flow),
@@ -1056,6 +1057,41 @@ export class ConfigurationService {
       }
       const problem = partiesProblem(list, `settings.parties.${environment}`);
       if (problem !== undefined) throw new ConfigurationError(400, `${problem}.`);
+    }
+  }
+
+  /**
+   * An e-invoice format (`settings.format`) is one the worker can write with: its data is typed by
+   * hand, and a mistake said here is not found by the first invoice. The worker checks the formats
+   * of ERP files when it reads the flow. Such a format writes the canonical invoice itself: the flow
+   * is inbound, and has no mapping but the partner's.
+   */
+  async #checkEInvoiceFormat(flow: Flow) {
+    const format = flow.settings["format"] as { format?: unknown } | null | undefined;
+    if (format?.format !== "einvoice") return;
+    try {
+      loadEInvoiceFormat(format);
+    } catch (error) {
+      if (!(error instanceof EInvoiceFormatError)) throw error;
+      throw new ConfigurationError(
+        400,
+        `settings.format is not a valid e-invoice format: ${error.message}.`,
+      );
+    }
+    const about: unknown[] = [];
+    // The documents, which can take 5 MiB each, are read for such a flow only (#581).
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      const source = version?.document["flow"] as
+        | { canonical?: { documentType?: unknown } }
+        | undefined;
+      about.push(source?.canonical?.documentType);
+    }
+    if (flow.direction !== "inbound" || about.length > 1 || about.some((t) => t !== "invoice")) {
+      throw new ConfigurationError(
+        400,
+        "An e-invoice format writes the canonical invoice itself: the flow is inbound and has one mapping, from the partner's message to a canonical invoice.",
+      );
     }
   }
 
@@ -1138,16 +1174,6 @@ export class ConfigurationService {
       }
     }
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
-    // By its name in test: production must have the same.
-    const { destinationEndpointId } = flow;
-    const destination =
-      destinationEndpointId === null
-        ? undefined
-        : await this.#repository.getEndpoint(source, destinationEndpointId);
-    const unable = cannotRun(flow, target, destination?.name ?? null);
-    if (unable !== undefined) {
-      problems.push(`The worker could not run the flow in production: ${unable}`);
-    }
     // Saved by a version that did not look: the worker would fail each message of the flow (#711).
     for (const check of [
       () => checkOverrides(flow),
@@ -1292,14 +1318,12 @@ export class ConfigurationService {
     const replaced = flowsOfPartner.find(
       (other) => flowKey(other) === flowKey({ ...flow, partnerId: other.partnerId }),
     );
-    // Whether it runs in production is decided there (#782): a promotion changes what runs, no more.
-    const runs = replaced?.enabled ?? flow.enabled;
     if (sourceEndpoint !== null) {
       const others = (await flowsThrough(sourceEndpoint.id)).filter(
         (other) => other.id !== replaced?.id,
       );
       const taken = sameSource({ ...flow, sourceEndpointId: sourceEndpoint.id }, others);
-      if (flow.direction === "outbound" && runs && taken !== undefined) {
+      if (flow.direction === "outbound" && flow.enabled && taken !== undefined) {
         problems.push(
           `The flow "${taken.name}" takes the files of the endpoint "${sourceEndpoint.name}" in production already, and a file of the ERP does not say which flow it is for: give this one a source endpoint of its own, or disable the other.`,
         );
@@ -1308,27 +1332,20 @@ export class ConfigurationService {
     // The flow it replaces was the one that took the files of an endpoint others are for too.
     const leftId = replaced?.sourceEndpointId ?? null;
     const left =
-      leftId === null || leftId === sourceEndpoint?.id
+      leftId === null || (flow.enabled && leftId === sourceEndpoint?.id)
         ? undefined
         : await this.#repository.getEndpoint(target, leftId);
     const next =
       replaced === undefined || left === undefined
         ? undefined
         : successor(replaced, left, await flowsThrough(left.id));
-    if (next !== undefined) {
+    if (next !== undefined && !flow.enabled) {
+      problems.push(
+        `The flow "${next.name}" is for the files of the same endpoint in production too: with this flow stopped, it would take them all, those of this flow's partner included. Disable it there first, or turn the endpoint off.`,
+      );
+    } else if (next !== undefined) {
       warnings.push(
         `The flow "${next.name}" takes the files of the endpoint "${left?.name}" of production from now on: the ERP must put those of this flow in its new endpoint.`,
-      );
-    }
-    if (replaced?.enabled === false) {
-      warnings.push(
-        "The flow is disabled in production, and stays so: enable it there when it should run.",
-      );
-    } else if (!flow.enabled) {
-      warnings.push(
-        replaced === undefined
-          ? `The flow is disabled in ${source}, and will be in production: enable it there when it should run.`
-          : `The flow is disabled in ${source}, and goes on in production: to stop it, disable it there.`,
       );
     }
     const older = flowsOfPartner.find(
@@ -1502,7 +1519,6 @@ export class ConfigurationService {
         sourceEndpointId: gate.sourceEndpoint?.id ?? null,
         destinationEndpointId: gate.destinationEndpoint?.id ?? null,
         settings: withoutTestIndicator(flow.settings),
-        enabled: gate.replaced?.enabled ?? flow.enabled,
         createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
       };

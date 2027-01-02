@@ -300,8 +300,7 @@ What came in before stays, goes on, and can be replayed: to stop what goes **out
 disable its flows (`PATCH /api/environments/<env>/flows/<id>` with `{"enabled": false}`, in
 production too: each message then fails with the reason until it is replayed) or remove its outbound
 endpoints from the connectors
-([a compromised partner account](security-operations.md#a-compromised-partner-account)). A promotion
-leaves it as it is in production, disabled or not: `{"enabled": true}` there starts it again.
+([a compromised partner account](security-operations.md#a-compromised-partner-account)).
 
 A flow that shares the ERP's endpoint with another enabled one, as an earlier version let it, is not
 stopped alone (409, `SOURCE_TAKEN`): the other would take its files, and send them to the other
