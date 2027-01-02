@@ -150,7 +150,7 @@ if [ -n "$database" ]; then
   # its retry is not counted), and dead letters, which wait for a person.
   section "Queues"
   if queues=$(psql <<'SQL'
-SELECT format('SELECT %L, count(*), count(*) FILTER (WHERE vt <= clock_timestamp()), coalesce(extract(epoch FROM clock_timestamp() - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::bigint FROM pgmq.%I', queue_name, 'q_' || queue_name) FROM pgmq.meta ORDER BY queue_name \gexec
+SELECT format('SELECT %L, count(*), count(*) FILTER (WHERE vt <= clock_timestamp()), coalesce(extract(epoch FROM clock_timestamp() - min(vt) FILTER (WHERE vt <= clock_timestamp())), 0)::bigint FROM pgmq.%I', queue_name, 'q_' || queue_name) FROM pgmq.meta ORDER BY queue_name \gexec
 SQL
   ); then
     stuck=0
@@ -178,12 +178,23 @@ EOF
     problem "cannot read the queues (pgmq), or no answer within ${limit} s"
   fi
 
-  # 4. The messages that need a person, by environment: a failed one that was replayed does not,
-  # its replay carries it on.
+  # 4. The messages that need a person, by environment, as libredi_messages_failed_unhandled counts
+  # them (PgMessageFigures of services/api): a failed one that was replayed does not, its replay
+  # carries it on; nor one whose alert was acknowledged, or older than the 9 days the alerts look
+  # back; nor any where the saved alert settings turn the alerts on failed messages off.
   section "Messages"
   if figures=$(psql "SELECT e.key,
       count(m.id) FILTER (WHERE m.state = 'failed'
-        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)),
+        AND NOT EXISTS (SELECT FROM api.alert_settings a
+          WHERE a.environment_id = m.environment_id AND a.settings -> 'failed' = 'false'::jsonb)
+        AND m.received_at >= now() - interval '216 hours'
+        AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+        AND NOT EXISTS (SELECT FROM api.alert_acknowledgements a
+          WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
+            'failed' || chr(10) || m.id || chr(10) || to_char(
+              (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+                AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+            'UTF8')), 'hex'))),
       count(m.id) FILTER (WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
         AND m.updated_at < now() - interval '1 hour')
     FROM api.environments e LEFT JOIN api.messages m ON m.environment_id = e.id

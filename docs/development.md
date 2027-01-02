@@ -31,6 +31,11 @@ docker compose up --wait --scale worker=5 # five workers; --scale translator=2 w
 docker compose down                       # add --volumes to also delete the database
 ```
 
+With a stack that is up, stop the services (`docker compose stop api worker connectors`) before you
+start a branch that adds a migration: `migrate` refuses to change the database under them. It also
+refuses the database of a branch that had more migrations: go back to that branch, or start from an
+empty one (`docker compose down --volumes`).
+
 The proxy is the only container with a host port (`LIBREDI_PORT`, default `8080`, bound to
 `127.0.0.1`). Services have none, so any number of replicas can run. The proxy routes
 `/api/*` to `api` and `/mcp/*` to `mcp`, strips the prefix, and spreads requests over every
@@ -75,10 +80,10 @@ containers have them.
 | `packages/archive` | The content-addressed archive: SHA-256 addresses, atomic write-once storage, a check on every read; filesystem and S3 backends, an in-memory one for tests, and the conformance suite every backend passes. See its [README](../packages/archive/README.md). |
 | `packages/cli` | The `libredi` program: `libredi inspect <file>` shows an EDIFACT file and what is wrong with it, as text or JSON, with documented exit codes; `libredi test <mapping>` runs the fixtures of a mapping in the sandbox; `libredi recheck` runs those of every promoted version of an instance on the engine of the release; `libredi convert` converts a file through a flow; `libredi registry build` runs the registry generator. See its [README](../packages/cli/README.md). |
 | `packages/erp-formats` | The files ERPs import and export: CSV and fixed width written and read, JSON and XML written, from a format configuration (see [`contracts/erp-formats`](../contracts/erp-formats/README.md)), with positioned errors. See its [README](../packages/erp-formats/README.md). |
-| `packages/einvoice` | A format writer: canonical invoices to EN 16931 electronic invoices in UBL 2.1 and UN/CEFACT CII, checked against the official EN 16931 validation artefacts. Libredi is not a French *plateforme agréée* (PA) and this package does not transmit invoices to any network. See its [README](../packages/einvoice/README.md). |
+| `packages/einvoice` | A format writer: canonical invoices, completed with the data of their format and checked for what is missing, to electronic invoices in the two syntaxes of EN 16931, UBL 2.1 and UN/CEFACT CII. The CI checks its sample invoices against the official EN 16931 validation artefacts; a running installation does not. Libredi is not a French *plateforme agréée* (PA) and this package does not transmit invoices to any network. See its [README](../packages/einvoice/README.md). |
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
-| `examples/flows` | The reference flows (ORDERS to CSV, CSV to ORDRSP, CSV to DESADV): mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
+| `examples/flows` | The reference flows, such as ORDERS to CSV and CSV to DESADV: mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads or processes that sandboxes it with limits on time, memory and the size of what it builds. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
@@ -90,7 +95,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `check-stack.sh`, `check-go-live.sh`, `check-shadow.sh`, `build-registries.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`, `test-connectors-resilience.sh`, `probe.sh`, `upgrade-drill.sh`, `sftp-gateway.sh`, `test-sftp-intake.sh`. |
 | `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its mail and webhook part (`mail.sh`, `connectors.mail.json`, `webhook-sink.mjs`: a test mail server and a webhook receiver), the first production setup, scenario by scenario (`pilot.sh`, `connectors.pilot.json`: two partners with an SFTP and an FTP server of their own; `edi.mjs` and `orders.mjs` make their files), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`), its disaster drill (`disaster-drill.sh`, by hand), the promotion of a flow to production (`promotion.sh`, run every time) and the console in a browser (`console.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
@@ -142,6 +147,12 @@ records it the same way. Its `endpointId` gives the direction: a file from an en
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+A change of the configuration, of a token or of the alert settings and its entry in the audit log
+are written in one transaction (`audited` in `services/api/src/audit/log.ts`): a change that cannot
+be recorded is not made, and the caller is told that it failed. A PATCH of a partner, an endpoint or
+a flow may say what was read (`expectedUpdatedAt`, its `updatedAt`), and the PUT of the alert
+settings too (`expectedSavedAt`): when someone changed it since, the answer is 409 with the code
+`CHANGED_SINCE_READ`, and nothing changes.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -150,21 +161,23 @@ mapping version is checked against `contracts/mapping` and compiled when it is a
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner found
 there by name, the partner copied there when production has none of that name), or answers 422 with
-the report when a fixture fails or a field has low confidence. Fixtures run in the translator, over
-its REST interface, when `TRANSLATOR_URL` is set (such as `http://translator:8080`), and the api
-then runs no mapping itself: it puts the input of each fixture in the archive of `ARCHIVE_DIR`,
-which it must share with the translator, calls `POST /v1/mappings/run` with the mapping and the
-reference of the input, reads the output back from the archive and compares it with the expected
-document. A mapping that fails there (a runaway expression is stopped by the translator) fails its
-fixture, as before. A translator that does not answer (after three tries, `TRANSLATOR_TIMEOUT_MS`,
-10 s, each), is busy, or does not see the same archive makes the promotion, and its check, answer
-**503 with the reason** and promote nothing: it is never a pass and never a silent fall back.
-Without `TRANSLATOR_URL`, fixtures run in a worker process of `@libredi/mapping/pool` (one worker,
-1 s per fixture, 128 MiB, started when a mapping needs it), so a mapping that loops or fills its heap
-fails its fixture and the api keeps answering. Either way, the fixtures of a mapping have a minute
-together: those left after it fail. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would
-have to join the `work` network and share an archive volume with the translator. All of it is in
-memory until the M3 schema lands.
+the report when a fixture fails or a field has low confidence. The request names the report that was
+read, by the `digest` of `.../promotion/check` (`{"reviewed": "<digest>"}`): when the flow, its
+partner or production changed since, the answer is 409 and nothing changes. Fixtures run in the
+translator, over its REST interface, when `TRANSLATOR_URL` is set (such as
+`http://translator:8080`), and the api then runs no mapping itself: it puts the input of each
+fixture in the archive of `ARCHIVE_DIR`, which it must share with the translator, calls
+`POST /v1/mappings/run` with the mapping and the reference of the input, reads the output back from
+the archive and compares it with the expected document. A mapping that fails there (a runaway
+expression is stopped by the translator) fails its fixture, as before. A translator that does not
+answer (after three tries, `TRANSLATOR_TIMEOUT_MS`, 10 s, each), is busy, or does not see the same
+archive makes the promotion, and its check, answer **503 with the reason** and promote nothing: it
+is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures run in a worker
+process of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB, started when a mapping
+needs it), so a mapping that loops or fills its heap fails its fixture and the api keeps answering.
+Either way, the fixtures of a mapping have a minute together: those left after it fail.
+`compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the `work` network and
+share an archive volume with the translator. All of it is in memory until the M3 schema lands.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -181,12 +194,22 @@ reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) w
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
 `CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
 `GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
-and direction (files received and duplicates, bytes archived, and later messages delivered and
-failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
-only, in memory until the M3 schema has a table.
-The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
-([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
-only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+and direction (files received and duplicates, bytes archived, messages of that day delivered and
+failed so far, and later translation time), with their totals, for the cost of 1,000 messages of
+ADR 10: counters only. They are read from the messages of the database, so they survive a restart
+and are the same on every replica; a message that retention removed is no longer counted. Without a
+database, they are in memory.
+
+Whatever its route, a request is refused (400, with where) when a text of its path, its query or its
+JSON body holds U+0000 or half of a surrogate pair, which PostgreSQL does not keep, or when its JSON
+nests deeper than 200 levels (`services/api/src/input.ts`). A field that is kept nowhere, or as
+bytes, is marked with `freeText` in `schemas.ts`.
+
+The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
+behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
+the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
+other. The other services are stubs that answer `GET /healthz` only. Business logic comes with the
+milestones of the [roadmap](roadmap.md).
 
 ### Who may send a file as a partner
 
@@ -256,6 +279,7 @@ against the partner's identifiers. So (#480):
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |
 | `scripts/check-stack.sh` | Say whether an installation is healthy, in one command: services, PostgreSQL, queues, messages that need a person, the scheduler, the alerts that fire, the last backup; `--quiet` for cron ([operations](operations.md#is-my-install-healthy)). |
 | `scripts/check-go-live.sh` | Before real partner traffic: `check-stack.sh`, then HTTPS, the keys kept apart, backups and their check, alerts, partner identifiers, flows of production, the SFTP gateway's users, retention; what only a person can confirm is listed ([go-live checklist](go-live-checklist.md)). |
+| `scripts/check-shadow.sh` | During the shadow pilot: whether [shadow mode](pilot.md#shadow-mode) holds, in what `docker compose up` would start and in the connectors that run; exit status 1 when it is not certain. |
 | `scripts/build-registries.sh` | Build the registries of the UN/EDIFACT directories into `config/registries` on the machine of an installation, with `libredi registry build` in the Node.js image of the services; `--offline` for archives downloaded elsewhere ([install](install.md#first-partner-over-sftp)). |
 | `scripts/check-storage.sh` | Say when the database, the archive or the backups fill up, in space or in files, for cron and node_exporter ([Backup and restore](backup.md#alerts)). |
 | `scripts/upgrade-drill.sh` | Install the previous release with fictitious data and a job waiting in a queue, upgrade it to the checkout, and check that nothing was lost (`UPGRADE_FROM` another tag or commit, `UPGRADE_KEEP=1` leaves it running): see [upgrades](upgrades.md#the-upgrade-drill). |
@@ -339,7 +363,9 @@ directory.
 - Multi-stage builds; the TypeScript images ship one bundled `dist/main.js` on
   `node:26.15.1-alpine`, the Go image one static binary on distroless.
 - Non-root user, no write access needed (Compose runs them read-only, without capabilities).
-- Base images are pinned by tag **and digest**; Dependabot proposes updates. The runtime stage
+- Base images are pinned by tag **and digest**; Dependabot proposes updates. No `# syntax=` line: the
+  frontend is that of BuildKit, itself pinned in the published builds
+  ([CI/CD](ci-cd.md#publishing)). The runtime stage
   upgrades the Alpine packages (`apk upgrade`) and the Node.js images drop npm.
 - Every image is scanned for vulnerabilities in CI and every week (`scripts/scan-image.sh`,
   see [CI and release](ci-cd.md)); a new service adds its image to that script.
@@ -387,8 +413,9 @@ The `proxy` is Caddy built from its sources, not the image of Docker Hub: that o
 of a release, whose compiled-in libraries (`golang.org/x/net`, ...) and Alpine packages are often
 fixed later, and the proxy is the one container that faces the network.
 [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
-(Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
-binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
+(Caddy with the modules of its standard distribution, a limit of requests and, in `connlimit`, our
+limit of connections, at the versions of `go.mod`), then copies the binary onto an Alpine that runs
+`apk upgrade`; `caddy version` runs during the build, and the
 binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability. In
 `compose.yaml` it starts with `cap_drop: [ALL]`, no capability added, `no-new-privileges`, and the
 sysctl `net.ipv4.ip_unprivileged_port_start=0`; a container that adds `NET_BIND_SERVICE` instead

@@ -159,6 +159,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | Setting | Default | What it limits |
 | --- | --- | --- |
 | `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
+| `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -170,7 +172,14 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
 | `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
+| `LIBREDI_API_DOWNLOAD_TIMEOUT_MS` | `180000` | Sending a file (a download): the connection is cut beyond. Raise with the proxy's write timeout |
 | `LIBREDI_API_DATABASE_CONNECTIONS` | `10` | PostgreSQL connections of each api replica, at most ([connections](#connections)) |
+| `LIBREDI_API_INTAKE_AT_ONCE` | `6` | Files that come in, recorded at once by an api replica; 503 beyond ([overload](#when-more-comes-than-a-replica-can-handle)). When empty, six tenths of its PostgreSQL connections; always less than them |
+| `LIBREDI_API_FILES_AT_ONCE` | `16` | Files sent at once by an api replica (downloads), 8 of them for one token |
+| `LIBREDI_API_REQUESTS_AT_ONCE` | `32` | Other requests handled at once by an api replica: the console, the ERP, the MCP server |
+| `LIBREDI_API_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
+| `LIBREDI_MCP_REQUESTS_AT_ONCE` | `16` | Requests handled at once by a replica of the MCP server |
+| `LIBREDI_MCP_MAX_WAIT_MS` | `2000` | Waiting for one of these places, before a 503; 10000 at most |
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
@@ -179,8 +188,16 @@ counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RA
 (`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
 rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it. What
-is not limited yet: the number of connections at once from one address.
+time is not cancelled: a change it asked for may still complete, so check before retrying it.
+
+A browser opens one connection, or six over HTTP/1.1, and a program as many as it sends requests at
+once: 200 leave room for an office behind one address. Behind the plain proxy, the connections come
+from your front, so it is the front that limits those of each client. Where Docker hides the address
+of the clients of the `tls` profile (IPv6 clients above, rootless Docker), they share one limit: set
+`LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS=0`, which is none, if `client` in the line below is not the
+address of a client. A proxy that closes connections says so, with the address and how many, in one
+line every 10 seconds at most: `docker compose logs proxy-tls | grep "too many connections"`. To
+raise `LIBREDI_PROXY_CONNECTIONS`, raise the memory of the proxies in `compose.override.yaml` too.
 
 ## How the containers run
 
@@ -256,8 +273,115 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   While it waits it holds a connection to the database: a replica receives 4 files at once through
   `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
   file already in the archive is checked against its size and its partner's limits before the
-  archive is read. Limits of one partner other than the default wait for a column of their own,
-  and an alert when a limit is reached for a kind of its own.
+  archive is read. Limits of one partner other than the default wait for a column of their own.
+- **To be told when a limit is reached**: with `METRICS_PORT` on the api, the counter
+  `libredi_partner_files_refused_total` (labels `environment` and `code`) counts every refusal, a
+  file that the connectors try again each time: a Prometheus rule on its increase says so. The audit
+  log says which partner.
+
+## What is turned off takes no file
+
+An administrator turns a partner off in the console, or with
+`PATCH /api/environments/<env>/partners/<id>` and `{"active": false}`, and an endpoint with
+`.../endpoints/<id>` and `{"enabled": false}`. From then on the api's intake refuses its files with
+409 (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and records nothing of them: a file that came through
+the endpoint, a file through any endpoint of the partner, and a file sent with `POST /messages` as
+that partner, or by the ERP for it when the request names the partner. The connectors leave such a
+file where it is, on the partner's server, in the mailbox or in the gateway's `in/` folder, and try
+again at a later poll, so that it comes in once the endpoint or the partner is turned on again. The
+refusal is noted once an hour in the audit log (`message.refused`, with its code) and in the api's
+log.
+
+**A partner that sends every file under the same name** (`orders.edi`) replaces the one that waits:
+only the last comes in. Before you turn such a partner or its endpoint off for more than one of its
+sendings, ask it to hold its files, or to name each one differently.
+
+A promotion says what is turned off in production (`warnings` of its report), and does not copy
+there a partner that is turned off in test.
+
+**The partner of an endpoint** says whose files come through it. It can be corrected
+(`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`) until the first file,
+and again once retention has removed every message of the endpoint.
+
+What came in before stays, goes on, and can be replayed: to stop what goes **out** to a partner,
+disable its flows (`PATCH /api/environments/<env>/flows/<id>` with `{"enabled": false}`, in
+production too: each message then fails with the reason until it is replayed) or remove its outbound
+endpoints from the connectors
+([a compromised partner account](security-operations.md#a-compromised-partner-account)).
+
+A flow that shares the ERP's endpoint with another enabled one, as an earlier version let it, is not
+stopped alone (409, `SOURCE_TAKEN`): the other would take its files, and send them to the other
+partner. Disable the other first when it never ran, or turn the endpoint off: nothing comes in
+through it until each flow has an endpoint of its own.
+
+## When more comes than a replica can handle
+
+On `main` since #888. A replica past its capacity goes on doing as much as it can, and refuses
+the rest at once rather than start everything and finish nothing. In the api, each kind of request
+has places of its own, so that a flood of one does not stop the others:
+
+| Requests | At once | Wait for a place | Why this many |
+| --- | --- | --- | --- |
+| Files that come in, once received (`POST /messages`, and the connectors' `POST /messages/archived`) | 6 | 24, for 2 s at most | Each takes a PostgreSQL connection: 6 of the 10 leave 4 to the console while partners flood |
+| Files sent (a message's file or its outputs) | 16 | 64, for 2 s | Each keeps its place until its client has read it: a few parts of 1 MiB in memory, and a file of the archive open |
+| Everything else | 32 | 128, for 2 s | More than the connections, since many of them wait for something else (a connection test, a promotion) |
+| `healthz`, `readyz` | No limit | | They must answer when nothing else does |
+
+The MCP server handles 16 requests at once (64 wait, 2 s), half of what the api gives the console
+and it together. The translator has its own limit (`TRANSLATOR_MAX_IN_FLIGHT`, 8 documents for each
+worker of its pool). The connectors run 4 connection tests at once, and receive 8 files at once
+from the SFTP gateway.
+
+- **What a refused client gets**: 503, `Retry-After` from 1 to 5 seconds (at random, so that the
+  clients refused together do not come back together), and a problem document with the code
+  `OVERLOADED`. Nothing was done: the same request can be sent again as it is. Other codes of a 503:
+  `SHUTTING_DOWN` (the replica is stopping; another one answers), `PARTNER_BUSY` (the files of one
+  partner wait for each other) and `ROUTE_TIMEOUT` (the operation took too long and **may still
+  complete**: check before sending it again).
+- **No file is lost.** The connectors keep a file the api refused, where they found it, and send it
+  again at the next poll or after `Retry-After`.
+- **A place stands for work, not for a client.** While a client sends its body, or reads an answer
+  that is ready, its request has no place: clients on a slow line, or that are slow on purpose, do
+  not stop the others. The files of `POST /messages` go to the archive as they come, never whole in
+  memory, and have a limit of their own: 4 received at once by a replica, 2 from a token. And a place
+  is held until the work ends, not until the client leaves: clients that give up and try again do not
+  pile up queries in PostgreSQL.
+- **Who is cut off**: past 64 clients that send or read without a place, the slowest one, by what
+  its connection carries, if it has taken more than a second; the slowest of those that have been
+  reading a file for more than 30 seconds, when another request is refused for its place; any answer
+  that is not over 5 min 30 s after its request had a place; a client still sending a body a second
+  after its request was answered (a file refused, a token unknown); one that sends a request before
+  the last one is answered (HTTP/1.1 pipelining, which no proxy does); and a new connection past the
+  4,000 a service may have.
+- **How to see it**: `libredi_http_requests_refused_total`, `libredi_http_places_taken` against
+  `libredi_http_places`, `libredi_http_place_wait_seconds` and `libredi_http_clients_cut_total`
+  ([metrics](observability.md#metrics)). Refusals count as 503 in `libredi_http_requests_total`.
+- **What to do.** A short burst needs nothing: the clients come back. When it lasts, find which kind
+  is refused (`class`): `intake` with PostgreSQL busy is the disk or the processor of the machine;
+  with PostgreSQL idle, give the api more connections (`LIBREDI_API_DATABASE_CONNECTIONS`, within
+  [their budget](#connections)), and the intake follows, or add a replica. More places than the
+  machine can serve make every request slower, and none more served.
+- **What it does not do**: share the places of a kind between tokens. A token that asks for a lot of
+  slow work at once takes the places of the others, within its requests a minute: revoke it
+  ([API tokens](#api-tokens)).
+
+### Limits and several replicas
+
+Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are
+counted by each replica, in its memory. The proxy gives each replica its turn, so with `R` replicas
+a client gets `R` times those, and never less than one of them:
+
+| Limit | Counted by | In all, with `R` replicas of the api |
+| --- | --- | --- |
+| What a partner may send: files a minute, files and bytes a day | PostgreSQL | The setting |
+| Requests per client address at the proxy | The proxy, which is one | The setting |
+| Requests a minute per client address and per token, uploads, bulk replays and mapping runs a minute per token | Each replica | `R` times the setting; the first 429 comes between the setting and that |
+| Requests and files handled at once | Each replica | `R` times the setting, which is what a replica is for |
+
+To keep the total when you add replicas, divide the settings of the third line by `R`. Each replica
+counts at most 5,000 addresses, and as many tokens, for each limit: past them it forgets the one it
+has not seen for the longest, so a flood of addresses costs no more memory than that. A replica that
+restarts counts from zero.
 
 ## Health of the services and their logs
 
@@ -316,19 +440,32 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
-| `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
-| `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
-| `LibrediMessagesStuck` | A message has been in a step of processing (received to mapped) for an hour | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
+| `LibrediReplicaNotAnswering` | A replica of a service has not answered for 10 minutes, while another one does | `docker compose ps <service>`, the logs of the one that hangs, then `docker restart` it |
+| `LibrediServiceRestarting` | A service keeps crashing and starting again, though it answers in between | The last lines of its logs before each start; `OOMKilled` in `docker inspect` |
+| `LibrediQueueStuck` (critical) | A job has been ready for more than 10 minutes and nobody took it | [A queue that does not drain](#a-queue-that-does-not-drain) |
+| `LibrediMessagesFailed` | Messages of the last 9 days are `failed`, were not replayed, and nobody acknowledged their alert | [A failed message](#a-failed-message-and-replay): replay it, or acknowledge its alert (console, *Alerts*) when nothing is left to do |
+| `LibrediMessagesStuck` | A message has been in a step of processing for an hour: the alert names the step (received, parsed, validated, mapped) | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
-| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
+| `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its server refuses the login, or has another host key | The line `endpoint disabled` or `polling paused` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
+| `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
+| `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
+| `LibrediSftpGatewayFailing` (critical) | Our SFTP gateway has given no folder to the connectors for 30 minutes | `docker compose ps sftp-gateway`, then the connectors' log (`scan failed`) |
+| `LibrediSftpGatewayFilesLeft` | Files have been in an `in/` folder of the gateway for a day, or its sweeps fail for a user | The connectors' log (`sftp-gateway-sweep`) ([files left in `in`](sftp-gateway.md#files-left-in-in)) |
+| `LibrediDeliveriesFailing` | Every attempt to deliver to an endpoint failed in the last three hours | The connectors' log; call the partner, then send again the letters of [the dead-letter queue](#the-dead-letter-queue) |
+| `LibrediFilesSetAside` | Files were set aside in the last day: too large, refused, failed too often, or a mail without a file | [Files that keep failing](connectors.md#files-that-keep-failing) |
+| `LibrediMailsRefused` | Mails in the name of an allowed sender had no valid DMARC or DKIM | The error mailbox; ask the partner, by another channel, whether it sent them |
+| `LibrediCertificateExpiring` | The certificate of an endpoint expires within 10 days | Tell the partner ([a certificate or a host key](#a-certificate-or-a-host-key)) |
+| `LibrediEndpointUntrusted` (critical) | The host key or the certificate of an endpoint is refused | [A certificate or a host key](#a-certificate-or-a-host-key) |
 | `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
 | `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
+| `LibrediRulesFailing` | Prometheus cannot evaluate some rules: their alerts may be blind | `docker compose logs prometheus`; `scripts/check-observability.sh` for a rule you changed |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
 
 The storage and backups have alerts of their own (`LibrediStorageFilling`,
@@ -349,6 +486,7 @@ tells no one; without a file it says so at start (`no alert settings` in
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
+| `acknowledgement-not-delivered` | The connectors gave up delivering the CONTRL of a message received: the message goes on, but the partner does not know. Told with the failed messages (`failed`); [what to do](runbook.md#in-app-acknowledgement-not-delivered) |
 | `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none). Only an interchange that asked for a CONTRL waits for one: set `acknowledgementRequest` in the envelope of the flows whose partners send them |
 
 **Set them up** per environment, in either place:
@@ -364,6 +502,12 @@ tells no one; without a file it says so at start (`no alert settings` in
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does
   not use its entry.
+
+`consoleUrl` is where the links of the alerts go: `https`, or `http` to the machine itself
+(`localhost`, `127.0.0.1`, `[::1]`), without credentials, as for webhooks. Their readers sign in
+there. Saving anything else is refused (400), also when only another setting changes. In the file,
+or saved before this rule (#634), it is still used, since a link is worth less than the alert; the
+worker says so at start for the file (`consoleUrl must use https` in `docker compose logs worker`).
 
 ```bash
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -396,7 +540,10 @@ The file:
   the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
   the connectors reach the Internet.
 - `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
-  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). `"failed": false`, saved in the
+  console or through the API, also silences the Prometheus alert
+  [LibrediMessagesFailed](runbook.md#libredimessagesfailed) in that environment: nobody is told of
+  a failed message any more. The worker refuses to start on
   a file it cannot use, and says every problem at once. The API refuses settings the same way
   (400, every problem); a saved row the worker cannot use (edited by hand) is logged at each sweep
   (`the alert settings saved through the api cannot be used`), and the file's entry is used.
@@ -422,7 +569,8 @@ The file:
 The console's *Alerts* page lists the incidents that wait now (found as the sweeps find them, with
 the thresholds saved through the API, or else the defaults: failed, or in a step for 60 minutes,
 no acknowledgement check) and their acknowledgements (`api.alert_acknowledgements`).
-Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. The page
+Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. A failed
+message whose alert is acknowledged no longer counts in `LibrediMessagesFailed`. The page
 shows and changes the settings saved through the API, and says where the alerts are set; it does
 not read or write the file.
 
@@ -441,21 +589,24 @@ once, and sends an alert of kind `test` through the connectors, like any alert.
   is going to take it: a new request replaces it, and the worker drops it rather than send a test
   nobody is waiting for.
 
-The certificate and host key alerts of the connectors (#329) are in their logs and their
-gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
-these emails yet.
+The certificate and host key alerts of the connectors (#329) are in their logs and in the gauge
+`libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not
+in these emails yet.
 
 ## A queue that does not drain
 
 On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
 `connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
-`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
+`scripts/check-postgres.sh` says when a job of one has been ready for more than 10 minutes, and
 `LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
 scripts/check-postgres.sh --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
 ```
+
+`oldest_msg_age_sec` is since the oldest job was sent: a job tried again while a partner's server is
+down is old too. The alert and the script count since a job was ready to be taken.
 
 | The queue | Likely cause | What to do |
 | --- | --- | --- |
@@ -535,6 +686,10 @@ letter of the connectors, the same in SQL as the owner, in one transaction:
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
+The CONTRL of a message received is delivered the same way, whatever the state of its message, which
+does not wait for it: always send its letter again, rather than replay the message (a replay
+answers the partner nothing more, #606). The name of its file ends in `.contrl.edi`.
+
 What a delivery sent twice does depends on the endpoint:
 
 - **A webhook**: the call carries a key of the delivery as `Idempotency-Key` (the SHA-256 of the
@@ -543,6 +698,10 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+- **A mail**: the recipient gets a second mail, with the same Message-ID, which few mail servers drop.
+  When the delivery failed with `UNCONFIRMED`, the mail may have gone: ask the recipient first, and
+  send the letter again only if it did not come. If it came, there is nothing to send: the message
+  stays `failed`.
 
 A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
 after their control reference) means that something else writes those names in that folder.
@@ -612,9 +771,21 @@ segment and what to do (#335); the codes and what to do are in
    mapping version (#271; from the console, #370; many at once from *Messages*, #124). A replay
    is a **new message**, linked to the original, which keeps its state and history;
    it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
-   delivered or acknowledged message can be replayed, not one still in progress. In production,
+   delivered or acknowledged message can be replayed, and a duplicate with other bytes than its
+   original, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **No file is delivered twice by mistake.** A replay that would deliver again what was delivered,
+   or is on its way, is refused with 409 (`WOULD_DELIVER_AGAIN`) unless the request asks for it
+   (`"deliverAgain": true`; the console asks): the message was delivered or acknowledged, or its
+   partner refused it after the delivery (`CONTRL_REJECTED`), a part of its files arrived before
+   another failed it, a replay of it went through or is still running, or some of its interchanges
+   were received already in another message
+   ([`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already)). A replayed
+   message stays `failed`: the list and the api (`replay`) show which message took it over, and its
+   state. So *Messages*, state `failed`, select all, *Replay* may be done again the next day: "all"
+   leaves out what was replayed, and the api refuses the rest one by one.
 
    **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
    when its file is first read. Only a file refused before it was answered (an unknown sender, a
@@ -631,7 +802,10 @@ segment and what to do (#335); the codes and what to do are in
 A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+the job would find the same flow. A message that had no flow, because its file came before the flow
+or while it was disabled, is replayed with the one that handles it now. When several could (two on
+the endpoint, or the partner's when none takes the files of the endpoint), the replay asks which
+one.
 
 ## Interchanges received again
 
@@ -648,20 +822,23 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   first was processed.
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
+  compare each with its original; replay those that are new, one by one, from the page of each: it
+  asks you to say that you looked at its orders (`newOrders` in the api, which refuses one whose
+  bytes are those of its original). Tell the partner that they are processed, since its CONTRL said
+  duplicate (26) and a replay does not answer again, and ask it to number its interchanges on from
+  where it was. A replay claims nothing: replay each such message once.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange. A replay of a duplicate claims nothing
   either: a later copy from the partner is a duplicate of the first original, still.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
-  only a file that reached that endpoint can claim that partner's references, and only when the
-  sender is one of its identifiers with the same qualifier (one recorded without a qualifier lets
-  its files through, unclaimed). Keep the endpoints authenticated
+  only a file that reached that endpoint can claim that partner's references, and no other partner
+  of the environment may own the sender too (`SENDER_AMBIGUOUS`). Keep the endpoints authenticated
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
-  upgrade and sent again after it is processed again.
+  upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
+  identifier has no qualifier, and those whose reference is longer than 14 characters.
 
 ## Backups and restore
 
@@ -692,9 +869,13 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
   ```bash
   docker compose stop api worker connectors sftp-gateway
   scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-    --identity ~/libredi-backup.key --archive ./data/archive --yes
+    --identity ~/libredi-backup.key --archive ./data/archive --keep-numbering --yes
   docker compose up --wait
   ```
+
+  `--keep-numbering` when the database in use still works, `--advance-numbering <n>` when it is lost:
+  a reference sent twice is a duplicate for the partner ([restore](backup.md#restore)). The database
+  in use is set aside, not deleted.
 
 - **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
   once, put the new public key in the recipients file, and take a backup.
@@ -740,15 +921,16 @@ data is removed.
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
-| Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
+| Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 
 Until retention is applied, the database and the archive grow with the traffic: watch them with
 `scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
-production. At 100,000 orders a day, the database grows by a few GiB a month
-([performance](performance.md#end-to-end-on-the-compose-stack)).
+production. At 100,000 orders a day, the database grows by 10 to 14 GiB a month
+([performance](performance.md#end-to-end-on-the-compose-stack)). The audit log is nearly a fifth
+of it, and no retention removes it.
 
 ## Retention
 
@@ -763,7 +945,7 @@ docker compose logs worker | grep '"msg":"retention'
 ```
 
 `retention is a dry run` gives, for an environment, how many messages are past their retention
-(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+(`pastRetention`, counted up to 10,000), the oldest (`oldest`), and how many more would be without
 their legal hold (`onLegalHold`).
 
 > **Applying retention deletes business data for good**, from the database and from the archive:
@@ -779,8 +961,11 @@ the defaults.
 What a sweep that applies does:
 
 - It removes the messages past their retention, oldest first, with their transitions,
-  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
-  job right after while more is due (up to 100 an hour per environment). A message's retention
+  interchanges, documents, outputs and acknowledgements (the CONTRL files too): 1,000 a job, each
+  job its own transaction, and a follow-up job right after, from where it stopped, while more is due
+  (up to 100 an hour per environment). A message that is replayed goes like any other: a younger
+  replay of it stays, and only loses its link to it. An original received twice waits for its copies,
+  and goes at the next hour when they went in a later job. A message's retention
   counts from when it was received, on the database's clock, by the type of its messages (its
   flow's and its documents'), and the longest when it has several. `retention applied` in the log
   says how many went, and `more: true` when a follow-up takes the rest.
@@ -909,8 +1094,20 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5,
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
 ```
 
-More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
-about 300, give the postgres service more memory in an override file.
+More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
+([measured](performance.md#the-database-at-a-year-of-production-2027-01-01)). Before you run with more
+than about 150 in use, whatever `LIBREDI_POSTGRES_MAX_CONNECTIONS` allows, give the postgres service
+more memory (`mem_limit` and `memswap_limit`) in `compose.override.yaml`: a container out of memory
+loses one of its processes, and PostgreSQL then ends every session to start again.
+
+### Settings
+
+`compose.yaml` starts PostgreSQL with `random_page_cost=1.1` and `jit=off`, as the [measures on a
+year of messages](performance.md#the-database-at-a-year-of-production-2027-01-01) call for. They
+suppose a disk without a spindle (SSD, NVMe, the volumes of a cloud). On a hard disk, give the
+`command` of the service with `random_page_cost=4` in `compose.override.yaml`. An installation on
+a PostgreSQL of its own sets both there, and lets the role that runs the migrations create the
+extension `pg_trgm`.
 
 ## Upgrades
 
@@ -937,7 +1134,8 @@ earlier version again ([rolling back](upgrades.md#rolling-back)).
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
+the gauge `libredi_connector_certificate_expiry_timestamp_seconds{endpoint,environment}` gives the time
+of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days before.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.

@@ -107,8 +107,10 @@ const QUEUE_NAME = /^[a-z_][a-z0-9_]{0,46}$/;
 /**
  * Sets `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` of the worker's queues
  * every `intervalMs`, as the Go connectors do for theirs: the jobs that can be taken now, and how
- * long the oldest of them has waited (the alert LibrediQueueStuck). Runs until the signal aborts,
- * at once when it does; a database that goes away is tried again at the next tick.
+ * long the one that has been ready the longest has waited to be taken (the alert
+ * LibrediQueueStuck). Since it was ready, not since it was sent: a job tried again every few
+ * minutes while the translator is down is old, and waits for no consumer. Runs until the signal
+ * aborts, at once when it does; a database that goes away is tried again at the next tick.
  */
 export async function watchQueues(options: QueueWatchOptions): Promise<void> {
   const { depth, oldest } = jobMetrics(options.registry);
@@ -121,7 +123,7 @@ export async function watchQueues(options: QueueWatchOptions): Promise<void> {
         const { rows } = await options.database.query<{ depth: string; oldest: number }>(
           `SELECT count(*) FILTER (WHERE vt <= clock_timestamp()) AS depth,
               coalesce(extract(epoch FROM clock_timestamp()
-                - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::float8 AS oldest
+                - min(vt) FILTER (WHERE vt <= clock_timestamp())), 0)::float8 AS oldest
             FROM pgmq.q_${queue}`,
         );
         depth.set({ queue }, Number(rows[0]?.depth ?? 0));

@@ -34,8 +34,9 @@ type fakeSFTPGo struct {
 	// moveStatus, when set, is the answer to every move: 500 for a failure, 404 for a file
 	// the rule moved first.
 	moveStatus int
-	failMove   map[string]bool // paths whose move fails (500)
-	failGet    map[string]bool // paths whose download fails (500)
+	failMove   map[string]bool   // paths whose move fails (500)
+	failGet    map[string]bool   // paths whose download fails (500)
+	whileRead  func(path string) // called, under the lock, once a file was downloaded
 }
 
 type fakeFile struct {
@@ -96,6 +97,15 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		if r.Header.Get("Range") == "" {
+			if f.whileRead != nil {
+				defer func() { f.whileRead(p) }()
+			}
+		} else if file.body == "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable) // as SFTPGo v2.8.0 does
+			return
+		}
+		w.Header().Set("Last-Modified", file.modified.UTC().Format(http.TimeFormat))
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
@@ -159,7 +169,7 @@ type recordedBefore struct {
 	at                      time.Time
 }
 
-func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
+func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time, not func(string) bool) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, since)
@@ -170,7 +180,7 @@ func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time)
 		return "", errors.New("api unavailable")
 	}
 	for _, m := range r.before {
-		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) {
+		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) && !not(m.id) {
 			return m.id, nil
 		}
 	}
@@ -266,7 +276,10 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 	if rejected := fake.in("retail", RejectedDir); len(rejected) != 1 || !strings.HasSuffix(rejected[0], "-refused.edi") {
 		t.Fatalf("in /in/.rejected: %v", rejected)
 	}
-	for _, want := range []string{`"level":"ERROR","msg":"an upload was left in the in folder`, `"file":"/in/po-0100.edi"`,
+	if strings.Contains(logs.String(), `"file"`) {
+		t.Errorf("the name of a partner's file is logged above the debug level (ADR 14):\n%s", logs)
+	}
+	for _, want := range []string{`"level":"ERROR","msg":"an upload was left in the in folder`, `"user":"retail"`,
 		`set aside in /in/.rejected`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("no %s in the logs:\n%s", want, logs)
@@ -540,5 +553,22 @@ func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
 	}
 	if stuck != 3 || strings.Count(logs.String(), "left alone until a restart") != 1 {
 		t.Fatalf("the file given up was sent %d times, want 3:\n%s", stuck, logs)
+	}
+}
+
+// What a sweep could not see is told (#650): the gateway that gives no folder at all, and the files
+// that stay in an in folder for more than a day, whatever keeps them there.
+func TestSweepSaysWhatItReadAndWhatStays(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	day := now.Add(-25 * time.Hour)
+	fake.files["retail"]["/in/order.part"] = fakeFile{body: "a temporary name", modified: day}
+	fake.files["retail"]["/in/a\x01b.edi"] = fakeFile{body: "a name that is refused", modified: day}
+	fake.files["retail"]["/in/.hidden"] = fakeFile{body: "SFTPGo's own", modified: day}
+	if _, err := s.Sweep(t.Context()); err != nil || s.Folders() != (Folders{Listed: 2, Left: 2}) {
+		t.Fatalf("%+v, %v; want two users read and two files left", s.Folders(), err)
+	}
+	s.API.Key = []byte("another.key")
+	if _, err := s.Sweep(t.Context()); err == nil || s.Folders() != (Folders{}) {
+		t.Fatalf("a key that is refused: %+v, %v", s.Folders(), err)
 	}
 }

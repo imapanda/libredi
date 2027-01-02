@@ -173,6 +173,17 @@
       "required": ["value"],
       "additionalProperties": false
     },
+    "unsignedQuantity": {
+      "title": "UnsignedQuantity",
+      "description": "A quantity that cannot be negative: what was counted or asked for.",
+      "type": "object",
+      "properties": {
+        "value": { "$ref": "#/$defs/unsignedDecimal" },
+        "unit": { "$ref": "#/$defs/unit" }
+      },
+      "required": ["value"],
+      "additionalProperties": false
+    },
     "unitPrice": {
       "title": "UnitPrice",
       "description": "Net price of `basisQuantity` units (one unit when absent), in the currency of the document.",

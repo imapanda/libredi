@@ -1,0 +1,212 @@
+import { z } from "zod";
+import {
+  changesOf,
+  environment,
+  given,
+  isConflict,
+  itemId,
+  json,
+  mentions,
+  pageInput,
+  pageOf,
+  result,
+  sameValue,
+  shown,
+  type Toolbox,
+  testEnvironment,
+  untrusted,
+} from "../tool.ts";
+
+const name = z.string().min(1).max(200);
+
+const identifiers = z
+  .array(
+    z.strictObject({
+      scheme: z.enum(["gln", "siret", "duns", "edifact", "x12", "other"]),
+      qualifier: z
+        .string()
+        .max(4)
+        .describe("The EDIFACT qualifier, such as `14` for a GLN or `ZZ`; empty when none."),
+      value: z.string().min(1).max(35),
+    }),
+  )
+  .max(50)
+  .describe(
+    'How its messages name it, such as [{"scheme": "gln", "qualifier": "14", "value": "9520000000011"}]. Give the one its interchanges have as sender (UNB), with its qualifier: without it, its files are refused.',
+  );
+
+/** The partners of an environment. */
+export function registerPartnerTools(tools: Toolbox): void {
+  tools.read({
+    name: "list_partners",
+    title: "List partners",
+    description:
+      "Lists the trading partners of one environment, a page at a time, with their ids, their identifiers (GLN, SIRET, EDIFACT identifiers with their qualifiers) and whether they are active. Use it to find the id other tools ask for. Each environment has its own partners: the same partner in test and production is two partners with the same name.",
+    input: {
+      environment,
+      text: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Only partners with this text in their name or an identifier."),
+      ...pageInput,
+    },
+    run: async (input, api) => {
+      const { items } = await api.listPartners({ params: { environment: input.environment } });
+      const found = items.filter((partner) =>
+        mentions(input.text, partner.name, ...partner.identifiers.map((i) => i.value)),
+      );
+      const page = pageOf(found, input, `partners in ${input.environment}`);
+      return result(`${page.said}\n${untrusted(json(page.items))}`);
+    },
+  });
+
+  tools.action({
+    name: "create_partner",
+    title: "Create a partner in test",
+    description:
+      "Creates a trading partner in a test environment, with the identifiers its messages name it by. Look with list_partners first: a name and an identifier belong to one partner of an environment. The same partner asked again is given back. It reaches production with the first promotion of one of its flows, which a person does.",
+    input: {
+      environment: testEnvironment,
+      name: name.describe("Its name; production finds the partner by the same name."),
+      identifiers: identifiers.default([]),
+    },
+    role: "admin",
+    idempotent: true,
+    plan: async (input, api) => {
+      const { items } = await api.listPartners({ params: { environment: input.environment } });
+      const same = items.find((partner) => partner.name === input.name);
+      const wanted = new Set(input.identifiers.map((i) => i.value));
+      const taken = items.filter(
+        (p) => p !== same && p.identifiers.some((i) => wanted.has(i.value)),
+      );
+      const asked = same?.active === true && sameValue(same.identifiers, input.identifiers);
+      return {
+        would: asked
+          ? `change nothing: partner ${same.id} of ${input.environment} is already as asked`
+          : `create a partner with ${input.identifiers.length} identifiers in ${input.environment}`,
+        details: { name: input.name, identifiers: input.identifiers },
+        problems: asked
+          ? []
+          : [
+              ...(same === undefined ? [] : [`partner ${same.id} already has this name`]),
+              ...taken.map((partner) => `partner ${partner.id} may have one of these identifiers`),
+            ],
+      };
+    },
+    run: async (input, api) => {
+      const params = { environment: input.environment };
+      try {
+        const partner = await api.createPartner({
+          params,
+          body: { name: input.name, identifiers: input.identifiers as [] },
+        });
+        return result(`Created partner ${partner.id} in ${partner.environment}.`);
+      } catch (error) {
+        if (!isConflict(error)) throw error;
+        const { items } = await api.listPartners({ params });
+        const same = items.find((partner) => partner.name === input.name);
+        if (same?.active !== true || !sameValue(same.identifiers, input.identifiers)) throw error;
+        return result(
+          `Partner ${same.id} of ${same.environment} is already as asked: nothing was changed.`,
+        );
+      }
+    },
+  });
+
+  tools.action({
+    name: "update_partner",
+    title: "Change a partner in test",
+    description:
+      "Changes a partner of a test environment: its name, its identifiers, whether it is active. Use it when its files are refused for their sender (SENDER_NOT_PARTNER), then replay the message with replay_messages. What is not given stays as it is; `identifiers`, when given, replaces all of them, so give the current ones too. A partner is made inactive, never deleted.",
+    input: {
+      environment: testEnvironment,
+      id: itemId("The id of the partner, from list_partners."),
+      name: name.optional(),
+      active: z.boolean().optional(),
+      identifiers: identifiers.optional(),
+    },
+    role: "admin",
+    idempotent: true,
+    plan: async ({ environment, id, ...patch }, api) => {
+      const { items } = await api.listPartners({ params: { environment } });
+      const partner = items.find((known) => known.id === id);
+      if (partner === undefined) {
+        return {
+          would: `change partner ${id}`,
+          problems: [`there is no partner ${id} in ${environment}`],
+        };
+      }
+      const changes = changesOf(partner, patch);
+      return {
+        would: `change ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} of partner ${id} in ${environment}`,
+        details: changes,
+      };
+    },
+    run: async ({ environment, id, ...patch }, api) => {
+      const body = given(patch);
+      const names = Object.keys(body);
+      if (names.length === 0) {
+        return result("Nothing to change: give name, active or identifiers.", true);
+      }
+      const partner = await api.updatePartner({
+        params: { environment, id },
+        body: body as Parameters<typeof api.updatePartner>[0]["body"],
+      });
+      return result(
+        `Partner ${id} of ${environment} is changed (${names.join(", ")}).\n${untrusted(shown(partner))}`,
+      );
+    },
+  });
+
+  tools.read({
+    name: "get_partner_numbering",
+    title: "Read how the interchanges to a partner are numbered",
+    description:
+      "Gives the prefix, the width and the next number of the interchanges sent to one partner (UNB 0020), its CONTRLs included, and the reference the next one will have. `state` says whether anyone set them: `unset` starts at 1, which a partner refuses, or drops as a duplicate, when another EDI provider sent it interchanges before. `nextReference` is null when the next number no longer fits: nothing leaves for this partner until it has more digits.",
+    input: { environment, id: itemId("The id of the partner, from list_partners.") },
+    run: async ({ environment, id }, api) =>
+      result(untrusted(json(await api.getPartnerNumbering({ params: { environment, id } })))),
+  });
+
+  tools.action({
+    name: "set_partner_numbering",
+    title: "Set how the interchanges to a partner are numbered, in test",
+    description:
+      "Sets the prefix, the width (digits, padded with zeros; 0 for none) and the next number of the interchanges to a partner of a test environment, such as prefix IC, width 6 and next 4712 for IC004712. Look with get_partner_numbering first. Once an interchange was numbered, the next number only goes forward; without `next`, it stays. In production, a person does it in the console, before the first interchange.",
+    input: {
+      environment: testEnvironment,
+      id: itemId("The id of the partner, from list_partners."),
+      prefix: z.string().regex(/^[A-Z0-9]{0,8}$/),
+      width: z.int().min(0).max(14),
+      next: z.int().min(1).max(99_999_999_999_999).optional(),
+    },
+    role: "admin",
+    idempotent: true,
+    plan: async ({ environment, id, ...wanted }, api) => {
+      const now = await api.getPartnerNumbering({ params: { environment, id } });
+      const changes = changesOf(now, wanted);
+      const back = now.state === "used" && wanted.next !== undefined && wanted.next < now.next;
+      return {
+        would: `set ${Object.keys(changes).length === 0 ? "nothing" : Object.keys(changes).join(", ")} of the numbers of partner ${id} in ${environment}`,
+        details: changes,
+        problems: [
+          ...(back ? [`the next number is ${now.next}, and only goes forward`] : []),
+          ...(now.state === "unset" && wanted.next === undefined
+            ? ["nobody set these numbers yet: give next"]
+            : []),
+        ],
+      };
+    },
+    run: async ({ environment, id, prefix, width, next }, api) => {
+      const numbering = await api.setPartnerNumbering({
+        params: { environment, id },
+        body: { prefix, width, ...(next === undefined ? {} : { next }) },
+      });
+      return result(
+        `The next interchange to partner ${id} of ${environment} has the reference ${numbering.nextReference}.`,
+      );
+    },
+  });
+}

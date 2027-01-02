@@ -127,7 +127,7 @@ and write the file in that set.
 A message, or a run of segments outside messages, needs more memory than the budget allows. The
 check stops there; the file may be valid, only too large to check as it is.
 
-Message: The message that starts here needs more than the memory budget of 67108864 bytes; raise
+Message: The message that starts here needs more than the memory budget of 16777216 bytes; raise
 memoryBudget, or check that the file has the UNH and UNT segments it should.
 
 What to do: Raise memoryBudget if the message really is that large. If it is not, a UNT is
@@ -143,6 +143,43 @@ Message: An element is repeated more than 65,535 times.
 
 What to do: Look for a repetition separator used as ordinary text (write it with the release
 character in front), or for a missing segment terminator.
+
+#### `SEGMENT_TOO_LONG`
+
+**A segment is too long.** Severity: error.
+
+A segment has more than 65,536 bytes, many times the longest segment of any message. The check
+stops there.
+
+Message: The segment that starts here has 70000 bytes, and a segment may have 65536; look for a
+segment terminator that is missing, or that another character stands for.
+
+What to do: Check that the segment ends with the terminator that the UNA string declares, or with
+an apostrophe without one: when a terminator is missing, what follows is read as the same segment.
+
+#### `TOO_MANY_RECORDS`
+
+**The file holds too many messages to be answered.** Severity: error.
+
+The file holds more interchanges and messages than are kept of one file to answer it with a
+CONTRL, 100,000 together, or more messages than are read of one file, 1,000,000. The check stops
+there.
+
+Message: The file holds more than 100000 interchanges and messages, the most that one file is
+answered for.
+
+What to do: Ask the sender to send the messages in several files.
+
+#### `TOO_MANY_ISSUES`
+
+**The file has too many issues to go on.** Severity: error.
+
+More than 1,000,000 issues were found. The check stops there.
+
+Message: The file has more than 1000000 issues before this point.
+
+What to do: Correct the first issues and check the file again: so many usually have one cause,
+such as a file that is not EDIFACT or that was written with another separator.
 
 ### Envelopes
 
@@ -500,6 +537,28 @@ What to do: In *Partners*, find the partners with an identifier of that value: g
 qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
 the message.
 
+### `TEST_IN_PRODUCTION`
+
+**The partner marked the interchange as a test, and sent it to production.** Severity: error.
+
+The test indicator (UNB 0035 = 1) says that an interchange is a test. Its orders are not real, so
+production does not process the file: nothing goes to the ERP, and its CONTRL rejects it. A file is
+processed whole or not at all, so a test among real interchanges stops them too. The test
+environment takes every file, marked or not.
+
+Message: Interchange 1 of the file is marked as a test (UNB 0035), and this is production: the file
+is not processed. Ask the partner to send its tests to the test environment. If it leaves the
+indicator on by mistake, ask it to send the file again without it; or set acceptTests in the
+settings of the flow and replay the message, unless a new copy came. Never both: the order would be
+processed twice.
+
+What to do: Ask the partner whether it is a test. If it is, nothing else is needed, but to send the
+next ones to the test environment. If the partner leaves the indicator on, which happens after a
+go-live, ask for it to be taken off, and for the file again: its CONTRL already asked for that.
+Meanwhile, `acceptTests: true` in the settings of the flow takes its files as real ones: set it in
+test, and promote the flow. Replay the message only if no new copy of it came, and tell the partner
+not to send one: a replay and a copy are two orders for the ERP.
+
 ### `MESSAGE_NOT_READ`
 
 **A message has what the directory gives no place to.** Severity: error.
@@ -575,8 +634,8 @@ interchanges of several companies has to come as one file for each, through the 
 **The file holds more messages than the worker processes in one file.** Severity: error.
 
 The worker processes at most 10,000 interchanges, groups and messages together in a file: each
-message is a document that the jobs of the file map, render and record within their time limit,
-and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
+message is a document that the worker maps, keeps and records, the record of all of them in one
+step, and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
 and refuses a file with more before it checks or summarises it; the senders of the interchanges
 it read until then are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement
 (CONTRL) for the file. The size of a file of fewer does not matter, up to what the intake takes.
@@ -587,6 +646,24 @@ send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.
+
+### `TOO_MANY_INTERCHANGES`
+
+**More interchanges of the file ask for an acknowledgement than the worker answers for one file.**
+Severity: error.
+
+Each interchange that asks for an acknowledgement (UNB 0031 is 1) gets a CONTRL of its own: a number
+of the partner's counter, a file in the archive and a delivery. The worker writes at most 500 for one
+file, and only when its flow sends them. It refuses a file that asks for more once the senders of its
+interchanges are checked (`SENDER_NOT_PARTNER`), before it writes any, so the partner gets no
+acknowledgement. An interchange that does not ask does not count.
+
+Message: 620 interchanges of the file ask for an acknowledgement, and the worker writes at most 500
+for one file: it is not processed, and gets none. Ask the partner to send its interchanges in several
+files.
+
+What to do: Ask the partner to send its interchanges in several files, then tell the partner that
+this one was not processed.
 
 ### `INTERCHANGE_RECEIVED_ALREADY`
 
@@ -600,7 +677,9 @@ interchanges among new ones, or holds the same one twice, fails with this code a
 them. The CONTRL of either rejects the interchanges received already with 26 (duplicate detected),
 and the new ones with the file, so that the partner knows. A file that failed its checks is not
 an original: the partner may send the same interchange again, corrected. One that failed later,
-at its mapping, is: once the flow is fixed, replay it. `LibrediInterchangesReceivedAgain` alerts
+at its mapping, is: once the flow is fixed, replay it. Do not replay the file of this code: all its
+interchanges would be processed, those received already a second time, so the api refuses it unless
+the request asks for a second delivery (`deliverAgain`). `LibrediInterchangesReceivedAgain` alerts
 on them ([operations](operations.md#interchanges-received-again)).
 
 Message: Some interchanges of the file were received already (interchange 1 was received already,
@@ -611,3 +690,64 @@ the partner to send its new interchanges again, in a file of their own.
 What to do: Ask the partner to send the new interchanges of the file again, in a file of their
 own. If the original was replayed or must be processed again, replay the original rather than the
 copy.
+
+## Errors of a mapping
+
+A mapping that fails gives no output: nothing partial is kept. Its error says which field it was
+computing, what the expression read there, what that gave, and what to change. `libredi test`, the
+preview of the console and the message itself show the same text:
+
+```text
+EXPRESSION_FAILED in lines[1].quantity: $number() cannot read a number: QTY[0].e1.c2 gives
+"12,50". Turn the decimal comma into a point: $number($replace(QTY[0].e1.c2, ",", ".")). (item 2
+of SG25)
+  line 57: $number(QTY[0].e1.c2)
+                  ^
+```
+
+| Part | Field of the error | Example |
+| --- | --- | --- |
+| What failed | `code`, and `reason` when it is an expression | `EXPRESSION_FAILED`, `NOT_A_NUMBER` |
+| For which field of the output | `field` | `lines[1].quantity`, whose item is the second that `forEach` selects |
+| In which expression, and where | `expression`, `position`: the characters up to the end of the call or the operator that failed | `$number(QTY[0].e1.c2)`, `8` |
+| What was read | `reads`: the part of the expression, as it is written | `QTY[0].e1.c2` |
+| What it gave | `found`: 32 characters of it at most ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) | `"12,50"` |
+| Which limit was reached | `limit` | `maxSequence` |
+
+The codes and the reasons are stable; the messages may be improved without notice.
+
+### The codes
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `INVALID_EXPRESSION` | An expression is not valid JSONata. It is refused before any document is read | Correct it at the position given |
+| `UNAVAILABLE_FUNCTION` | An expression reads `$now`, `$millis`, `$random`, `$shuffle` or `$eval` | Take the value from the message, such as `interchange.date`, or from a lookup table |
+| `EXPRESSION_FAILED` | An expression is valid, and fails on this document | See the reason below |
+| `TOO_DEEP` | A function calls itself too many times, or a value nests too deeply (`limit` says which) | Look for a recursion that does not end |
+| `TOO_LONG` | A list, a text, a value, the output or the mapping itself is larger than its limit | Look for a range or a loop that grows with the message: the limits are far above what a message needs |
+| `TIMEOUT` | The document took longer than the time limit | Look for a list read again for each item of another one, or for a regular expression with a repetition inside another, such as `(a+)+` |
+| `OUT_OF_MEMORY` | The document needed more memory than the limit | The same |
+| `INVALID_MAPPING` | The mapping is not shaped as [its contract](../contracts/mapping/README.md) says | Check the file against its schema: the field is named |
+| `INVALID_INPUT` | The input is not JSON data | A fault of the program that calls the runner |
+| `WORKER_FAILED`, `BUSY` | The worker stopped, or too many documents wait | Not a fault of the mapping: try again, then see the logs of the translator |
+
+### The reasons of an expression
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `SYNTAX` | The expression cannot be parsed | The message names what is missing, and what stands before it |
+| `UNKNOWN_FUNCTION` | What is called does not exist, or is a value | Write its name as the [reference](mapping-reference.md#jsonata-cheat-sheet) does, with its `$` |
+| `WRONG_ARGUMENT` | A function is given another kind of value than it takes: most often a list, because the segment repeats | Pick one item (`QTY[0]`), or call the function on each (`QTY.$f($)`) |
+| `NOT_A_NUMBER` | `$number()` or an operator is given something else than a number: a text, an empty element, a decimal comma | Convert the text, or guard the field for the messages without a value |
+| `NOT_COMPARABLE` | `<`, `>` or `^(...)` is given a number and a text | Convert one of them |
+| `NOT_A_DATE` | The date does not exist, such as a 13th month, or is not written as the picture says | Check the picture, then the date the partner sent |
+| `WRONG_PICTURE` | The picture of a date or of a number is not valid | Correct it: `[Y0001]-[M01]-[D01]`, `#,##0.00` |
+| `NOT_ONE_RESULT` | `$single()` finds no result, or several | Narrow its condition, or take the first with `[0]` |
+| `WRONG_KEY` | The name of a property of an object is not a text, or is there twice | Put names in quotes: `{"name": value}` |
+| `NOT_DATA` | The field gives a function, or a number that JSON cannot hold | Call the function: `$string(x)`, not `$string` |
+| `RAISED` | The mapping itself refused the document, with `$error()` or `$assert()` | The message is the one its author wrote, 300 characters at most: what it quotes of the document is their choice |
+| `OTHER` | Another error of JSONata, in its own words | |
+
+A field that is **missing** is not an error: the property is left out of the output, and the
+canonical document or the partner's message is then checked against its schema. To fail there and
+then, with the words of your choice, write `value ?? $error("why")`.

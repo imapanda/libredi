@@ -7,6 +7,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { messageTypeName, NAMED_MESSAGE_TYPES } from "../features/message-types/names.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -75,6 +76,7 @@ export function FlowsPage() {
                 <td>
                   {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
                   {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
+                  <MessageTypeName type={flow.messageType} />
                 </td>
                 <td>
                   <ol className="plain">
@@ -90,10 +92,7 @@ export function FlowsPage() {
                     ))}
                   </ol>
                 </td>
-                <td>
-                  {t(`flows.validation.${flow.validation}`)},{" "}
-                  {t(`flows.acknowledgement.${flow.acknowledgement}`)}
-                </td>
+                <td>{t(`flows.acknowledgement.${flow.acknowledgement}`)}</td>
                 {editable && (
                   <td>
                     <Link
@@ -114,8 +113,15 @@ export function FlowsPage() {
   );
 }
 
+/** What the message of a flow is, in words, after its code: "ORDERS D.96A (order)". */
+function MessageTypeName({ type }: { type: string }) {
+  const { language } = useI18n();
+  const name = messageTypeName(type, language);
+  return name === undefined ? null : <span className="hint"> ({name})</span>;
+}
+
 function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone: () => void }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
@@ -135,7 +141,6 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
     messageType: "ORDERS",
     messageVersion: "D96A",
     associationCode: "",
-    validation: "strict" as NonNullable<NewFlow["validation"]>,
     acknowledgement: "none" as NonNullable<NewFlow["acknowledgement"]>,
     sourceEndpointId: "",
     destinationEndpointId: "",
@@ -160,7 +165,6 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
           messageType: flow.messageType.trim(),
           messageVersion: flow.messageVersion.trim(),
           associationCode: flow.associationCode.trim(),
-          validation: flow.validation,
           acknowledgement: flow.acknowledgement,
           sourceEndpointId: flow.sourceEndpointId === "" ? null : flow.sourceEndpointId,
           destinationEndpointId:
@@ -217,8 +221,16 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
         {...set("messageType")}
         required
         pattern="[A-Z0-9]{1,6}"
+        list={`${id}-types`}
         aria-describedby={`${id}-type-hint`}
       />
+      <datalist id={`${id}-types`}>
+        {NAMED_MESSAGE_TYPES.filter((type) => type !== "CONTRL").map((type) => (
+          <option key={type} value={type}>
+            {messageTypeName(type, language)}
+          </option>
+        ))}
+      </datalist>
       <p id={`${id}-type-hint`} className="hint">
         {t("flows.field.messageTypeHint")}
       </p>
@@ -226,11 +238,6 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
       <input {...set("messageVersion")} required maxLength={17} />
       <label htmlFor={`${id}-associationCode`}>{t("flows.field.associationCode")}</label>
       <input {...set("associationCode")} maxLength={35} />
-      <label htmlFor={`${id}-validation`}>{t("flows.field.validation")}</label>
-      <select {...set("validation")}>
-        <option value="strict">{t("flows.validation.strict")}</option>
-        <option value="lenient">{t("flows.validation.lenient")}</option>
-      </select>
       <label htmlFor={`${id}-acknowledgement`}>{t("flows.field.acknowledgement")}</label>
       <select {...set("acknowledgement")}>
         <option value="none">{t("flows.acknowledgement.none")}</option>

@@ -123,6 +123,17 @@ else
   problem "check-stack.sh found what needs a person (above)"
 fi
 
+# In shadow mode every message is `delivered` into a folder of this machine, and reaches nobody
+# (compose.shadow.yaml, docs/pilot.md). The configuration holds the secrets of .env: only this
+# variable is taken from it, and nothing when it cannot be read.
+shadow=$(compose config --format json 2>/dev/null |
+  jq -r '"=" + (.services.connectors.environment.LIBREDI_SHADOW_DIR // "")' 2>/dev/null) || shadow=""
+case "$shadow" in
+  =) ok "shadow mode is off: the connectors deliver to the endpoints" ;;
+  =*) problem "shadow mode is on: nothing reaches the partners or the ERP. Take compose.shadow.yaml out of COMPOSE_FILE (docs/pilot.md#shadow-mode)" ;;
+  *) problem "cannot tell whether shadow mode is on (docker compose config)" ;;
+esac
+
 # 2. The address: the domain of .env answers over HTTPS with a certificate curl trusts, sends
 # HSTS, and sends HTTP to HTTPS; nothing else is published on every address.
 section "2. DNS, HTTPS and published ports"
@@ -357,6 +368,33 @@ else
   else
     problem "cannot read the flows (api.flows)"
   fi
+  # The numbers of the interchanges (UNB 0020): a partner that received some from another provider
+  # refuses a number again. Only a person knows whether it did; 1 set on the console says that it did not.
+  if numbers=$(query <<'SQL'
+SELECT CASE WHEN c.partner_id IS NULL THEN 'unset' ELSE 'full' END, c.next_value, p.name
+FROM api.partners p
+JOIN api.environments e ON e.id = p.environment_id AND e.key = 'production'
+LEFT JOIN api.reference_counters c
+  ON c.partner_id = p.id AND c.environment_id = p.environment_id AND c.kind = 'interchange'
+WHERE p.active AND EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id AND f.enabled)
+  AND (c.partner_id IS NULL OR (c.width > 0 AND length(c.next_value::text) > c.width)
+    OR length(c.prefix) + length(c.next_value::text) > 14)
+ORDER BY p.name
+SQL
+  ); then
+    printf '%s\n' "$numbers" | while IFS='|' read -r kind next partner; do
+      case "$kind" in
+        unset) printf '  note     %s\n' "production, $partner: nobody set the numbers of its interchanges, the first will be 1 (docs/console.md#numbers-of-the-interchanges)" ;;
+        full) printf '  PROBLEM  %s\n' "production, $partner: the next interchange, number $next, does not fit the digits of its reference: nothing can be sent (docs/console.md#numbers-of-the-interchanges)" ;;
+      esac
+    done
+    found=$(printf '%s\n' "$numbers" | grep -c '^full|' || true)
+    problems=$((problems + found))
+    [ -n "$numbers" ] || ok "the interchanges to each partner with a flow in production have numbers set or in use"
+    confirm "the numbers of the interchanges to each partner go on from the last one that another EDI provider sent it (docs/console.md#numbers-of-the-interchanges)"
+  else
+    problem "cannot read the numbers of the interchanges (api.reference_counters)"
+  fi
   # Tokens that stop working soon, admin tokens that last long, and the one install.sh made.
   if tokens=$(query <<'SQL'
 SELECT CASE WHEN expires_at < now() + interval '30 days' THEN 'soon'
@@ -434,8 +472,10 @@ SELECT username,
       THEN p ELSE '{}'::jsonb END) AS e (path, perms),
     jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.perms) = 'array' THEN e.perms ELSE '[]'::jsonb END) AS perm
     WHERE perm IN ('*', 'delete', 'delete_files', 'delete_dirs', 'create_symlinks', 'chmod', 'chown', 'chtimes')
-    ORDER BY perm), ',')
-FROM (SELECT username, password, max_sessions, home_dir, nullif(public_keys::text, '')::jsonb AS k,
+    ORDER BY perm), ','),
+  (coalesce(quota_size, 0) > 0)::int,
+  (coalesce(f ->> 'max_upload_file_size', '0') <> '0')::int
+FROM (SELECT username, password, max_sessions, home_dir, quota_size, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
 ORDER BY username
@@ -446,7 +486,7 @@ SQL
     account=$(printf '%s' "${gateway:-null}" | jq -r '.sweep.account // empty' 2>/dev/null | clean)
     # The sweeper's account is no partner's, named in the configuration yet or not.
     partners=$(printf '%s\n' "$users" | awk -F'|' -v a="${account:-libredi-sweeper}" '$1 != "" && $1 != a')
-    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky; do
+    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky quota size; do
       [ -n "$user" ] || continue
       [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)"
       [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
@@ -454,6 +494,8 @@ SQL
       [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
       [ "$overwrite" -eq 0 ] || printf '  PROBLEM  %s\n' "$user may overwrite in in/: its next file of the same name replaces one that waits there, which is then lost (scripts/sftp-gateway.sh user $user)"
       [ -z "$account" ] || [ "$folders" -eq 0 ] || printf '  note     %s\n' "$user may make folders in in/, where nothing looks for files (scripts/sftp-gateway.sh user $user)"
+      [ "$quota" -ne 0 ] || printf '  note     %s\n' "$user has no quota: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
+      [ "$size" -ne 0 ] || printf '  note     %s\n' "$user may send files of any size, which stay on the gateway once refused (scripts/sftp-gateway.sh user $user)"
       [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
     done
     bad=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) + ($9 != 0) } END { print n + 0 }')
@@ -478,6 +520,18 @@ SQL
       ok "the gateway's rules are those of this version"
     elif [ "$count" -gt 0 ]; then
       problem "the gateway's rules are not those of this version: a file whose hook call fails stays in in/, where the next one of its name meets it (scripts/sftp-gateway.sh rules)"
+    fi
+    cleaning=$(query sftpgo <<'SQL'
+SELECT count(*) FROM events_rules WHERE status = 1 AND deleted_at = 0 AND name = 'libredi-clean-processed'
+SQL
+    ) || cleaning=""
+    limited=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" && $13 != 0 { n++ } END { print n + 0 }')
+    if [ -z "$cleaning" ]; then
+      problem "cannot read the gateway's rules (database sftpgo)"
+    elif [ "$cleaning" = 0 ] && [ "$limited" -gt 0 ]; then
+      problem "$limited users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)"
+    elif [ "$cleaning" = 0 ] && [ "$count" -gt 0 ]; then
+      note "the files of in/.processed stay on the gateway for ever: decide how long (scripts/sftp-gateway.sh rules --keep-processed <days>)"
     fi
     # The sweeper, which sends again the files whose hook call failed (#421): its key, its account and
     # the folder of each user it looks at; without an account, each user allowing it.
@@ -532,6 +586,12 @@ SQL
             note "$user may connect from the addresses it has only, and so may the sweeper, which acts as it: the connectors' must be one of them"
         fi
       done <"$work/swept"
+      # The other way round: a user that can log in, and that nobody told the sweeper of.
+      printf '%s\n' "$partners" | awk -F'|' '$2 != 0 || $3 > 0 { print $1 }' >"$work/partners"
+      while IFS= read -r user; do
+        [ -z "$user" ] || grep -qxF -e "$user" "$work/swept" ||
+          problem "the sweeper does not look at $user: a file of it whose hook call fails waits for ever (sftpGateway.endpoints, or sweep.users, of connectors.json)"
+      done <"$work/partners"
       [ "$swept" -eq 0 ] || ok "the settings let the sweeper send again the files whose hook call failed, for $swept users"
       # What its last sweep met, which says more than the settings.
       # shellcheck disable=SC2016 # a program of node
@@ -574,7 +634,20 @@ for file in first-admin-token .auth .sftpgo-auth; do
 done
 [ -z "$(setting LIBREDI_ADMIN_TOKEN)" ] ||
   note "LIBREDI_ADMIN_TOKEN, the bootstrap token, is still in .env: it stops working once an admin token exists; empty it (docs/security-operations.md#key-custody)"
-confirm "the signatures of the release's images checked before the first start (docs/ci-cd.md#verifying-an-image)"
+unchecked=""
+for image in API CONNECTORS MCP POSTGRES PROXY TRANSLATOR WEB WORKER; do
+  case "$(setting "LIBREDI_DIGEST_$image")" in @sha256:*) ;; *) unchecked="$unchecked $image" ;; esac
+done
+case ":$(setting COMPOSE_FILE):" in
+  *:compose.images.yaml:*)
+    if [ -z "$unchecked" ]; then
+      ok "the images run by the digests whose signatures install.sh checked"
+    else
+      problem "images that run by their tag, whose signatures install.sh did not check:$(echo "$unchecked" | tr '[:upper:]' '[:lower:]') (run install.sh again, without --skip-signatures: docs/install.md#signatures)"
+    fi
+    ;;
+  *) note "the images are built here, not the signed ones of a release (docs/install.md#signatures)" ;;
+esac
 
 if [ -n "$by_hand" ]; then
   section "To confirm by hand"

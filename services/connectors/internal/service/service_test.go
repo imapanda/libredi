@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -463,6 +467,56 @@ func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testin
 	}
 }
 
+// The worker is told whose failure it was: an archive that does not answer is not a partner that
+// cannot be reached.
+func TestAnArchiveThatDoesNotAnswerHasItsCode(t *testing.T) {
+	for err, want := range map[error]string{
+		archive.ErrUnavailable: "ARCHIVE_UNAVAILABLE",
+		archive.ErrCorrupted:   "FILE_UNAVAILABLE",
+		archive.ErrNotFound:    "FILE_UNAVAILABLE",
+	} {
+		if got := classify(fmt.Errorf("push /in/orders.edi: %w", err)).Code; got != want {
+			t.Errorf("classify(%v) = %s, want %s", err, got, want)
+		}
+	}
+}
+
+// Every kind of delivery reads the archive the same way: what reading again would not change is
+// permanent, an archive that does not answer is not.
+func TestDeliveriesTellAFileTheyCannotHaveFromAnArchiveThatFails(t *testing.T) {
+	folder := &archive.Filesystem{Root: t.TempDir()}
+	ref, _, err := folder.Put(t.Context(), strings.NewReader("UNB+UNOA:3+SENDER+RECIPIENT'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deliveries{folder}
+	if _, err := d.Get(t.Context(), archive.Ref(strings.Repeat("0", 64))); !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a missing file: %v", err)
+	}
+	stored := filepath.Join(folder.Root, "objects", string(ref[:2]), string(ref[2:4]), string(ref))
+	if err := os.Remove(stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, []byte("UNB+UNOA:3+SEN"), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.Get(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(r)
+	_ = r.Close()
+	if !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a damaged file: %v", err)
+	}
+	if err := os.Rename(folder.Root, folder.Root+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Get(t.Context(), ref); err == nil || retry.IsPermanent(err) || classify(err).Code != "ARCHIVE_UNAVAILABLE" {
+		t.Fatalf("an archive that is not there: %v", err)
+	}
+}
+
 func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
 	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {
@@ -666,6 +720,88 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	}
 }
 
+// What the SFTP gateway's hook and sweeper do shows in the metrics an operator is alerted by: the calls
+// by how they ended, the files that wait and since when, and the users nobody can look at.
+func TestTheGatewaysMetrics(t *testing.T) {
+	uploaded := time.Now().Add(-2 * time.Hour)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/files") {
+			_, _ = io.WriteString(w, "UNB'")
+			return
+		}
+		switch r.URL.Query().Get("path") {
+		case "/retail/in":
+			_, _ = io.WriteString(w, `[{"name":".waiting","mode":2147484141}]`)
+		case "/retail/in/.waiting":
+			_, _ = fmt.Fprintf(w, `[{"name":"%d-a.edi","size":4,"mode":420},{"name":"%d-b.edi","size":4,"mode":420}]`,
+				uploaded.UnixNano(), time.Now().UnixNano())
+		default: // globex has no folder there
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gateway.Close()
+	cfg := &Config{
+		ArchiveDir:       t.TempDir(),
+		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		CertificateCheck: &CertCheckConfig{Off: true},
+		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "HOOK_PASSWORD"},
+			Endpoints: map[string]string{"retail": "retail-sftp", "globex": "globex-sftp"},
+			Sweep:     &SweepConfig{URL: gateway.URL, APIKey: secret.Ref{Env: "API_KEY"}, Account: "libredi-sweeper", Interval: Duration(time.Hour)}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	registry := obs.NewRegistry()
+	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-password", "API_KEY": "id.key"}
+	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.DiscardHandler), Options{Metrics: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	for _, line := range []string{`libredi_sftp_gateway_uploads_total{outcome="denied"} 0`, `libredi_sftp_gateway_uploads_total{outcome="crowded"} 0`} {
+		if !strings.Contains(registry.Render(), line) {
+			t.Errorf("before the first call, no %s", line)
+		}
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, HookPath, nil)
+	r.SetBasicAuth("sftpgo", "another password")
+	svc.Handler(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("the hook answers %d", w.Code)
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	go func() { svc.Run(ctx, time.Second); close(over) }()
+	value := func(name string) string {
+		m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` (.*)$`).FindStringSubmatch(registry.Render())
+		if m == nil {
+			return "none"
+		}
+		return m[1]
+	}
+	for deadline := time.Now().Add(20 * time.Second); value("libredi_sftp_gateway_unswept_users") != "1"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no sweep:\n%s", registry.Render())
+		}
+	}
+	stop()
+	<-over
+	if got := value(`libredi_sftp_gateway_uploads_total{outcome="denied"}`); got != "1" {
+		t.Errorf("%s calls denied, want 1", got)
+	}
+	if got := value("libredi_sftp_gateway_waiting_files"); got != "2" {
+		t.Errorf("%s files wait, want the 2 the intake did not take", got)
+	}
+	if got, err := strconv.ParseFloat(value("libredi_sftp_gateway_oldest_waiting_seconds"), 64); err != nil || got < 7199 || got > 7300 {
+		t.Errorf("the oldest waits for %v s (%v), want two hours", got, err)
+	}
+	if got := value(`libredi_sftp_gateway_swept_total{outcome="failed"}`); got != "1" {
+		t.Errorf("%s files failed, want the first, at which the sweep of the user stopped", got)
+	}
+}
+
 // A mailbox configured before its senders were checked by default (no authServId) stays off,
 // with an error in the log and in a gauge, and the other endpoints start (#489).
 func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
@@ -709,12 +845,16 @@ func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
 func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 	var logs strings.Builder
 	registry := obs.NewRegistry()
-	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry)}
-	s.mailRefused("partner-mail", email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
+	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry, 1)}
+	mailbox := s.endpoint("test", "partner-mail")
+	mailbox.mailbox()
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
 		From: "orders@partner.example", MessageID: "1@partner.example"})
-	s.mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
-	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",reason="not_checked"} 1`,
-		`libredi_connector_mails_refused_total{endpoint="partner-mail",reason="sender_not_allowed"} 1`} {
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
+	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="not_checked"} 1`,
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="sender_not_allowed"} 1`,
+		// Every reason starts at zero: Prometheus sees the first refusal.
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="result_temperror"} 0`} {
 		if !strings.Contains(registry.Render(), want) {
 			t.Errorf("no %s in %s", want, registry.Render())
 		}
@@ -723,5 +863,91 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 		strings.Contains(got, ".example") {
 		t.Errorf("log: %s", got)
 	}
-	(&Service{log: s.log}).mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+	silent := &Service{log: s.log}
+	silent.mailRefused(silent.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+}
+
+// A mail whose end is sent when the service stops, and that the mail server has not answered yet, is
+// not given back to be sent a second time by the next replica: its message fails, and says that a
+// person has to ask the recipient (#723).
+func TestAMailWithoutAnAnswerWhenTheServiceStopsIsNotSentAgain(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	ended := make(chan struct{}, 9)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.WriteString(conn, "220 silent.test\r\n")
+				in, inMail := bufio.NewReader(conn), false
+				for {
+					line, err := in.ReadString('\n')
+					switch {
+					case err != nil:
+						return
+					case inMail && line == ".\r\n":
+						ended <- struct{}{} // and not a word
+					case inMail:
+					case strings.HasPrefix(line, "DATA"):
+						inMail = true
+						_, _ = io.WriteString(conn, "354 go on\r\n")
+					default:
+						_, _ = io.WriteString(conn, "250 ok\r\n")
+					}
+				}
+			}()
+		}
+	}()
+	cfg := &Config{ReplicaID: "r1", ArchiveDir: t.TempDir(), Deliver: &DeliverConfig{}, CertificateCheck: &CertCheckConfig{Off: true},
+		Intake: &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		Endpoints: []Endpoint{{Name: "partner-mail", Kind: KindSMTP, SMTP: &SMTPEndpoint{To: []string{"orders@partner.example"},
+			SMTPConfig: email.SMTPConfig{From: "edi@libredi.example", Server: email.Server{Host: "127.0.0.1",
+				Port: ln.Addr().(*net.TCPAddr).Port, TLS: email.TLSNone}}}}}}
+	queue := &jobs.Memory{}
+	svc, err := New(t.Context(), cfg, func(string) string { return "intake-token" }, slog.New(slog.DiscardHandler), Options{Queue: queue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNH+1+ORDERS'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Send(t.Context(), DefaultQueue, envelope(t, "11111111-1111-4111-8111-111111111111",
+		map[string]any{"endpoint": "partner-mail", "fileName": "orders.edi", "archiveSha256": string(ref)}), 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx, 50*time.Millisecond); close(done) }()
+	<-ended
+	cancel()
+	<-done
+	results, err := queue.Claim(t.Context(), ResultQueue, 10, time.Minute)
+	if err != nil || len(results) != 1 || !strings.Contains(string(results[0].Message), `"code":"UNCONFIRMED"`) {
+		t.Fatalf("results %+v, %v; want one, UNCONFIRMED", results, err)
+	}
+	if s, _ := queue.Stats(t.Context(), DefaultQueue); s.Depth != 0 || s.InFlight != 0 || len(ended) != 0 {
+		t.Fatalf("queue %+v, %d more mails; want the delivery ended after one", s, len(ended))
+	}
+}
+
+func TestMailFailuresHaveTheirCode(t *testing.T) {
+	for err, code := range map[error]string{email.ErrUnconfirmed: "UNCONFIRMED", email.ErrMailTooLarge: "TOO_LARGE",
+		email.ErrLogin: "AUTHENTICATION_FAILED"} {
+		if r := classify(retry.Permanent(fmt.Errorf("%w: 535 secret of the relay", err))); r.Code != code || strings.Contains(r.Message, "secret") {
+			t.Errorf("%v: %+v, want %s", err, r, code)
+		}
+	}
+	bad := Endpoint{Name: "mail", Kind: KindSMTP, SMTP: &SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.example",
+		Server: email.Server{Host: "smtp.example"}}, To: []string{"orders@partner.example", `"a> SIZE=1"@partner.example`}}}
+	if err := bad.validate(); err == nil || !strings.Contains(err.Error(), "smtp to") {
+		t.Errorf("validate = %v, want the address named", err)
+	}
 }

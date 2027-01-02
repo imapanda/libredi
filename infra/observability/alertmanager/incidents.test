@@ -1,0 +1,105 @@
+# Incidents, and what an operator is told of each (scripts/check-observability.sh runs Alertmanager on
+# them with the inhibitions of alertmanager.example.yml). For each incident, the alerts that fire while
+# it lasts, one by line with their labels (the severity is that of alerts.yml): `tells` are those that
+# must be told, `holds` those that wait for their cause.
+
+incident The database is down for an hour
+  tells LibrediPostgresDown
+  holds LibrediServiceDown service=worker
+  holds LibrediServerErrors service=api
+  holds LibrediMessageFiguresStale
+  holds LibrediAlertSweepStopped environment=production
+  holds LibrediQueueStuck queue=messages
+  holds LibrediMessagesStuck environment=production state=parsed
+  holds LibrediProbeFailing
+  holds LibrediEndpointNotPolled endpoint=partner-a environment=production
+
+incident The volume of the database is full, and PostgreSQL stops
+  tells LibrediStorageAlmostFull volume=database
+  holds LibrediStorageFilling volume=database
+  holds LibrediStorageFillsWithinThreeDays volume=database
+  holds LibrediPostgresDown
+  holds LibrediServerErrors service=api
+
+incident Every worker is gone
+  tells LibrediServiceDown service=worker
+  holds LibrediQueueStuck queue=messages
+  holds LibrediQueueStuck queue=worker_events
+  holds LibrediMessagesStuck environment=production state=received
+  holds LibrediAlertSweepStopped environment=production
+  holds LibrediProbeFailing
+
+incident The database is down, and so is a service that does not use it
+  tells LibrediPostgresDown
+  holds LibrediServiceDown service=connectors
+  tells LibrediServiceDown service=translator
+
+incident The worker is gone, and the deliveries have a problem of their own
+  tells LibrediServiceDown service=worker
+  tells LibrediQueueStuck queue=connectors_deliver
+
+incident The translator is gone
+  tells LibrediServiceDown service=translator
+  holds LibrediJobsFailing queue=messages
+  holds LibrediMessagesStuck environment=production state=parsed
+  holds LibrediProbeFailing
+
+incident A partner's host key changed
+  tells LibrediEndpointUntrusted endpoint=partner-a environment=production
+  holds LibrediEndpointDisabled endpoint=partner-a environment=production
+  holds LibrediEndpointNotPolled endpoint=partner-a environment=production
+
+incident A partner's host key changed, and another partner is out of reach
+  tells LibrediEndpointUntrusted endpoint=partner-a environment=production
+  holds LibrediEndpointDisabled endpoint=partner-a environment=production
+  tells LibrediEndpointNotPolled endpoint=partner-b environment=production
+
+incident The same partner has a problem in each environment
+  tells LibrediEndpointUntrusted endpoint=partner-a environment=production
+  holds LibrediEndpointDisabled endpoint=partner-a environment=production
+  tells LibrediEndpointNotPolled endpoint=partner-a environment=test
+
+incident A partner's server is down for hours, both ways
+  tells LibrediEndpointNotPolled endpoint=partner-a environment=production
+  holds LibrediDeliveriesFailing endpoint=partner-a environment=production
+  holds LibrediJobsFailing queue=connectors_deliver
+  holds LibrediMessagesStuck environment=production state=mapped
+
+incident The connectors' token expired
+  tells LibrediIntakeRefused endpoint=partner-a environment=production
+  holds LibrediEndpointNotPolled endpoint=partner-a environment=production
+  holds LibrediSftpGatewayFilesLeft
+  tells LibrediApiTokenExpiring
+
+incident Our SFTP gateway is down
+  tells LibrediSftpGatewayFailing
+  holds LibrediSftpGatewayUsersNotSwept
+
+incident A partner is out of reach in production, and messages are stuck for other reasons
+  tells LibrediDeliveriesFailing endpoint=partner-a environment=production
+  holds LibrediMessagesStuck environment=production state=mapped
+  tells LibrediMessagesStuck environment=production state=parsed
+  tells LibrediMessagesStuck environment=test state=mapped
+
+incident The connectors' token is refused in one environment only
+  tells LibrediIntakeRefused endpoint=partner-a environment=test
+  holds LibrediEndpointNotPolled endpoint=partner-a environment=test
+  tells LibrediEndpointNotPolled endpoint=partner-a environment=production
+
+incident The retention is late, and the probe fails for another reason
+  tells LibrediQueueStuck queue=worker_retention
+  tells LibrediProbeFailing
+
+incident Two volumes fill up
+  tells LibrediStorageAlmostFull volume=archive
+  holds LibrediStorageFilling volume=archive
+  tells LibrediStorageFilling volume=backups
+
+incident A delivery is given up on
+  holds LibrediJobsDeadLettered queue=connectors_deliver type=transport.deliver
+  tells LibrediDeadLetters queue=connectors_deliver_dlq
+  tells LibrediMessagesFailed environment=production
+
+incident Two causes at once are two messages
+  tells LibrediServiceDown service=mcp
+  tells LibrediBackupMissing
