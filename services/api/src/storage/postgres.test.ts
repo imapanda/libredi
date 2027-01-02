@@ -552,7 +552,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           version: 1,
           createdAt: expect.any(Date),
           mappings: [],
-          files: [{ fileName: "orders.csv", sha256: hex("csv"), size: 5, deliveredAt: at(4) }],
+          files: [
+            {
+              fileName: "orders.csv",
+              sha256: hex("csv"),
+              size: 5,
+              deliveredAt: at(4),
+              receipt: null,
+            },
+          ],
         },
       ]);
       expect(history?.replays).toEqual([

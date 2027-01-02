@@ -667,6 +667,23 @@ of an earlier version does not know the difference, and gives such a token all t
 make the first once every replica of the api is upgraded, and revoke them before an earlier api is
 started on this database, which [rolling back](#rolling-back) never does.
 
+### AS2 endpoints (migration 0053)
+
+An endpoint of kind `as2` could be created before there was a gateway, and did nothing. Now:
+
+- **The migration stops when two of them in use have the same two identifiers** (`as2From`,
+  `as2To`), either way round, in one environment or in two: a message says nothing else of whom it
+  is for. `scripts/check-upgrade.sh` names them before you start: disable all but one of each, or
+  give them other identifiers. A migration that stopped has changed nothing, and is run again with
+  the upgrade. It also stops when it cannot have the lock of `api.endpoints` or `api.output_files`
+  within 5 seconds.
+- **The api checks their settings** when they are written. One from before with settings the gateway
+  cannot use stays as it is and stays out of the gateway's configuration, and the alert
+  `LibrediAs2EndpointNotReady` says so once [AS2 is on](as2-gateway.md).
+- **Switch AS2 on after the upgrade, not during it**: a worker of the earlier version refuses the
+  result of a delivery that holds a receipt. Without AS2, nothing changes and the order of the
+  services does not matter.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous

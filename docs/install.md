@@ -741,9 +741,10 @@ Then delete the folder, after keeping what you need of `data/` (the archive) and
 
 ## Not in this release
 
-- **AS2** (M8), **French e-invoicing** through a *plateforme agréée* (M9), and **several machines**
-  with Kubernetes and Helm, a managed PostgreSQL or an S3 archive (M10): see the
-  [roadmap](roadmap.md). Libredi is not a *plateforme agréée* and does not act as one.
+- **AS2** is planned for v1.1. It is there, off by default, and no partner in production has used
+  it yet ([AS2](as2-gateway.md)).
+- **French e-invoicing** through a *plateforme agréée* (M9), and **several machines** with
+  Kubernetes and Helm, a managed PostgreSQL or an S3 archive (M10): see the [roadmap](roadmap.md). Libredi is not a *plateforme agréée* and does not act as one.
 - **Receiving webhooks**: partners send files over SFTP, FTP or email.
 - **The SFTP gateway's users from the console**: through SFTPGo's REST API, as above.
 - **A hosted offer**: not available.

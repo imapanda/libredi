@@ -306,8 +306,9 @@ Everyone sees them; an administrator creates them.
 - **Settings** (#587): the form offers those the connection test reads for the kind (the server,
   the port, the user, the password or the key, the host key, the folder), and *Largest file
   accepted* (`maxFileBytes`). Each is saved in the type the connectors take: a port is a number.
-  *Other settings* takes any other one: a text, a number, a yes or no, a secret by its name, or a
-  list or object in JSON. The form says which settings the connection test still needs.
+  *Other settings* takes any other one, [those of AS2](as2-gateway.md#adding-a-partner) among them:
+  a text, a number, a yes or no, a secret by its name, or a list or object in JSON. The form says
+  which settings the connection test still needs.
 - **They are not the configuration of the connectors**: files are transferred with
   `connectors.json`, which names the endpoint by its name ([connectors](connectors.md)). Change
   both.

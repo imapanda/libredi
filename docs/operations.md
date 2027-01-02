@@ -247,8 +247,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
   its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
-  connectors' archive. For a remote server, set `maxFileBytes` of its entry in the connectors'
-  configuration too: a larger file is then not even downloaded.
+  connectors' archive. Not over AS2, whose [limit](as2-gateway.md#limits) is one for all. For a remote
+  server, set `maxFileBytes` of its entry in the connectors' configuration too: a larger file is then
+  not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in
   `in/.waiting/` on the SFTP gateway, and send it again later. Once you raise a daily limit, restart
@@ -1313,7 +1314,8 @@ of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days be
   the next check. `LibrediEndpointUntrusted` fires while
   `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
   again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
-- Uploading our own certificates and rotating them (AS2) is not built yet.
+- The certificates of AS2, ours and the partners', have a page of their own, with how to change one
+  without a stop: [AS2](as2-gateway.md#changing-a-certificate).
 
 ## API tokens
 

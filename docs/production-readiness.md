@@ -22,12 +22,11 @@ How much one machine carries, and what limits it, is measured in [performance](p
 
 ## What it does not cover
 
-- **AS2** waits for milestone 8: OpenAS2 is the chosen gateway ([ADR 13](adr/0013-as2-gateway.md)).
-  Until then, partners exchange files over SFTP, FTP or email.
-- **French e-invoicing** waits for milestone 9. A library (`@libredi/einvoice`) writes EN 16931
-  invoices (UBL and CII), but no service or command uses it yet, and Libredi is **not a *plateforme
-  agréée*** and never acts as one: invoices reach the tax administration through the customer's own
-  platform.
+- **AS2** is planned for v1.1. It is there, off by default ([AS2](as2-gateway.md)), and no partner
+  in production has used it yet. Until then, partners exchange files over SFTP, FTP or email.
+- **French e-invoicing** waits for milestone 9. Libredi can write EN 16931 invoices (UBL and
+  CII), but it is **not a *plateforme agréée*** and never acts as one: invoices reach the tax
+  administration through the customer's own platform.
 - **Several machines**, Kubernetes and Helm, a managed PostgreSQL or an S3 archive, and a hosted
   offer wait for milestone 10. v1.0 runs on one machine; replicas of a service on it are
   supported.

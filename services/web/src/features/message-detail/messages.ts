@@ -84,6 +84,11 @@ export const detailEn = {
   "detail.outputs.hide": "Hide {name}",
   "detail.outputs.loading": "Loading the file…",
   "detail.outputs.error": "The file could not be loaded.",
+  "detail.receipt": "The partner's signed receipt",
+  "detail.receipt.at": "Received on",
+  "detail.receipt.disposition": "Its answer",
+  "detail.receipt.mic": "Digest of what it received",
+  "detail.receipt.messageId": "AS2 Message-ID",
   "detail.text.truncated":
     "Only the first {count} characters are shown: download the file to see it all.",
   "detail.tree.label": "{name}, as a tree",
