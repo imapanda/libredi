@@ -21,6 +21,9 @@ COPY packages/queue/package.json packages/queue/
 COPY packages/registry/package.json packages/registry/
 COPY packages/service-kit/package.json packages/service-kit/
 COPY services/worker/package.json services/worker/
+# A test of the worker runs the translator, a development dependency: with its manifest in place, the
+# install finds the workspace package. Its code is not copied, and nothing of it is in the image.
+COPY services/translator/package.json services/translator/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/worker...
 
