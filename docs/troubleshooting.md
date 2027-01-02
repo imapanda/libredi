@@ -61,9 +61,9 @@ not parse or calls an unavailable function; 4: anything else.
 | --- | --- | --- |
 | `not a valid mapping: ...` | The file does not follow `mapping.schema.json`; the message names the place | Start the file with `# yaml-language-server: $schema=...` so that your editor shows the problem as you type |
 | `INVALID_MAPPING` | A field has both an expression and fields, or neither, or a lookup table holds something else than text | The message names the field |
-| `INVALID_EXPRESSION` | An expression is not valid JSONata | The position in the message points at the character; a quote or a bracket is often missing |
+| `INVALID_EXPRESSION` | An expression is not valid JSONata | The caret points at the character; a quote or a bracket is often missing |
 | `UNAVAILABLE_FUNCTION` | `$eval`, `$now`, `$millis`, `$random` or `$shuffle` | A mapping must depend on its input alone: pass a date in through the input |
-| `EXPRESSION_FAILED` | An expression failed: `$error`, `$number` of something that is not a number, a function given a wrong value | Read the message and the field; `$number("")` fails, so test `$exists` first or use `??` |
+| `EXPRESSION_FAILED` | An expression failed: `$error`, `$number` of something that is not a number, a function given a wrong value | The message says what was read, what it gave and what to write instead; [each reason](validation-errors.md#errors-of-a-mapping) is explained |
 | `TIMEOUT`, `TOO_DEEP`, `TOO_LONG`, `OUT_OF_MEMORY` | A limit of the sandbox | A recursion without end, a range such as `[1..n]` with a huge `n`, a string built in a loop; rewrite the expression |
 | `lines[1]: missing, expected ...` | The output has nothing where the fixture expects a value | The expression gave nothing: a wrong path, a qualifier that does not match, a hyphen without backticks (`` `order-number` ``) |
 | `... not expected, got ...` | The output has a value the fixture does not expect | Update the fixture if the value is right, or filter the expression |

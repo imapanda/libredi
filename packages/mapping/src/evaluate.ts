@@ -1,6 +1,6 @@
 import { Allowance } from "./allowance.ts";
-import { MappingError, overLimit, toMappingError } from "./errors.ts";
-import { compileExpression, type Expression, functionsFor, RUN, type Run } from "./expression.ts";
+import { MappingError, overLimit, withDetails } from "./errors.ts";
+import { compileExpression, type Expression, functionsFor, type Run } from "./expression.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 import { isFunction, Scale } from "./weigh.ts";
 
@@ -21,7 +21,7 @@ export interface Mapping {
 interface CompiledNode {
   readonly name: string;
   readonly expression?: Expression;
-  readonly forEach?: Expression;
+  readonly forEach?: { readonly source: string; readonly expression: Expression };
   readonly fields?: readonly CompiledNode[];
 }
 
@@ -61,7 +61,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /**
  * The shape the runner relies on, so that a mapping that skipped its schema fails with a message
  * instead of a TypeError, and its size, before anything is parsed: the api compiles a mapping it is
- * given in its own process. The schema of contracts/mapping says more: validate against it first.
+ * given, in a process of its own. The schema of contracts/mapping says more: validate against it first.
  */
 export function checkShape(mapping: unknown, limits: Limits): { readonly expressions: number } {
   const fail = (field: string | null, message: string) =>
@@ -130,9 +130,27 @@ function compileFields(
     const compiled = compileFields(node.fields ?? {}, field, compile);
     return node.forEach === undefined
       ? { name, fields: compiled }
-      : { name, forEach: compile(node.forEach, field), fields: compiled };
+      : {
+          name,
+          forEach: { source: node.forEach, expression: compile(node.forEach, field) },
+          fields: compiled,
+        };
   });
 }
+
+/** Where the evaluation is in the input: what `$` and `$index` are, and how it got there. */
+interface Place {
+  readonly context: unknown;
+  readonly index: number;
+  /** In words, such as `item 2 of SG25`, or empty outside any `forEach`. */
+  readonly from: string;
+}
+
+/** An expression in a message: a `forEach` is most often a path, a long one is cut. */
+const shortened = (source: string): string => {
+  const line = source.replace(/\s+/g, " ").trim();
+  return line.length > 40 ? `${line.slice(0, 40)}...` : line;
+};
 
 /** What is left of the output budget of one document, in characters of JSON. */
 interface Budget {
@@ -146,8 +164,10 @@ interface Budget {
  * JSON cannot hold: `NaN` would come out as `null`, where a field that gives nothing is left out.
  */
 function measure(value: unknown, field: string, budget: Budget, limits: Limits): void {
-  const fail = (message: string) =>
-    new MappingError({ code: "EXPRESSION_FAILED", message, field, position: null });
+  const fail = (message: string) => {
+    const reason = "NOT_DATA";
+    return new MappingError({ code: "EXPRESSION_FAILED", message, field, position: null, reason });
+  };
   const count = (item: unknown, depth: number): void => {
     if (typeof item === "string") budget.left -= item.length + 2;
     else if (typeof item === "number" && !Number.isFinite(item)) {
@@ -195,9 +215,13 @@ export function compileMapping(
 ): CompiledMapping {
   const { expressions } = checkShape(mapping, limits);
   const functions = functionsFor(limits);
-  const root = compileFields(mapping.fields, "", (source, field) =>
-    compileExpression(source, field, limits, functions),
-  );
+  const root = compileFields(mapping.fields, "", (source, field) => {
+    try {
+      return compileExpression(source, limits, functions);
+    } catch (error) {
+      throw error instanceof MappingError ? withDetails(error, { field }) : error;
+    }
+  });
   const lookups = frozenCopy(mapping.lookups ?? {});
 
   return {
@@ -212,41 +236,33 @@ export function compileMapping(
         time: new Allowance(limits.timeoutMs, spent),
         scale: new Scale(limits),
         over: false,
+        last: undefined,
       };
       const budget: Budget = { left: limits.maxOutputSize };
 
       const evaluate = async (
         expression: Expression,
         field: string,
-        context: unknown,
-        index: number,
+        { context, index, from }: Place,
       ): Promise<unknown> => {
         try {
-          if (run.time.isOver()) throw overLimit("timeoutMs", limits);
-          const bindings = { root: input, lookups, index, [RUN]: run };
-          return (await expression.evaluate(context, bindings)) ?? undefined;
-        } catch (thrown) {
-          // JSONata evaluates the members of an object side by side: when one fails, the others
-          // would go on by themselves, in the time of the next document.
-          run.over = true;
-          throw toMappingError(thrown, field, limits);
+          return await expression.evaluate(context, { root: input, lookups, index }, run);
+        } catch (error) {
+          if (!(error instanceof MappingError)) throw error;
+          const message = from === "" ? error.message : `${error.message} (${from})`;
+          throw withDetails(error, { field, message });
         }
       };
 
       const build = async (
         nodes: readonly CompiledNode[],
         path: string,
-        context: unknown,
-        index: number,
+        place: Place,
       ): Promise<Record<string, unknown> | undefined> => {
         const entries: [string, unknown][] = [];
         for (const node of nodes) {
-          const value = await evaluateNode(
-            node,
-            path === "" ? node.name : `${path}.${node.name}`,
-            context,
-            index,
-          );
+          const field = path === "" ? node.name : `${path}.${node.name}`;
+          const value = await evaluateNode(node, field, place);
           if (value !== undefined) entries.push([node.name, value]);
         }
         // fromEntries defines the properties: a field named __proto__ is a field like another.
@@ -256,28 +272,31 @@ export function compileMapping(
       const evaluateNode = async (
         node: CompiledNode,
         field: string,
-        context: unknown,
-        index: number,
+        place: Place,
       ): Promise<unknown> => {
         if (node.expression !== undefined) {
-          const value = await evaluate(node.expression, field, context, index);
+          const value = await evaluate(node.expression, field, place);
           measure(value, field, budget, limits);
           return value;
         }
         const fields = node.fields ?? [];
-        if (node.forEach === undefined) return build(fields, field, context, index);
-        const selected = await evaluate(node.forEach, field, context, index);
+        if (node.forEach === undefined) return build(fields, field, place);
+        const selected = await evaluate(node.forEach.expression, field, place);
         const items = selected == null ? [] : Array.isArray(selected) ? selected : [selected];
         // One item after the other, so that the error reported is always that of the first item.
         const objects: Record<string, unknown>[] = [];
-        for (const [position, item] of items.entries()) {
-          const built = await build(fields, `${field}[${position}]`, item, position);
+        for (const [index, context] of items.entries()) {
+          const outer = place.from === "" ? "" : `, ${place.from}`;
+          const from = `item ${index + 1} of ${shortened(node.forEach.source)}${outer}`;
+          const built = await build(fields, `${field}[${index}]`, { context, index, from });
           if (built !== undefined) objects.push(built);
         }
         return objects.length > 0 ? objects : undefined;
       };
 
-      const text = JSON.stringify((await build(root, "", input, 0)) ?? {});
+      const text = JSON.stringify(
+        (await build(root, "", { context: input, index: 0, from: "" })) ?? {},
+      );
       // `measure` counts characters as they are: written as JSON, a quote takes two and a control
       // character six.
       if (text.length > limits.maxOutputSize) throw overLimit("maxOutputSize", limits);
