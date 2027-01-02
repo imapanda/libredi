@@ -14,7 +14,8 @@
 # - a burst: Monday at 08:00, a weekend of orders in one hour. The queue is 8 minutes late at its
 #   worst, 2 deadlocks are broken, 78 % of the connections are used and 3 GB are written;
 # - the backup of 02:30 each night, whose dump is not a transaction to worry about and whose volume
-#   fills and empties; a weekly check of a backup; a certificate that renews at 30 days.
+#   fills and empties; a weekly check of a backup; a certificate that renews at 30 days;
+# - the check of the archive of 03:30 each night, which finds files that nothing refers to.
 #
 # packages/contracts/src/alert-tests.test.ts checks that every metric an alert reads has a series here:
 # an alert whose metric is missing would be silent, and prove nothing.
@@ -249,6 +250,18 @@ tests:
         values: '1x719 0x9 1x3589'
       - series: 'libredi_stack_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100"}'
         values: '-600+60x4319'
+
+      # The archive, checked whole every night.
+      - series: 'libredi_archive_check_timestamp_seconds{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true"}'
+        values: '-73800x209 12600x1439 99000x1439 185400x1229'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="missing"}'
+        values: '0x4319'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="damaged"}'
+        values: '0x4319'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="unreadable"}'
+        values: '0x4319'
+      - series: 'libredi_archive_check_files{job="libredi-host", instance="node-exporter:9100", part="1/1", read="true", finished="true", state="orphan"}'
+        values: '12x209 14x4109'
 
       # PostgreSQL, checked every minute.
       - series: 'libredi_postgres_up{job="libredi-host", instance="node-exporter:9100"}'

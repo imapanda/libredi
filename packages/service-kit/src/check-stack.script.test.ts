@@ -291,6 +291,14 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.status).toBe(1);
   });
 
+  it("takes the check of the archive, which runs in a container of migrate, for no fault", () => {
+    const run = check([], {
+      STUB_PS: `migrate|running||0\n${HEALTHY.STUB_PS}`,
+    });
+    expect(run.out).toContain("ok       migrate: the migrations ran");
+    expect(run.status).toBe(0);
+  });
+
   it("checks only the services it is given, and never reads a time in exponent form", () => {
     const run = check(["--quiet", "--services", "postgres migrate api"], {
       STUB_PS: "postgres|running|healthy|0\nmigrate|exited||0\napi|running|healthy|0",

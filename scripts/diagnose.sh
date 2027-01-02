@@ -231,15 +231,17 @@ if [ -d .rotation ]; then
 fi
 
 # One line for each container:
-# service|id|state|image name|image id|settings|networks|restarts|killed for memory
+# service|id|state|image name|image id|settings|networks|restarts|killed for memory|one-off
+# Not those of `docker compose run`, such as the check of the archive, which reads for hours with the
+# settings of `migrate` and more: they end by themselves.
 listed=1
 containers=$(compose ps --all --quiet 2>/dev/null) || listed=""
 : >"$work/containers"
 if [ -n "$containers" ]; then
   # shellcheck disable=SC2016,SC2086 # a template of Go, a list of ids
-  bounded inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Id}}|{{.State.Status}}|{{.Config.Image}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.config-hash"}}|{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}|{{.RestartCount}}|{{.State.OOMKilled}}' \
+  bounded inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Id}}|{{.State.Status}}|{{.Config.Image}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.config-hash"}}|{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}|{{.RestartCount}}|{{.State.OOMKilled}}|{{index .Config.Labels "com.docker.compose.oneoff"}}' \
     $containers >"$work/inspected" 2>/dev/null || listed=""
-  sort "$work/inspected" >"$work/containers"
+  grep -v '|True$' "$work/inspected" | sort >"$work/containers"
 fi
 # The first container of a service that runs.
 container() { awk -F '|' -v s="$1" '$1 == s && $3 == "running" { print $2; exit }' "$work/containers"; }

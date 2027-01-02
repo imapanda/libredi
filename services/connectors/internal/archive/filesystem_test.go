@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 )
@@ -82,6 +84,97 @@ func TestFilesystemErrors(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(a.Root, "tmp")); len(left) != 0 {
 		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+// An object is a regular file. Whatever else has its place gives nothing out, keeps nobody waiting,
+// and is replaced by the right bytes.
+func TestNothingButARegularFileIsAnObject(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	content := strings.Repeat("UNH+1+ORDERS'", 10_000)
+	ref, _, err := a.Put(t.Context(), strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, elsewhere := a.pathOf(ref), filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(elsewhere, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for what, place := range map[string]func() error{
+		"a link to a file":      func() error { return os.Symlink(elsewhere, object) },
+		"a link without an end": func() error { return os.Symlink("/dev/zero", object) },
+		"a link to nothing":     func() error { return os.Symlink(elsewhere+".gone", object) },
+		"a pipe":                func() error { return syscall.Mkfifo(object, 0o600) },
+	} {
+		if err := errors.Join(os.Remove(object), place()); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := a.Get(t.Context(), ref); !errors.Is(err, ErrCorrupted) {
+			b, _ := io.ReadAll(io.LimitReader(r, 100))
+			t.Fatalf("%s: Get gives %d bytes, %v; want ErrCorrupted", what, len(b), err)
+		}
+		if _, err := a.Stat(t.Context(), ref); !errors.Is(err, ErrCorrupted) {
+			t.Fatalf("%s: Stat: %v, want ErrCorrupted", what, err)
+		}
+		if again, _, err := a.Put(t.Context(), strings.NewReader(content)); err != nil || again != ref {
+			t.Fatalf("%s: Put: %v", what, err)
+		}
+		if info, err := os.Lstat(object); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s: still there after a Put: %v, %v", what, info, err)
+		}
+	}
+}
+
+// The folder of objects may be a link to a volume. Once the volume goes, its objects are not missing.
+func TestObjectsOfAVolumeThatWentAreNotMissing(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	volume := filepath.Join(t.TempDir(), "volume")
+	if err := errors.Join(os.Mkdir(volume, 0o750), os.Symlink(volume, filepath.Join(a.Root, "objects"))); err != nil {
+		t.Fatal(err)
+	}
+	ref, _, err := a.Put(t.Context(), strings.NewReader("abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.Stat(t.Context(), ref); err != nil || n != 3 {
+		t.Fatalf("an object of the volume: %d, %v", n, err)
+	}
+	if err := os.Rename(volume, volume+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Get(t.Context(), ref); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Get once the volume went: %v, want ErrUnavailable", err)
+	}
+	if _, err := a.Stat(t.Context(), ref); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Stat once the volume went: %v, want ErrUnavailable", err)
+	}
+}
+
+// A file goes through in small pieces, whatever its size: what a Put and a Get allocate does not grow
+// with it.
+func TestALargeFileIsNeverHeldInMemory(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	allocated := func(size int64) uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		ref, n, err := a.Put(t.Context(), io.LimitReader(&countingReader{}, size))
+		if err != nil || n != size {
+			t.Fatalf("stored %d bytes, %v", n, err)
+		}
+		r, err := a.Get(t.Context(), ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := io.Copy(io.Discard, r); err != nil || n != size {
+			t.Fatalf("read %d bytes, %v", n, err)
+		}
+		_ = r.Close()
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	allocated(1) // what the first file costs once
+	if large := allocated(64 << 20); large > 2<<20 {
+		t.Fatalf("a file of 64 MiB allocates %d bytes", large)
 	}
 }
 

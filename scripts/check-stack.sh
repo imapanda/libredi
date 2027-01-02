@@ -140,7 +140,8 @@ for service in $checked; do
   health=$(printf '%s\n' "$line" | cut -d'|' -f3)
   code=$(printf '%s\n' "$line" | cut -d'|' -f4)
   if [ "$service" = migrate ]; then
-    if [ "$state" = exited ] && [ "$code" = 0 ]; then ok "migrate: the migrations ran"; else
+    # Any of its containers: the check of the archive runs in another one of it, for hours.
+    if printf '%s\n' "$states" | grep -qx 'migrate|exited||0'; then ok "migrate: the migrations ran"; else
       problem "migrate: ${state:-never ran}${code:+ (exit $code)}: docker compose logs migrate"
     fi
     continue

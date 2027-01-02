@@ -272,6 +272,10 @@ After a restore, once the stack has started, run `scripts/diagnose.sh`
 ([diagnose an installation](operations.md#diagnose-an-installation)): among others, it checks that the
 SFTP gateway presents the host keys that partners pin, and that every endpoint has its secrets back.
 
+Once the stack runs again, `scripts/check-archive.sh` says whether every file the database refers to
+is in the archive, whatever the backup held ([the check of the
+archive](operations.md#the-check-of-the-archive)).
+
 To restore on a new machine, follow [disaster recovery](disaster-recovery.md#on-the-new-machine),
 timed by its drill: put the kept `.env`, the `secrets/` (and `alertmanager/`) of the configuration
 folder and the installation's own files in an empty folder; `scripts/install.sh` installs there and

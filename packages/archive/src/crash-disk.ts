@@ -177,19 +177,27 @@ export class CrashDisk {
     if (!this.#folder(path).names.delete(this.#name(path))) throw errno("ENOENT", path);
   }
 
-  async stat(path: string): Promise<{ size: number; mtimeMs: number }> {
+  /** There are no links here: `stat` and `lstat` are the same. */
+  stat(path: string) {
+    return this.lstat(path);
+  }
+
+  async lstat(path: string) {
     this.#step(`stat ${path}`, path);
     const node = this.#find(path);
     if (!node) throw errno("ENOENT", path);
-    return node instanceof FileNode
-      ? { size: node.bytes.length, mtimeMs: node.mtimeMs }
-      : { size: 0, mtimeMs: 0 };
+    const { size, mtimeMs } =
+      node instanceof FileNode
+        ? { size: node.bytes.length, mtimeMs: node.mtimeMs }
+        : { size: 0, mtimeMs: 0 };
+    return { size, mtimeMs, mtime: new Date(mtimeMs), isFile: () => node instanceof FileNode };
   }
 
   async readdir(path: string): Promise<string[]> {
     this.#step(`readdir ${path}`, path);
     const node = this.#find(path);
-    if (!(node instanceof FolderNode)) throw errno("ENOENT", path);
+    if (!node) throw errno("ENOENT", path);
+    if (node instanceof FileNode) throw errno("ENOTDIR", path);
     return [...node.names.keys()];
   }
 
@@ -200,7 +208,7 @@ export class CrashDisk {
     };
     let position = 0;
     return {
-      stat: async () => this.stat(path),
+      stat: async () => this.lstat(path),
       write: async (bytes: Uint8Array, offset = 0) => {
         const target = file();
         const wanted = Math.min(bytes.length - offset, this.largestWrite);

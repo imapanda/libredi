@@ -9,7 +9,7 @@ the stack:
 | --- | --- |
 | `prometheus` | Scrapes the services and node_exporter every 30 s, evaluates the rules of [`alerts.yml`](../infra/observability/prometheus/alerts.yml), keeps 15 days of figures (2 GB at most) |
 | `alertmanager` | Sends what fires to you, by email and/or webhook, once per problem, again while it lasts (every 2 hours for a critical alert, every day for a warning), and when it is over; and the heartbeat, every minute, to a URL outside the machine |
-| `node-exporter` | Only its textfile collector: the figures that `check-storage.sh`, `check-postgres.sh`, `backup.sh` and `verify-backup.sh` write with `--metrics`, and `check-stack.sh` with `--write-metrics` |
+| `node-exporter` | Only its textfile collector: the figures that `check-storage.sh`, `check-postgres.sh`, `check-archive.sh`, `backup.sh` and `verify-backup.sh` write with `--metrics`, and `check-stack.sh` with `--write-metrics` |
 
 Nothing is published on the host, no account is needed anywhere, and the stack runs as before
 without the file. The metrics and rules are described in [health dashboards](health-dashboards.md),
@@ -44,12 +44,13 @@ and what to do for each alert in [operations](operations.md#dashboards-and-alert
    docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
    ```
 
-5. Point the cron jobs of [backup](backup.md#schedule) and of
+5. Point the cron jobs of [backup](backup.md#schedule), of the
+   [check of the archive](operations.md#the-check-of-the-archive) and of
    [`check-postgres.sh`](operations.md#postgresql) at `--metrics ./data/metrics` (or set
    `LIBREDI_METRICS_PATH` to the folder they already use). Until they run, the alerts on backups,
-   storage and PostgreSQL say that nothing measures them: that is on purpose. Add a line for the
-   services that Prometheus does not ask itself, the SFTP gateway, the proxy and the console, so that
-   you are told when one of them stops:
+   storage, the archive and PostgreSQL say that nothing measures them: that is on purpose. Add a line
+   for the services that Prometheus does not ask itself, the SFTP gateway, the proxy and the console,
+   so that you are told when one of them stops:
 
    ```cron
    */10 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet --write-metrics ./data/metrics
@@ -182,6 +183,8 @@ at night; the others the same day. The delay is the time from the failure to the
 | PostgreSQL about to stop writing | `LibrediPostgresWraparound` (critical), `LibrediPostgresReplicationSlotInactive` | Weeks, days before |
 | A disk or a volume that fills up, or runs out of files | `LibrediStorageFillsWithinThreeDays`, `LibrediStorageFilling`, `LibrediStorageAlmostFull` (critical), `LibrediStorageOutOfFiles`, `LibrediHostDiskFilling` | Before it is full |
 | A backup that did not run, or was never checked, or a check that finds the same old one every week | `LibrediBackupMissing` (critical), `LibrediBackupNotVerified`, `LibrediVerifiedBackupOld` | 27 hours after the last one, 8 days, 9 days |
+| A file of the archive lost or damaged | `LibrediArchiveNotSound` (critical) | The next check of its part: a month, with 30 parts |
+| The archive, or a part of it, not checked | `LibrediArchiveCheckStopped`, `LibrediArchiveNotChecked` | The night of the check, a week |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` | 20 minutes, 1 minute |
 | A check of the machine that no longer runs, rules that cannot be evaluated | `LibrediPostgresNotChecked`, `LibrediStorageNotChecked`, `LibrediStackNotChecked`, `LibrediHostMetricsDown`, `LibrediProbeNotRunning`, `LibrediRulesFailing` | 10 to 35 minutes |
 | A receiver of Alertmanager that cannot send | `LibrediAlertmanagerNotifyFailing` (critical), through the other receivers | 10 minutes |

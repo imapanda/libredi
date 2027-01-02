@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -513,6 +514,16 @@ describe("scripts/diagnose.sh", () => {
     expect(of(run.out, "settings")).toEqual([
       "warn settings: the settings changed since these services started: api -> docker compose up --detach --wait",
     ]);
+    // The check of the archive, which runs in a container of `migrate` with settings of its own.
+    containers();
+    appendFileSync(
+      join(world, "containers"),
+      `migrate|id-check|running|${image("migrate", "1.2.2")}|sha256:1|hash-of-its-own|libredi_other |0|false|True\n`,
+    );
+    const meanwhile = diagnose().out;
+    expect(of(meanwhile, "settings")[0]).toMatch(/^pass settings/);
+    expect(of(meanwhile, "images")[0]).toMatch(/^pass images/);
+    expect(of(meanwhile, "networks")[0]).toMatch(/^pass networks/);
     containers();
     expect(of(diagnose({ STUB_IMAGE_ID: "sha256:2" }).out, "images")[0]).toMatch(
       /^warn images: an image pulled since is not the one that runs: api connectors/,
