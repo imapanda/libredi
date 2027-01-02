@@ -31,7 +31,7 @@ export function shapeOfMapping(fields: Readonly<Record<string, MappingField>>): 
   return { names };
 }
 
-interface Schema {
+export interface Schema {
   readonly $ref?: string;
   readonly $defs?: Readonly<Record<string, Schema>>;
   readonly type?: unknown;
