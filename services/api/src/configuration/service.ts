@@ -231,6 +231,28 @@ function checkFileNames(
   );
 }
 
+/**
+ * Refuses lenient validation (#704): nothing ever read it, and a flow that says it is lenient fails
+ * the files a person expects it to take. What a partner may bend is said rule by rule.
+ */
+function checkValidation(validation: Flow["validation"] | undefined): void {
+  if (validation !== "lenient") return;
+  throw new ConfigurationError(
+    400,
+    "A flow is validated strictly: lenient was never applied, and is no longer taken. Send strict, or leave validation out. Say what the partner may bend, rule by rule, in settings.overrides (contracts/overrides).",
+  );
+}
+
+/** Refuses an `acceptTests` that is not a boolean: the worker would read it as false (#848). */
+function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefined): void {
+  const value = settings?.["acceptTests"];
+  if (value === undefined || typeof value === "boolean") return;
+  throw new ConfigurationError(
+    400,
+    "settings.acceptTests is true or false: whether production takes the interchanges marked as a test (UNB 0035) as real ones.",
+  );
+}
+
 /** Most documents of overrides of a flow: a partner's, and one of the flow, with room to split. */
 const MOST_OVERRIDES = 8;
 
@@ -919,6 +941,8 @@ export class ConfigurationService {
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
+    checkValidation(input.validation);
     checkFileNames(input.direction, input.settings);
     checkOverrides(input);
     return this.#repository.transaction(async () => {
@@ -961,11 +985,14 @@ export class ConfigurationService {
       Object.entries(input).every(([name, value]) => name === "enabled" || value === undefined);
     const key = stops ? this.environment(environment).key : this.#editable(environment);
     checkEnvelope(input.settings);
+    checkAcceptTests(input.settings);
     return this.#repository.transaction(async () => {
       await this.#repository.lockFlow(id);
       const flow = await this.#repository.getFlow(key, id);
       if (flow === undefined) throw notFound("flow");
       unchangedSince("flow", flow, expectedUpdatedAt);
+      // A client that reads a flow and sends it back whole gives what an earlier version stored.
+      if (input.validation !== flow.validation) checkValidation(input.validation);
       checkFileNames(flow.direction, input.settings);
       if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
@@ -1573,6 +1600,8 @@ export class ConfigurationService {
         sourceEndpointId: gate.sourceEndpoint?.id ?? null,
         destinationEndpointId: gate.destinationEndpoint?.id ?? null,
         settings: withoutTestIndicator(flow.settings),
+        // A flow stored as lenient by an earlier version was strict all along (#704).
+        validation: "strict",
         createdAt: gate.replaced?.createdAt ?? now,
         updatedAt: now,
       };
