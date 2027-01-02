@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http/httptest"
 	"strconv"
@@ -129,6 +130,28 @@ func TestEnvironmentSettings(t *testing.T) {
 	}
 	if p, err := MetricsPort(env(map[string]string{"METRICS_PORT": "9464"})); err != nil || p != 9464 {
 		t.Error("METRICS_PORT")
+	}
+}
+
+// net/http logs by itself what a server sends that nobody asked for: a partner's data, which a line
+// at warn never quotes.
+func TestALineOfALibraryNeverQuotesAPartner(t *testing.T) {
+	logged := func(level slog.Level, format string, args ...any) string {
+		var buf bytes.Buffer
+		log.New(LibraryLog(NewLogger("connectors", &buf, level)), "", log.Lshortfile).Printf(format, args...)
+		return buf.String()
+	}
+	const unasked = "Unsolicited response received on idle HTTP channel starting with %q; err=%v"
+	got := logged(slog.LevelInfo, unasked, "ORDER 4711", nil)
+	if !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"at":"obs_test.go:`) || strings.Contains(got, "4711") || strings.Count(got, "\n") != 1 {
+		t.Errorf("logged %s", got)
+	}
+	if got := logged(slog.LevelDebug, unasked, "ORDER 4711", nil); !strings.Contains(got, "4711") {
+		t.Errorf("the debug log does not hold the text: %s", got)
+	}
+	// What the system says of our own port is for the operator.
+	if got := logged(slog.LevelInfo, "http: Accept error: %v; retrying in %v", "accept4: too many open files", "5ms"); !strings.Contains(got, "too many open files") {
+		t.Errorf("logged %s", got)
 	}
 }
 

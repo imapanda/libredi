@@ -81,7 +81,7 @@ describe("replaying several messages from the list", () => {
     expect(api.bulkReplays).toEqual([
       {
         environment: "test",
-        key: expect.stringMatching(/^bulk-[0-9a-f-]{36}$/),
+        key: expect.stringMatching(/^replay-[0-9a-f-]{36}$/),
         body: {
           deliverAgain: [delivered],
           messageIds: [delivered, failed],
@@ -270,5 +270,22 @@ describe("replaying several messages from the list", () => {
     await user.click(await screen.findByRole("checkbox", { name: "Select prod.edi" }));
     await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
     expect(screen.getByRole("heading", { name: "Confirm the replay in Production" })).toBeTruthy();
+  });
+
+  it("leaves out a message whose interchanges were partly received: a replay delivers them twice (#665)", async () => {
+    const { user } = await open("operator", (api) => {
+      api.addMessage({
+        fileName: "mixed.edi",
+        state: "failed",
+        error: { code: "INTERCHANGE_RECEIVED_ALREADY", message: "…" },
+      });
+      api.addMessage({ fileName: "failed.edi", state: "failed" });
+    });
+    await screen.findByRole("checkbox", { name: "Select failed.edi" });
+    expect(screen.queryByRole("checkbox", { name: "Select mixed.edi" })).toBeNull();
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select every message shown that can be replayed" }),
+    );
+    expect(screen.getByText("Selected: 1 of 100 at most per replay.")).toBeTruthy();
   });
 });

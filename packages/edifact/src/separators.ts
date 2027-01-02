@@ -9,7 +9,8 @@ export interface Separators {
   readonly component: number;
   readonly element: number;
   readonly decimalMark: number;
-  readonly release: number;
+  /** Null when a UNA string says, with a space, that the interchange has no release character. */
+  readonly release: number | null;
   /** Syntax 4 only; null when the interchange has none (syntax 3 reserves a space for it). */
   readonly repetition: number | null;
   readonly terminator: number;
@@ -18,7 +19,7 @@ export interface Separators {
 }
 
 /** `UNA:+.? '`: what applies when an interchange has no UNA string. */
-export const DEFAULT_SEPARATORS: Separators = Object.freeze({
+export const DEFAULT_SEPARATORS: Separators & { readonly release: number } = Object.freeze({
   component: 0x3a,
   element: 0x2b,
   decimalMark: 0x2e,
@@ -99,6 +100,7 @@ const ROLES = [
 
 const SPACE = 0x20;
 const REPETITION = 4;
+const RELEASE = 3;
 const DECIMAL_MARK = 2;
 
 function isPunctuation(byte: number): boolean {
@@ -112,9 +114,10 @@ function isPunctuation(byte: number): boolean {
 
 /**
  * Reads the UNA string that starts at `start` (where "UNA" has been found). The six characters
- * must be distinct ASCII punctuation marks, apart from the repetition position, which may be the
- * reserved space of syntax 3, and the decimal mark, which must be a point or a comma. Letters and
- * digits are refused so that a separator can never be mistaken for part of a segment tag.
+ * must be distinct ASCII punctuation marks, apart from the release and the repetition positions,
+ * where a space says that the interchange has none (the release character is optional, and syntax
+ * 3 reserves the repetition position), and the decimal mark, which must be a point or a comma.
+ * Letters and digits are refused so that a separator can never be mistaken for part of a segment tag.
  */
 export function readServiceStringAdvice(
   bytes: Uint8Array,
@@ -133,6 +136,7 @@ export function readServiceStringAdvice(
     const byte = bytes[start + 3 + role] as number;
     const offset = start + 3 + role;
     const name = ROLES[role] as string;
+    const unused = (role === REPETITION || role === RELEASE) && byte === SPACE;
     if (role === DECIMAL_MARK) {
       if (byte !== 0x2e && byte !== 0x2c) {
         return {
@@ -142,15 +146,14 @@ export function readServiceStringAdvice(
           truncated: false,
         };
       }
-    } else if (!isPunctuation(byte) && !(role === REPETITION && byte === SPACE)) {
+    } else if (!isPunctuation(byte) && !unused) {
       return {
         ok: false,
         offset,
-        reason: `the ${name} (${describeByte(byte)}) must be an ASCII punctuation mark, not a letter, a digit, a space, a control character or a byte above 0x7E`,
+        reason: `the ${name} (${describeByte(byte)}) must be an ASCII punctuation mark${role === RELEASE || role === REPETITION ? ", or a space for none" : ""}: not a letter, a digit, ${role === RELEASE || role === REPETITION ? "" : "a space, "}a control character or a byte above 0x7E`,
         truncated: false,
       };
     }
-    const unused = role === REPETITION && byte === SPACE;
     const clash = unused ? -1 : chars.indexOf(byte);
     if (clash !== -1) {
       return {
@@ -185,7 +188,7 @@ export function readServiceStringAdvice(
           component,
           element,
           decimalMark,
-          release,
+          release: release === -2 ? null : release,
           repetition: repetition === -2 ? null : repetition,
           terminator,
           declared: true,
@@ -206,7 +209,7 @@ export function matchesServiceString(
     bytes[start + 3] === separators.component &&
     bytes[start + 4] === separators.element &&
     bytes[start + 5] === separators.decimalMark &&
-    bytes[start + 6] === separators.release &&
+    bytes[start + 6] === (separators.release ?? SPACE) &&
     bytes[start + 7] === (separators.repetition ?? SPACE) &&
     bytes[start + 8] === separators.terminator
   );

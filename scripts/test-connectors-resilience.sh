@@ -8,7 +8,8 @@
 #   within the endpoint's timeout, delivers nothing, and leaves no goroutine stuck;
 # - a server slower than the poll's timeout;
 # - a host key that is not the pinned one: the poller stops;
-# - a folder of 10,000 files: each poll takes 500 of them, in bounded time and memory.
+# - a folder of 10,000 files: each poll takes 500 of them, in bounded time and memory;
+# - one of 60,000, more than a listing may hold: its first files are taken all the same.
 #
 # The same tests run in memory, in front of the SFTP and FTPS servers of the Go tests, with
 # `go test ./...`.
@@ -55,11 +56,13 @@ until docker exec "$run-sftp" sh -c 'test -s /etc/ssh/ssh_host_ed25519_key.pub &
 done
 fingerprint=$(docker exec "$run-sftp" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d ' ' -f 2)
 
-# A folder of 10,000 small files, made on the server's disk.
+# A folder of 10,000 small files and one of 60,000, made on the server's disk.
 docker exec "$run-sftp" sh -c '
-  mkdir -p /home/edi/in/big && cd /home/edi/in/big &&
-  i=0; while [ $i -lt 10000 ]; do printf "UNB+UNOA:3+SENDER+RECEIVER+%05d'"'"'" $i > "po-$(printf %05d $i).edi"; i=$((i + 1)); done &&
-  chown -R edi /home/edi/in'
+  fill() {
+    mkdir -p "/home/edi/in/$1" && cd "/home/edi/in/$1" &&
+    i=0; while [ $i -lt "$2" ]; do printf "UNB+UNOA:3+SENDER+RECEIVER+%05d'"'"'" $i > "po-$(printf %05d $i).edi"; i=$((i + 1)); done
+  }
+  fill big 10000 && fill huge 60000 && chown -R edi /home/edi/in'
 
 # The proxy in front of the server, set up from a container of the network: Toxiproxy's API
 # listens on 8474, the proxy on 2222.

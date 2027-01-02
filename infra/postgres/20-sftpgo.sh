@@ -14,7 +14,8 @@ fi
 export SFTPGO_DB_PASSWORD
 psql --set=ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
 \getenv password SFTPGO_DB_PASSWORD
-create role sftpgo login password :'password';
+create role sftpgo login connection limit 19 password :'password';
+alter role sftpgo set idle_in_transaction_session_timeout = '10min';
 create database sftpgo owner sftpgo;
 revoke all on database sftpgo from public;
 SQL

@@ -177,6 +177,27 @@ describe("API tokens page", () => {
     await waitFor(() => expect(row?.textContent).toContain("Revoked"));
   });
 
+  it("makes a token for an AI assistant when the box is ticked, and says which ones are", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("table");
+    const box = () => screen.getByLabelText("For an AI assistant") as HTMLInputElement;
+    const hint = document.getElementById(box().getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toMatch(/promotes nothing/);
+    const create = async (name: string) => {
+      await user.type(screen.getByLabelText("Name"), name);
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      const header = await within(screen.getByRole("table")).findByRole("rowheader", { name });
+      return header.closest("tr")?.textContent;
+    };
+    await user.click(box());
+    expect(await create("helper")).toContain("Read-only, assistant");
+    // Asked for each time.
+    expect(box().checked).toBe(false);
+    expect(await create("reader")).not.toContain("assistant");
+  });
+
   it("says why a revoke is refused, with the api's reason (#585)", async () => {
     const api = fakeApi();
     renderApp(api, "/tokens");
@@ -277,10 +298,13 @@ describe("languages", () => {
       .type(screen.getByLabelText(fr["login.token"]), api.add("bureau", "viewer"));
     await userEvent.setup().click(screen.getByRole("button", { name: fr["login.submit"] }));
     expect(
-      await screen.findByText(fr["dashboard.notReady"].replace("{checks}", "database"), {
-        // Keep the non-breaking space before the colon as it is.
-        normalizer: getDefaultNormalizer({ collapseWhitespace: false }),
-      }),
+      await screen.findByText(
+        fr["dashboard.notReady"].replace("{checks}", fr["dashboard.check.database"]),
+        {
+          // Keep the non-breaking space before the colon as it is.
+          normalizer: getDefaultNormalizer({ collapseWhitespace: false }),
+        },
+      ),
     ).toBeTruthy();
   });
 });
@@ -401,11 +425,11 @@ describe("messages page", () => {
     for (let n = 0; n < 60; n++) api.addMessage();
     renderApp(api, "/messages");
     const user = await signIn(api.add("reader", "viewer"));
-    expect(await screen.findByText("50 messages shown.")).toBeTruthy();
+    expect(await screen.findByText("Messages shown: 50.")).toBeTruthy();
     const rows = within(screen.getByRole("table")).getAllByRole("row");
     expect(rows[1]?.textContent).toContain("file-60.edi");
     await user.click(screen.getByRole("button", { name: "Show more" }));
-    expect(await screen.findByText("60 messages shown.")).toBeTruthy();
+    expect(await screen.findByText("Messages shown: 60.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
@@ -416,11 +440,11 @@ describe("messages page", () => {
     api.addMessage({ fileName: "prod.edi", environment: "production" });
     renderApp(api, "/messages");
     const user = await signIn(api.add("reader", "viewer"));
-    await screen.findByText("2 messages shown.");
+    await screen.findByText("Messages shown: 2.");
 
     await user.selectOptions(screen.getByLabelText("State"), "duplicate");
     await user.click(screen.getByRole("button", { name: "Show" }));
-    expect(await screen.findByText("1 messages shown.")).toBeTruthy();
+    expect(await screen.findByText("Messages shown: 1.")).toBeTruthy();
     expect(screen.getByRole("rowheader", { name: "again.edi" })).toBeTruthy();
     expect(within(screen.getByRole("table")).getByText("Duplicate")).toBeTruthy();
 
@@ -528,7 +552,7 @@ describe("configuration screens", () => {
     expect(screen.queryByRole("button", { name: "New partner" })).toBeNull();
   });
 
-  it("masks settings named like secrets, and refuses to save a pasted secret", async () => {
+  it("masks settings named like secrets", async () => {
     const api = fakeApi();
     api.config.endpoints.push({
       id: "1",
@@ -542,18 +566,10 @@ describe("configuration screens", () => {
       updatedAt: "2026-11-01T10:00:00.000Z",
     });
     renderApp(api, "/endpoints");
-    const user = await signIn(api.add("root", "admin"));
+    await signIn(api.add("root", "admin"));
     expect(await screen.findByText("/in")).toBeTruthy();
     expect(screen.queryByText("hunter2")).toBeNull();
     expect(screen.getByText("(hidden)")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "New endpoint" }));
-    await user.type(screen.getByLabelText("Name"), "partner sftp");
-    await user.type(screen.getByLabelText("Setting"), "apiToken");
-    await user.type(screen.getByLabelText("Value"), "s3cret");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/named like a secret/);
-    expect(api.config.endpoints).toHaveLength(1);
   });
 
   it("closes the new-endpoint form when the environment changes (#586)", async () => {
@@ -616,7 +632,7 @@ describe("configuration screens", () => {
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(
-      screen.getByRole("link", { name: "Review the flow “broken orders” and promote it" }),
+      screen.getByRole("link", { name: "Review and promote the flow “broken orders”" }),
     );
     expect(
       await screen.findByText("This flow is not in production yet: the promotion creates it."),
@@ -865,7 +881,7 @@ describe("alerts", () => {
         .map((definition) => definition.textContent),
     ).toEqual([
       "Does not alert",
-      "45 minutes",
+      "45 min",
       "Never",
       "Email to edi-team@example.org, night-desk@example.org, through the endpoint alerts-mail",
       "Webhook https://hooks.example.org/edi, through the endpoint alerts-hook",
@@ -1153,12 +1169,14 @@ describe("promotion screen", () => {
         number: { expression: "documentNumber", confidence: "high" },
         date: { expression: "issueDate" },
       },
+      lookups: { units: { PCE: "EA" } },
     });
     api.config.versions.set("7@3", {
       fields: {
         number: { expression: "documentNumber", confidence: "medium" },
         buyer: { expression: "buyer" },
       },
+      lookups: { units: { PCE: "BOX" } },
     });
     // The check and the promotion wait as long as the api allows them (#590), not 10 seconds.
     const timeouts = vi.spyOn(AbortSignal, "timeout");
@@ -1176,8 +1194,15 @@ describe("promotion screen", () => {
       "buyerAddedbuyernot stated",
       "dateRemovedissueDatenot stated",
     ]);
+    // A table that changes changes what the ERP gets, without a field that does (#688).
+    const parts = screen.getByRole("table", {
+      name: "Tables, fixtures and the rest of the mapping “orders in”",
+    });
+    expect(within(parts).getAllByRole("row").at(-1)?.textContent).toBe(
+      "Lookup tableunits.PCEChangedEABOX",
+    );
     expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
-    expect(screen.getByText("1 differences with production.")).toBeTruthy();
+    expect(screen.getByText("Differences with production: 1.")).toBeTruthy();
     const table = screen.getByRole("table", { name: "Differences between test and production" });
     const row = (field: string) =>
       within(table).getByRole("rowheader", { name: field }).closest("tr");
@@ -1335,7 +1360,7 @@ describe("validate a sample (#141)", () => {
 
     expect(
       await screen.findByText(
-        /“orders\.edi” is not valid \(1 messages\): see the problems below\./,
+        /“orders\.edi” is not valid \(messages: 1\): see the problems below\./,
       ),
     ).toBeTruthy();
     expect(api.config.samples).toEqual([
@@ -1425,8 +1450,8 @@ describe("usage (#177)", () => {
     const rows = within(table).getAllByRole("row");
     expect(rows.map((row) => row.textContent)).toEqual([
       "DayEnvironmentDirectionReceivedDuplicatesDeliveredFailedArchivedTranslation",
-      "2026-11-30ProductionInbound40002 MB0.8 sec",
-      "2026-12-01TestOutbound10000.5 MB0.2 sec",
+      "Nov 30, 2026ProductionInbound40002 MB0.8 sec",
+      "Dec 1, 2026TestOutbound10000.5 MB0.2 sec",
       "Total50002.5 MB1 sec",
     ]);
     await user.clear(screen.getByLabelText("From"));

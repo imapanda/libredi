@@ -75,7 +75,8 @@ password of `.env`, which psql then reads from its environment, never from a com
 ```sh
 docker compose exec -T postgres psql --username=libredi --dbname=libredi <<'SQL'
 \getenv password SFTPGO_DB_PASSWORD
-create role sftpgo login password :'password';
+create role sftpgo login connection limit 19 password :'password';
+alter role sftpgo set idle_in_transaction_session_timeout = '10min';
 create database sftpgo owner sftpgo;
 revoke all on database sftpgo from public;
 SQL

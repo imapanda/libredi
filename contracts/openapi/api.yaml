@@ -316,6 +316,7 @@ paths:
         only (409 otherwise); the same identifier may name a partner in test and one in production.
         A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.create
       parameters:
         - name: environment
@@ -374,6 +375,7 @@ paths:
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
         messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.update
       parameters:
         - name: environment
@@ -446,6 +448,7 @@ paths:
         (409), and the prefix and the width may still change. Without `next`, the next number stays;
         it is needed while the state is `unset` (400).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.numbering
       parameters:
         - name: environment
@@ -482,7 +485,8 @@ paths:
       description: |
         The settings of an endpoint hold no secret: they name them by reference. An address in
         them (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an
-        admin only; the other roles read where it goes (`https://host/…`).
+        admin only; the other roles, and an assistant whatever its role, read where it goes
+        (`https://host/…`). An assistant gives it back so, where it read it, to keep it.
 
         By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as
         `cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added
@@ -548,6 +552,7 @@ paths:
         (`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its
         settings, but for the path and the query of their addresses, which only an admin reads.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.create
       parameters:
         - name: environment
@@ -609,6 +614,7 @@ paths:
         given (400). The partner can be set, or corrected, until a file came through the endpoint
         (409 after it, or when a flow of another partner uses it).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.update
       parameters:
         - name: environment
@@ -772,6 +778,7 @@ paths:
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.test
       parameters:
         - name: environment
@@ -841,6 +848,7 @@ paths:
         seconds or too much memory is refused (422), another waiting behind two is 503, and a token
         validates 10 samples a minute (429 beyond).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: sample.validate
       parameters:
         - name: environment
@@ -920,6 +928,7 @@ paths:
         at most (409 beyond). A test environment only (409 in production). The audit log keeps the
         name, size and SHA-256, never the content.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: specification.ingest
       parameters:
         - name: environment
@@ -988,6 +997,7 @@ paths:
       description: |
         Removes it and its content from the database. A test environment only (409 in production).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: specification.delete
       parameters:
         - name: environment
@@ -1019,6 +1029,7 @@ paths:
         runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
         503, saying so.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: mapping.run
       parameters:
         - name: environment
@@ -1108,6 +1119,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       x-libredi-audit: mapping.create
       requestBody:
@@ -1201,6 +1213,7 @@ paths:
         mapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too
         long or too much memory to check is refused (422).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-environment-scope: "None: a new version is a draft; it reaches production by promotion."
       x-libredi-audit: mapping-version.create
       parameters:
@@ -1326,6 +1339,7 @@ paths:
         Flows are created and changed in a test environment; production receives them by promotion
         only (409 otherwise).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: flow.create
       parameters:
         - name: environment
@@ -1388,6 +1402,7 @@ paths:
         the ERP does not say which flow it is for. Of those that an earlier version let share one, the
         flow that runs is not disabled alone (409, `SOURCE_TAKEN`): the next would take its files.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: flow.update
       parameters:
         - name: environment
@@ -1426,6 +1441,7 @@ paths:
         fields of low confidence, the endpoints production needs, the partner it would copy there)
         and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: "none: it changes nothing; the promotion it checks is recorded"
       x-libredi-environments: [production]
       parameters:
@@ -1533,6 +1549,7 @@ paths:
         replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       x-libredi-audit: message.replay
       parameters:
@@ -1577,6 +1594,49 @@ paths:
                 $ref: "#/components/schemas/Message"
         default:
           $ref: "#/components/responses/Problem"
+  /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend:
+    post:
+      operationId: resendAcknowledgement
+      tags: [messages]
+      summary: Send an acknowledgement again
+      description: |
+        Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
+        the history of the message), once its cause is fixed: the same file, under the same name and
+        reference, never a new one. Its delivery is then under way: the history says what becomes of
+        it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
+        of the connectors, is refused (409). Operators send again in test; in production, admins of
+        production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
+      x-libredi-role: operator
+      x-libredi-role-in-production: admin
+      x-libredi-audit: message.resend-acknowledgement
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: path
+          required: true
+          description: The SHA-256 of its file, as the history of the message gives it.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      responses:
+        "200":
+          description: The acknowledgements of the message, this one on its way.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageAcknowledgements"
+        default:
+          $ref: "#/components/responses/Problem"
   /environments/{environment}/messages/replays:
     post:
       operationId: replayMessages
@@ -1594,6 +1654,7 @@ paths:
         token asks for 30 of these actions a minute at most (429 past them, with `Retry-After`).
       x-libredi-audit: message.bulk-replay
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       parameters:
         - name: environment
@@ -1711,6 +1772,7 @@ paths:
           endpoints. Each file is in the audit log (`message.receive`), with its partner.
         - A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-production-role: admin
       x-libredi-audit: message.receive
       parameters:
@@ -1902,8 +1964,10 @@ paths:
         (oldest first, with the component, the flow, the mapping versions and, for a move to
         `failed`, the error as it was then), the current error with the positions in the file of
         the first problems, the documents of the file in their two forms (the EDIFACT message as
-        a tree and the canonical document), the outputs and their files, and the messages that
-        replay it (newest first). A message of an environment the token does not have is not
+        a tree and the canonical document), the outputs and their files, the messages that
+        replay it (newest first), and its acknowledgements (CONTRL): those we sent for a message
+        received, with what became of their delivery, and those a partner sent for what we sent. A
+        message of an environment the token does not have is not
         found.
       x-libredi-role: viewer
       x-libredi-environment-scope: "The message's: 404 when the token does not have it."
@@ -1928,8 +1992,9 @@ paths:
       tags: [messages]
       summary: Read a document or an output file of a message
       description: |
-        The bytes of one form of a document of the message (a JSON tree or canonical document) or
-        of a file of one of its outputs, from the archive, under the name it is downloaded with.
+        The bytes of one form of a document of the message (a JSON tree or canonical document), of
+        a file of one of its outputs or of one of its acknowledgements (CONTRL), from the archive,
+        under the name it is downloaded with.
         Only the files the history of the message names are served: any other SHA-256 is not
         found.
       x-libredi-role: viewer
@@ -2025,7 +2090,9 @@ paths:
         returned: each channel names the endpoint of the connectors that holds it. The whole
         address of a webhook, whose path is often its credential, and those of the people an email
         goes to are returned to an admin only; the other roles read where it goes
-        (`https://host/…`, `…@domain`). Before anything is saved, the
+        (`https://host/…`, `…@domain`). An assistant that is an admin reads the emails, and of a
+        webhook where it goes with a digest (`https://host/…#0123456789ab`), which keeps the address
+        when it is given back. Before anything is saved, the
         defaults are returned (alerts on failed messages, no channel) with `savedAt` null: the
         worker then alerts from its file, `alerts/alerts.json` of the configuration folder
         (docs/operations.md, Alerts). The list of incidents uses these thresholds.
@@ -2060,6 +2127,7 @@ paths:
         either address, an endpoint name that is not one...) are 400 with every problem. Saved settings without a channel turn the environment's alerts
         off, whatever the file says.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: alert-settings.save
       parameters:
         - name: environment
@@ -2100,6 +2168,7 @@ paths:
         sweep takes it (the environment alerts from its file, or lost its channels), so the new
         one replaces it, and the worker drops a request that old rather than send it late.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: alert-settings.test
       parameters:
         - name: environment
@@ -2138,7 +2207,9 @@ paths:
             enum: [test, production]
         - name: limit
           in: query
-          description: Incidents to list, 1 to 500, 100 by default.
+          description: >-
+            Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share,
+            so that many of one kind do not hide the others.
           schema:
             type: string
             pattern: "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -2164,6 +2235,7 @@ paths:
         current in the environment: 404. Operators acknowledge in test; in production, admins of
         production (403 otherwise). It is in the audit log as `alert.acknowledge`.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       parameters:
         - name: environment
@@ -2294,7 +2366,7 @@ components:
       enum: [viewer, operator, admin]
     ApiToken:
       type: object
-      required: [id, name, role, environments, createdAt, expiresAt, revokedAt, retiresAt]
+      required: [id, name, role, environments, assistant, createdAt, expiresAt, revokedAt, retiresAt]
       additionalProperties: false
       properties:
         id:
@@ -2315,6 +2387,15 @@ components:
           description: |
             The environments the token acts on. A route of another environment (in its path, its
             query or its body) answers 403, and a message of another environment is not found.
+        assistant:
+          type: boolean
+          description: |
+            Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+            in production, and the operations without `x-libredi-assistant` that change something
+            (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+            secret by a variable or a file, and the first alert settings of an environment. Its
+            calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+            MCP server asks of a draft (a confidence and a source for each field) is asked there.
         createdAt:
           type: string
           format: date-time
@@ -2368,6 +2449,13 @@ components:
           description: |
             The environments the token acts on: `test` only when left out, the least access. A
             token cannot give an environment it does not have itself (403).
+        assistant:
+          type: boolean
+          default: false
+          description: |
+            For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+            keeps it. Such a token is no administrator's: it is not the one that replaces the
+            bootstrap token, nor the last that lets an admin in.
     TokenRotation:
       type: object
       additionalProperties: false
@@ -3328,7 +3416,15 @@ components:
       type: object
       description: What happened to a message since it was received.
       required:
-        [error, transitions, transitionsTruncated, documents, outputs, replays, processedWith, replayedWith]
+        - error
+        - transitions
+        - transitionsTruncated
+        - documents
+        - outputs
+        - replays
+        - processedWith
+        - replayedWith
+        - acknowledgements
       additionalProperties: false
       properties:
         error:
@@ -3409,6 +3505,118 @@ components:
             is not a replay.
           items:
             $ref: "#/components/schemas/MappingVersionRef"
+        acknowledgements:
+          $ref: "#/components/schemas/MessageAcknowledgements"
+    MessageAcknowledgements:
+      type: object
+      description: The acknowledgements (CONTRL) of a message, both ways.
+      required: [requested, awaitedSince, count, items]
+      additionalProperties: false
+      properties:
+        requested:
+          type: [boolean, "null"]
+          description: >-
+            For a message sent to a partner, whether its interchange asked for an acknowledgement
+            (UNB 0031); null for a message received, and when it is not known (sent before it was
+            recorded).
+        awaitedSince:
+          type: [string, "null"]
+          format: date-time
+          description: Since when the partner's acknowledgement is awaited; null when none is.
+        count:
+          type: integer
+          minimum: 0
+          description: How many the message has.
+        items:
+          type: array
+          description: Oldest first, the last 1,000 of them.
+          items:
+            $ref: "#/components/schemas/MessageAcknowledgement"
+    MessageAcknowledgement:
+      type: object
+      description: What an acknowledgement says of an interchange of the message.
+      required:
+        - direction
+        - position
+        - interchange
+        - outcome
+        - at
+        - file
+        - reference
+        - deliveredAt
+        - failedAt
+        - error
+        - messageId
+        - applied
+      additionalProperties: false
+      properties:
+        direction:
+          type: string
+          enum: [sent, received]
+          description: >-
+            `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the
+            interchange we sent.
+        position:
+          type: integer
+          minimum: 1
+          description: The place of the interchange in the file, from 1.
+        interchange:
+          type: string
+          description: The control reference of the interchange it answers (UNB 0020).
+        outcome:
+          type: string
+          enum: [accepted, partially_rejected, rejected, received]
+          description: >-
+            `received` says only that the partner has the interchange: its answer is still to come.
+        at:
+          type: string
+          format: date-time
+          description: When it was written (sent) or read (received).
+        file:
+          type: object
+          description: The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+          required: [fileName, sha256, size]
+          additionalProperties: false
+          properties:
+            fileName:
+              type: [string, "null"]
+            sha256:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+            size:
+              type: integer
+              minimum: 0
+        reference:
+          type: [string, "null"]
+          description: For one sent, its own control reference; null for one received.
+        deliveredAt:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            For one sent, when it was delivered to the partner. Null with `failedAt` null while its
+            delivery is under way.
+        failedAt:
+          type: [string, "null"]
+          format: date-time
+          description: For one sent, when its delivery was given up; `error` says why.
+        error:
+          type: [object, "null"]
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+        messageId:
+          type: [string, "null"]
+          description: >-
+            For one received, the message of the CONTRL itself; null once retention removed it.
+        applied:
+          type: [boolean, "null"]
+          description: >-
+            For one received, whether the message took the answer: false for the contrary of one it
+            had already. Null for one sent.
     MessageReplay:
       type: object
       description: How a message is replayed.
@@ -3889,17 +4097,19 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, partner.numbering, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive, message.bulk-replay, alert.acknowledge, message.refused, specification.ingest, specification.read, specification.delete]
+      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, partner.numbering, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.resend-acknowledgement, message.receive, message.bulk-replay, alert.acknowledge, message.refused, specification.ingest, specification.read, specification.delete]
     AuditVia:
       type: string
       enum: [api, console, mcp]
       description: |
         How the action came: the console or the MCP server (which say so in a `Libredi-Client`
         header, `console` or `mcp`), or the api called directly. Informative: the token is what
-        proves who. The api records every call marked `mcp`, under its token, and allows a token
-        300 of them a minute (429 beyond). One that is not a read and acts on a production
-        environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-        role: a person changes production (ADR 8).
+        proves who. A call marked `mcp`, and every call of a token made for an assistant
+        (`ApiToken.assistant`), is an assistant's: the api records it under its token
+        (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+        its role, one that is not a read and acts on a production environment (named, or changed
+        besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+        person's (ADR 8).
     AuditEntry:
       type: object
       required:
@@ -4172,8 +4382,9 @@ components:
         truncated:
           type: boolean
           description: |
-            More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-            (the newest are then not listed, and cannot be acknowledged until older ones end).
+            More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+            listing reads (its newest are then not listed, and cannot be acknowledged until older
+            ones end).
     AlertAcknowledge:
       type: object
       additionalProperties: false

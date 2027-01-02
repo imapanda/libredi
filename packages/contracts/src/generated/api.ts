@@ -41,6 +41,7 @@ export type AuditAction =
   | "sample.validate"
   | "mcp.call"
   | "message.replay"
+  | "message.resend-acknowledgement"
   | "message.receive"
   | "message.bulk-replay"
   | "alert.acknowledge"
@@ -51,10 +52,12 @@ export type AuditAction =
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
- * proves who. The api records every call marked `mcp`, under its token, and allows a token
- * 300 of them a minute (429 beyond). One that is not a read and acts on a production
- * environment (named, or changed besides, as by a promotion) is refused (403), whatever its
- * role: a person changes production (ADR 8).
+ * proves who. A call marked `mcp`, and every call of a token made for an assistant
+ * (`ApiToken.assistant`), is an assistant's: the api records it under its token
+ * (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+ * its role, one that is not a read and acts on a production environment (named, or changed
+ * besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+ * person's (ADR 8).
  *
  */
 export type AuditVia = "api" | "console" | "mcp";
@@ -336,6 +339,8 @@ export interface Components {
     MessageOutput: MessageOutput;
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
+    MessageAcknowledgements: MessageAcknowledgements;
+    MessageAcknowledgement: MessageAcknowledgement;
     MessageReplay: MessageReplay;
     MessageBulkReplay: MessageBulkReplay;
     MessageBulkReplayItem: MessageBulkReplayItem;
@@ -412,6 +417,16 @@ export interface ApiToken {
    * @maxItems 2
    */
   environments: ["test" | "production"] | ["test" | "production", "test" | "production"];
+  /**
+   * Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+   * in production, and the operations without `x-libredi-assistant` that change something
+   * (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+   * secret by a variable or a file, and the first alert settings of an environment. Its
+   * calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+   * MCP server asks of a draft (a confidence and a source for each field) is asked there.
+   *
+   */
+  assistant: boolean;
   createdAt: string;
   /**
    * When the token stops working. Tokens created through the API always have one.
@@ -447,6 +462,13 @@ export interface NewApiToken {
    * @maxItems 2
    */
   environments?: ["test" | "production"] | ["test" | "production", "test" | "production"];
+  /**
+   * For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+   * keeps it. Such a token is no administrator's: it is not the one that replaces the
+   * bootstrap token, nor the last that lets an admin in.
+   *
+   */
+  assistant?: boolean;
 }
 export interface TokenRotation {
   /**
@@ -1236,6 +1258,85 @@ export interface MessageHistory {
    * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
    */
   replayedWith: MappingVersionRef[] | null;
+  acknowledgements: MessageAcknowledgements;
+}
+/**
+ * The acknowledgements (CONTRL) of a message, both ways.
+ */
+export interface MessageAcknowledgements {
+  /**
+   * For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).
+   */
+  requested: boolean | null;
+  /**
+   * Since when the partner's acknowledgement is awaited; null when none is.
+   */
+  awaitedSince: string | null;
+  /**
+   * How many the message has.
+   */
+  count: number;
+  /**
+   * Oldest first, the last 1,000 of them.
+   */
+  items: MessageAcknowledgement[];
+}
+/**
+ * What an acknowledgement says of an interchange of the message.
+ */
+export interface MessageAcknowledgement {
+  /**
+   * `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+   */
+  direction: "sent" | "received";
+  /**
+   * The place of the interchange in the file, from 1.
+   */
+  position: number;
+  /**
+   * The control reference of the interchange it answers (UNB 0020).
+   */
+  interchange: string;
+  /**
+   * `received` says only that the partner has the interchange: its answer is still to come.
+   */
+  outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /**
+   * When it was written (sent) or read (received).
+   */
+  at: string;
+  /**
+   * The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+   */
+  file: {
+    fileName: string | null;
+    sha256: string;
+    size: number;
+  };
+  /**
+   * For one sent, its own control reference; null for one received.
+   */
+  reference: string | null;
+  /**
+   * For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way.
+   */
+  deliveredAt: string | null;
+  /**
+   * For one sent, when its delivery was given up; `error` says why.
+   */
+  failedAt: string | null;
+  error: {
+    code: string;
+    message: string;
+  } | null;
+  /**
+   * For one received, the message of the CONTRL itself; null once retention removed it.
+   */
+  messageId: string | null;
+  /**
+   * For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent.
+   */
+  applied: boolean | null;
 }
 /**
  * How a message is replayed.
@@ -1833,8 +1934,9 @@ export interface AlertIncident {
 export interface AlertIncidentList {
   items: AlertIncident[];
   /**
-   * More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-   * (the newest are then not listed, and cannot be acknowledged until older ones end).
+   * More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+   * listing reads (its newest are then not listed, and cannot be acknowledged until older
+   * ones end).
    *
    */
   truncated: boolean;
