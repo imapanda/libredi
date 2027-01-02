@@ -405,8 +405,11 @@ The file:
 - **Many at once** (#834): more than 10 messages of one kind are told in one alert, with their
   number and the oldest: `Production: 12431 messages are stuck, the oldest received since …`, as
   when the worker comes back after a night. A partner that has more than 10 gets an alert of its
-  own, so that it does not hide the failure of another. The alert comes again each hour while
-  messages are stuck, or when more have failed since; the console lists them all.
+  own, so that a thousand of its failures do not hide the one of another; when more than 10
+  partners have as many, or many partners have a few, one alert tells of all. It comes at most once
+  an hour: again while messages are stuck, and for those that failed since. So a failure among many
+  is told within the hour, not within the minute; the console lists them all at once. When 10 or
+  fewer are left stuck, each has an alert of its own.
 - **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
   error) is sent again 5 minutes later, up to 6 attempts while the incident lasts; the worker logs
   `an alert was not delivered`, then, at the last, an error that it gave the alert up: check the

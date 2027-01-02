@@ -13,6 +13,7 @@ import {
   type MessageSnapshot,
   type MessageState,
   type Senders,
+  type SendReport,
   sendAlerts,
   tellTogether,
   testAlertEvent,
@@ -492,6 +493,9 @@ function alertMetrics(registry: Registry = defaultRegistry) {
   return metrics;
 }
 
+/** The rows one statement records, of the incidents told together. */
+const TOLD_AT_ONCE = 5_000;
+
 /**
  * After an alert that tells of many incidents (tellTogether) went to a channel in this sweep,
  * records them as told there, by its delivery: none is told again, unless that delivery fails. Not
@@ -501,13 +505,13 @@ async function recordTold(
   client: SqlClient,
   group: MessageIncident,
   of: readonly MessageIncident[],
-  channels: readonly Channel[],
+  channel: Channel,
   now: Date,
 ): Promise<void> {
   if (group.kind === "stuck") return;
-  for (const channel of channels) {
-    const to = channelKey(channel);
-    const key = `${group.id}:${to}`;
+  const to = channelKey(channel);
+  const key = `${group.id}:${to}`;
+  for (let from = 0; from < of.length; from += TOLD_AT_ONCE) {
     await client.query(
       `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id)
         SELECT told.key, 'sent', $2, $3 FROM unnest($1::text[]) AS told (key)
@@ -515,7 +519,12 @@ async function recordTold(
         ON CONFLICT (key) DO UPDATE SET status = 'sent', at = EXCLUDED.at,
           delivery_id = EXCLUDED.delivery_id, attempts = sends.attempts + 1
           WHERE sends.status = 'failed'`,
-      [of.map((incident) => `${incident.id}:${to}`), now, alertDeliveryIdOfKey(key), key],
+      [
+        of.slice(from, from + TOLD_AT_ONCE).map((incident) => `${incident.id}:${to}`),
+        now,
+        alertDeliveryIdOfKey(key),
+        key,
+      ],
     );
   }
 }
@@ -626,31 +635,37 @@ export function createAlertSweep(options: AlertSweepOptions) {
     ]);
     const recorded = new Map(records.map((row) => [row.key, row]));
     const claimable = (key: string) => claimableNow(recorded.get(key), now);
-    const pending = incidents.filter((incident) => keys(incident).some(claimable));
-    // Many of a kind are told together, once an hour: a few alerts a sweep, whatever waits.
-    const told = tellTogether(pending, now);
-    const report = await sendAlerts(told.incidents, settings, {
-      store: new PgAlertStore(client),
-      senders,
-      now,
-      retryAfterMs: ALERT_RETRY_MS,
-    });
-    for (const incident of told.incidents) {
-      const of = told.groups.get(incident.id);
-      if (of !== undefined) await recordTold(client, incident, of, settings.channels, now);
+    // Many of a kind are told together, once an hour: a few alerts a sweep, whatever waits. Channel
+    // by channel, each what it can be sent now: one that refuses an alert has it again, and the
+    // others, which had it, do not.
+    let sent = 0;
+    const failed: SendReport["failed"][number][] = [];
+    for (const channel of settings.channels) {
+      const pending = incidents.filter((incident) =>
+        claimable(`${incident.id}:${channelKey(channel)}`),
+      );
+      const told = tellTogether(pending, now);
+      const report = await sendAlerts(
+        told.incidents,
+        { ...settings, channels: [channel] },
+        { store: new PgAlertStore(client), senders, now, retryAfterMs: ALERT_RETRY_MS },
+      );
+      for (const incident of told.incidents) {
+        const of = told.groups.get(incident.id);
+        if (of !== undefined) await recordTold(client, incident, of, channel, now);
+      }
+      sent += report.sent;
+      failed.push(...report.failed);
     }
-    if (report.sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, report.sent);
-    if (report.failed.length > 0) {
-      metrics.alerts.inc({ environment, outcome: "failed" }, report.failed.length);
-    }
-    if (report.sent > 0 || report.failed.length > 0) {
+    if (sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, sent);
+    if (failed.length > 0) metrics.alerts.inc({ environment, outcome: "failed" }, failed.length);
+    if (sent > 0 || failed.length > 0) {
       options.log({
-        level: report.failed.length > 0 ? "warn" : "info",
+        level: failed.length > 0 ? "warn" : "info",
         msg: "alerts sent",
         environment,
-        incidents: pending.length,
-        sent: report.sent,
-        failed: report.failed,
+        sent,
+        failed,
       });
     }
     await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [

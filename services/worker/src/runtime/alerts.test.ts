@@ -914,7 +914,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       expect.stringContaining("50 messages with Sample Retail failed"),
     ]);
     expect(await told()).toEqual([{ status: "sent", alerts: 100, deliveries: 2, attempts: 2 }]);
-  }, 30_000);
+
+    // The webhook is down for hours: it is tried again up to six times in all, and the mail, which
+    // went, is never sent a second time.
+    await clear();
+    const late = await Promise.all(Array.from({ length: 20 }, () => message(at(299), at(300))));
+    const sent = { mails: 0, hooks: 0 };
+    for (let minute = 301; minute < 600; minute += 20) {
+      await sweep(at(minute));
+      const jobs = await deliveries();
+      await clear();
+      sent.mails += jobs.filter((job) => job.payload["endpoint"] === "alerts-mail").length;
+      for (const job of jobs.filter((job) => job.payload["endpoint"] === "alerts-hook")) {
+        sent.hooks++;
+        await owner.query(
+          "UPDATE worker.alert_sends SET status = 'failed', at = $2 WHERE delivery_id = $1 AND status = 'sent'",
+          [job.messageId, at(minute)],
+        );
+      }
+    }
+    expect(late).toHaveLength(20);
+    expect(sent).toEqual({ mails: 1, hooks: 6 });
+  }, 60_000);
 
   it("leaves out of the batch exactly what the store would not claim (#605 review)", async () => {
     const now = new Date("2030-10-20T10:00:00Z");

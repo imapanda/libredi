@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { alertEmail } from "./email.ts";
 import { alertEvent } from "./event.ts";
 import { TOLD_ONE_BY_ONE, tellTogether } from "./groups.ts";
 import { incidentId, type MessageIncident, type MessageIncidentKind } from "./incidents.ts";
@@ -78,6 +79,24 @@ describe("tellTogether", () => {
     expect(summaries(incidents(11, "P", "missing-acknowledgement"))).toEqual([
       expect.stringMatching(/^Production: 11 messages with P have no acknowledgement, the first/),
     ]);
+  });
+
+  it("says of many messages only what is true of them all, and that they are told together", () => {
+    const failures = [...incidents(20, "A", "failed"), ...incidents(1, "B", "failed")];
+    const [ofPartner] = tellTogether(failures, NOW).incidents;
+    const event = alertEvent(ofPartner as MessageIncident, settings);
+    expect(event).toMatchObject({ partner: "A", state: "failed" });
+    expect(event).not.toHaveProperty("error");
+    const scattered = Array.from({ length: 30 }, (_, n) => incidents(1, `P${n}`, "failed")).flat();
+    const [ofAll] = tellTogether(scattered, NOW).incidents;
+    expect(alertEvent(ofAll as MessageIncident, settings)).not.toHaveProperty("partner");
+    const mail = alertEmail(event, ["edi-team@example.org"], { together: true });
+    expect(mail.text).toContain(`The oldest:  ${(ofPartner as MessageIncident).message.id}`);
+    expect(mail.text).toContain("for all of them together, once an hour at most");
+    const one = alertEmail(alertEvent(failures[20] as MessageIncident, settings), [
+      "a@example.org",
+    ]);
+    expect(one.text).toContain("Sent once for this incident");
   });
 
   it("is the same alert for an hour, whichever message is the oldest by then", () => {

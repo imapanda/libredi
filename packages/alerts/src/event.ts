@@ -195,7 +195,18 @@ export const ERROR_IN_CONSOLE =
   "The detail of the error, which can quote the file, is in the console: follow the link.";
 
 function messageEvent(incident: MessageIncident, settings: AlertSettings): MessageAlertEvent {
-  const { message } = incident;
+  // Of many messages told together, the event names the oldest; what is its own only (its partner,
+  // unless it is theirs, its reference, its error) is not said of them all.
+  const { group } = incident;
+  const message =
+    group === undefined
+      ? incident.message
+      : {
+          ...incident.message,
+          partner: group.partner,
+          reference: undefined,
+          error: undefined,
+        };
   return {
     type: "libredi.alert",
     version: 1,
