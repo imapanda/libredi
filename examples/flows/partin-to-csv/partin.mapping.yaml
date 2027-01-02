@@ -86,7 +86,11 @@ fields:
         expression: '$lookup($lookups.roles, NAD.e1) ?? $error("unknown role of a party " & NAD.e1)'
       party:
         fields:
-          gln: { expression: NAD.e2.c1 }
+          gln:
+            expression: >-
+              NAD.e2.c3 = "9"
+                ? NAD.e2.c1
+                : $error("a party is known by " & NAD.e2.c1 & ", which is not a GLN (its agency is " & (NAD.e2.c3 ?? "not given") & ", and not 9)")
           name:
             expression: >-
               $exists(NAD.e3)

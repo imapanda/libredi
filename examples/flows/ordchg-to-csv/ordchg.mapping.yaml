@@ -66,7 +66,10 @@ fields:
         ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
         : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
   currency:
-    expression: SG8.CUX.e1[c1 = "2"].c2
+    expression: >-
+      $count(SG8) > 1 or $exists(SG8.CUX.e2)
+        ? $error("the change " & BGM.e2 & " gives several currencies, and this mapping reads one")
+        : SG8.CUX.e1[c1 = "2"].c2
   parties:
     fields:
       buyer:
@@ -118,8 +121,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'PIA.(e2[c2 = "SA"] ?? e3[c2 = "SA"]).c1' }
-          buyerItemId: { expression: 'PIA.(e2[c2 = "IN"] ?? e3[c2 = "IN"]).c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
           description: { expression: 'IMD[e1 = "F"].e3.c4' }
       quantity:
         fields:

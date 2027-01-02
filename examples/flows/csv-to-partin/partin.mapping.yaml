@@ -60,10 +60,12 @@ fields:
           ($actions := $distinct(lines.action);
           listKind = "full"
             ? $exists($actions) ? $error("list " & documentNumber & " is a full one, and a line of it has an action") : "9"
-            : $count($actions) > 1
-              ? $error("list " & documentNumber & " mixes several actions (" & $join($actions, ", ") & "): send one list per action")
-              : $lookup($lookups.messageFunctions, $actions)
-                ?? $error("list " & documentNumber & " changes nothing: no message function for " & $actions))
+            : $count(lines.action) < $count(lines)
+              ? $error("list " & documentNumber & " is one of changes, and a line of it has no action")
+              : $count($actions) > 1
+                ? $error("list " & documentNumber & " mixes several actions (" & $join($actions, ", ") & "): send one list per action")
+                : $lookup($lookups.messageFunctions, $actions)
+                  ?? $error("list " & documentNumber & " changes nothing: no message function for " & $actions))
   DTM:
     expression: >-
       [{"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}}]

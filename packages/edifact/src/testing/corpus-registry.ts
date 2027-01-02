@@ -225,7 +225,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
     name: "Test free text",
     elements: [M("4451"), C("0000"), C("0000"), C("C108"), C("3453")],
   },
-  GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208")] },
+  GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208"), C("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212")] },
   LOC: { name: "Test place", elements: [M("3227"), C("C517")] },

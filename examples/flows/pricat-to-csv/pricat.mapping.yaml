@@ -86,7 +86,10 @@ fields:
         ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
         : $error("the end of the validity is in format " & c3 & ", and this partner sends 102"))
   currency:
-    expression: 'SG6.CUX.e1[c1 = "2"].c2 ?? $error("the catalogue gives no currency")'
+    expression: >-
+      $count(SG6) > 1 or $exists(SG6.CUX.e2)
+        ? $error("the catalogue gives several currencies, and this mapping reads one")
+        : SG6.CUX.e1[c1 = "2"].c2 ?? $error("the catalogue gives no currency")
   parties:
     fields:
       supplier:
@@ -120,8 +123,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'PIA.(e2[c2 = "SA"] ?? e3[c2 = "SA"]).c1' }
-          buyerItemId: { expression: 'PIA.(e2[c2 = "IN"] ?? e3[c2 = "IN"]).c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
           description: { expression: 'IMD[e1 = "F"].e3.c4' }
       validFrom:
         expression: >-

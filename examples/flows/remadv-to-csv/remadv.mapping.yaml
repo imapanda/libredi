@@ -66,7 +66,7 @@ fields:
         $other := ([MOA, SG4.MOA, SG4.SG6.MOA].e1.c3)[$not($ = $currency)];
         $exists($other)
           ? $error("an amount is in " & $other[0] & ", and the payment in " & $currency)
-          : $exists([SG3.CUX.e2, SG4.SG5][0])
+          : $count(SG3) > 1 or $exists([SG3.CUX.e2, SG4.SG5][0])
             ? $error("the remittance advice gives a second currency, which this mapping does not read")
             : $currency
       )

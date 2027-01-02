@@ -116,6 +116,7 @@ const TYPES: readonly MessageType[] = [
       ["LIN+3+2+", "LIN+1+2+", /a line of the change POC-0100 .* is given more than once/],
       ["QTY+21:18:PCE", "QTY+1:18:PCE", /line 1 gives a quantity .* not read: QTY 1 /],
       ["PRI+AAA:1.00", "PRI+AAA:1.00:::1:KGM", /the price is for KGM, and the quantity is in PCE/],
+      ["CUX+2:EUR:9", "CUX+2:EUR:9+3:USD:9", /the change POC-0100 gives several currencies/],
       ["DTM+2:20301024:102", "DTM+2:203010240700:203", /is in format 203/],
       // What the ERP file could not say, and would get wrong without a word.
       ["QTY+18:12:PCE", "QTY+18:2:CT", /line 1 is in several units \(PCE, CT\)/],
@@ -164,6 +165,8 @@ const TYPES: readonly MessageType[] = [
       ["LIN+2++", "LIN+2+2+", /line 2 is withdrawn in a full catalogue/],
       // What would change the prices, or their dates, if it were left out.
       ["PGI+9'", "ALC+A'\nPGI+9'", /gives an allowance, a charge or a second currency/],
+      ["CUX+2:EUR:8", "CUX+2:EUR:8+3:USD:8", /the catalogue gives several currencies/],
+      ["CUX+2:EUR:8'", "CUX+2:EUR:8'\nCUX+3:USD:8'", /the catalogue gives several currencies/],
       ["PGI+9'", "PGI+9'\nPRI+AAA:1.00'", /a price or a tax for a whole group of lines/],
       ["PRI+AAA:12.00'", "PRI+AAA:12.00'\nALC+A'", /gives an allowance, a charge/],
       ["PRI+AAA:12.00'", "CUX+2:USD'\nPRI+AAA:12.00'", /a second currency/],
@@ -219,6 +222,7 @@ const TYPES: readonly MessageType[] = [
       ["QTY+66:24:PCE'", "QTY+66:24:PCE'\nLOC+14+9520000000059'", /a location with a quantity/],
       ["GIN+BX+LOT-0001", "GIN+BX+LOT-0001:LOT-0009", /several batches/],
       ["GIN+BX+LOT-0001", "GIN+BX+LOT-0001+LOT-0009", /several batches/],
+      ["GIN+BX+LOT-0001", "GIN+BX+LOT-0001++LOT-0009", /several batches/],
       ["GIN+BX+LOT-0001", "GIN+BN+LOT-0001", /other numbers than that of a batch \(GIN BN\)/],
       ["DTM+36:20310630", "DTM+361:20310630", /a date that this mapping does not read: DTM 361/],
       // What the ERP file could not say, and would get wrong without a word.
@@ -258,6 +262,9 @@ const TYPES: readonly MessageType[] = [
       ["QTY+153:47:", "QTY+55:47:", /has a quantity that this mapping does not read: QTY 55/],
       ["QTY+61:1:", "QTY+153:1:", /9520000010010 at 9520000000042 has the same quantity more than/],
       ["PRI+AAE:1.89::RTP", "PRI+AAA:1.20", /has several prices, or another one than that of/],
+      ["PRI+AAE:1.89::RTP", "PRI+AAE:189::RTP:100:PCE", /has a price for 100 PCE, and this/],
+      ["PRI+AAE:1.89::RTP", "PRI+AAE:7.56::RTP:1:CT", /has a price for 1 CT, and this mapping/],
+      ["CUX+2:EUR:10'", "CUX+2:EUR:10'\nCUX+3:USD:10'", /the report gives several currencies/],
       ["MOA+203:88.83", "MOA+79:88.83", /has several amounts, or another one than that of its/],
       ["MOA+203:88.83", "MOA+203:88.83:USD", /an amount is in USD, and the report in EUR/],
       ["LOC+162+9520000000042", "LOC+7+9520000000042", /a place that this mapping .*: LOC 7/],
@@ -309,6 +316,7 @@ const TYPES: readonly MessageType[] = [
       ["MOA+12:14.40'", "MOA+12:14.40'\nDLI+1+1'", /CN-2030-0001 gives amounts line by line/],
       ["MOA+12:150.36", "MOA+12:150.36:USD", /an amount is in USD, and the payment in EUR/],
       ["CUX+2:EUR:11", "CUX+2:EUR:11+3:USD:11", /gives a second currency/],
+      ["CUX+2:EUR:11'", "CUX+2:EUR:11'\nCUX+3:USD:11'", /gives a second currency/],
       ["DTM+171:20301025:102'", "DTM+171:20301025:102'\nCUX+2:USD'", /gives a second currency/],
       ["MOA+12:135.96", "MOA+9:135.96", /does not give its total \(MOA 12\)/],
       ["CUX+2:EUR:11'\n", "", /gives no currency/],
@@ -350,6 +358,7 @@ const TYPES: readonly MessageType[] = [
       ["RFF+XA:", "RFF+FC:", /unknown number of a party FC/],
       ["BGM+10+PIN-0001+9", "BGM+10+PIN-0001+6", /unknown message function 6/],
       ["DTM+157:20301101:102", "DTM+157:203011:610", /the start of the validity is in format 610/],
+      ["NAD+SN+9520000000042::9", "NAD+SN+9520000000042::91", /is not a GLN \(its agency is 91/],
       ["DTM+157:20301101", "DTM+7:20301101", /9520000000042 has a date that .* not read: DTM 7/],
       [
         "++SAMPLE DEPOT NORD",

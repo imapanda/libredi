@@ -143,7 +143,9 @@ in words.
 
 **What would change a quantity, an amount, a price or its dates is refused when the mapping does not
 read it**, in the same seven types: another qualifier, the same one twice, a second currency. What only adds to the document (a transport mode, a contact, a serial number of no
-use to the ERP) is not read, and nothing says so, as above.
+use to the ERP) is not read, and nothing says so, as above. The number of a party is taken for a
+GLN, whatever agency the message names (`C082`, third component), but in a PARTIN, which is about
+the parties.
 
 ### RECADV, receiving advice
 
@@ -276,8 +278,9 @@ What was sold over a period, by point of sale.
 - **D.96A has no document code for a sales report**: the outbound mapping sends its name in words
   (`BGM.e1.c4`), and the inbound one does not look at it.
 - **Refused on the way in**: a `QTY` that is neither sold nor returned, or given twice, another
-  price or amount than those of the table, a group whose `LOC` or `DTM` it does not name, and an
-  amount in another currency than the report's.
+  price or amount than those of the table, a price for more than one unit or for another unit than
+  the sales, a group whose `LOC` or `DTM` it does not name, and an amount in another currency than
+  the report's.
 - **Tax included** is what this retailer sends: D.96A does not say it. Ask your partner.
 
 ### REMADV, remittance advice

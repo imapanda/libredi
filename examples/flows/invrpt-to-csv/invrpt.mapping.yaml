@@ -87,8 +87,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'PIA.(e2[c2 = "SA"] ?? e3[c2 = "SA"]).c1' }
-          buyerItemId: { expression: 'PIA.(e2[c2 = "IN"] ?? e3[c2 = "IN"]).c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'PIA.*[c2 = "IN"].c1' }
           description: { expression: 'IMD[e1 = "F"].e3.c4' }
       location:
         fields:
@@ -123,7 +123,7 @@ fields:
               unit: { expression: QTY.e1.c3 }
           batchNumber:
             expression: >-
-              $count(GIN) > 1 or $exists(GIN[$not(e1 = "BX") or $exists(e2.c2) or $exists(e3)])
+              $count(GIN) > 1 or $exists(GIN[$not(e1 = "BX") or $exists([e2.c2, e3, e4, e5, e6][0])])
                 ? $error("a quantity is given for several batches, or for other numbers than that of a batch (GIN " & $join($distinct(GIN.e1), ", ") & ")")
                 : GIN.e2.c1
           expiryDate:

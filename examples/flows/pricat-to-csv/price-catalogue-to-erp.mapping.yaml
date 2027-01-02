@@ -76,13 +76,13 @@ fields:
       origin: { expression: countryOfOrigin }
       netWeight:
         expression: >-
-          netWeight.unit != "KGM" and $exists(netWeight)
-            ? $error("line " & lineNumber & ": a weight in " & netWeight.unit & ", and this file is in kilograms")
+          $exists(netWeight) and $not(netWeight.unit = "KGM")
+            ? $error("line " & lineNumber & ": a weight in " & (netWeight.unit ?? "no unit") & ", and this file is in kilograms")
             : netWeight.value
       grossWeight:
         expression: >-
-          grossWeight.unit != "KGM" and $exists(grossWeight)
-            ? $error("line " & lineNumber & ": a weight in " & grossWeight.unit & ", and this file is in kilograms")
+          $exists(grossWeight) and $not(grossWeight.unit = "KGM")
+            ? $error("line " & lineNumber & ": a weight in " & (grossWeight.unit ?? "no unit") & ", and this file is in kilograms")
             : grossWeight.value
       vatRate:
         expression: >-

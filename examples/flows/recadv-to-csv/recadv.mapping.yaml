@@ -113,8 +113,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'line.LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'line.PIA.(e2[c2 = "SA"] ?? e3[c2 = "SA"]).c1' }
-          buyerItemId: { expression: 'line.PIA.(e2[c2 = "IN"] ?? e3[c2 = "IN"]).c1' }
+          supplierItemId: { expression: 'line.PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'line.PIA.*[c2 = "IN"].c1' }
       despatchedQuantity:
         fields:
           value: { expression: 'line.QTY.e1[c1 = "12"].c2' }
@@ -164,7 +164,7 @@ fields:
       batchNumber:
         expression: >-
           ($batches := line.SG26.GIN[e1 = "BX"];
-          $count($batches) > 1 or $exists($batches.e3) or $exists($batches.e2.c2)
+          $count($batches) > 1 or $exists([$batches.e2.c2, $batches.e3, $batches.e4, $batches.e5, $batches.e6][0])
             ? $error("line " & line.LIN.e1 & " gives several batches: not supported")
             : $batches.e2.c1)
 fixtures:

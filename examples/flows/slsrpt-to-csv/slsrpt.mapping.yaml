@@ -7,8 +7,8 @@ description: >-
   returned, the price to the consumer and the amount. The line numbers of the message start again
   at each point of sale, so the lines are numbered here, in their order. Refused: a price or an
   amount without the currency of the report, or in another one, a quantity that is neither sold nor
-  returned, a price or an amount of another kind, and a place or a date of the sales that this
-  mapping does not read.
+  returned, a price or an amount of another kind, a price for more than one unit, and a place or a
+  date of the sales that this mapping does not read.
 version: 1
 flow:
   direction: inbound
@@ -53,11 +53,13 @@ fields:
     expression: >-
       ($currency := SG4.CUX.e1[c1 = "2"].c2;
       $other := (SG5.SG7.MOA.e1.c3)[$not($ = $currency)];
-      $exists($other)
-        ? $error("an amount is in " & $other[0] & ", and the report in " & ($currency ?? "no currency"))
-        : $exists(SG5.SG7.MOA) or $exists(SG5.SG7.PRI)
-          ? $currency ?? $error("the report gives prices or amounts, and no currency")
-          : $currency)
+      $count(SG4) > 1 or $exists(SG4.CUX.e2)
+        ? $error("the report gives several currencies, and this mapping reads one")
+        : $exists($other)
+          ? $error("an amount is in " & $other[0] & ", and the report in " & ($currency ?? "no currency"))
+          : $exists(SG5.SG7.MOA) or $exists(SG5.SG7.PRI)
+            ? $currency ?? $error("the report gives prices or amounts, and no currency")
+            : $currency)
   parties:
     fields:
       reporter:
@@ -93,8 +95,8 @@ fields:
       product:
         fields:
           gtin: { expression: 'sale.LIN.e3[c2 = "EN"].c1' }
-          supplierItemId: { expression: 'sale.PIA.(e2[c2 = "SA"] ?? e3[c2 = "SA"]).c1' }
-          buyerItemId: { expression: 'sale.PIA.(e2[c2 = "IN"] ?? e3[c2 = "IN"]).c1' }
+          supplierItemId: { expression: 'sale.PIA.*[c2 = "SA"].c1' }
+          buyerItemId: { expression: 'sale.PIA.*[c2 = "IN"].c1' }
           description: { expression: 'sale.IMD[e1 = "F"].e3.c4' }
       periodStart:
         expression: >-
@@ -129,7 +131,9 @@ fields:
         expression: >-
           $count(sale.PRI) > 1 or $exists(sale.PRI[$not(e1.c1 = "AAE" and e1.c4 = "RTP")])
             ? $error("the product " & sale.LIN.e3.c1 & " at " & place & " has several prices, or another one than that of the consumer (PRI AAE, RTP)")
-            : sale.PRI.e1.c2
+            : $exists(sale.PRI.e1.c5) and $not($number(sale.PRI.e1.c5) = 1) or $exists(sale.PRI.e1.c6) and $not(sale.PRI.e1.c6 = sale.SG8.QTY.e1[c1 = "153"].c3)
+              ? $error("the product " & sale.LIN.e3.c1 & " at " & place & " has a price for " & (sale.PRI.e1.c5 ?? "1") & " " & sale.PRI.e1.c6 & ", and this mapping reads that of one unit sold")
+              : sale.PRI.e1.c2
       salesAmount:
         expression: >-
           $count(sale.MOA) > 1 or $exists(sale.MOA[$not(e1.c1 = "203")])
