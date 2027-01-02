@@ -9,7 +9,8 @@
 #       one.
 #   .github/scripts/build-image.sh <image> push <repository>
 #       builds it again, from the cache of the tested build, with an SBOM and a provenance
-#       attestation, pushes it to <repository> by digest only (no tag), and prints the digest.
+#       attestation, pushes it to <repository> by digest only (no tag), and prints the digest. The
+#       SBOM is written by the scanner that .github/build-tools/Dockerfile pins.
 #
 # <image> is api, worker, translator, mcp, web, connectors, postgres or proxy. The builder must use
 # the docker-container driver (docker/setup-buildx-action): it keeps the cache between the two
@@ -63,10 +64,12 @@ case "$mode" in
     case "$repository" in
       *[!a-z0-9./_:-]* | "") echo "build-image: invalid repository '$repository'" >&2; exit 2 ;;
     esac
+    scanner=$(sed -n 's/^FROM \(.*@sha256:[0-9a-f]\{64\}\) AS sbom$/\1/p' "$root/.github/build-tools/Dockerfile")
+    [ -n "$scanner" ] || { echo "build-image: no SBOM scanner in .github/build-tools/Dockerfile" >&2; exit 1; }
     metadata=$(mktemp)
     trap 'rm -f "$metadata"' EXIT
     # mode=max records the build arguments and every step; there is no secret in either.
-    docker buildx build --provenance=mode=max --sbom=true \
+    docker buildx build --provenance=mode=max --attest "type=sbom,generator=$scanner" \
       --output "type=image,name=$repository,push-by-digest=true,name-canonical=true,push=true" \
       --metadata-file "$metadata" --file "$file" "$context" >&2
     digest=$(jq -r '."containerimage.digest" // empty' "$metadata")

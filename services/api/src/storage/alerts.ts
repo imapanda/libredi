@@ -55,7 +55,9 @@ export class PgAlertMessageSource implements AlertMessageSource {
 
   async candidates(environment: Environment, query: AlertCandidates): Promise<AlertMessage[]> {
     // The same conditions as the worker's sweep: failed, in a step of processing since a while, or
-    // delivered and not acknowledged since a while, among the messages received lately.
+    // delivered to a partner, whose acknowledgement was asked for and has not come since a while
+    // (#499, #653), among the messages received lately. An interchange recorded before migration
+    // 0038 does not say whether it asked: it is listed.
     const { rows } = await this.#pool.query<MessageRow>(
       `SELECT m.id, m.state, entered.since, p.name AS partner, m.file_name, m.error
           FROM api.messages m
@@ -71,27 +73,51 @@ export class PgAlertMessageSource implements AlertMessageSource {
           AND ((m.state = 'failed' AND $3::boolean)
             OR (m.state IN ('received', 'parsed', 'validated', 'mapped')
                 AND $4::timestamptz IS NOT NULL AND entered.since <= $4)
-            OR (m.state = 'delivered'
-                AND $5::timestamptz IS NOT NULL AND entered.since <= $5))
+            OR (m.state = 'delivered' AND m.direction = 'outbound'
+                AND $5::timestamptz IS NOT NULL AND entered.since <= $5
+                AND (SELECT i.acknowledgement_requested FROM api.interchanges i
+                  WHERE i.message_id = m.id ORDER BY i.position DESC LIMIT 1) IS NOT FALSE))
         ORDER BY entered.since, m.id
         LIMIT ${MAX_CANDIDATES + 1}`,
       [environment, query.receivedAfter, query.failed, query.stuckSince, query.unacknowledgedSince],
     );
-    return rows.map((row) => {
-      const error = errorOf(row.error);
-      return {
-        fileName: row.file_name,
-        snapshot: {
-          id: row.id,
-          environment,
-          state: row.state,
-          since: new Date(row.since),
-          ...(row.partner === null ? {} : { partner: row.partner }),
-          ...(error === undefined ? {} : { error }),
-        },
-      };
-    });
+    return rows.map((row) => alertMessage(row, environment));
   }
+
+  async undelivered(environment: Environment, failedAfter: Date): Promise<AlertMessage[]> {
+    const { rows } = await this.#pool.query<MessageRow>(
+      `SELECT m.id, m.state, a.failed_at AS since, p.name AS partner, m.file_name, a.error
+          FROM (
+            SELECT DISTINCT ON (x.message_id) x.message_id, x.failed_at, x.error
+            FROM api.acknowledgements x
+            WHERE x.failed_at IS NOT NULL AND x.failed_at >= $2
+            ORDER BY x.message_id, x.failed_at, x.id
+          ) a
+          JOIN api.messages m ON m.id = a.message_id
+          JOIN api.environments e ON e.id = m.environment_id
+          LEFT JOIN api.partners p ON p.id = m.partner_id
+        WHERE e.key = $1
+        ORDER BY a.failed_at, m.id
+        LIMIT ${MAX_CANDIDATES + 1}`,
+      [environment, failedAfter],
+    );
+    return rows.map((row) => alertMessage(row, environment));
+  }
+}
+
+function alertMessage(row: MessageRow, environment: Environment): AlertMessage {
+  const error = errorOf(row.error);
+  return {
+    fileName: row.file_name,
+    snapshot: {
+      id: row.id,
+      environment,
+      state: row.state,
+      since: new Date(row.since),
+      ...(row.partner === null ? {} : { partner: row.partner }),
+      ...(error === undefined ? {} : { error }),
+    },
+  };
 }
 
 interface AcknowledgementRow {
