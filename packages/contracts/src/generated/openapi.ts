@@ -4617,8 +4617,13 @@ export const openapi: { readonly [key: string]: unknown } = {
         "additionalProperties": false,
         "properties": {
           "deliverAgain": {
-            "type": "boolean",
-            "description": "Deliver the file again, when it was delivered already or is on its way: without it, such\na message is refused (409, `WOULD_DELIVER_AGAIN`), and the others go on.\n"
+            "type": "array",
+            "description": "Those of `messageIds` whose file is to be delivered again, when it was delivered already or\nis on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one\nthat somebody else replayed meanwhile included, and the others go on.\n",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
           },
           "messageIds": {
             "type": "array",

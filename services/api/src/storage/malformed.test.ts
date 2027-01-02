@@ -441,7 +441,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           messageIds: [message],
           mappings: [{ mappingId: mapping, version: 1 }],
           reason: "tried again",
-          deliverAgain: true,
+          deliverAgain: [message],
         },
       }),
       listMessages: () => ({
