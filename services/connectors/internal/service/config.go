@@ -147,7 +147,7 @@ type SweepConfig struct {
 	// Users whose in folder is swept besides those of partners (an ERP's user, for example).
 	Users    []string `json:"users,omitempty"`
 	After    Duration `json:"after,omitempty"`    // a file in /in this old is sent again; 10m
-	Interval Duration `json:"interval,omitempty"` // how often; 5m
+	Interval Duration `json:"interval,omitempty"` // how often; 1m
 }
 
 // IntakeConfig points at the api's POST /messages.
