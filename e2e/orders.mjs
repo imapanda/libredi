@@ -6,7 +6,7 @@ const [shortest, longest] = [5, 35];
 
 /**
  * One ORDERS message: its reference in the interchange, its number, its lines, and the descriptions
- * of each (1 to 9), of which the reference flow reads the first. 90 lines of 9 make about 50 KB.
+ * of each (1 to 9), of which the reference flow reads the first. 90 lines of 9 make about 42 KB.
  */
 function message({ sender, n, number, lines, descriptions = 1, extra = 0 }) {
   let left = extra;

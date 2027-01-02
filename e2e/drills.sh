@@ -327,6 +327,22 @@ drill_gather() {
   drill_despatches pilot-sftp-in >"$drill/got-DES-S"
   drill_despatches pilot-ftp-in >"$drill/got-DES-F"
 }
+# The files that arrived, but for the CONTRL, are those the api recorded as delivered, byte for byte:
+# one cut short or damaged on its way has another SHA-256. drill_bytes some: after a restore, some
+# of them only.
+drill_bytes() {
+  query "SELECT encode(f.sha256, 'hex') || ' ' || f.file_name FROM api.output_files f
+    JOIN api.outputs o ON o.id = f.output_id JOIN api.messages m ON m.id = o.message_id
+    WHERE f.delivered_at IS NOT NULL AND m.file_name ~ '(order|despatch)-d$drill_t-'" | sort >"$drill/bytes-recorded"
+  as_root sh -c "cd /w/drills/$drill_tag && find pilot-sftp-in pilot-ftp-in erp-pilot-orders erp-ftp-orders erp-in -type f ! -name '*.contrl.edi' -exec sha256sum {} +" |
+    sed 's| .*/[0-9]*-| |' | sort >"$drill/bytes-arrived"
+  if [ "${1:-all}" = all ]; then
+    drill_same "files delivered, byte for byte" "$drill/bytes-recorded" "$drill/bytes-arrived"
+  else
+    [ -z "$(comm -13 "$drill/bytes-recorded" "$drill/bytes-arrived")" ] ||
+      drill_bad "files that are not those recorded: $(comm -13 "$drill/bytes-recorded" "$drill/bytes-arrived" | wc -l)"
+  fi
+}
 drill_transitions() {
   drill_twice=$(query "SELECT count(*) FROM (SELECT t.message_id FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
     WHERE m.file_name ~ '(order|despatch)-d$drill_t-' GROUP BY t.message_id, t.to_state HAVING count(*) > 1) d")
@@ -341,6 +357,7 @@ drill_checks() {
       AND m.state <> CASE WHEN m.file_name ~ 'despatch-d' THEN 'acknowledged' ELSE 'delivered' END GROUP BY m.state, m.error ->> 'code'")
   [ -z "$drill_left" ] || drill_bad "messages not in their final state: $drill_left"
   drill_transitions
+  drill_bytes
   # The CONTRL of each order that asked for one, once, accepting it; the references of everything
   # a partner was sent, each one after the one before.
   for drill_who in "sftp S $pilot_partner" "ftp F $pilot_ftp_partner"; do
@@ -648,6 +665,7 @@ drill_backup() {
   [ -z "$(comm -23 "$drill/due-contrl" "$drill/got-contrl")" ] ||
     drill_bad "no CONTRL after the restore for $(comm -23 "$drill/due-contrl" "$drill/got-contrl" | head -n 3 | tr '\n' ' ')"
   drill_transitions
+  drill_bytes some
   # A number used both times names the same interchange, byte for byte.
   drill_reused=0
   for drill_s in sftp ftp; do

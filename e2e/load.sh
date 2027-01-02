@@ -6,7 +6,7 @@
 #   E2E_LOAD=600 scripts/e2e-compose.sh                 # ten minutes, at the pace of a working day
 #   E2E_LOAD=600 E2E_LOAD_RATE=5 scripts/e2e-compose.sh # a steadier, higher rate
 #   E2E_LOAD=600 E2E_LOAD_DESCRIPTIONS=1 scripts/e2e-compose.sh # the largest files of 6,309 small
-#                                          # orders each instead of 1,243 of about 50 KB (#720)
+#                                          # orders each instead of 1,243 of about 42 KB (#720)
 #
 # 50,000 messages a day, sent in ten hours, are 1.4 files a second: the steady rate. Every minute, a
 # burst of 20 a second for 10 seconds comes on top, so that the run sends 4.7 files a second on

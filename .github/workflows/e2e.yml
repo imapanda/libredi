@@ -110,9 +110,9 @@ jobs:
       fail-fast: false
       matrix:
         drills:
-          - api worker translator
+          - api worker translator archive
           - connectors mcp postgres
-          - network archive
+          - network
           - down restore backup
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,6 +138,11 @@ jobs:
         run: |
           {
             echo "## Failure drills: $DRILLS"
+            echo
+            # The verdicts first: the logs of a failed run fill the lines below.
+            echo '```text'
+            grep '^Drill \|^OK: drill\|^OK: failure\|^Failure drills not\|NOT AS EXPECTED\|^    [<>] ' e2e.log | head -n 120 || true
+            echo '```'
             echo
             echo '```text'
             sed -n '/^Failure drills/,$p' e2e.log | grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' | tail -n 150

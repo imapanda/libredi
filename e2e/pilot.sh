@@ -382,7 +382,8 @@ pilot_duplicates() {
 pilot_sizes() {
   echo
   echo "A file of exactly the size limit, $pilot_limit bytes..."
-  # Orders of about 50 KB each. One of many small orders can outlast the worker's job (#720).
+  # Orders of about 42 KB each. A file of many small ones takes minutes (#720): e2e/load.sh has it,
+  # with E2E_LOAD_DESCRIPTIONS=1.
   set -- --sender $pilot_gln --reference PS0005 --number PO-PS-5 --lines 90 --descriptions 9 --bytes $pilot_limit
   node e2e/edi.mjs orders "$@" >"$work/pilot/limit.edi"
   pilot_expect=$(node e2e/edi.mjs orders "$@" --describe)
