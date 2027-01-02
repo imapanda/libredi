@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -64,6 +64,46 @@ const MONITORED: Topology = {
   alerting: { kind: "outbound", services: ["alertmanager"] },
 };
 
+/** What compose.as2.yaml adds to it. Partners reach the gateway through the proxies. */
+const WITH_AS2: Topology = {
+  ...STACK,
+  as2: {
+    kind: "internal",
+    services: ["as2-gateway", "as2-receiver", "connectors", "proxy", "proxy-tls"],
+  },
+};
+
+/** What compose.shadow.yaml changes: the connectors' way out leads nowhere. */
+const SHADOW: Topology = { ...STACK, egress: { kind: "internal", services: ["connectors"] } };
+
+/** The stack with each file of the root that is added to compose.yaml. */
+const OVERLAYS: Readonly<Record<string, Topology>> = {
+  "compose.as2.yaml": WITH_AS2,
+  "compose.images.yaml": STACK,
+  "compose.monitoring.yaml": MONITORED,
+  "compose.shadow.yaml": SHADOW,
+};
+
+/**
+ * The files of e2e/, each with the stack that its script adds it to, and the networks that it gives
+ * to our services for the run: for the port of a service whose own networks are internal.
+ */
+const RUNS: Readonly<Record<string, { on: string[]; adds: Topology }>> = {
+  "compose.as2.yaml": {
+    on: ["compose.as2.yaml"],
+    adds: { "e2e-api": { kind: "published", services: ["api"] } },
+  },
+  "compose.assistant.yaml": {
+    on: [],
+    adds: { "assistant-run": { kind: "outbound", services: ["api", "mcp"] } },
+  },
+  "compose.e2e.yaml": {
+    on: [],
+    adds: { "e2e-api": { kind: "published", services: ["api"] } },
+  },
+  "compose.sftp.yaml": { on: [], adds: {} },
+};
+
 function services(network: string): string[] {
   return STACK[network]?.services ?? [];
 }
@@ -73,6 +113,14 @@ const read = (path: string): Compose =>
     merge: true,
     customTags: [{ tag: "!reset", resolve: () => null }],
   }) as Compose;
+
+/** The Compose files of a folder of the repository, but for compose.yaml itself. */
+const overlaysIn = (folder: string): string[] =>
+  readdirSync(fileURLToPath(new URL(`../../../${folder}`, import.meta.url)))
+    .filter((name) => /^compose\..+\.ya?ml$/.test(name))
+    // An operator's own, which Git ignores.
+    .filter((name) => !name.startsWith("compose.override."))
+    .sort();
 
 const networksOf = (service: Service): string[] =>
   Array.isArray(service.networks) ? service.networks : Object.keys(service.networks ?? {});
@@ -187,17 +235,36 @@ describe("the networks of compose.yaml", () => {
     expect(Object.keys(compose.networks).sort()).toEqual(Object.keys(STACK).sort());
   });
 
-  it("stay the same with the published images", () => {
-    expect(topology(merge(compose, read("compose.images.yaml")))).toEqual(STACK);
+  it("have a table for every file that is added to it", () => {
+    expect(overlaysIn(".")).toEqual(Object.keys(OVERLAYS));
+    expect(overlaysIn("e2e")).toEqual(Object.keys(RUNS));
   });
 
-  it("gain only those of the table with the monitoring", () => {
-    expect(topology(merge(compose, read("compose.monitoring.yaml")))).toEqual(MONITORED);
+  it.each(Object.entries(OVERLAYS))("are those of its table with %s", (file, table) => {
+    const stack = merge(compose, read(file));
+    expect(topology(stack)).toEqual(table);
+    expect(Object.keys(stack.networks).sort()).toEqual(Object.keys(table).sort());
+    expect(portsWithoutNetwork(stack)).toEqual([]);
+    expect(resolvingOutside(stack)).toEqual([]);
   });
 
   it("let only the connectors, the HTTPS proxy and Alertmanager open connections to the Internet", () => {
     expect(outbound(STACK)).toEqual(["connectors", "proxy-tls"]);
     expect(outbound(MONITORED)).toEqual(["alertmanager", "connectors", "proxy-tls"]);
+    expect(outbound(WITH_AS2)).toEqual(["connectors", "proxy-tls"]);
+  });
+
+  it("let only the HTTPS proxy, for its certificates, in shadow mode", () => {
+    expect(outbound(SHADOW)).toEqual(["proxy-tls"]);
+  });
+
+  it("keep the AS2 gateway, which partners reach, with the proxies and the connectors alone", () => {
+    expect(neighbours(WITH_AS2, "as2-gateway")).toEqual([
+      "as2-receiver",
+      "connectors",
+      "proxy",
+      "proxy-tls",
+    ]);
   });
 
   it("keep the SFTP gateway, which partners reach, away from everything but what it needs", () => {
@@ -218,12 +285,9 @@ describe("the networks of compose.yaml", () => {
     expect(neighbours(STACK, "translator")).toEqual(["worker"]);
   });
 
-  it("carry every published port", () => {
+  it("carry every published port, and let no service that reaches no outside host resolve outside names", () => {
     expect(portsWithoutNetwork(compose)).toEqual([]);
-  });
-
-  it("let no service that reaches no outside host resolve outside names", () => {
-    expect(resolvingOutside(merge(compose, read("compose.monitoring.yaml")))).toEqual([]);
+    expect(resolvingOutside(merge(compose))).toEqual([]);
   });
 });
 
@@ -248,21 +312,18 @@ describe("an installation that upgrades", () => {
   );
 });
 
-describe.each(["e2e/compose.e2e.yaml", "e2e/compose.sftp.yaml"])("the networks with %s", (file) => {
-  const stack = merge(compose, read(file));
+describe.each(Object.entries(RUNS))("the networks with e2e/%s", (file, { on, adds }) => {
+  const installed = merge(compose, ...on.map(read));
+  const stack = merge(installed, read(`e2e/${file}`));
 
-  it("are the stack's, but for the port of the api that the E2E calls", () => {
+  it("are the stack's, but for the ports that the run calls", () => {
     const ours = Object.fromEntries(
       Object.entries(topology(stack)).map(([name, { kind, services: names }]) => [
         name,
-        { kind, services: names.filter((service) => service in compose.services) },
+        { kind, services: names.filter((service) => service in installed.services) },
       ]),
     );
-    const { "e2e-api": published, ...others } = ours;
-    expect(others).toEqual(STACK);
-    if (published !== undefined) {
-      expect(published).toEqual({ kind: "published", services: ["api"] });
-    }
+    expect(ours).toEqual({ ...topology(installed), ...adds });
   });
 
   it("carry every published port", () => {

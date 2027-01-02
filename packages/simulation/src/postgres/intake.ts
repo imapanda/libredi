@@ -1,6 +1,17 @@
 import { DatabaseError, type Result, type Transaction } from "./engine.ts";
 import { contentKey, storeArchiveObject } from "./functions.ts";
-import { type Direction, endpoints, flows, type MessageRow, messages, UNIQUE } from "./schema.ts";
+import {
+  type Direction,
+  endpoints,
+  flows,
+  type MessageRow,
+  messages,
+  outputs,
+  partnerDays,
+  transitions,
+  UNIQUE,
+  versions,
+} from "./schema.ts";
 
 /*
  * The statements of the api's intake (services/api/src/storage/postgres.ts), which writes to the
@@ -33,6 +44,23 @@ const messageRow = (message: MessageRow) => ({
   error_code: message.error?.code ?? null,
   error_message: message.error?.message ?? null,
 });
+
+/** The day of a moment, UTC, in days since 1970. */
+const dayOf = (at: number): number => Math.floor(at / 86_400_000);
+
+/**
+ * The trigger of 0054 on a message received: one file more on the last day of its partner. The row
+ * is locked until the message is recorded, so that the files of a partner follow each other.
+ */
+async function countFile(tx: Transaction, partnerId: string, at: number): Promise<void> {
+  await tx.lock(partnerDays, partnerId, "update");
+  const own = tx.get(partnerDays, partnerId);
+  const day = dayOf(at);
+  // One recorded with a time of before is not of the day that is counted.
+  if (own !== undefined && own.day > day && own.day <= dayOf(tx.database.clock())) return;
+  const files = 1 + (own?.day === day ? own.files : 0);
+  tx.put(partnerDays, partnerId, { partnerId, day, files });
+}
 
 /** The first enabled flow of an endpoint in a direction. */
 const flowOfEndpoint = (
@@ -162,6 +190,9 @@ const STATEMENTS: readonly Statement[] = [
         }
       }
       tx.put(messages, message.id, message);
+      if (towards === "inbound" && message.partnerId !== null) {
+        await countFile(tx, message.partnerId, message.recordedAt);
+      }
       return { rows: [], rowCount: 1 };
     },
   },
@@ -186,9 +217,9 @@ const STATEMENTS: readonly Statement[] = [
     },
   },
   {
-    // What a partner sent since two moments: $3, and $4.
-    is: (text) => text.includes("FILTER (WHERE m.recorded_at"),
-    async run(tx, [environment, partner, day, recent]) {
+    // What a partner sent today, and since a moment: $3.
+    is: (text) => text.includes("FROM api.partner_days d"),
+    async run(tx, [environment, partner, recent]) {
       const sent = tx
         .all(messages)
         .filter(
@@ -197,10 +228,11 @@ const STATEMENTS: readonly Statement[] = [
             message.partnerId === partner &&
             message.direction === "inbound" &&
             message.replayOf === null,
-        );
-      const since = (moment: unknown) =>
-        sent.filter((message) => message.recordedAt >= (moment as Date).getTime()).length;
-      return rows([{ files: String(since(day)), bytes: "0", recent: String(since(recent)) }]);
+        )
+        .filter((message) => message.recordedAt >= (recent as Date).getTime());
+      const own = tx.get(partnerDays, text(partner));
+      const files = own?.day === dayOf(tx.database.clock()) ? own.files : 0;
+      return rows([{ files: String(files), bytes: "0", recent: String(sent.length) }]);
     },
   },
   {
@@ -216,6 +248,65 @@ const STATEMENTS: readonly Statement[] = [
       const found = original(tx, text(environment), towards, of, text(sha256));
       return rows(
         found === undefined || (checking && found.id === values[4]) ? [] : [{ id: found.id }],
+      );
+    },
+  },
+  {
+    // The flow of a message that is replayed (#885).
+    is: (text) => text.startsWith("SELECT flow_id::text AS flow_id FROM api.messages WHERE id ="),
+    async run(tx, [id]) {
+      const message = tx.get(messages, text(id));
+      return rows(message === undefined ? [] : [{ flow_id: message.flowId }]);
+    },
+  },
+  {
+    // The versions of a replay, by their mapping and their number: null for one that is not there.
+    is: (text) => text.includes("FROM unnest($1::text[], $2::int[])"),
+    async run(tx, [mappings, numbers]) {
+      const all = tx.all(versions);
+      return rows(
+        (mappings as string[]).map((mapping, i) => {
+          const number = (numbers as number[])[i];
+          const found = all.find((row) => row.mappingId === mapping && row.version === number);
+          return { id: found?.id ?? null };
+        }),
+      );
+    },
+  },
+  {
+    // A message, the one it replays, and so on up to the first (#868).
+    is: (text) => text.startsWith("WITH RECURSIVE up AS"),
+    async run(tx, [id]) {
+      const chain: MessageRow[] = [];
+      for (let next = optional(id); next !== null; next = chain.at(-1)?.replayOf ?? null) {
+        const message = tx.get(messages, next);
+        if (message === undefined) break;
+        chain.push(message);
+      }
+      return rows(chain.map((message) => ({ id: message.id })));
+    },
+  },
+  {
+    // The messages of a file, by replays, and what each delivered: $2 is the one to be replayed.
+    is: (text) => text.startsWith("WITH RECURSIVE family AS"),
+    async run(tx, [first, asked]) {
+      const all = tx.all(messages);
+      const family = all.filter((message) => message.id === first);
+      for (const message of family) family.push(...all.filter((m) => m.replayOf === message.id));
+      const since = tx.get(messages, text(asked))?.receivedAt.getTime() ?? Number.NaN;
+      const moves = tx.all(transitions);
+      return rows(
+        family
+          .sort((a, b) => (a.id < b.id ? 1 : -1))
+          .map((message) => ({
+            id: message.id,
+            state: message.state,
+            errorCode: message.error?.code ?? null,
+            inPart: (tx.get(outputs, message.id)?.files ?? []).some((f) => f.deliveredAt !== null),
+            deliveredSince: moves.some(
+              (move) => move.messageId === message.id && move.to === "delivered" && move.at > since,
+            ),
+          })),
       );
     },
   },

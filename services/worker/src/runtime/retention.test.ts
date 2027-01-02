@@ -2,17 +2,21 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ArchiveError,
   DEFAULT_RETENTION,
+  type ListOptions,
   loadRetentionPolicy,
   MemoryArchive,
   type RemovableArchive,
   RetentionPolicyError,
+  sha256Of,
 } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job } from "@libredi/queue";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { claimArchive, findOrphans, nextTurn, type Turn } from "./orphans.ts";
 import {
   createRetentionSweep,
   loadRetentionFile,
@@ -20,6 +24,7 @@ import {
   retentionParameters,
   retentionWarnings,
 } from "./retention.ts";
+import { PostgresPipeline } from "./testing.ts";
 
 /*
  * Retention (#456): the policy file, what it gives the database, and the sweep of an environment on
@@ -610,6 +615,473 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     );
     expect(due.map((row) => row.file)).not.toContain(stuck);
   });
+
+  describe("files that nothing ever referred to (#826)", () => {
+    /** The archive, whose files were all stored `days` ago but for the `recent` ones. */
+    const aged = (days: number, recent: ReadonlySet<string> = new Set()) =>
+      Object.assign(Object.create(archive) as MemoryArchive, {
+        async *list(given?: ListOptions) {
+          for await (const object of archive.list(given)) {
+            yield recent.has(object.sha256) ? object : { ...object, storedAt: daysAgo(days) };
+          }
+        },
+        storedAt: async () => daysAgo(days),
+        claim: (id: string) => archive.claim(id),
+      });
+    const run = async (
+      from: MemoryArchive,
+      apply: boolean,
+      payload = {},
+      parts = 1,
+      budgetMs = 60_000,
+      pool = worker,
+    ) => {
+      logs.length = 0;
+      const handler = createRetentionSweep({
+        policy,
+        apply,
+        archive,
+        orphans: { archive: from, parts, budgetMs },
+        log: (entry) => logs.push(entry),
+      });
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await handler(
+          {
+            type: "retention.sweep",
+            version: 1,
+            environment: "test",
+            enqueuedAt: new Date().toISOString(),
+            payload,
+          },
+          client,
+        );
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+    };
+    const planned = async (sha256: string) =>
+      (await owner.query("SELECT 1 FROM worker.archive_removals WHERE sha256 = $1", [sha256]))
+        .rowCount === 1;
+    const stored = async (text: string) =>
+      (await archive.put(new TextEncoder().encode(text))).sha256;
+
+    /** As if the sweeps had been on time for a year: the database answers for all of it. */
+    beforeEach(async () => {
+      await owner.query("SELECT * FROM api.worker_archive_watch(1)");
+      await owner.query("DELETE FROM worker.archive_blind_times");
+      await owner.query("DELETE FROM worker.archive_removals");
+    });
+
+    it("are reported by a dry run, then go like the others, an hour later", async () => {
+      const refused = await stored("a file that the intake refused");
+      const young = await stored("a file whose row is on its way");
+      const known = await file("a file that a row refers to");
+      const from = aged(40, new Set([young]));
+      await run(from, false);
+      expect(await planned(refused)).toBe(false);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          msg: expect.stringContaining("files that nothing refers to are kept"),
+          files: expect.any(Number),
+          storedOverDaysAgo: 30,
+        }),
+      );
+
+      await run(from, true);
+      expect(await planned(refused)).toBe(true);
+      expect(await planned(young)).toBe(false);
+      expect(await planned(known)).toBe(false);
+      expect(await archive.has(refused)).toBe(true); // an hour, as for any file
+      // Found once: the next sweep does not plan it again, nor put it off.
+      logs.length = 0;
+      await run(from, true);
+      expect(logs.filter(({ files }) => files !== undefined)).toEqual([]);
+
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      await run(from, true);
+      expect(await archive.has(refused)).toBe(false);
+      expect(await archive.has(young)).toBe(true);
+      expect(await archive.has(known)).toBe(true);
+    });
+
+    it("stay when something refers to them before they go", async () => {
+      const resent = await stored("a file refused once, then accepted");
+      await run(aged(40), true);
+      expect(await planned(resent)).toBe(true);
+      await file("a file refused once, then accepted"); // its row cancels the removal
+      expect(await planned(resent)).toBe(false);
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      await run(aged(40), true);
+      expect(await archive.has(resent)).toBe(true);
+    });
+
+    it("are looked for in the scheduled sweep only, and not before a month", async () => {
+      const early = await stored("a file of three weeks ago");
+      await run(aged(21), true);
+      await run(aged(40), true, { continuation: 1 });
+      expect(await planned(early)).toBe(false);
+    });
+
+    it("stay when the database may have forgotten them: a new one, or one that was restored", async () => {
+      const received = await stored("an order received after the backup");
+      const before = await stored("a file refused before the backup");
+      // The backup is of 50 days ago, the restore of 40; the order came between the two.
+      const from = Object.assign(Object.create(archive) as MemoryArchive, {
+        async *list(given?: ListOptions) {
+          for await (const object of archive.list(given)) {
+            if (object.sha256 === received) yield { ...object, storedAt: daysAgo(45) };
+            if (object.sha256 === before) yield { ...object, storedAt: daysAgo(55) };
+          }
+        },
+        claim: (id: string) => archive.claim(id),
+      });
+      await owner.query("UPDATE worker.archive_watch SET last_sweep = now() - interval '50 days'");
+      await run(from, true); // the first sweep since: it notes a time it cannot answer for
+      expect(await planned(received)).toBe(false);
+      await owner.query(
+        "UPDATE worker.archive_blind_times SET to_time = now() - interval '40 days'",
+      );
+      await run(from, true);
+      expect(await planned(received)).toBe(false);
+      expect(await planned(before)).toBe(true);
+
+      // A dump restored within the hour, or a recovery to a minute ago: the time says nothing, the
+      // place of the database does.
+      await owner.query("DELETE FROM worker.archive_blind_times");
+      await owner.query("UPDATE worker.archive_watch SET place = '00000001/1'");
+      await run(from, true);
+      const { rowCount } = await owner.query(
+        "SELECT 1 FROM worker.archive_blind_times WHERE to_time > now() - interval '5 minutes'",
+      );
+      expect(rowCount).toBe(1);
+
+      // And a database that never swept answers for nothing that was there before it.
+      await owner.query(
+        "UPDATE worker.archive_watch SET last_sweep = NULL, place = NULL, next_part = 0, resume_after = NULL",
+      );
+      await owner.query("DELETE FROM worker.archive_blind_times");
+      const older = await stored("a file of before the upgrade");
+      await run(aged(40), true);
+      expect(await planned(older)).toBe(false);
+      const { rows } = await owner.query(
+        "SELECT from_time::text AS from_time FROM worker.archive_blind_times ORDER BY from_time LIMIT 1",
+      );
+      expect(rows[0].from_time).toBe("-infinity");
+    });
+
+    it("stay when they were stored again since their removal was planned", async () => {
+      // A restored database has the plan of its backup, and not the message that came after it.
+      const again = await stored("an order refused once, then received again");
+      await run(aged(40), true);
+      expect(await planned(again)).toBe(true);
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      await stored("an order refused once, then received again");
+      await run(archive, true);
+      expect(await archive.has(again)).toBe(true);
+      expect(await planned(again)).toBe(false);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          msg: "retention applied",
+          filesStoredAgain: expect.any(Number),
+        }),
+      );
+    });
+
+    it("stay when the archive cannot say when they were last stored", async () => {
+      const unsure = await stored("a file whose date cannot be read");
+      await run(aged(40), true);
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      const from = aged(40);
+      from.storedAt = async () => {
+        throw new ArchiveError("UNAVAILABLE", "EIO: i/o error");
+      };
+      await run(from, true);
+      expect(await archive.has(unsure)).toBe(true);
+      expect(await planned(unsure)).toBe(true); // and is asked about again, in an hour
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "warn",
+          filesFailed: expect.arrayContaining([{ sha256: unsure, error: "EIO: i/o error" }]),
+        }),
+      );
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      await run(aged(40), true);
+      expect(await archive.has(unsure)).toBe(false);
+    });
+
+    it("stay, and every file, while two databases use the archive, whichever sweeps", async () => {
+      const ids = new Set<string>();
+      const shared = () =>
+        Object.assign(aged(40), {
+          claim: async (id: string) => [...ids.add(id)].sort(),
+        });
+      // Planned while this database was alone: a file without a row, and one whose message went.
+      const lost = await stored("a file that nothing refers to, before the other came");
+      await run(shared(), true);
+      expect(await planned(lost)).toBe(true);
+      const expired = await stored("a file whose message went");
+      await owner.query(
+        "INSERT INTO worker.archive_removals (sha256, environment, planned_at) VALUES ($1, 'test', now())",
+        [expired],
+      );
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+
+      // Another installation starts on the same archive, with a file of its own.
+      const other = await freshDatabase();
+      await migrate({ connection: other.url });
+      const theirs = new pg.Pool({ connectionString: other.url, max: 2 });
+      try {
+        await theirs.query("INSERT INTO api.environments (key, name) VALUES ('test', 'Test')");
+        await theirs.query("SELECT * FROM api.worker_archive_watch(1)");
+        await theirs.query("DELETE FROM worker.archive_blind_times");
+        const order = await stored("an order of the other installation");
+        for (const pool of [theirs, worker, theirs]) {
+          await run(shared(), true, {}, 1, 60_000, pool);
+          expect(logs).toContainEqual(
+            expect.objectContaining({
+              level: "error",
+              msg: expect.stringContaining(
+                "no file is removed from the archive, which 2 databases use",
+              ),
+            }),
+          );
+        }
+        expect(ids.size).toBe(2);
+        expect(await planned(order)).toBe(false);
+        const { rows } = await theirs.query("SELECT 1 FROM worker.archive_removals");
+        expect(rows).toEqual([]);
+        // Not in the jobs that follow a sweep either.
+        await run(shared(), true, { continuation: 1 });
+        for (const file of [lost, expired, order]) expect(await archive.has(file)).toBe(true);
+
+        // It went to an archive of its own, and its id from this one.
+        const { rows: id } = await theirs.query("SELECT api.worker_installation() AS theirs");
+        ids.delete(id[0].theirs);
+        await run(shared(), true);
+        expect(await planned(order)).toBe(true);
+        for (const file of [lost, expired]) expect(await archive.has(file)).toBe(false);
+      } finally {
+        await theirs.end();
+        await other.drop();
+      }
+    });
+
+    it("stay when the archive cannot say whose it is", async () => {
+      const unsure = await stored("a file of an archive that does not say whose it is");
+      const new_ = await stored("a file of that archive without a plan");
+      await run(aged(40, new Set([new_])), true);
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      const silent = Object.assign(aged(40), {
+        claim: async () => {
+          throw new ArchiveError("UNAVAILABLE", "EACCES: permission denied");
+        },
+      });
+      const past = await message(400);
+      await run(silent, true);
+      expect(await archive.has(unsure)).toBe(true);
+      expect(await planned(new_)).toBe(false);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          msg: expect.stringContaining("the archive does not say whose it is: no file is removed"),
+          error: expect.stringContaining("EACCES"),
+        }),
+      );
+      // The messages go all the same.
+      const { rowCount } = await owner.query("SELECT 1 FROM api.messages WHERE id = $1", [past]);
+      expect(rowCount).toBe(0);
+      await run(aged(40), true);
+      expect(await archive.has(unsure)).toBe(false);
+    });
+
+    it("leave one id in the archive, whatever becomes of the sweep that left it", async () => {
+      const own = new MemoryArchive();
+      const client = await worker.connect();
+      try {
+        for (const end of ["ROLLBACK", "COMMIT"]) {
+          await client.query("BEGIN");
+          await claimArchive(client, own); // throws when there are two
+          await client.query(end);
+        }
+      } finally {
+        client.release();
+      }
+    });
+
+    it("are looked for over several sweeps when one has not the time", async () => {
+      const files: string[] = [];
+      for (let i = 0; i < 12; i++) files.push(await stored(`a file of a slow disk ${i}`));
+      const from = aged(40);
+      const count = async () => (await Promise.all(files.map(planned))).filter(Boolean).length;
+      await run(from, true, {}, 1, 0); // no time: one object, and the address to go on from
+      const first = await count();
+      expect(first).toBeLessThan(12);
+      for (let sweep = 0; sweep < 200 && (await count()) < 12; sweep++) {
+        await run(from, true, {}, 1, 0);
+      }
+      expect(await count()).toBe(12);
+    });
+
+    it("are left to the sweep that is at it, when two start together", async () => {
+      const refused = await stored("a file two sweeps find");
+      const other = await worker.connect();
+      try {
+        await other.query("BEGIN");
+        await other.query("SELECT * FROM api.worker_archive_watch(1)");
+        await run(aged(40), true);
+        expect(await planned(refused)).toBe(false);
+        await other.query("COMMIT");
+      } finally {
+        other.release();
+      }
+      await run(aged(40), true);
+      expect(await planned(refused)).toBe(true);
+    });
+
+    it("are found in every part of the archive, one after the other", async () => {
+      const files: string[] = [];
+      for (let i = 0; i < 40; i++) files.push(await stored(`a file of some part ${i}`));
+      const from = aged(40);
+      await run(from, true, {}, 8);
+      const first = await Promise.all(files.map(planned));
+      expect(first).toContain(false);
+      for (let sweep = 1; sweep < 8; sweep++) await run(from, true, {}, 8);
+      expect(await Promise.all(files.map(planned))).not.toContain(false);
+      const { rows } = await owner.query(
+        "SELECT sum((details ->> 'files')::int)::int AS files FROM api.audit_log WHERE action = 'retention.orphans'",
+      );
+      expect(rows[0].files).toBeGreaterThanOrEqual(40);
+    });
+
+    it("are looked for in the next part when one cannot be read", async () => {
+      const files: string[] = [];
+      for (let i = 0; i < 40; i++) files.push(await stored(`a file beside a bad folder ${i}`));
+      const from = aged(40);
+      const { list } = from;
+      let lists = 0;
+      from.list = async function* (given?: ListOptions) {
+        if (lists++ === 2) throw new ArchiveError("UNAVAILABLE", "EIO: i/o error");
+        yield* list.call(from, given);
+      };
+      for (let sweep = 0; sweep < 8; sweep++) await run(from, true, {}, 8);
+      const found = (await Promise.all(files.map(planned))).filter(Boolean).length;
+      expect(found).toBeGreaterThan(20);
+      expect(found).toBeLessThan(40);
+    });
+
+    it("stay while a delivery names them, one given up included", async () => {
+      const waiting = await stored("the text of an alert on its way");
+      const dead = await stored("the text of an alert given up");
+      const again = await stored("the text of an alert sent a second time");
+      const job = (sha256: string) => ({ payload: { archiveSha256: sha256 } });
+      const sent: string[] = [];
+      const send = async (queue: string, body: unknown) => {
+        const { rows } = await owner.query("SELECT pgmq.send($1, $2::jsonb) AS id", [
+          queue,
+          JSON.stringify(body),
+        ]);
+        sent.push(rows[0].id);
+      };
+      await send("connectors_deliver", job(waiting));
+      await send("connectors_deliver_dlq", { message: job(dead) });
+      await run(aged(40), true);
+      expect([await planned(waiting), await planned(dead), await planned(again)]).toEqual([
+        false,
+        false,
+        true,
+      ]);
+      // Its removal is planned, then the same text is sent again.
+      await send("connectors_deliver", job(again));
+      await owner.query(
+        "UPDATE worker.archive_removals SET planned_at = now() - interval '2 hours'",
+      );
+      await run(aged(40), true);
+      expect(await archive.has(again)).toBe(true);
+      await owner.query("SELECT pgmq.purge_queue(q) FROM unnest($1::text[]) q", [
+        ["connectors_deliver", "connectors_deliver_dlq"],
+      ]);
+    });
+
+    it("wait when the archive does not answer, and keep no message waiting", async () => {
+      const silent = Object.assign(Object.create(archive) as MemoryArchive, {
+        // biome-ignore lint/correctness/useYield: it fails before it gives an object
+        async *list() {
+          throw new ArchiveError("UNAVAILABLE", "the volume is not there");
+        },
+        claim: (id: string) => archive.claim(id),
+      });
+      const past = await message(400);
+      await run(silent, true);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          msg: expect.stringContaining("could not look for files that nothing refers to"),
+        }),
+      );
+      const { rowCount } = await owner.query("SELECT 1 FROM api.messages WHERE id = $1", [past]);
+      expect(rowCount).toBe(0);
+    });
+  });
+
+  it("never takes the CONTRL that Libredi sent for a file that nothing refers to", async () => {
+    const pipeline = await PostgresPipeline.open();
+    const client = await pipeline.worker.connect();
+    try {
+      const id = await pipeline.receive(pipeline.orders, await pipeline.order());
+      await pipeline.run();
+      await pipeline.result(id, "delivered");
+      const [contrl] = await pipeline.contrls(id);
+      const sent = await pipeline.deliveries(id);
+      expect(sent).toHaveLength(2); // the order for the ERP, and its CONTRL
+      // The connectors have delivered both: nothing names them in a queue any more.
+      await pipeline.owner.query("SELECT pgmq.purge_queue('connectors_deliver')");
+
+      // A month later, whatever the job stored is old.
+      const archive = new MemoryArchive();
+      for (const { archiveSha256 } of sent) {
+        await archive.put(await pipeline.archive.get(archiveSha256));
+      }
+      const lost = await archive.put(new TextEncoder().encode("a file that nothing refers to"));
+      const later = Object.assign(Object.create(archive) as MemoryArchive, {
+        async *list(given?: ListOptions) {
+          for await (const object of archive.list(given))
+            yield { ...object, storedAt: daysAgo(31) };
+        },
+        claim: (id: string) => archive.claim(id),
+      });
+      await client.query("SELECT * FROM api.worker_archive_watch(1)");
+      await pipeline.owner.query("DELETE FROM worker.archive_blind_times");
+      const turn = await nextTurn(client, 1);
+      const found = await findOrphans(client, later, turn as Turn, {
+        environment: "test",
+        apply: true,
+      });
+      expect(found).toMatchObject({ whole: true, asked: 3, files: 1 });
+      const { rows } = await pipeline.owner.query("SELECT sha256 FROM worker.archive_removals");
+      expect(rows).toEqual([{ sha256: lost.sha256 }]);
+      expect(await archive.has(sha256Of(contrl as Uint8Array))).toBe(true);
+    } finally {
+      client.release();
+      await pipeline.close();
+    }
+  }, 30_000);
 
   it("writes every legal hold, set or lifted, in the audit log", async () => {
     const held = await message(10);

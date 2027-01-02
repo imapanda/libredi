@@ -112,6 +112,42 @@ describe("a stored flow", () => {
     expect(flow.mappings.map((m) => m.versionId)).toEqual(["40", "41"]);
   });
 
+  it("runs outbound with an XML format that describes its file, and refuses one that only writes", async () => {
+    const record = await example("xml-to-desadv", { destinationEndpoint: "partner-in" });
+    expect(flowOfRecord(record, [])).toMatchObject({
+      direction: "outbound",
+      format: { format: "xml", wrapper: "Export/Despatches" },
+    });
+    const writes = (format: Record<string, unknown>) => ({
+      ...record,
+      settings: { ...record.settings, format: { formatVersion: 1, name: "As it is", ...format } },
+    });
+    expect(refusal(writes({ format: "xml", root: "Despatch" }))).toBe(
+      "Flow 7: its ERP format (settings.format) cannot read the files of an outbound flow: it describes no fields or records, without which xml is written only.",
+    );
+    expect(refusal(writes({ format: "json" }))).toContain("without which json is written only");
+  });
+
+  it("refuses mappings that do not meet on one canonical document, which nothing would check (#638)", async () => {
+    const record = await example("csv-to-desadv");
+    const [erp, partner] = record.mappings;
+    expect(refusal({ ...record, mappings: [partner, erp] } as typeof record)).toMatch(
+      /is outbound, and number 1 of an outbound flow gives the canonical document/,
+    );
+    const order = { documentType: "order", schemaVersion: 1 };
+    const document = {
+      ...erp?.document,
+      flow: { ...(erp?.document["flow"] as object), canonical: order },
+    };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document }, partner] } as typeof record),
+    ).toMatch(/is about a canonical order \(version 1\), and mapping ".+" about despatchAdvice/);
+    const { flow: _, ...bare } = { ...erp?.document };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document: bare }, partner] } as typeof record),
+    ).toMatch(/names no canonical document/);
+  });
+
   it("reads a message version written without its dot, as the console proposes it", async () => {
     const flow = flowOfRecord(await example("orders-to-csv", { messageVersion: "D96A" }), []);
     expect(flow.message).toMatchObject({ version: "D", release: "96A" });
