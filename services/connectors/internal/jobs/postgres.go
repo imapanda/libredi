@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,8 +108,13 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration, also str
 	return tag.RowsAffected() == 1, nil
 }
 
-// Extend implements Queue.
+// Extend implements Queue. As at the claim, the lease of a job claimed before lasts from one to
+// two times as long, at random: the jobs that one process had in hand when it died come back at
+// different moments, and not together at each attempt with the one that kills it (#903).
 func (p *Postgres) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	if c.Attempt > 1 && lease > 0 {
+		lease += rand.N(lease)
+	}
 	return p.setVT(ctx, c, lease, "")
 }
 
