@@ -70,6 +70,10 @@ export interface LibrediApi {
   getPartner(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["Partner"]>;
   /** Change a partner of an environment. */
   updatePartner(input: { params: { environment: string; id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Say how the interchanges to a partner are numbered. */
+  getPartnerNumbering(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["InterchangeNumbering"]>;
+  /** Set how the interchanges to a partner are numbered. */
+  setPartnerNumbering(input: { params: { environment: string; id: string }; body: Schemas["NewInterchangeNumbering"] }, options?: CallOptions): Promise<Schemas["InterchangeNumbering"]>;
   /** What samples are validated against. */
   getSampleLibrary(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["SampleLibraryView"]>;
   /** Validate a sample file in test. */
@@ -159,6 +163,8 @@ export function bindOperations(transport: Transport): LibrediApi {
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
     getPartner: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
     updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
+    getPartnerNumbering: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners/{id}/numbering", statuses: [200] }, input, options),
+    setPartnerNumbering: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/partners/{id}/numbering", statuses: [200] }, input, options),
     getSampleLibrary: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/samples/library", statuses: [200] }, input, options),
     validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
     listSpecifications: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications", statuses: [200] }, input, options),

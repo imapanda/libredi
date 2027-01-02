@@ -322,6 +322,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000011" }],
         },
       }),
+      getPartnerNumbering: () => ({ parameters: { environment, id: changed.partner } }),
+      setPartnerNumbering: () => ({
+        parameters: { environment, id: changed.partner },
+        body: { prefix: "IC", width: 6, next: 901 },
+      }),
       listEndpoints: () => ({
         parameters: { environment, name: "drop", partnerId: partner, limit: "10", cursor: aPage },
       }),
