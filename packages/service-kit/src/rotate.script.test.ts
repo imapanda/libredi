@@ -422,6 +422,23 @@ describe("scripts/rotate.sh database-passwords", () => {
     changed();
   });
 
+  it("says what not to do on a machine without setsid", () => {
+    stub("setsid", "exit 1\n");
+    const run = spawnSync("sh", [join(install, "scripts/rotate.sh"), "database-passwords"], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        HOME: folder,
+        WORLD: world,
+        INSTALL: install,
+        STUB_GATEWAY: "sftp-gateway",
+      },
+    });
+    rmSync(join(bin, "setsid"));
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).toContain("do not press Ctrl-C, nor close this terminal");
+  });
+
   it("keeps the number of containers of each service, whatever Compose had stopped", () => {
     const counts = () => Number(read(world, "workers"));
     for (const args of [["database-passwords"], ["service-secret"], ["sealing-keys"]]) {
@@ -436,6 +453,22 @@ describe("scripts/rotate.sh database-passwords", () => {
       }
       fresh();
     }
+    // The last of them has no secret under way, and is taken up like the others.
+    expect(rotate(["sealing-keys"]).status).toBe(0);
+    const finish = ["sealing-keys", "--finish", "--old-keys-kept"];
+    const sealed = snapshot();
+    const { steps } = rotate(finish);
+    for (let step = 1; step <= steps; step++) {
+      sealed();
+      rotate(finish, { STOP_AT: String(step) });
+      expect(rotate(finish).status).toBe(0);
+      expect(counts(), `--finish stopped at step ${step}`).toBe(5);
+      nothingLeft();
+    }
+    // What a run of before counted says nothing to another one.
+    writeFileSync(join(install, ".rotation/replicas"), "worker=9\n");
+    expect(rotate(["service-secret"]).status).toBe(0);
+    expect(counts()).toBe(5);
     const blind = rotate(["database-passwords"], { STUB_PS_FAILS: "1" });
     expect(blind.status).toBe(1);
     expect(blind.err).toContain("cannot count the containers of worker");
@@ -592,6 +625,13 @@ describe("scripts/rotate.sh connectors-token", () => {
         nothingLeft();
       },
     );
+  });
+
+  it("ends when the file of the old token had a space after it", () => {
+    writeFileSync(join(install, "config/secrets/intake-token"), `${OLD_TOKEN} \n`);
+    const run = rotate(["connectors-token"]);
+    expect(run.status, run.err).toBe(0);
+    nothingLeft();
   });
 
   it("keeps the old token when the api does not take the new one", () => {

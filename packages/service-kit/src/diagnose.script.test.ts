@@ -59,7 +59,7 @@ case "$*" in
   "compose port proxy-tls 443") echo 0.0.0.0:443 ;;
   "compose port sftp-gateway 2022") echo "[::]:2022" ;;
   "inspect --format {{.State.StartedAt}} "*) echo "\${STUB_STARTED:-2035-01-01T00:00:00.123456789Z}" ;;
-  "logs --since "*) printf '%s\\n' '{"level":"info","msg":"polling"}' "\${STUB_LOGS:-}" ;;
+  "logs --since "*) [ -z "\${STUB_LOGS_FAIL:-}" ] || exit 1; printf '%s\\n' '{"level":"info","msg":"polling"}' "\${STUB_LOGS:-}" ;;
   "inspect "*) cat "$WORLD/containers" ;;
   "image inspect "*) echo "\${STUB_IMAGE_ID-sha256:1}" ;;
   *" pg_isready "*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
@@ -711,6 +711,9 @@ describe("scripts/diagnose.sh", () => {
       /^fail connectors: these endpoints are not polled since an error that they do not try again: retail -> /,
     );
     expect(gone.status).toBe(1);
+    expect(of(diagnose({ STUB_LOGS_FAIL: "1" }).out, "connectors")[0]).toMatch(
+      /^warn connectors: their log since they started could not be read within 20 s/,
+    );
   });
 
   it("does not pass what it could not compare", () => {

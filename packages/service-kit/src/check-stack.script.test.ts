@@ -25,7 +25,7 @@ writeFileSync(
   `#!/bin/sh
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
-  "compose ps --all --format"*) printf '%s\\n' "$STUB_PS" ;;
+  "compose ps --all --format"*) [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS" ;;
   *"pg_isready"*) [ -z "\${STUB_HANG:-}" ] || sleep 5; [ -z "\${STUB_DB_DOWN:-}" ] ;;
   *"libredi_migrations.applied"*) echo "\${STUB_MIGRATION:-0017}" ;;
   *"api.environments"*) printf '%s\\n' "$STUB_MESSAGES" ;;
@@ -235,9 +235,18 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(figures()).toMatch(/^libredi_stack_service_up\{service="sftp-gateway"\} 0$/m);
     expect(figures()).not.toContain("migrate");
     expect(figures()).toMatch(/^libredi_stack_check_timestamp_seconds \d{10}$/m);
-    // Docker does not answer: nothing was looked at, and the time of the last look grows old.
-    expect(check(["--write-metrics", written], { STUB_SERVICES: "", STUB_PS: "" }).status).toBe(1);
-    expect(figures()).not.toContain("check_timestamp");
+    // Docker does not answer: nothing was looked at, so no service is said to be down, and the time
+    // of the last look grows old.
+    const before = figures();
+    const blind = check(["--quiet", "--write-metrics", written], { STUB_PS_FAILS: "1" });
+    expect(blind.status).toBe(1);
+    expect(blind.out.trimEnd().split("\n")).toEqual([
+      "  PROBLEM  Docker does not list the containers, or not within 20 s: the services are not checked",
+      "1 problems need a person",
+    ]);
+    const none = check(["--quiet", "--write-metrics", written], { STUB_SERVICES: "", STUB_PS: "" });
+    expect(none.out).toContain("PROBLEM  Compose names no service in");
+    expect(figures()).toBe(before);
     expect(check(["--write-metrics", join(folder, "none")]).status).toBe(2);
   });
 

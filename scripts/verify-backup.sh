@@ -99,7 +99,7 @@ room=$(df -P -k "$copy" | awk 'NR == 2 { print $4 }')
 [ "${room:-0}" -gt "$need" ] ||
   fail "$(dirname "$copy") has $((${room:-0} / 1024)) MiB free, and the copy of the backup takes $((need / 1024 + 1)): set TMPDIR to a folder with more"
 backup=$copy
-find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -- {} "$backup/" \; ||
+find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -t "$backup" -- {} + ||
   fail "cannot copy the files of $given: run this as a user who reads them"
 # What is left where it was, read from there.
 for name in archive.tar archive.tar.age; do
@@ -158,11 +158,17 @@ if [ -z "$created" ] || [ -z "$made" ]; then
   echo "verify-backup: the backup does not say when it was made" >&2
   made=""
 else
-  days=$((($(date +%s) - made) / 86400))
+  now=$(date +%s)
+  days=$(((now - made) / 86400))
+  if [ "$made" -gt $((now + 3600)) ]; then
+    future="the backup was made in the future ($created): is the time of this machine right, and of the one that made it?"
+    [ -z "$max_age" ] || fail "$future"
+    echo "verify-backup: $future" >&2
+    # Its age says nothing, and would hide for months that no other backup comes.
+    made=""
+  fi
   if [ -n "$max_age" ] && [ "$days" -ge "$max_age" ]; then
     fail "the backup was made $days days ago ($created), and --max-age is $max_age: does a newer one still arrive here?"
-  elif [ "$days" -lt -1 ]; then
-    echo "verify-backup: the backup was made in the future ($created): is the time of this machine right, and of the one that made it?" >&2
   elif [ -z "$max_age" ] && [ "$days" -ge 8 ]; then
     echo "verify-backup: the backup was made $days days ago ($created): does a newer one still arrive here?" >&2
   fi
@@ -248,6 +254,11 @@ if has sftpgo.dump; then
     --command="SELECT count(*) FROM users" 2>/dev/null || echo "an unknown number of")
   sftpgo_line="its database ($users users)"
 fi
+# Partners pin them: a server restored without them is refused by every one.
+case "${users:-0}" in
+  0) ;;
+  *) has sftpgo-keys.tar || fail "the backup has the users of the SFTP gateway ($users), and not its host keys: partners would refuse the restored server" ;;
+esac
 if has sftpgo-keys.tar; then
   open_file sftpgo-keys.tar | docker exec --interactive "$container" tar -tv -f - >"$work/keys" ||
     echo "listing the SFTP gateway's host keys" >>"$work/failed"

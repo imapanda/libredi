@@ -155,8 +155,9 @@ trap 'exit 143' TERM
 
 # Not a reason to go without a backup, but the one who reads cron's mail must know.
 rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+again=$(sed -n 's/^COMMAND=//p' "$repo/.rotation/$rotation" 2>/dev/null | head -n 1)
 [ -z "$rotation" ] ||
-  echo "backup: a rotation of the secrets did not end: run scripts/rotate.sh $rotation again (docs/security-operations.md#rotations)" >&2
+  echo "backup: a rotation of the secrets did not end: run scripts/rotate.sh ${again:-$rotation} again (docs/security-operations.md#rotations)" >&2
 
 image=$(compose config --images postgres)
 # age, from the image of PostgreSQL, as the caller, with no network, no capability and a read-only
@@ -307,6 +308,13 @@ volume_tar() {
     "$image" -c "cd /volume && $2 >/tmp/list && tar --numeric-owner --no-recursion -T /tmp/list -cf -"
 }
 keys=$(volume sftpgo-keys) || fail "cannot list the volumes of Docker"
+# The database is there from the first start of PostgreSQL, its tables from the first one of the gateway.
+if [ "$gateway" = 1 ] && [ -z "$keys" ]; then
+  started=$(compose exec -T postgres psql --username=libredi --dbname=sftpgo --quiet --tuples-only --no-align \
+    --command="SELECT to_regclass('public.users') IS NOT NULL" | tr -d '\r') || started=""
+  [ "$started" = f ] ||
+    fail "the SFTP gateway has a database, and no volume of host keys was found (sftpgo-keys of this project): partners would refuse a server restored without them"
+fi
 if [ -n "$keys" ]; then
   { volume_tar "$keys" "find ." || echo "tar of the SFTP gateway's host keys" >>"$work/failed"; } |
     store sftpgo-keys.tar

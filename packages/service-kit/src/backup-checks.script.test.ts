@@ -44,7 +44,11 @@ case "$*" in
   *" pg_restore --list"*) cat >/dev/null ;;
   *" pg_restore "*) cat >>"${world}/restored" ;;
   *" postgres --version") echo "postgres (PostgreSQL) 18.1" ;;
-  *"datname = 'sftpgo'"*) [ -z "\${STUB_TOO_MANY:-}" ] || { echo "FATAL:  sorry, too many clients already" >&2; exit 2; }; echo 0 ;;
+  *"datname = 'sftpgo'"*) [ -z "\${STUB_TOO_MANY:-}" ] || { echo "FATAL:  sorry, too many clients already" >&2; exit 2; }; echo "\${STUB_GATEWAY:-0}" ;;
+  *"to_regclass('public.users')"*) echo "\${STUB_GATEWAY_STARTED:-t}" ;;
+  *"FROM users"*) echo "\${STUB_USERS:-2}" ;;
+  *"CREATE DATABASE sftpgo"*) ;;
+  *"rolname = 'sftpgo'"*) echo sftpgo ;;
   *to_regclass*) echo t ;;
   *"FROM api.archive_objects"*"sh -c"* | "exec --env SCHEMA="*) printf 'objects %s\\nreferenced %s\\n' "\${STUB_HAS:-3}" "\${STUB_REFERENCED:-3}" ;;
   *"count(*) FROM api.archive_objects"*) echo "\${STUB_REFERENCED:-3}" ;;
@@ -162,8 +166,12 @@ describe("scripts/verify-backup.sh", () => {
     const said = verify();
     expect(said.status).toBe(0);
     expect(said.err).toContain("the backup was made 180 days ago");
+    // A date to come would hide, for as long, that no other backup arrives.
     backup({ created: ago(-30) });
-    expect(verify().err).toContain("the backup was made in the future");
+    const ahead = verify();
+    expect(ahead.err).toContain("the backup was made in the future");
+    expect(figures()).not.toContain("verified_created");
+    expect(verify(["--max-age", "8"]).status).toBe(1);
     backup({ created: "" });
     expect(verify(["--max-age", "8"]).err).toContain("does not say when it was made");
     expect(verify().status).toBe(0);
@@ -184,6 +192,23 @@ describe("scripts/verify-backup.sh", () => {
     expect(swapped.status, swapped.err).toBe(0);
     expect(readFileSync(join(given, "database.dump"), "utf8")).toBe("another dump\n");
     expect(readFileSync(join(world, "restored"), "utf8")).toBe("the dump that was signed\n");
+  });
+
+  it("fails on the users of the SFTP gateway without its host keys, which partners pin", () => {
+    backup();
+    writeFileSync(join(given, "sftpgo.dump"), "the users\n");
+    spawnSync(
+      "sh",
+      ["-c", "sha256sum backup.txt database.dump roles.sql sftpgo.dump >SHA256SUMS"],
+      {
+        cwd: given,
+      },
+    );
+    const run = verify();
+    expect(run.status).toBe(1);
+    expect(run.err).toContain("has the users of the SFTP gateway (2), and not its host keys");
+    // A gateway that never started has neither.
+    expect(verify([], { STUB_USERS: "0" }).status).toBe(0);
   });
 
   it("refuses files that are not files, and says what it cannot read", () => {
@@ -210,6 +235,14 @@ describe("scripts/backup.sh", () => {
     expect(blind.status).toBe(1);
     expect(blind.err).toContain("cannot list the volumes of Docker");
     expect(existsSync(given)).toBe(false);
+  });
+
+  it("stops when the gateway's host keys are not found, unless it never started", () => {
+    const lost = make({ STUB_GATEWAY: "1" });
+    expect(lost.status).toBe(1);
+    expect(lost.err).toContain("no volume of host keys was found");
+    expect(existsSync(given)).toBe(false);
+    expect(make({ STUB_GATEWAY: "1", STUB_GATEWAY_STARTED: "f" }).status).toBe(0);
   });
 
   it("keeps a whole backup whose time it cannot write, and says so", () => {

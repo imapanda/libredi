@@ -683,18 +683,24 @@ else
   # they read when they started, and an endpoint that failed for good is not polled again until then.
   old=""
   stopped=""
+  unread=""
   while IFS='|' read -r service id state _; do
     [ "$service:$state" = connectors:running ] || continue
     started=$(bounded inspect --format '{{.State.StartedAt}}' "$id" 2>/dev/null </dev/null || true)
     at=$(date -d "$started" +%s 2>/dev/null || echo "")
     written=$(stat -c %Y "$config/connectors/connectors.json" 2>/dev/null || echo "")
     [ -z "$at" ] || [ -z "$written" ] || [ "$written" -le "$at" ] || old=1
-    [ -z "$started" ] || stopped="$stopped $(bounded logs --since "$started" "$id" 2>&1 </dev/null |
-      grep -F '"msg":"polling stopped' | grep -o '"endpoint":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ' || true)"
+    if [ -z "$started" ] || ! bounded logs --since "$started" "$id" >"$work/logs" 2>&1 </dev/null; then
+      unread=1
+    fi
+    stopped="$stopped $(grep -F '"msg":"polling stopped' "$work/logs" 2>/dev/null | grep -o '"endpoint":"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\n' ' ' || true)"
+    rm -f "$work/logs"
   done <"$work/containers"
   stopped=$(printf '%s' "$stopped" | tr ' ' '\n' | grep . | sort -u | tr '\n' ' ' || true)
   [ -z "$old" ] || report warn connectors "connectors.json was written after they started: they run with the one before" \
     "docker compose restart connectors"
+  [ -z "$unread" ] || report warn connectors "their log since they started could not be read within $limit s: whether they gave up on an endpoint is not known" \
+    "docker compose logs connectors | grep 'polling stopped'"
   [ -z "$stopped" ] || report fail connectors "these endpoints are not polled since an error that they do not try again: ${stopped% }" \
     "docker compose logs connectors | grep 'polling stopped' says why; fix it, then docker compose restart connectors"
   # The connectors themselves test what their configuration names, with their own secrets and from

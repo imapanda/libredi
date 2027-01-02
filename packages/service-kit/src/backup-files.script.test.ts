@@ -129,8 +129,8 @@ case "$*" in
     for name in $(sed -n 's/^aside //p' "$SERVER"); do case "$*" in *"'\${name##*_}'"*) ;; *) echo "$name" ;; esac; done ;;
   *"FROM api.tokens"*) case "$*" in *_before_*) printf "$STUB_TOKENS_BEFORE" ;; *) printf "$STUB_TOKENS" ;; esac ;;
   *"FROM api.endpoint_secrets"*) case "$*" in *_before_*) printf "$STUB_SECRETS_BEFORE" ;; *) printf "$STUB_SECRETS" ;; esac ;;
-  *"FROM users WHERE"*) [ -z "$STUB_LIST_FAILS" ] || exit 1; case "$*" in *_before_*) printf "$STUB_USERS_BEFORE" ;; *) printf "$STUB_USERS" ;; esac ;;
-  *"FROM api_keys"*) ;;
+  *"FROM users u WHERE"*) [ -z "$STUB_LIST_FAILS" ] || exit 1; case "$*" in *_before_*) printf "$STUB_USERS_BEFORE" ;; *) printf "$STUB_USERS" ;; esac ;;
+  *"FROM api_keys"*|*"FROM admins"*) ;;
   # Asked twice: before anything changes, and before the restored database takes its place.
   *--command*pg_stat_activity*)
     if grep -q pg_restore "$DOCKER_LOG"; then echo "$STUB_CONNECTED_LATER"; else echo "$STUB_CONNECTED"; fi ;;
@@ -358,6 +358,18 @@ exit 0
     expect(changed.err).toContain("these objects of the backup changed while it was restored");
     expect(existsSync(join(archive, "objects", path))).toBe(false);
     writeFileSync(join(whole, "archive-objects", path), bytes);
+    // One more, named by its hash and out of its place.
+    const added = restore(
+      given,
+      {
+        STUB_MEANWHILE: `mkdir '${whole}/archive-objects/zz'; echo x >'${whole}/archive-objects/zz/a b'`,
+      },
+      whole,
+    );
+    expect(added.status).toBe(1);
+    expect(added.err).toContain("the objects of the backup changed while it was restored");
+    expect(existsSync(join(archive, "objects/zz"))).toBe(false);
+    rmSync(join(whole, "archive-objects/zz"), { recursive: true });
     expect(restore(given, {}, whole).status).toBe(0);
     expect(readFileSync(join(archive, "objects", path), "utf8")).toBe(bytes);
   });
@@ -405,6 +417,14 @@ exit 0
     expect(result.out).toContain("  users of the SFTP gateway (2): acme (changed), old. Give each");
     expect(result.out).not.toContain("API keys of the SFTP gateway");
     expect(result.out.trimEnd().split("\n").at(-1)).toMatch(/^Restored the database/);
+
+    // Nor can a name rewrite the terminal.
+    const odd = restore(
+      ["--no-advance", "--yes"],
+      { ...now, STUB_USERS: "x|1|o\\302\\2332J\\342\\200\\256ld\\n" },
+      from,
+    );
+    expect(odd.out).toContain("users of the SFTP gateway (1): o2Jld. Give each");
 
     // Nothing was taken away: not a word.
     const calm = restore(

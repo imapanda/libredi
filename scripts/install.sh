@@ -411,8 +411,9 @@ fi
 # A rotation that stopped can have left .env with passwords that PostgreSQL does not have yet, or the
 # other way round: the services would not start.
 rotation=$(find "$dir/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+again=$(sed -n 's/^COMMAND=//p' "$dir/.rotation/$rotation" 2>/dev/null | head -n 1)
 [ -z "$rotation" ] ||
-  fail "a rotation of the secrets of $dir did not end: run scripts/rotate.sh $rotation there again first (docs/security-operations.md#rotations)"
+  fail "a rotation of the secrets of $dir did not end: run scripts/rotate.sh ${again:-$rotation} there again first (docs/security-operations.md#rotations)"
 # Towards an older release, on a database that restore.sh took back to it (docs/upgrades.md,
 # "Rolling back"): the services of the newer one do not start on it again, whatever happens.
 downgrade=""

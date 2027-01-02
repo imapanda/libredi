@@ -106,7 +106,15 @@ services=$(compose config --services 2>/dev/null) || {
   services=""
 }
 # One line per container: service|state|health|exit code (health is empty without a health check).
-states=$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null || true)
+# Without that list, each service would pass for one that is not started.
+if ! states=$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null); then
+  problem "Docker does not list the containers, or not within ${limit} s: the services are not checked"
+  states=""
+  services=""
+  only=""
+elif [ -z "$services" ] && [ "$problems" -eq 0 ]; then
+  problem "Compose names no service in $repo: nothing is checked"
+fi
 # A service started with a profile that .env does not name is checked like the others: Compose lists
 # its container, and not its service.
 for service in $(printf '%s\n' "$states" | cut -d'|' -f1 | sort -u); do
@@ -310,7 +318,9 @@ figure() {
 last=$(figure libredi_backup_last_success_timestamp_seconds)
 if [ -n "$backups" ]; then
   newest=$(find "$backups" -mindepth 2 -maxdepth 2 -name backup.txt 2>/dev/null | while read -r file; do
-    date -d "$(sed -n 's/^created: //p' "$file")" +%s 2>/dev/null || true
+    # Without a date, `date` would say today.
+    made=$(sed -n 's/^created: //p' "$file" | head -n 1)
+    [ -z "$made" ] || date -d "$made" +%s 2>/dev/null || true
   done | sort -n | tail -n 1)
   if [ -n "$newest" ] && { [ -z "$last" ] || [ "$newest" -gt "$last" ]; }; then last=$newest; fi
 fi
@@ -335,7 +345,8 @@ if [ -n "$checked_made" ] && [ $((now - checked_made)) -gt $((9 * 24 * 3600)) ];
   problem "the last backup that was checked was made $(duration $((now - checked_made))) ago: do newer ones still arrive where it is checked? (docs/backup.md#verify)"
 fi
 
-if [ -n "$write" ]; then
+# When no service was looked at, the file of the last time stays, and the time in it grows old.
+if [ -n "$write" ] && [ -n "$states_of_services" ]; then
   temporary=$(mktemp "$write/.libredi_stack.prom.XXXXXX")
   {
     echo "# HELP libredi_stack_service_up 1 when every container of a service runs and is healthy, as scripts/check-stack.sh saw it."
@@ -343,12 +354,9 @@ if [ -n "$write" ]; then
     printf '%s' "$states_of_services" | while read -r service well; do
       echo "libredi_stack_service_up{service=\"$service\"} $well"
     done
-    # Without the services, nothing was looked at: the time says so by its age.
-    if [ -n "$states_of_services" ]; then
-      echo "# HELP libredi_stack_check_timestamp_seconds When scripts/check-stack.sh last looked at the services."
-      echo "# TYPE libredi_stack_check_timestamp_seconds gauge"
-      echo "libredi_stack_check_timestamp_seconds $now"
-    fi
+    echo "# HELP libredi_stack_check_timestamp_seconds When scripts/check-stack.sh last looked at the services."
+    echo "# TYPE libredi_stack_check_timestamp_seconds gauge"
+    echo "libredi_stack_check_timestamp_seconds $now"
   } >"$temporary"
   chmod 0644 "$temporary"
   mv "$temporary" "$write/libredi_stack.prom"

@@ -158,8 +158,9 @@ fi
 # A rotation that stopped can have left .env with passwords that PostgreSQL does not have yet, or the
 # other way round: the services would not start.
 rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+again=$(sed -n 's/^COMMAND=//p' "$repo/.rotation/$rotation" 2>/dev/null | head -n 1)
 [ -z "$rotation" ] ||
-  fail "a rotation of the secrets did not end: run scripts/rotate.sh $rotation again first (docs/security-operations.md#rotations)"
+  fail "a rotation of the secrets did not end: run scripts/rotate.sh ${again:-$rotation} again first (docs/security-operations.md#rotations)"
 
 # 1. Check the backup: where it comes from, then the checksums of its files, without the key. All on a
 # copy that only the caller can write, so that what is restored, as the superuser, is what was checked,
@@ -173,7 +174,7 @@ room=$(df -P -k "$copy" | awk 'NR == 2 { print $4 }')
 [ "${room:-0}" -gt "$need" ] ||
   fail "$(dirname "$copy") has $((${room:-0} / 1024)) MiB free, and the copy of the backup takes $((need / 1024 + 1)): set TMPDIR to a folder with more"
 backup=$copy
-find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -- {} "$backup/" \; ||
+find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -t "$backup" -- {} + ||
   fail "cannot copy the files of $given: run this as a user who reads them"
 # What is left where it was, read from there.
 for name in archive.tar archive.tar.age; do
@@ -639,8 +640,11 @@ if [ -n "$archive" ]; then
   # Folders and files as the archive makes them: readable by the group of the services.
   umask 027
   mkdir -p "$archive/objects"
-  # Every name has been checked above: <2 hex>/<2 hex>/<64 hex>, nothing to quote.
+  # Every name is <2 hex>/<2 hex>/<64 hex>, nothing to quote: looked at again, as the folder of a
+  # backup that is not encrypted can have changed since.
   (cd "$objects" && find . -type f | sed 's|^\./||' | sort) >"$work/wanted"
+  ! grep -qvxE '[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}' "$work/wanted" ||
+    fail "the objects of the backup changed while it was restored: the database is restored, the archive is as it was"
   # Those the archive has, and among them those whose bytes match their name, in one pass.
   (cd "$archive/objects" && while read -r file; do
     if [ -f "$file" ]; then echo "$file"; fi
@@ -773,22 +777,35 @@ came_back() {
   [ "$count" -gt 0 ] || return 0
   more=""
   [ "$count" -le 20 ] || more=", and $((count - 20)) more"
-  echo "  $1 ($count$all): $(head -n 20 "$work/names" | LC_ALL=C tr -d '\000-\011\013-\037\177' |
+  echo "  $1 ($count$all): $(head -n 20 "$work/names" | visible |
     awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')$more. $4" >>"$work/back"
+}
+# A text of the database without what would rewrite the terminal or show nothing: controls (C0, C1),
+# and the characters that change the direction of the text, as in check-go-live.sh.
+c1=$(printf '\302[\200-\237]')
+bidi=$(printf '\342\200[\213-\217\250-\256]|\342\201[\240-\257]|\330\234|\357\273\277')
+visible() {
+  LC_ALL=C tr -d '\000-\011\013-\037\177' |
+    LC_ALL=C awk -v c1="$c1" -v bidi="$bidi" '{ gsub(c1, ""); gsub(bidi, ""); print }'
 }
 : >"$work/back"
 # A name is shown as one field: without what separates them, or ends the line.
 name_of() { printf '%s' "translate($1, E'|,\\n\\r', '    ')"; }
 came_back "API tokens" libredi "SELECT id, 'active', $(name_of name) || ' (' || role || ', ' || $(name_of id) || ')' FROM api.tokens
-  WHERE revoked_at IS NULL AND NOT bootstrap AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at" \
+  WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at" \
   "Revoke again those you had revoked (console, API tokens), or before the api starts: docker compose exec postgres psql --username=libredi --dbname=libredi --command=\"UPDATE api.tokens SET revoked_at = now() WHERE id = '<id>'\""
 came_back "secrets of endpoints" libredi "SELECT s.endpoint_id || '/' || s.field, s.updated_at, e.key || '/' || $(name_of p.name) || ' ' || s.field
   FROM api.endpoint_secrets s JOIN api.endpoints p ON p.id = s.endpoint_id JOIN api.environments e ON e.id = p.environment_id ORDER BY 1" \
   "Store again the value in use (console, Endpoints)"
 if has sftpgo.dump; then
-  came_back "users of the SFTP gateway" sftpgo "SELECT username, md5(concat_ws('|', password, public_keys, nullif(filters::text, '')::jsonb -> 'allowed_ip')), $(name_of username) FROM users WHERE status = 1 ORDER BY 1" \
+  # All that a row says but what the gateway counts by itself: a user narrowed since is one that changed.
+  counted="ARRAY['id', 'created_at', 'updated_at', 'last_login', 'last_use_at', 'last_quota_update', 'used_quota_size', 'used_quota_files', 'used_upload_data_transfer', 'used_download_data_transfer', 'first_download', 'first_upload']"
+  came_back "users of the SFTP gateway" sftpgo "SELECT $(name_of username), md5((to_jsonb(u) - $counted)::text), $(name_of username) FROM users u WHERE status = 1 ORDER BY 1" \
     "Give each the key and the addresses it has now, or disable it (scripts/sftp-gateway.sh user <name>)"
-  came_back "API keys of the SFTP gateway" sftpgo "SELECT key_id, 'active', $(name_of name) FROM api_keys ORDER BY 1" \
+  came_back "administrators of the SFTP gateway" sftpgo "SELECT $(name_of username), md5((to_jsonb(a) - $counted)::text), $(name_of username) FROM admins a WHERE status = 1 ORDER BY 1" \
+    "Disable those you had closed (docs/install.md#first-partner-over-sftp)"
+  came_back "API keys of the SFTP gateway" sftpgo "SELECT $(name_of key_id), md5((to_jsonb(k) - $counted)::text), $(name_of name) FROM api_keys k
+    WHERE expires_at = 0 OR expires_at > extract(epoch FROM now()) * 1000 ORDER BY 1" \
     "scripts/sftp-gateway.sh sweeper --new-key makes a new one and deletes the others"
 fi
 if [ -s "$work/back" ]; then
