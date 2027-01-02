@@ -94,6 +94,39 @@ func (c IMAPConfig) SenderCheck() error {
 	return nil
 }
 
+// port is the port of the mail server, or the usual one of its protocol.
+func (c IMAPConfig) port() int {
+	if c.Port != 0 {
+		return c.Port
+	}
+	return map[string]int{"": 993, TLSImplicit: 993, TLSStartTLS: 143, TLSNone: 143}[c.TLS]
+}
+
+// Source names the mailbox: two endpoints with one Source read the same messages.
+func (c IMAPConfig) Source() string {
+	mailbox := c.Mailbox
+	if mailbox == "" || strings.EqualFold(mailbox, "INBOX") {
+		mailbox = "INBOX"
+	}
+	return fmt.Sprintf("%s:%d %q %q", strings.ToLower(c.Host), c.port(), c.User, mailbox)
+}
+
+// SharesSenders gives a sender, as allowedSenders writes it, whose mail both would take, or nothing.
+func (c IMAPConfig) SharesSenders(other IMAPConfig) string {
+	for _, a := range c.AllowedSenders {
+		for _, b := range other.AllowedSenders {
+			a, b := strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+			if a == b || strings.HasPrefix(b, "@") && Allowed(a, []string{b}) {
+				return a
+			}
+			if strings.HasPrefix(a, "@") && Allowed(b, []string{a}) {
+				return b
+			}
+		}
+	}
+	return ""
+}
+
 // Authentication is the sender check in force: RequireAuthentication, or dmarc when empty.
 func (c IMAPConfig) Authentication() string {
 	if c.RequireAuthentication == "" {
@@ -142,6 +175,9 @@ type Poller struct {
 	// MaxFile is the largest file the Archive takes, so that a mail with a larger one leaves nothing
 	// in it; zero when there is no such limit.
 	MaxFile int64
+	// Others are the allowedSenders of the other endpoints on this mailbox: their messages are left as
+	// they are, for them.
+	Others []string
 	// Deliver hands an attachment over. It must be idempotent on MailID, Filename and Ref: a crash
 	// before the message is flagged delivers it again. An error that wraps ErrRefused refuses
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
@@ -164,8 +200,10 @@ type Poller struct {
 	// cut are the messages whose reading stopped early, by the connection closed: they go to the error
 	// mailbox through the next connection, before anything of them is read. failures counts the polls
 	// that left a message in the mailbox: the others go before it.
+	// theirs are the messages of Others.
 	cut      []imap.UID
 	failures map[imap.UID]int
+	theirs   map[imap.UID]bool
 	validity uint32
 	pollFor  time.Duration // how long a poll starts on new messages; the constant when zero
 	// The logins refused in a row, for other reasons than their credentials.
@@ -253,11 +291,7 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, *replies.Conn, e
 	if err != nil {
 		return nil, nil, err
 	}
-	port := c.Port
-	if port == 0 {
-		port = map[string]int{"": 993, TLSImplicit: 993, TLSStartTLS: 143, TLSNone: 143}[c.TLS]
-	}
-	raw, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
+	raw, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(c.port())), c.timeout())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -369,7 +403,7 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		return false, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
 	}
 	if selected.UIDValidity != p.validity {
-		p.cut, p.failures, p.validity = nil, nil, selected.UIDValidity
+		p.cut, p.failures, p.theirs, p.validity = nil, nil, nil, selected.UIDValidity
 		clear(run.tried) // the UIDs name other messages now
 	}
 	conn.Allow(replies.Listing)
@@ -431,7 +465,7 @@ func gone(client *imapclient.Client) bool {
 	}
 }
 
-// order sorts the unseen messages in place: the ones cut before, which only have to be moved; then
+// order sorts the unseen messages in place, without those of other endpoints: the ones cut before, which only have to be moved; then
 // the others, oldest first; then those that earlier polls had to leave, the least often left first, so
 // that a message that fails every time holds none back. What is remembered of the rest is forgotten.
 func (p *Poller) order(unseen []imap.UID) []imap.UID {
@@ -441,6 +475,8 @@ func (p *Poller) order(unseen []imap.UID) []imap.UID {
 	}
 	p.cut = slices.DeleteFunc(p.cut, func(uid imap.UID) bool { return !there[uid] })
 	maps.DeleteFunc(p.failures, func(uid imap.UID, _ int) bool { return !there[uid] })
+	maps.DeleteFunc(p.theirs, func(uid imap.UID, _ bool) bool { return !there[uid] })
+	unseen = slices.DeleteFunc(unseen, func(uid imap.UID) bool { return p.theirs[uid] })
 	rank := func(uid imap.UID) int {
 		if slices.Contains(p.cut, uid) {
 			return -1
@@ -496,6 +532,13 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	from, single := sender(header)
 	messageID := messageIDOf(header)
 	switch {
+	case !Allowed(from, p.Config.AllowedSenders) && Allowed(from, p.Others):
+		// Left unseen, and not looked at again: the other endpoint takes it, or says why not.
+		if p.theirs == nil {
+			p.theirs = map[imap.UID]bool{}
+		}
+		p.theirs[uid] = true
+		return false, nil
 	case headerErr != nil && (from == "" || Allowed(from, p.Config.AllowedSenders)):
 		return refuse(headerErr)
 	case !Allowed(from, p.Config.AllowedSenders):

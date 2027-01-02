@@ -28,6 +28,7 @@ import (
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
@@ -724,4 +725,53 @@ func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
 		t.Errorf("log: %s", got)
 	}
 	(&Service{log: s.log}).mailRefused("partner-mail", email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
+}
+
+// Two endpoints on one source are refused when both would take the same files (#783), and may share a
+// mailbox when each has its own senders, or a folder when each has its own file names.
+func TestEndpointsOnOneSourceEachHaveTheirFiles(t *testing.T) {
+	mailbox := func(name, host string, port int, box string, senders ...string) Endpoint {
+		return Endpoint{Name: name, Kind: KindIMAP, Poll: &PollConfig{Interval: Duration(time.Minute)},
+			IMAP: &email.IMAPConfig{Server: email.Server{Host: host, Port: port, User: "edi", Password: secret.Ref{Env: "P"}},
+				Mailbox: box, AllowedSenders: senders, AuthServID: "mx.example"}}
+	}
+	folder := func(name, host string, port int, dir, pattern string) Endpoint {
+		return Endpoint{Name: name, Kind: KindSFTP, Poll: &PollConfig{Interval: Duration(time.Minute), Dir: dir, Pattern: pattern},
+			SFTP: &remote.SFTPConfig{Host: host, Port: port, User: "edi", Password: secret.Ref{Env: "P"}, HostKeyFingerprint: "SHA256:" + strings.Repeat("A", 43)}}
+	}
+	for name, c := range map[string]struct {
+		a, b Endpoint
+		want string
+	}{
+		"senders apart":             {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "IMAP.example", 993, "inbox", "edi@two.example"), ""},
+		"the same sender":           {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap.example", 0, "", "@x.example", "@One.example"), "the mail of @one.example"},
+		"a sender in a domain":      {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "IMAP.example", 993, "INBOX", "edi@one.example"), "the mail of edi@one.example"},
+		"a domain of a sender":      {mailbox("a", "imap.example", 0, "", "edi@one.example"), mailbox("b", "imap.example", 0, "", "@one.example"), "the mail of edi@one.example"},
+		"another mailbox":           {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap.example", 0, "Orders", "@one.example"), ""},
+		"another server":            {mailbox("a", "imap.example", 0, "", "@one.example"), mailbox("b", "imap2.example", 0, "", "@one.example"), ""},
+		"one folder":                {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "SFTP.example", 22, "/out/", "*.edi"), "folder of the same server"},
+		"one folder, all its files": {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "sftp.example", 22, "/out", ""), "folder of the same server"},
+		"one folder, other names":   {folder("a", "sftp.example", 0, "/out", "*.edi"), folder("b", "sftp.example", 0, "/out", "*.csv"), ""},
+		"another folder":            {folder("a", "sftp.example", 0, "/out", ""), folder("b", "sftp.example", 0, "/in", ""), ""},
+	} {
+		cfg := Config{ArchiveDir: t.TempDir(), Intake: &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "T"}, Environment: "test"},
+			Endpoints: []Endpoint{c.a, c.b}}
+		err := cfg.Validate()
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), `endpoints "a" and "b"`)) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+		if name == "senders apart" {
+			if others := cfg.otherSenders(cfg.Endpoints[0]); len(others) != 1 || others[0] != "edi@two.example" {
+				t.Errorf("the other senders of a: %v", others)
+			}
+			// Of another environment too: one mailbox for the test and the production of a partner.
+			cfg.Endpoints[1].Name, cfg.Endpoints[1].Environment = "a", "production"
+			if others := cfg.otherSenders(cfg.Endpoints[1]); len(others) != 1 || others[0] != "@one.example" {
+				t.Errorf("the other senders in production: %v", others)
+			}
+		}
+		if name == "another mailbox" && len(cfg.otherSenders(cfg.Endpoints[0])) != 0 {
+			t.Error("the senders of another mailbox are not this one's business")
+		}
+	}
 }

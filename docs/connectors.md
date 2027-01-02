@@ -417,6 +417,14 @@ mails; a refusal of the connectors or of their configuration (a token the api re
 it does not have) leaves the mail unseen, and
 each poll reports it, until it is fixed.
 
+**One mailbox for several partners**, such as the one `edi@` address of a small company: make one
+`imap` endpoint for each partner, with the same server, account and mailbox, and that partner's
+addresses in `allowedSenders`. Each endpoint takes the mail of its own senders, records it as its
+partner's, and leaves the mail of the others unread for them. A mail from a sender that none of them
+allows is marked as read by the first that sees it. Two endpoints that would take the mail of the same
+sender in one mailbox, or the same files in one folder of a server, are refused at start: each file
+would go to whichever looks first (#783).
+
 A mailbox with many messages, or a server with trouble, does not stop the others:
 
 - a poll starts on messages for 9 minutes, oldest first, and the next one goes on from there: a

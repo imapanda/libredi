@@ -551,6 +551,50 @@ func TestIMAPPollOfTwoReplicas(t *testing.T) {
 	}
 }
 
+// Endpoints of several partners on one mailbox: each takes the mail of its own senders, leaves that of
+// the others as it is, and does not look at it again. A mail of nobody's is marked as done by whichever
+// sees it first.
+func TestIMAPPollOfOneMailboxForSeveralPartners(t *testing.T) {
+	from := func(sender string, n int) []byte {
+		return mime822(sender, fmt.Sprintf("%d@mail.test", n), fmt.Sprintf("Content-Type: application/edifact; name=%d.edi", n), fmt.Sprintf("UNH+%d", n))
+	}
+	s := &mailServer{}
+	a := s.poller(t, from("orders@partner.test", 1), from("edi@other.test", 2), from("anyone@evil.test", 3), from("orders@partner.test", 4))
+	b := *a
+	b.Endpoint, b.Config.AllowedSenders = "mailbox-2", []string{"edi@other.test"}
+	a.Others, b.Others = b.Config.AllowedSenders, a.Config.AllowedSenders
+	var refused []string
+	a.Rejected = func(r Refusal) { refused = append(refused, r.From) }
+	b.Rejected = a.Rejected
+	names := func(got []Received) string {
+		var all []string
+		for _, r := range got {
+			all = append(all, r.Endpoint+":"+r.Filename)
+		}
+		return strings.Join(all, " ")
+	}
+	got, err := a.PollOnce(t.Context())
+	if err != nil || names(got) != "mailbox-1:1.edi mailbox-1:4.edi" || unseen(t, s.user, "INBOX") != 1 {
+		t.Fatalf("first endpoint: %s, %v, %d unseen", names(got), err, unseen(t, s.user, "INBOX"))
+	}
+	commands := s.commands.Load()
+	if got, err := a.PollOnce(t.Context()); err != nil || len(got) != 0 || unseen(t, s.user, "INBOX") != 1 {
+		t.Fatalf("again: %s, %v", names(got), err)
+	}
+	if n := s.commands.Load() - commands; n > 8 { // no more than an empty mailbox takes
+		t.Fatalf("%d commands for the mail of another endpoint", n)
+	}
+	if got, err := b.PollOnce(t.Context()); err != nil || names(got) != "mailbox-2:2.edi" || unseen(t, s.user, "INBOX") != 0 {
+		t.Fatalf("second endpoint: %s, %v", names(got), err)
+	}
+	if strings.Join(refused, " ") != "anyone@evil.test" {
+		t.Fatalf("refused %v, want the mail of nobody's, once", refused)
+	}
+	if _, err := a.PollOnce(t.Context()); err != nil || len(a.theirs) != 0 {
+		t.Fatalf("%v, still remembered: %v", err, a.theirs)
+	}
+}
+
 // A mailbox made anew gives the same UIDs to other mails: what was remembered of them is forgotten.
 func TestIMAPPollOfAMailboxMadeAnew(t *testing.T) {
 	s := &mailServer{}

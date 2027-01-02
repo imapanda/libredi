@@ -333,7 +333,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			log.Warn("an endpoint names no environment: it serves intake.environment's", "endpoint", e.Name,
 				"environment", cfg.EndpointEnvironment(e))
 		}
-		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
+		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), cfg.otherSenders(e), getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
 	}
@@ -418,7 +418,9 @@ func giveBackDelay(base, waited time.Duration) time.Duration {
 // senderKey names a destination: its environment and its name (#437).
 func senderKey(environment, name string) string { return environment + "/" + name }
 
-func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
+// addEndpoint adds the poller or the sender of an endpoint. others are the allowed senders of the other
+// endpoints on its mailbox.
+func (s *Service) addEndpoint(e Endpoint, env string, others []string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, f receivedFile) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
@@ -539,6 +541,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		p.Archive, p.MaxFile, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), e.MaxFile(), leaser, owner
+		p.Others = others
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}
