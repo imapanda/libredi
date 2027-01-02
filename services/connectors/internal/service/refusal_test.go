@@ -22,6 +22,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
+	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 )
 
 // Only a refusal of the file itself sends its mail to the error mailbox (#477); the others leave
@@ -122,8 +123,58 @@ func TestFilesWaitWhileTheirEndpointIsTurnedOff(t *testing.T) {
 	if strings.Contains(rendered, "libredi_connector_intake_turned_off_total"+labels+"0\n") {
 		t.Errorf("not counted as turned off:\n%s", rendered)
 	}
+	if !strings.Contains(rendered, "libredi_connector_poll_errors_total"+labels+"0\n") {
+		t.Errorf("counted as polls that failed:\n%s", rendered)
+	}
 	if said := logs.String(); strings.Contains(said, `"level":"ERROR"`) || !strings.Contains(said, "INTAKE_TURNED_OFF") {
 		t.Errorf("the logs say %s", said)
+	}
+}
+
+// A poll, or a sweep of the gateway, that met nothing but what an administrator turned off went as it
+// should: the alerts on the last clean one stay quiet, however long it lasts. With a failure beside
+// it, it did not.
+func TestAPollOfWhatIsTurnedOffIsClean(t *testing.T) {
+	off := fmt.Errorf("invoice.csv: %w", &intake.StatusError{StatusCode: http.StatusConflict, Problem: "PARTNER_INACTIVE"})
+	token := &intake.StatusError{StatusCode: http.StatusUnauthorized}
+	start := time.Unix(1_900_000_000, 0)
+	for name, c := range map[string]struct {
+		err   error
+		clean bool
+	}{
+		"turned off":               {off, true},
+		"turned off, twice":        {errors.Join(off, off), true},
+		"the token":                {token, false},
+		"turned off and the token": {errors.Join(off, token), false},
+		"turned off and another":   {errors.Join(fmt.Errorf("sweep: %w", errors.Join(errors.New("a folder"), off)), off), false},
+		"another":                  {errors.New("a folder"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			registry := obs.NewRegistry()
+			now := start
+			svc := &Service{log: slog.New(slog.DiscardHandler), metrics: newServiceMetrics(registry, 1), now: func() time.Time { return now }}
+			endpoint := svc.endpoint("test", "drop")
+			endpoint.source(time.Minute)
+			svc.metrics.gateway(time.Minute, now)
+			now = start.Add(time.Hour)
+			endpoint.stopped(t.Context(), "poll failed", c.err)
+			svc.metrics.sweep(sftpgateway.SweepReport{Failed: 1}, sftpgateway.Folders{Listed: 1}, c.err, 1, now)
+			last, failed := start, 1.0
+			if c.clean {
+				last, failed = now, 0
+			}
+			labels := `{endpoint="drop",environment="test"}`
+			for series, want := range map[string]float64{
+				"libredi_connector_last_poll_timestamp_seconds" + labels:       float64(last.Unix()),
+				"libredi_connector_last_clean_poll_timestamp_seconds" + labels: float64(last.Unix()),
+				"libredi_connector_poll_errors_total" + labels:                 failed,
+				"libredi_sftp_gateway_last_clean_sweep_timestamp_seconds":      float64(last.Unix()),
+			} {
+				if got, ok := value(t, registry, series); !ok || got != want {
+					t.Errorf("%s is %v, want %v", series, got, want)
+				}
+			}
+		})
 	}
 }
 

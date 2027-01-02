@@ -126,10 +126,10 @@ Every file Libredi received, newest first: when, the file, the partner, the stat
 Everyone sees it.
 
 - **Filters**: the environment (test or production), the state, the partner by its name (among
-  those of the environment chosen), a period, or a file name or message id; *Show* applies them,
-  and *Show more* loads the next page. The days of the period are those of your browser's time
-  zone: *Received from* starts at your midnight, and *Received before* stops at the midnight that
-  starts its day.
+  those of the environment chosen), a period, or a part of a file name or the start of a message
+  id; *Show* applies them, and *Show more* loads the next page. The days of the period are those of
+  your browser's time zone: *Received from* starts at your midnight, and *Received before* stops at
+  the midnight that starts its day.
 - **The address holds the filters** (`/messages?environment=production&state=failed`): reload it,
   keep it, send it to a colleague, and find the same list on the way back from a message. *Show*
   with the same filters reads the list again, for what came since.
@@ -295,9 +295,11 @@ A flow is a partner, a direction and a message (type and version), with its vali
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
+- Each flow says what its message is in words next to its code: `RECADV`, a receiving advice.
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and its directory (`D.96A`), validation strict or lenient, the acknowledgement
-  (none or CONTRL, with the endpoint the CONTRLs go to) and the source and destination endpoints.
+  such as `ORDERS`; the form suggests those of the reference flows) and its directory (`D.96A`),
+  validation strict or lenient, the acknowledgement (none or CONTRL, with the endpoint the CONTRLs
+  go to) and the source and destination endpoints.
   Then what the worker runs (#734):
   - **the chain of mappings**, each at a version, in the order they run: one for a file of a
     partner, two for a file of the ERP;
@@ -389,7 +391,9 @@ the address holds (`/alerts?environment=production`).
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. It uses the thresholds saved through the API, or else
+and says when there are more than it shows. A message sent before the upgrade that records whether an
+interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
+or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
 from those of the worker's file.
 

@@ -110,6 +110,39 @@ func (*downArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) 
 	return "", 0, fmt.Errorf("%w: disk full", archive.ErrUnavailable)
 }
 
+// Polled tells a scan that went through the folder, and whether a file of it failed, from one that
+// stopped on the way (#650).
+func TestDropFolderSaysWhetherAScanWentThrough(t *testing.T) {
+	for name, c := range map[string]struct {
+		deliver func(Received) error
+		want    string
+	}{
+		"every file taken":        {func(Received) error { return nil }, "clean"},
+		"one file fails":          {func(r Received) error { return map[bool]error{true: errors.New("unreadable")}[r.Name == "a.csv"] }, "not clean"},
+		"the intake asks to wait": {func(Received) error { return retry.After(errors.New("intake answered 429"), time.Hour) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, dir, _ := quarantineWatcher(t, c.deliver)
+			drop(t, dir, "a.csv")
+			drop(t, dir, "b.csv")
+			got := ""
+			w.Polled = func(clean bool) { got += map[bool]string{true: "clean", false: "not clean"}[clean] }
+			_, _ = w.Scan(t.Context())
+			if got != c.want {
+				t.Fatalf("told %q, want %q", got, c.want)
+			}
+		})
+	}
+	w, dir, _ := quarantineWatcher(t, func(Received) error { return nil })
+	w.Polled = func(bool) { t.Error("told of a folder that is gone") }
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Scan(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
+}
+
 // Files the intake does not take for a reason it says is not theirs stop the scan, without being
 // set aside (#648), but they do not hold the others back: each goes last at the next scans.
 func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {

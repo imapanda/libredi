@@ -66,6 +66,7 @@ x-service: &service
 # the api. Unset or empty in .env: these defaults, the same as in infra/caddy. docs/operations.md
 # ("Before exposing the stack") says what each one does.
 x-proxy-limits: &proxy-limits
+  LIBREDI_PROXY_CONNECTIONS: ${LIBREDI_PROXY_CONNECTIONS:-2000}
   LIBREDI_PROXY_RATE_EVENTS: ${LIBREDI_PROXY_RATE_EVENTS:-100}
   LIBREDI_PROXY_RATE_WINDOW: ${LIBREDI_PROXY_RATE_WINDOW:-5s}
   LIBREDI_PROXY_HEADER_TIMEOUT: ${LIBREDI_PROXY_HEADER_TIMEOUT:-10s}
@@ -101,7 +102,17 @@ services:
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
     # The image's 100 connections, 97 for the services, are too few for a few replicas (#557).
-    command: ["postgres", "-c", "max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}"]
+    # A page read out of order costs about what the next one does on a disk without a spindle: with
+    # the default of 4, PostgreSQL reads whole tables rather than use their indexes. Compiling a
+    # query (jit) takes longer than running any of those of the services (docs/performance.md).
+    command:
+      - postgres
+      - -c
+      - max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
@@ -144,6 +155,8 @@ services:
       LIBREDI_API_DB_PASSWORD: ${LIBREDI_API_DB_PASSWORD:?LIBREDI_API_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_WORKER_DB_PASSWORD: ${LIBREDI_WORKER_DB_PASSWORD:?LIBREDI_WORKER_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_CONNECTORS_DB_PASSWORD: ${LIBREDI_CONNECTORS_DB_PASSWORD:?LIBREDI_CONNECTORS_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      # How long an upgrade may hold the large tables, 60 s unless set (docs/upgrades.md).
+      LIBREDI_MIGRATE_MAX_WAIT_SECONDS: ${LIBREDI_MIGRATE_MAX_WAIT_SECONDS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -482,6 +495,8 @@ services:
       # Strict-Transport-Security, in seconds, for a real domain (never for localhost): 0 tells the
       # browsers to forget it.
       LIBREDI_HSTS_MAX_AGE: ${LIBREDI_HSTS_MAX_AGE:-31536000}
+      # Connections open at once from one address, which here is the client's own.
+      LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS: ${LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS:-200}
     # Still root: its volume of certificates was written by root by the releases before (moving it
     # to a user is an upgrade step of its own). Without any capability all the same: ports 80 and
     # 443 of its own network namespace are open to every user of the container, which is the proxy

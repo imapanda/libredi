@@ -52,6 +52,11 @@ export interface Segment extends Span {
   component(e: number, c: number): Component | undefined;
   /** The text of component `c` (default 1) of element `e`, or undefined when there is none. */
   text(e: number, c?: number): string | undefined;
+  /**
+   * The first `most` characters of that text, for a value that is kept and comes from a file that
+   * nobody has checked: it costs no more than these characters, however long the value is.
+   */
+  excerpt(e: number, c: number, most: number): string | undefined;
 }
 
 /** What is known about the interchange of a message, with its UNB as a segment. */
@@ -151,6 +156,11 @@ export class InterchangeNode extends InterchangeFacts implements Interchange {
     }
     const bytes = unescapeValue(this.source, start, end, this.separators.release);
     return decodeText(bytes, 0, bytes.length, this.characterSet);
+  }
+
+  /** The first `most` characters of a value: a character has four bytes at most, each released. */
+  excerpt(start: number, end: number, most: number): string {
+    return this.text(start, Math.min(end, start + most * 8), true).slice(0, most);
   }
 }
 
@@ -371,6 +381,13 @@ export class SegmentView implements Segment {
 
   text(e: number, c = 1): string | undefined {
     return this.component(e, c)?.text();
+  }
+
+  excerpt(e: number, c: number, most: number): string | undefined {
+    const component = this.component(e, c);
+    return component === undefined
+      ? undefined
+      : this.#ctx.excerpt(component.start, component.end, most);
   }
 }
 
