@@ -142,6 +142,7 @@ know this statement". It is a few lines to write, in the pull request that adds 
    another transaction can commit. What nothing in a run reads can be left out, with a word on it.
 3. **Compared with PostgreSQL.** Add a step for it to `src/postgres/conformance.test.ts`, then run
    `scripts/test-database.sh`: the stories are told to both, and the first difference is shown.
+   PostgreSQL has a few tries for each, as two sessions that wake together have no order.
 4. **What it promises.** When the statement changes what a partner or the ERP gets, say so in
    `src/workload.ts` (what happens outside) and `src/invariants.ts` (what must be true after it).
 
