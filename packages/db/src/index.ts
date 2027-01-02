@@ -38,13 +38,6 @@ export {
 } from "./migrate.ts";
 export type { SqlClient } from "./stores/client.ts";
 export {
-  type DuplicateKeyRecord,
-  type IntakeRecord,
-  type IntakeVerdict,
-  PgDuplicateStore,
-  recordIntake,
-} from "./stores/duplicates.ts";
-export {
   type DocumentRecord,
   type InterchangeKey,
   type MessageState,

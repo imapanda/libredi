@@ -940,9 +940,9 @@ paths:
         The document must follow contracts/mapping/mapping.schema.json and its expressions must
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version. It is sent as JSON, `{"document": ...}`, or as the mapping file itself in
-        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,
-        only values that JSON holds), which is read into the same document and checked the same
-        way; a YAML body that cannot be read is refused (400) with its line and column only. A
+        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases
+        and 5 MiB once they are written out, which is the limit of the JSON, only values that JSON
+        holds), which is read into the same document and checked the same way; a YAML body that cannot be read is refused (400) with its line and column only. A
         mapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too
         long or too much memory to check is refused (422).
       x-libredi-role: admin
@@ -1275,7 +1275,7 @@ paths:
       tags: [messages]
       summary: List messages
       description: |
-        The messages of one environment, newest first, filtered. A page holds `limit` messages;
+        The messages of one environment, newest first by reception, filtered. A page holds `limit` messages;
         pass `nextCursor` as `cursor` for the next one.
       x-libredi-role: viewer
       parameters:
@@ -1310,7 +1310,7 @@ paths:
             format: date-time
         - name: q
           in: query
-          description: Text found in the file name or the message id.
+          description: Text found in the file name, or the start of a message id (8 characters or more).
           schema:
             type: string
             minLength: 1
@@ -3317,6 +3317,11 @@ components:
               type: [string, "null"]
             message:
               type: string
+            limit:
+              type: string
+              description: |
+                The limit that the run reached, when that is why it stopped: `timeoutMs`,
+                `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
         durationMs:
           type: integer
           minimum: 0

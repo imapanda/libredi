@@ -4,8 +4,7 @@ import { DEFAULT_PLACES, limitApi } from "./admission.ts";
 import { buildApp } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
-import { MAPPING_VERSION_BYTES } from "./configuration/routes.ts";
-import { DEFAULT_LIMITS } from "./limits.ts";
+import { DEFAULT_LIMITS, MAPPING_VERSION_BYTES } from "./limits.ts";
 import { INTAKE_LIMIT_BYTES } from "./messages/intake.ts";
 
 /*
