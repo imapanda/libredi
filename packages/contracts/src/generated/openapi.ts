@@ -1083,7 +1083,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Add a certificate to an AS2 identifier",
         "description": "With its private key, the identifier is one of ours; without, a partner's. The first\ncertificate of an identifier is its current one, a second one its next one, which the\ngateway understands at once: make it the current one when the partner has it\n(`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two\nalready, or the same one, or the environment has 2,000 (409).\n\nThe private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept\nnowhere else: no answer, log or audit entry ever contains it, and only the connectors can\nopen it. 503 when the api has no public sealing key.\n",
         "x-libredi-role": "admin",
-        "x-libredi-audit": "as2-certificate.add",
+        "x-libredi-audit": "certificate.add",
         "parameters": [
           {
             "name": "environment",
@@ -1174,7 +1174,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Remove a certificate, and its private key",
         "description": "The gateway no longer understands it. Refused (409) for the current certificate of an\nidentifier that has another one, or that an enabled endpoint uses: make another one current\nfirst.\n",
         "x-libredi-role": "admin",
-        "x-libredi-audit": "as2-certificate.delete",
+        "x-libredi-audit": "certificate.delete",
         "parameters": [
           {
             "name": "environment",
@@ -1213,7 +1213,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Make a certificate the current one of its identifier",
         "description": "The one that was current becomes the previous one, still understood: a rotation needs no\nmoment agreed with the partner, and goes back the same way. 409 when it is the current one\nalready, has expired or is not valid yet.\n",
         "x-libredi-role": "admin",
-        "x-libredi-audit": "as2-certificate.promote",
+        "x-libredi-audit": "certificate.promote",
         "parameters": [
           {
             "name": "environment",
@@ -6338,9 +6338,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "endpoint.test",
           "endpoint-secret.set",
           "endpoint-secret.delete",
-          "as2-certificate.add",
-          "as2-certificate.promote",
-          "as2-certificate.delete",
+          "certificate.add",
+          "certificate.promote",
+          "certificate.delete",
           "mapping.create",
           "mapping.run",
           "mapping-version.create",

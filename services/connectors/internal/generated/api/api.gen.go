@@ -101,38 +101,38 @@ func (e As2CertificateDetailState) Valid() bool {
 
 // Defines values for AuditAction.
 const (
-	AuditActionAlertAcknowledge      AuditAction = "alert.acknowledge"
-	AuditActionAlertSettingsSave     AuditAction = "alert-settings.save"
-	AuditActionAlertSettingsTest     AuditAction = "alert-settings.test"
-	AuditActionAs2CertificateAdd     AuditAction = "as2-certificate.add"
-	AuditActionAs2CertificateDelete  AuditAction = "as2-certificate.delete"
-	AuditActionAs2CertificatePromote AuditAction = "as2-certificate.promote"
-	AuditActionEndpointCreate        AuditAction = "endpoint.create"
-	AuditActionEndpointSecretDelete  AuditAction = "endpoint-secret.delete"
-	AuditActionEndpointSecretSet     AuditAction = "endpoint-secret.set"
-	AuditActionEndpointTest          AuditAction = "endpoint.test"
-	AuditActionEndpointUpdate        AuditAction = "endpoint.update"
-	AuditActionFlowCreate            AuditAction = "flow.create"
-	AuditActionFlowPromote           AuditAction = "flow.promote"
-	AuditActionFlowUpdate            AuditAction = "flow.update"
-	AuditActionMappingCreate         AuditAction = "mapping.create"
-	AuditActionMappingRun            AuditAction = "mapping.run"
-	AuditActionMappingVersionCreate  AuditAction = "mapping-version.create"
-	AuditActionMcpCall               AuditAction = "mcp.call"
-	AuditActionMessageBulkReplay     AuditAction = "message.bulk-replay"
-	AuditActionMessageReceive        AuditAction = "message.receive"
-	AuditActionMessageRefused        AuditAction = "message.refused"
-	AuditActionMessageReplay         AuditAction = "message.replay"
-	AuditActionPartnerCreate         AuditAction = "partner.create"
-	AuditActionPartnerNumbering      AuditAction = "partner.numbering"
-	AuditActionPartnerUpdate         AuditAction = "partner.update"
-	AuditActionSampleValidate        AuditAction = "sample.validate"
-	AuditActionSpecificationDelete   AuditAction = "specification.delete"
-	AuditActionSpecificationIngest   AuditAction = "specification.ingest"
-	AuditActionSpecificationRead     AuditAction = "specification.read"
-	AuditActionTokenCreate           AuditAction = "token.create"
-	AuditActionTokenRevoke           AuditAction = "token.revoke"
-	AuditActionTokenRotate           AuditAction = "token.rotate"
+	AuditActionAlertAcknowledge     AuditAction = "alert.acknowledge"
+	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
+	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
+	AuditActionCertificateAdd       AuditAction = "certificate.add"
+	AuditActionCertificateDelete    AuditAction = "certificate.delete"
+	AuditActionCertificatePromote   AuditAction = "certificate.promote"
+	AuditActionEndpointCreate       AuditAction = "endpoint.create"
+	AuditActionEndpointSecretDelete AuditAction = "endpoint-secret.delete"
+	AuditActionEndpointSecretSet    AuditAction = "endpoint-secret.set"
+	AuditActionEndpointTest         AuditAction = "endpoint.test"
+	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
+	AuditActionFlowCreate           AuditAction = "flow.create"
+	AuditActionFlowPromote          AuditAction = "flow.promote"
+	AuditActionFlowUpdate           AuditAction = "flow.update"
+	AuditActionMappingCreate        AuditAction = "mapping.create"
+	AuditActionMappingRun           AuditAction = "mapping.run"
+	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
+	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionMessageBulkReplay    AuditAction = "message.bulk-replay"
+	AuditActionMessageReceive       AuditAction = "message.receive"
+	AuditActionMessageRefused       AuditAction = "message.refused"
+	AuditActionMessageReplay        AuditAction = "message.replay"
+	AuditActionPartnerCreate        AuditAction = "partner.create"
+	AuditActionPartnerNumbering     AuditAction = "partner.numbering"
+	AuditActionPartnerUpdate        AuditAction = "partner.update"
+	AuditActionSampleValidate       AuditAction = "sample.validate"
+	AuditActionSpecificationDelete  AuditAction = "specification.delete"
+	AuditActionSpecificationIngest  AuditAction = "specification.ingest"
+	AuditActionSpecificationRead    AuditAction = "specification.read"
+	AuditActionTokenCreate          AuditAction = "token.create"
+	AuditActionTokenRevoke          AuditAction = "token.revoke"
+	AuditActionTokenRotate          AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -144,11 +144,11 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionAlertSettingsTest:
 		return true
-	case AuditActionAs2CertificateAdd:
+	case AuditActionCertificateAdd:
 		return true
-	case AuditActionAs2CertificateDelete:
+	case AuditActionCertificateDelete:
 		return true
-	case AuditActionAs2CertificatePromote:
+	case AuditActionCertificatePromote:
 		return true
 	case AuditActionEndpointCreate:
 		return true

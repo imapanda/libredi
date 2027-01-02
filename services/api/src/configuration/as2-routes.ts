@@ -72,7 +72,7 @@ export function registerAs2CertificateRoutes(
         log,
         request,
         () => certificates.add(request.params.environment, request.body),
-        facts("as2-certificate.add"),
+        facts("certificate.add"),
       );
       return reply.code(201).send(detail(added));
     },
@@ -100,7 +100,7 @@ export function registerAs2CertificateRoutes(
           log,
           request,
           () => certificates.promote(request.params.environment, request.params.id),
-          facts("as2-certificate.promote"),
+          facts("certificate.promote"),
         ),
       ),
   );
@@ -116,7 +116,7 @@ export function registerAs2CertificateRoutes(
         log,
         request,
         () => certificates.remove(request.params.environment, request.params.id),
-        facts("as2-certificate.delete"),
+        facts("certificate.delete"),
       );
       return reply.code(204).send(null);
     },

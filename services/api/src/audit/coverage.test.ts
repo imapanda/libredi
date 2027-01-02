@@ -90,6 +90,10 @@ describe("the audit log covers every write (#149)", () => {
     }
   });
 
+  it("has actions that the database takes (0005_audit_log.sql)", () => {
+    for (const action of AUDIT_ACTIONS) expect(action).toMatch(/^[a-z][a-z-]*\.[a-z][a-z-]*$/);
+  });
+
   it("has no action that no operation records, but the MCP calls", () => {
     // A write, or a read that is recorded too (`specification.read`).
     const declared = new Set(DECLARED.values());

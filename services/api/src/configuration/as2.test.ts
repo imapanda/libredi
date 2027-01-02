@@ -133,7 +133,7 @@ export function describeAs2Certificates(name: string, fixture: () => Promise<As2
       expect(everything).not.toContain(secret);
       expect(everything).not.toContain("PRIVATE KEY");
       expect((await audit.list({ environment: "test", limit: 10 })).items[0]).toMatchObject({
-        action: "as2-certificate.add",
+        action: "certificate.add",
         targetId: added.id,
         details: { as2Id: "LIBREDI", ours: true, fingerprint: added.fingerprint },
       });
