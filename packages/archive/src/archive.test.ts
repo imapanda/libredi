@@ -303,7 +303,7 @@ describe("the filesystem archive", () => {
       expect(await archive.get(smallSha)).toEqual(new Uint8Array(small));
       const largeChunks = await chunksOf(largeSha);
       expect(largeChunks.map((chunk) => chunk.length)).toEqual([1048576, 1048576, 524288]);
-      expect(Buffer.concat(largeChunks)).toEqual(large);
+      expect(large.equals(Buffer.concat(largeChunks))).toBe(true);
       // Damaged, longer or shorter than it was: refused all the same.
       for (const bytes of [Buffer.concat([large, Buffer.from("x")]), large.subarray(1), small]) {
         const path = archive.pathOf(largeSha);
@@ -314,7 +314,7 @@ describe("the filesystem archive", () => {
       }
       // A write of the right bytes repairs it, after reading the damaged copy.
       expect((await archive.put(large)).created).toBe(false);
-      expect(Buffer.from(await archive.get(largeSha))).toEqual(large);
+      expect(large.equals(await archive.get(largeSha))).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -363,7 +363,8 @@ describe("the filesystem archive", () => {
         // The right bytes take the place of whatever is there, given at once or as a stream.
         for (const content of [large, stream()]) {
           expect((await archive.put(content)).created, what).toBe(false);
-          expect(await archive.get(sha256)).toEqual(large);
+          // toEqual takes a second for 3 MiB, compared one byte after the other.
+          expect(Buffer.from(await archive.get(sha256)).equals(large), what).toBe(true);
         }
         expect((await lstat(path)).isFile(), what).toBe(true);
       }

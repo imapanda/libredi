@@ -111,8 +111,10 @@ describe("a file of many orders", () => {
   });
 
   it("makes a call that failed once again, without stopping the others", async () => {
-    const translator = countingTranslator(archive, (call) =>
-      call % 50 === 0 ? new Error("the translator answered 503") : undefined,
+    // Four orders, once each: by the number of the call, the second try of one could fail too.
+    const failing = new Set(["PO-50", "PO-100", "PO-150", "PO-200"]);
+    const translator = countingTranslator(archive, (_call, order) =>
+      failing.delete(order) ? new Error("the translator answered 503") : undefined,
     );
     const run = await runFile(ordersFile(200, 1), archive, translator, {
       // One job, however slow the machine: after 10 s of it, another takes the rest.
