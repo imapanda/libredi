@@ -276,7 +276,7 @@ describe("a file of many orders", () => {
     /** The file as the archive gives it, counting the parts that are taken of it. */
     let parts = 0;
     class Counted extends Uint8Array {
-      static override get [Symbol.species]() {
+      static get [Symbol.species]() {
         return Uint8Array;
       }
       override subarray(from?: number, to?: number) {
