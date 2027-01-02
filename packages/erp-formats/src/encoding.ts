@@ -1,4 +1,5 @@
 import { FormatError, type Position } from "./errors.ts";
+import { runningTotal } from "./positions.ts";
 
 export type TextEncoding = "utf-8" | "windows-1252" | "iso-8859-1";
 
@@ -10,6 +11,9 @@ export interface DecodedText {
 }
 
 const BOM = [0xef, 0xbb, 0xbf];
+
+/** Characters of a single-byte encoding that are decoded together. */
+const CODES_AT_ONCE = 8192;
 
 // Windows-1252 differs from ISO-8859-1 between 0x80 and 0x9F only. Five of those bytes are not
 // assigned; they are written here as U+FFFF and refused when read.
@@ -72,18 +76,8 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
     } catch {
       throw new FormatError("is not valid UTF-8", where(start + firstInvalidUtf8(body)));
     }
-    // Positions are asked for in order, so each call counts only the bytes since the last one.
-    let lastIndex = 0;
-    let lastOffset = start;
-    const offsetOf = (index: number) => {
-      if (index < lastIndex) {
-        lastIndex = 0;
-        lastOffset = start;
-      }
-      lastOffset += Buffer.byteLength(text.slice(lastIndex, index), "utf8");
-      lastIndex = index;
-      return lastOffset;
-    };
+    const bytesBefore = runningTotal(text, (part) => Buffer.byteLength(part, "utf8"));
+    const offsetOf = (index: number) => start + bytesBefore(index);
     return { text, offsetOf };
   }
   if (hasBom(bytes)) {
@@ -92,24 +86,26 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
       where(0),
     );
   }
-  const codes = new Array<number>(bytes.length);
-  for (let offset = 0; offset < bytes.length; offset++) {
-    const byte = bytes[offset] as number;
-    const code =
-      encoding === "windows-1252" && byte >= 0x80 && byte < 0xa0
-        ? (CP1252_HIGH[byte - 0x80] as number)
-        : byte;
-    if (code === 0xffff) {
-      throw new FormatError(
-        `byte 0x${byte.toString(16).toUpperCase()} is not a character in windows-1252`,
-        where(offset),
-      );
-    }
-    codes[offset] = code;
-  }
+  // Part by part: the codes of a whole file, as numbers, would take eight times its size.
   let text = "";
-  for (let start = 0; start < codes.length; start += 8192) {
-    text += String.fromCharCode(...codes.slice(start, start + 8192));
+  const codes = new Uint16Array(CODES_AT_ONCE);
+  for (let from = 0; from < bytes.length; from += CODES_AT_ONCE) {
+    const length = Math.min(CODES_AT_ONCE, bytes.length - from);
+    for (let at = 0; at < length; at++) {
+      const byte = bytes[from + at] as number;
+      const code =
+        encoding === "windows-1252" && byte >= 0x80 && byte < 0xa0
+          ? (CP1252_HIGH[byte - 0x80] as number)
+          : byte;
+      if (code === 0xffff) {
+        throw new FormatError(
+          `byte 0x${byte.toString(16).toUpperCase()} is not a character in windows-1252`,
+          where(from + at),
+        );
+      }
+      codes[at] = code;
+    }
+    text += String.fromCharCode(...codes.subarray(0, length));
   }
   return { text, offsetOf: (index) => index };
 }

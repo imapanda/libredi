@@ -55,6 +55,30 @@ done
 expect "Node.js image in scripts/build-registries.sh" \
   "$(grep -ho 'node:[0-9.]*-alpine@sha256:[0-9a-f]*' services/worker/Dockerfile | sort -u)" \
   "$(grep -o 'node:[0-9.]*-alpine@sha256:[0-9a-f]*' scripts/build-registries.sh | sort -u)"
+# What runs while images.yml builds the images it signs, and what install.sh checks them with: by
+# version and digest, in one file that Dependabot updates.
+tools=.github/build-tools/Dockerfile
+for tool in buildkit sbom cosign; do
+  expect "$tool in $tools, pinned by version and digest" 1 \
+    "$(grep -cE "^FROM [a-z0-9./-]+:v?[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64} AS $tool\$" "$tools")"
+done
+expect "cosign image in scripts/install.sh" "$(sed -n 's/^FROM \(.*\) AS cosign$/\1/p' "$tools")" \
+  "$(sed -n 's/^cosign_image=//p' scripts/install.sh)"
+# A builder without its image is the tag of the day of BuildKit; so are the frontend of a
+# `# syntax=` line and the scanner of `--sbom=true`.
+workflow_lines() { cat .github/workflows/*.yml | grep -v '^ *#' | grep -cF -e "$1"; }
+builders=$(workflow_lines 'uses: docker/setup-buildx-action@')
+expect "steps 'buildkit' that read its image, for docker/setup-buildx-action" "$builders" "$(workflow_lines '- id: buildkit')"
+# shellcheck disable=SC2016 # the text of the workflows
+expect "docker/setup-buildx-action steps given that image" "$builders" \
+  "$(workflow_lines 'driver-opts: image=${{ steps.buildkit.outputs.image }}')"
+expect "Dockerfiles with a '# syntax=' line" "" \
+  "$(git grep -liE '^#[[:space:]]*syntax[[:space:]]*=' -- '*Dockerfile*' | tr '\n' ' ')"
+expect "base images without a digest" "" \
+  "$(git grep -hE '^FROM ' -- '*Dockerfile*' | grep -vE '@sha256:[0-9a-f]{64}( AS [a-z]+)?$' | tr '\n' ' ')"
+expect "builds with the default SBOM scanner" "" \
+  "$(git grep -lF -e '--sbom=true' -- .github | tr '\n' ' ')"
+
 for dockerfile in services/connectors infra/caddy infra/postgres; do
   expect "Go image in $dockerfile/Dockerfile" "golang:$go-alpine" \
     "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"

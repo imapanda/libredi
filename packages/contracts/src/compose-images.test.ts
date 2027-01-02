@@ -13,9 +13,12 @@ import { parse, type ScalarTag } from "yaml";
 const RESET = Symbol("!reset");
 const reset: ScalarTag = { tag: "!reset", resolve: () => RESET };
 
+function text(path: string): string {
+  return readFileSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)), "utf8");
+}
+
 function read(path: string, customTags: ScalarTag[] = []): unknown {
-  const text = readFileSync(fileURLToPath(new URL(`../../../${path}`, import.meta.url)), "utf8");
-  return parse(text, { merge: true, customTags });
+  return parse(text(path), { merge: true, customTags });
 }
 
 type Build = string | { context?: string; dockerfile?: string } | undefined;
@@ -23,6 +26,7 @@ const compose = read("compose.yaml") as { services: Record<string, { build?: Bui
 const overlay = read("compose.images.yaml", [reset]) as {
   services: Record<string, { build?: unknown; image?: string }>;
 };
+const checked = /^release_images="(.*)"$/m.exec(text("scripts/install.sh"))?.[1]?.split(" ") ?? [];
 const workflow = read(".github/workflows/images.yml") as {
   jobs: { publish: { strategy: { matrix: { image: string[] } } } };
 };
@@ -55,8 +59,10 @@ describe("compose.images.yaml", () => {
     expect(workflow.jobs.publish.strategy.matrix.image).toContain(image);
     expect(overlay.services[name]?.build).toBe(RESET);
     expect(overlay.services[name]?.image).toBe(
-      `ghcr.io/imapanda/libredi-${image}:\${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}`,
+      `ghcr.io/imapanda/libredi-${image}:\${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}\${LIBREDI_DIGEST_${image.toUpperCase()}:-}`,
     );
+    // install.sh checks the signature of that image, and writes its digest to .env.
+    expect(checked).toContain(image);
   });
 
   it("has no service that compose.yaml does not build", () => {
