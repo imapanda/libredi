@@ -388,8 +388,8 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 	}
 	// Each is told of, for the alert on files set aside; the mailbox was read to its end, with errors,
 	// then without any.
-	if setAside != 4 || !slices.Equal(polled, []bool{false}) {
-		t.Fatalf("%d told of, polls %v; want 4, and one that is not clean", setAside, polled)
+	if setAside != 5 || !slices.Equal(polled, []bool{false}) {
+		t.Fatalf("%d told of, polls %v; want 5, and one that is not clean", setAside, polled)
 	}
 	if _, err := p.PollOnce(t.Context()); err != nil || !slices.Equal(polled, []bool{false, true}) {
 		t.Fatalf("the next poll: %v, %v", polled, err)
